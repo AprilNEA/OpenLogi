@@ -15,12 +15,12 @@ use crate::features::mouse::thumbwheel::{ThumbwheelPair, ThumbwheelPreset};
 use crate::state::devices::DeviceRecord;
 
 use super::events::StateEvents;
-use super::{AppState, DeviceKey, StateEvent};
+use super::{AppState, ConfigKey, StateEvent};
 
 /// Tied to the device it was opened for so it never carries over to another
 /// mouse.
 struct EditingScope {
-    persistent_key: String,
+    persistent_key: ConfigKey,
     layer: Layer,
 }
 
@@ -47,7 +47,7 @@ pub(super) struct BindingState {
 impl BindingState {
     pub(super) fn new(
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
     ) -> Self {
         let mut state = Self {
@@ -63,39 +63,38 @@ impl BindingState {
         state
     }
 
-    fn layer(&self, persistent_key: Option<&str>) -> Option<&Layer> {
+    fn layer(&self, persistent_key: Option<&ConfigKey>) -> Option<&Layer> {
         let key = persistent_key?;
         self.editing_scope
             .as_ref()
-            .filter(|scope| scope.persistent_key == key)
+            .filter(|scope| &scope.persistent_key == key)
             .map(|scope| &scope.layer)
     }
 
-    fn editing_app<'a>(&'a self, persistent_key: Option<&str>) -> Option<&'a AppProfileKey> {
+    fn editing_app<'a>(&'a self, persistent_key: Option<&ConfigKey>) -> Option<&'a AppProfileKey> {
         match self.layer(persistent_key)? {
             Layer::App(app) => Some(app),
             Layer::GShift => None,
         }
     }
 
-    fn editing_gshift(&self, persistent_key: Option<&str>) -> bool {
+    fn editing_gshift(&self, persistent_key: Option<&ConfigKey>) -> bool {
         self.layer(persistent_key) == Some(&Layer::GShift)
     }
 
     fn set_layer(
         &mut self,
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
         layer: Option<Layer>,
     ) {
-        self.editing_scope =
-            layer
-                .zip(persistent_key.map(str::to_string))
-                .map(|(layer, persistent_key)| EditingScope {
-                    persistent_key,
-                    layer,
-                });
+        self.editing_scope = layer
+            .zip(persistent_key.cloned())
+            .map(|(layer, persistent_key)| EditingScope {
+                persistent_key,
+                layer,
+            });
         self.refresh_device(config, persistent_key, layout);
     }
 
@@ -103,7 +102,7 @@ impl BindingState {
     fn refresh_device(
         &mut self,
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
     ) {
         let mut button_bindings = bindings_for(
@@ -141,7 +140,7 @@ impl BindingState {
     fn restore(
         &mut self,
         config: &Config,
-        persistent_key: Option<&str>,
+        persistent_key: Option<&ConfigKey>,
         layout: Option<&GamingLayout>,
     ) {
         self.refresh_device(config, persistent_key, layout);
@@ -152,7 +151,7 @@ impl BindingState {
 pub(super) fn apply_thumbwheel_pair(
     button_bindings: &mut BTreeMap<ButtonId, Action>,
     config: &mut openlogi_core::config::Config,
-    persistent_key: Option<&str>,
+    persistent_key: Option<&ConfigKey>,
     app: Option<&AppProfileKey>,
     pair: ThumbwheelPair,
 ) -> bool {
@@ -249,10 +248,10 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let layout = self.current_gaming_layout();
         self.bindings
-            .set_layer(&self.config, key.as_deref(), layout, layer);
+            .set_layer(&self.config, key.as_ref(), layout, layer);
         self.for_current_device(StateEvent::BindingsChanged)
     }
 
@@ -342,7 +341,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — keypad pages not stored");
             return StateEvents::default();
@@ -358,19 +357,19 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let layout = self.current_gaming_layout();
         self.bindings
-            .refresh_device(&self.config, key.as_deref(), layout);
+            .refresh_device(&self.config, key.as_ref(), layout);
     }
 
     pub(super) fn restore_binding_projections(&mut self) {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let layout = self.current_gaming_layout();
-        self.bindings.restore(&self.config, key.as_deref(), layout);
+        self.bindings.restore(&self.config, key.as_ref(), layout);
     }
 
     /// Update a single binding in memory, on disk, and (via reload) in the
@@ -390,7 +389,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!(
                 ?button,
@@ -447,7 +446,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -476,7 +475,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -501,14 +500,14 @@ impl AppState {
     }
 
     /// Restores live default inheritance without leaving the application's editor.
-    pub fn reset_app_profile(&mut self, key: &DeviceKey, app: &AppProfileKey) -> StateEvents {
-        self.clear_app_profile(key.as_str(), app);
+    pub fn reset_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
+        self.clear_app_profile(key, app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
     /// Both sections go in one save/reload: a failed save restores both and leaves
     /// both editor selections intact.
-    pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &AppProfileKey) -> StateEvents {
+    pub fn remove_all_app_profiles(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
         let changed = self.config.edit(|config| {
             let Some(device) = config.devices.get_mut(key.as_str()) else {
                 return false;
@@ -530,10 +529,10 @@ impl AppState {
 
     /// Takes the named profile, not whichever profile is selected when a
     /// confirmation completes.
-    pub fn remove_app_profile(&mut self, key: &DeviceKey, app: &AppProfileKey) -> StateEvents {
-        if self.clear_app_profile(key.as_str(), app)
+    pub fn remove_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> StateEvents {
+        if self.clear_app_profile(key, app)
             && self.bindings.editing_scope.as_ref().is_some_and(|scope| {
-                scope.persistent_key == key.as_str() && scope.layer == Layer::App(app.clone())
+                &scope.persistent_key == key && scope.layer == Layer::App(app.clone())
             })
         {
             self.bindings.editing_scope = None;
@@ -542,7 +541,7 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    fn clear_app_profile(&mut self, key: &str, app: &AppProfileKey) -> bool {
+    fn clear_app_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> bool {
         if !self.config.device(key).per_app_bindings.contains_key(app) {
             // An application selected but never edited is window-local only.
             return true;
@@ -580,13 +579,13 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string);
+            .cloned();
         let app = self.editing_app().cloned();
         let changed = self.config.edit(|config| {
             apply_thumbwheel_pair(
                 &mut self.bindings.button_bindings,
                 config,
-                key.as_deref(),
+                key.as_ref(),
                 app.as_ref(),
                 pair,
             )
@@ -645,7 +644,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -694,7 +693,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -740,7 +739,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -773,7 +772,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!(
                 ?button,

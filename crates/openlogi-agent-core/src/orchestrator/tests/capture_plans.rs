@@ -193,7 +193,9 @@ fn published_back_binding(orch: &Orchestrator) -> Option<Action> {
 #[test]
 fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     let mut config = Config::default();
-    config.edit_device("a", |device| device.invert_scroll = false);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = false;
+    });
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         scroll_inversion: true,
@@ -203,7 +205,7 @@ fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     link.overrides.invert_scroll = Some(true);
     config
         .devices
-        .entry("a".to_owned())
+        .entry(ConfigKey::legacy_model("a"))
         .or_default()
         .links
         .insert(stable_id(&device).route_key(), link);
@@ -221,7 +223,9 @@ fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
 #[test]
 fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
     let mut config = Config::default();
-    config.edit_device("a", |device| device.smooth_wheel = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.smooth_wheel = true;
+    });
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         hires_wheel: true,
@@ -263,7 +267,7 @@ fn app_switch_republishes_capture_plans() {
     // diverted button keeps firing the previous app's actions.
     let mut config = Config::default();
     config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(
             &"com.example.editor".into(),
             ButtonId::Back,
@@ -285,7 +289,7 @@ fn app_switch_republishes_capture_plans() {
 #[test]
 fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(&"editor".into(), ButtonId::Back, Some(Action::Undo));
     });
     let mut orch = orchestrator(config);
@@ -304,15 +308,15 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     use openlogi_hook::{PointerContext, PointerTarget};
 
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
     });
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
     });
-    config.edit_device("keyboard", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
         device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::Copy));
     });
     let mut orch = orchestrator(config.clone());
@@ -349,7 +353,7 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     let keyboard = published
         .plans()
         .iter()
-        .find(|plan| plan.dispatch.config_key == "keyboard")
+        .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("keyboard"))
         .expect("keyboard plan");
     assert_eq!(
         keyboard.dispatch.bindings[&ButtonId::Back].click_action(),
@@ -376,18 +380,18 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     // #2214: over the desktop or an unfocused window, a press sends its
     // keystrokes only when the focused app binds the button the same way.
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::Copy));
     });
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(&"editor".into(), ButtonId::Forward, Some(Action::Undo));
     });
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(&"browser".into(), ButtonId::Forward, Some(Action::Undo));
     });
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
     });
     let mut orch = orchestrator(config);
@@ -439,12 +443,12 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
 fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     use openlogi_hook::{PointerContext, PointerTarget};
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
     });
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
     });
     let mut orch = orchestrator(config);
@@ -511,12 +515,12 @@ fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings()
     // Before the foreground watcher publishes an app there is no focused profile to
     // fall back on.
     let bindings = |config: &mut Config| {
-        config.edit_device("a", |device| {
+        config.edit_device(&ConfigKey::legacy_model("a"), |device| {
             device
                 .bindings
                 .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
         });
-        config.edit_device("a", |device| {
+        config.edit_device(&ConfigKey::legacy_model("a"), |device| {
             device.set_per_app_binding(
                 &"browser".into(),
                 ButtonId::Back,
@@ -566,7 +570,7 @@ fn hook_maps_publish_selection_and_preserve_capture_observations() {
     {
         let mut maps = orch.shared.hook_maps.write().expect("hook maps");
         assert_eq!(maps.selected_device.as_deref(), Some("a"));
-        maps.shift_held.insert("a".to_owned());
+        maps.shift_held.insert(ConfigKey::legacy_model("a"));
     }
 
     // Config/app rebuilds replace binding maps but hardware observations must
@@ -591,7 +595,7 @@ fn hook_maps_name_the_selected_route_its_diversions_are_kept_under() {
         assert_eq!(maps.selected_device.as_deref(), Some("a"));
         assert_eq!(maps.selected_route.as_ref(), Some(&route));
         maps.diverted_buttons.record(
-            &crate::runtime::HidppSessionId::with_epoch("a", 3),
+            &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("a"), 3),
             &route,
             ButtonId::MiddleClick,
         );
@@ -623,7 +627,7 @@ fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
         },
     ];
     orch.reload_config(Config::default());
-    assert_eq!(orch.current_key(), Some("mx"));
+    assert_eq!(orch.current_key().map(ConfigKey::as_str), Some("mx"));
     let maps = orch.shared.hook_maps.read().expect("hook maps");
     assert_eq!(
         maps.selected_route.as_ref(),
@@ -634,7 +638,9 @@ fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
 
 fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(button: ButtonId) {
     let mut config = Config::default();
-    config.edit_device("a", |device| device.set_gesture_mode(button, true));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_gesture_mode(button, true);
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.rebuild();
@@ -715,7 +721,7 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
 #[test]
 fn a_spy_only_mouse_keeps_its_side_gestures_in_the_os_hook() {
     let mut config = Config::default();
-    config.edit_device("0407f", |device| {
+    config.edit_device(&ConfigKey::legacy_model("0407f"), |device| {
         device.set_gesture_mode(ButtonId::Back, true);
     });
     let mut orch = orchestrator(config);
@@ -750,7 +756,7 @@ fn keyboard_control_bindings_never_enter_the_mouse_capture_plan() {
     // not appear in that plan's divert set or the two sessions would each
     // divert the same control on the same channel.
     let mut config = Config::default();
-    config.edit_device("keyboard", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
@@ -797,12 +803,12 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
         back_generic,
     ] = BACK_CIDS;
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::Copy));
     });
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(multiplatform_back),
             Binding::Single(Action::Paste),
@@ -844,7 +850,7 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
 #[test]
 fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::Copy));
@@ -876,7 +882,7 @@ fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
 fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     const KEY: u16 = 0x00e7;
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.set_per_app_binding(&"editor".into(), ButtonId::control(KEY), Some(Action::Copy));
     });
     let mut orch = orchestrator(config);
@@ -898,14 +904,14 @@ fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
 #[test]
 fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     let mut config = Config::default();
-    config.edit_device("editor-only", |device| {
+    config.edit_device(&ConfigKey::legacy_model("editor-only"), |device| {
         device.set_per_app_binding(
             &"editor".into(),
             ButtonId::control(0x00e7),
             Some(Action::Copy),
         );
     });
-    config.edit_device("everywhere", |device| {
+    config.edit_device(&ConfigKey::legacy_model("everywhere"), |device| {
         device
             .bindings
             .insert(ButtonId::control(0x00e8), Binding::Single(Action::Paste));
@@ -923,7 +929,7 @@ fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     assert_eq!(
         orch.keyboard_specs_for()
             .into_iter()
-            .map(|spec| (spec.config_key, spec.wanted.is_empty()))
+            .map(|spec| (spec.config_key.into_string(), spec.wanted.is_empty()))
             .collect::<Vec<_>>(),
         [
             ("editor-only".to_owned(), true),
@@ -937,13 +943,15 @@ fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     orch.rebuild();
     assert_eq!(
         sole_keyboard_spec(&orch).expect("spec").config_key,
-        "everywhere"
+        ConfigKey::legacy_model("everywhere")
     );
 }
 #[test]
 fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     let mut config = Config::default();
-    config.edit_device("mouse", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.enabled = false;
+    });
     let mut orch = orchestrator(config);
     let mut mouse = dev("mouse", 2, true);
     mouse.unit_id = [0x01, 0x02, 0x03, 0x04].into();
@@ -961,14 +969,14 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
             published
                 .plans()
                 .iter()
-                .all(|plan| plan.dispatch.config_key != "mouse"),
+                .all(|plan| plan.dispatch.config_key != ConfigKey::legacy_model("mouse")),
             "disabling capture must not arm a session"
         );
         assert!(
             published
                 .plans()
                 .iter()
-                .any(|plan| plan.dispatch.config_key == "other"),
+                .any(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("other")),
             "an enabled device still publishes a capture plan"
         );
         assert_eq!(
@@ -995,7 +1003,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
         published
             .plans()
             .iter()
-            .all(|plan| plan.dispatch.config_key != "mouse")
+            .all(|plan| plan.dispatch.config_key != ConfigKey::legacy_model("mouse"))
     );
     assert_eq!(
         published.restore_route(&key).cloned(),
@@ -1014,7 +1022,7 @@ fn mouse_route(receiver_uid: &str, slot: u8) -> DeviceRoute {
 #[test]
 fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_device_global() {
     let mut config = Config::default();
-    config.edit_device("selected", |device| {
+    config.edit_device(&ConfigKey::legacy_model("selected"), |device| {
         device.set_gesture_mode(ButtonId::Forward, true);
     });
     let mut orch = orchestrator(config);
@@ -1026,12 +1034,12 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
     let selected = published
         .plans()
         .iter()
-        .find(|plan| plan.dispatch.config_key == "selected")
+        .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("selected"))
         .expect("selected device plan");
     let other = published
         .plans()
         .iter()
-        .find(|plan| plan.dispatch.config_key == "other")
+        .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("other"))
         .expect("other device plan");
     assert!(
         selected
@@ -1064,7 +1072,7 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
 fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
     let key = ButtonId::Control(openlogi_core::binding::Cid::RIGHT_PAGING);
     let mut config = Config::default();
-    config.edit_device("keyboard", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
         device.set_per_app_binding(&"editor".into(), key, Some(Action::Undo));
     });
     let mut orch = orchestrator(config);
@@ -1078,7 +1086,7 @@ fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
         published
             .plans()
             .iter()
-            .find(|plan| plan.dispatch.config_key == key)
+            .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model(key))
             .expect("a published plan")
             .target
             .clone()

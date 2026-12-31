@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use super::{Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift};
+use super::{Config, ConfigError, ConfigFile, ConfigKey, ConfigRevision, DisableKey, SmartShift};
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
 
@@ -111,7 +111,7 @@ pub enum DeviceEditError {
 #[derive(Debug)]
 pub struct DeviceEdit {
     edit: ConfigEdit,
-    key: String,
+    key: ConfigKey,
     link: String,
 }
 
@@ -138,7 +138,7 @@ impl DeviceEdit {
         }
         Ok(Self {
             edit,
-            key: key.into_string(),
+            key: key.into(),
             link,
         })
     }

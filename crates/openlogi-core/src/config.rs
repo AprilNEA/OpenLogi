@@ -95,6 +95,71 @@ const fn is_false(value: &bool) -> bool {
 /// bindings.
 pub const SCHEMA_VERSION: u32 = 13;
 
+/// An exact configuration entry key, distinct from a model or live inventory identifier.
+/// Deserialization preserves every released spelling, including legacy keys.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConfigKey(pub(crate) String);
+
+impl ConfigKey {
+    /// Retain a released legacy or camera key without interpreting its spelling.
+    #[must_use]
+    pub fn legacy_model(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    /// Name a transient runtime record, including a serial-less camera's capture alias.
+    /// This constructor does not prove that a record may persist hardware settings.
+    #[must_use]
+    pub fn transient_runtime(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    /// Borrow the exact persisted spelling without normalization.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Return the exact spelling at an untyped external boundary.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ConfigKey {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for ConfigKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::ops::Deref for ConfigKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<ConfigKey> for ConfigKey {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
+impl From<crate::device_order::PhysicalDeviceKey> for ConfigKey {
+    fn from(key: crate::device_order::PhysicalDeviceKey) -> Self {
+        key.into_config_key()
+    }
+}
+
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,7 +174,7 @@ pub struct Config {
     /// than always landing on the first paired device. `None` means "fall back to
     /// the first device".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected_device: Option<String>,
+    pub selected_device: Option<ConfigKey>,
     /// Cross-machine Flow handoff configuration.
     #[serde(default, skip_serializing_if = "FlowConfig::is_default")]
     pub flow: FlowConfig,
@@ -118,7 +183,7 @@ pub struct Config {
     /// `"receiver:abc123:slot:2"`. A serial-less camera's custom name instead uses
     /// its OS capture id so same-model cameras remain distinguishable.
     #[serde(default)]
-    pub devices: BTreeMap<String, DeviceConfig>,
+    pub devices: BTreeMap<ConfigKey, DeviceConfig>,
     /// Independent of device. `#[serde(default)]` keeps older configs without a
     /// `[keyboard]` section loading unchanged.
     #[serde(default)]
@@ -147,14 +212,18 @@ impl Default for Config {
 impl Config {
     /// Borrow the stored settings, or an immutable default without creating an entry.
     #[must_use]
-    pub fn device(&self, key: &str) -> &DeviceConfig {
+    pub fn device(&self, key: &ConfigKey) -> &DeviceConfig {
         static DEFAULT: LazyLock<DeviceConfig> = LazyLock::new(DeviceConfig::default);
         self.devices.get(key).unwrap_or(&DEFAULT)
     }
 
     /// Edit one device without retaining a newly created entry that stays at its default.
     /// Existing empty entries remain untouched unless the edit changes them.
-    pub fn edit_device<R>(&mut self, key: &str, edit: impl FnOnce(&mut DeviceConfig) -> R) -> R {
+    pub fn edit_device<R>(
+        &mut self,
+        key: &ConfigKey,
+        edit: impl FnOnce(&mut DeviceConfig) -> R,
+    ) -> R {
         let new = !self.devices.contains_key(key);
         let device = self.devices.entry(key.to_owned()).or_default();
         let result = edit(device);
@@ -184,12 +253,12 @@ impl Config {
 
     /// HID++ config key of the active device, if any.
     #[must_use]
-    pub fn selected_device(&self) -> Option<&str> {
-        self.selected_device.as_deref()
+    pub fn selected_device(&self) -> Option<&ConfigKey> {
+        self.selected_device.as_ref()
     }
 
     /// Update the active device.
-    pub fn set_selected_device(&mut self, key: Option<String>) {
+    pub fn set_selected_device(&mut self, key: Option<ConfigKey>) {
         self.selected_device = key;
     }
 }

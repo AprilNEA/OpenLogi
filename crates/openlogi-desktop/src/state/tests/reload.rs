@@ -191,14 +191,14 @@ fn a_device_momentum_override_clears_when_it_matches_general() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
-    let key = DeviceKey::from("mouse");
+    let key = ConfigKey::legacy_model("mouse");
     let own = openlogi_core::config::MomentumScrolling {
         enabled: true,
         ..state.app_settings().momentum_scrolling
     };
     let _ = state.commit_device_momentum_scrolling(&key, own);
-    assert!(state.has_device_momentum_scrolling(key.as_str()));
-    assert_eq!(state.device_momentum_scrolling(key.as_str()), own);
+    assert!(state.has_device_momentum_scrolling(key.as_ref()));
+    assert_eq!(state.device_momentum_scrolling(key.as_ref()), own);
     assert_eq!(state.momentum_override_count(), 1);
     assert!(
         !state.app_settings().momentum_scrolling.enabled,
@@ -210,11 +210,11 @@ fn a_device_momentum_override_clears_when_it_matches_general() {
         ..state.app_settings().momentum_scrolling
     };
     let _ = state.commit_momentum_scrolling(general);
-    assert_eq!(state.device_momentum_scrolling(key.as_str()), own);
+    assert_eq!(state.device_momentum_scrolling(key.as_ref()), own);
     let _ = state.commit_device_momentum_scrolling(&key, general);
-    assert!(!state.has_device_momentum_scrolling(key.as_str()));
+    assert!(!state.has_device_momentum_scrolling(key.as_ref()));
     assert_eq!(state.momentum_override_count(), 0);
-    assert_eq!(state.device_momentum_scrolling(key.as_str()), general);
+    assert_eq!(state.device_momentum_scrolling(key.as_ref()), general);
 }
 
 #[test]
@@ -551,7 +551,9 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let mut seed = Config::default();
-    seed.edit_device(KNOWN_MOUSE_KEY, |device| device.dpi = Some(Dpi::new(800)));
+    seed.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.dpi = Some(Dpi::new(800));
+    });
     seed.save_to_path(&path).unwrap();
     let resolver = AssetResolver::new();
     let (mut state, mut receiver) = file_backed_mouse(&path, &resolver);
@@ -568,12 +570,17 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
 
     let mut edit = ConfigEdit::load(&path).unwrap();
     edit.config_mut()
-        .edit_device(KNOWN_MOUSE_KEY, |device| device.invert_scroll = true);
+        .edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.invert_scroll = true;
+        });
     let elsewhere = edit.commit().unwrap();
     let _ = state.apply_agent_snapshot(&agent_loaded(elsewhere), &resolver, &[]);
 
     assert!(
-        state.config.device(KNOWN_MOUSE_KEY).invert_scroll,
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .invert_scroll,
         "adopted"
     );
     assert_eq!(state.dpi(), requested, "the requested DPI keeps showing");
@@ -581,8 +588,15 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     let _ = state.apply_dpi_written(&key, write, requested, Ok(()));
     assert_eq!(state.config_issue(), None);
     let saved = Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.device(KNOWN_MOUSE_KEY).dpi, Some(requested));
-    assert!(saved.device(KNOWN_MOUSE_KEY).invert_scroll);
+    assert_eq!(
+        saved.device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY)).dpi,
+        Some(requested)
+    );
+    assert!(
+        saved
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .invert_scroll
+    );
 }
 
 #[test]

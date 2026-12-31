@@ -93,7 +93,11 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
         Some("Office mouse")
     );
     assert_eq!(
-        state.config.device(KNOWN_MOUSE_KEY).custom_name.as_deref(),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .custom_name
+            .as_deref(),
         Some("Office mouse")
     );
 
@@ -106,7 +110,11 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
         Some(model_name.as_str())
     );
     assert_eq!(
-        state.config.device(KNOWN_MOUSE_KEY).custom_name.as_deref(),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .custom_name
+            .as_deref(),
         None
     );
 }
@@ -143,7 +151,7 @@ fn same_model_serial_less_cameras_keep_independent_names() {
 fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
     let inventory = synthetic_mouse_inventory();
     let mut config = Config::default();
-    config.edit_device(SYNTHETIC_MOUSE_KEY, |device| {
+    config.edit_device(&ConfigKey::legacy_model(SYNTHETIC_MOUSE_KEY), |device| {
         device.set_identity(product_identity(&inventory));
     });
     let resolver = AssetResolver::empty();
@@ -157,9 +165,15 @@ fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
     let record = &state.devices()[0];
     assert!(record.is_online());
     assert!(record.is_persistent());
-    assert_eq!(record.config_key, SYNTHETIC_MOUSE_KEY);
+    assert_eq!(
+        record.config_key,
+        ConfigKey::legacy_model(SYNTHETIC_MOUSE_KEY)
+    );
     assert_eq!(record.canonical_key.as_deref(), Some(SYNTHETIC_MOUSE_KEY));
-    assert_eq!(record.sighting_key(), Some(SYNTHETIC_MOUSE_KEY));
+    assert_eq!(
+        record.sighting_key().map(ConfigKey::as_str),
+        Some(SYNTHETIC_MOUSE_KEY)
+    );
     assert_eq!(record.asset, None);
     assert_eq!(record.display_name, "MX Vertical");
     assert_eq!(record.model_name, "MX Vertical");
@@ -169,7 +183,7 @@ fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
 fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     let inventory = synthetic_mouse_inventory();
     let mut config = Config::default();
-    config.edit_device(SYNTHETIC_MOUSE_KEY, |device| {
+    config.edit_device(&ConfigKey::legacy_model(SYNTHETIC_MOUSE_KEY), |device| {
         device.set_identity(product_identity(&inventory));
     });
     let resolver = AssetResolver::empty();
@@ -184,7 +198,10 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     assert_eq!(records.len(), 1);
     assert!(records[0].is_online());
     assert!(records[0].is_persistent());
-    assert_eq!(records[0].sighting_key(), Some(SYNTHETIC_MOUSE_KEY));
+    assert_eq!(
+        records[0].sighting_key().map(ConfigKey::as_str),
+        Some(SYNTHETIC_MOUSE_KEY)
+    );
     assert_eq!(records[0].asset, None);
 
     // Simulate a record whose model name fell back to the codename before the
@@ -193,7 +210,7 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     let changed = super::super::inventory::persist_identities(&mut config, &records);
     assert!(changed);
     let persisted = config
-        .device(SYNTHETIC_MOUSE_KEY)
+        .device(&ConfigKey::legacy_model(SYNTHETIC_MOUSE_KEY))
         .identity
         .as_ref()
         .expect("persisted synthetic mouse identity");
@@ -219,7 +236,7 @@ fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     assert!(changed);
     assert_eq!(
         config
-            .device(SYNTHETIC_MOUSE_KEY)
+            .device(&ConfigKey::legacy_model(SYNTHETIC_MOUSE_KEY))
             .identity
             .as_ref()
             .map(|identity| identity.display_name.as_str()),

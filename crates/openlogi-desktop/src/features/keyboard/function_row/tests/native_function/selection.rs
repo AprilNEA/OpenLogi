@@ -7,7 +7,7 @@ fn inspector(cx: &mut gpui::TestAppContext) -> (&mut gpui::VisualTestContext, te
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
-    config.edit_device(KEY, |device| {
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
         device
             .bindings
             .insert(CALCULATOR, Binding::Single(Action::Copy));
@@ -91,7 +91,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .device(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
             .per_app_overrides(&APP.into())
             .unwrap()[&CALCULATOR],
         Action::Copy
@@ -101,7 +101,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert!(
         Config::load_from_path(&path)
             .unwrap()
-            .device(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
             .per_app_overrides(&APP.into())
             .is_none()
     );
@@ -110,9 +110,14 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     click(cx, "panel-action-Copy");
     assert_copy_selection(cx, true);
     let saved = Config::load_from_path(&path).unwrap();
-    assert!(saved.device(KEY).per_app_overrides(&APP.into()).is_none());
+    assert!(
+        saved
+            .device(&ConfigKey::legacy_model(KEY))
+            .per_app_overrides(&APP.into())
+            .is_none()
+    );
     assert_eq!(
-        (&saved.device(KEY).bindings)[&CALCULATOR],
+        (&saved.device(&ConfigKey::legacy_model(KEY)).bindings)[&CALCULATOR],
         Binding::Single(Action::Copy)
     );
 }
@@ -147,7 +152,7 @@ fn keyboard_native_inspector_distinguishes_inherited_and_explicit_actions() {
         Action::TypeText("example".into()),
     ] {
         let mut config = Config::default();
-        config.edit_device(KEY, |device| {
+        config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
             device
                 .bindings
                 .insert(CALCULATOR, Binding::Single(action.clone()));

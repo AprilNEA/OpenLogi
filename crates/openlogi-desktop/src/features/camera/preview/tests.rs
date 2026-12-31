@@ -605,7 +605,7 @@ fn camera_preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCap
     capture.granted.set(true);
     *capture.modes.borrow_mut() = streamcam_modes();
     let view = cx.new(|cx| CameraPreview::with_capture(Box::new(capture.clone()), cx));
-    (view, capture, key)
+    (view, capture, key.to_string())
 }
 
 fn select_camera(view: &Entity<CameraPreview>, cx: &mut TestAppContext) {
@@ -615,7 +615,11 @@ fn select_camera(view: &Entity<CameraPreview>, cx: &mut TestAppContext) {
 }
 
 fn pick(cx: &mut TestAppContext, key: &str, mode: StreamMode) {
-    cx.update(|cx| AppState::apply(cx, |state| state.commit_camera_stream_mode(key, mode)));
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.commit_camera_stream_mode(&ConfigKey::legacy_model(key), mode)
+        });
+    });
     cx.run_until_parked();
 }
 
@@ -845,7 +849,11 @@ fn an_unrelated_camera_change_does_not_reopen(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         AppState::apply(cx, |state| {
-            state.commit_camera_control(&key, openlogi_camera::CameraControl::Brightness, 10)
+            state.commit_camera_control(
+                &ConfigKey::legacy_model(&key),
+                openlogi_camera::CameraControl::Brightness,
+                10,
+            )
         });
     });
     advance(cx, RELEASE_DELAY * 2);
@@ -1022,7 +1030,11 @@ fn a_reopen_that_finds_access_gone_drops_the_frame(cx: &mut TestAppContext) {
 
 /// A window test has no `TestAppContext` left for [`pick`].
 fn cx_pick(cx: &mut VisualTestContext, key: &str, mode: StreamMode) {
-    cx.update(|_, cx| AppState::apply(cx, |state| state.commit_camera_stream_mode(key, mode)));
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_camera_stream_mode(&ConfigKey::legacy_model(key), mode)
+        });
+    });
     cx.run_until_parked();
 }
 
@@ -1074,7 +1086,10 @@ fn dropdowns(
 }
 
 fn saved(cx: &mut VisualTestContext, key: &str) -> Option<StreamMode> {
-    cx.update(|_, cx| AppState::try_read(cx).and_then(|state| state.camera_stream_mode(key)))
+    cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .and_then(|state| state.camera_stream_mode(&ConfigKey::legacy_model(key)))
+    })
 }
 
 /// What a click on a dropdown's row announces, without driving the popup.

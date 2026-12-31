@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
 use openlogi_ipc::{Notice, NoticeKind};
 
@@ -82,7 +82,7 @@ async fn a_battery_that_runs_low_posts_one_notice() {
 #[tokio::test]
 async fn the_notice_names_the_device_as_the_user_does() {
     let mut config = Config::default();
-    config.edit_device(KEY, |device| {
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
         device.custom_name = Some("Work mouse".to_owned());
     });
     let (mut orch, observable) = wired(config);
@@ -97,7 +97,7 @@ async fn the_notice_names_the_device_as_the_user_does() {
 #[tokio::test]
 async fn the_notice_prefers_the_persisted_product_name() {
     let mut config = Config::default();
-    config.edit_device(KEY, |device| {
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
         device.set_identity(openlogi_core::config::DeviceIdentity {
             display_name: "MX Master 3S".to_owned(),
             model_info: None,

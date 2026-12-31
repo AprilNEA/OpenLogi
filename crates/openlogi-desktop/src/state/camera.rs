@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use openlogi_camera::{CameraControl, CameraId, StreamMode, VideoSize};
-use openlogi_core::config::CameraStreamMode;
+use openlogi_core::config::{CameraStreamMode, ConfigKey};
 
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
@@ -54,7 +54,7 @@ impl AppState {
     }
     /// The saved value of a UVC control for `config_key`, if any.
     #[must_use]
-    pub fn camera_control(&self, config_key: &str, control: CameraControl) -> Option<i32> {
+    pub fn camera_control(&self, config_key: &ConfigKey, control: CameraControl) -> Option<i32> {
         self.config
             .device(config_key)
             .camera_controls
@@ -67,7 +67,7 @@ impl AppState {
     #[must_use]
     pub fn camera_auto(
         &self,
-        config_key: &str,
+        config_key: &ConfigKey,
         toggle: openlogi_camera::AutoToggle,
     ) -> Option<bool> {
         self.config
@@ -82,7 +82,7 @@ impl AppState {
     /// agent never sees this.
     pub fn commit_camera_control(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         control: CameraControl,
         value: i32,
     ) -> StateEvents {
@@ -92,7 +92,7 @@ impl AppState {
     /// Persist a camera auto toggle for `config_key` (stored as 0/1).
     pub fn commit_camera_auto(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         toggle: openlogi_camera::AutoToggle,
         on: bool,
     ) -> StateEvents {
@@ -102,7 +102,7 @@ impl AppState {
     /// Not checked against what the camera offers: that needs the device, so the
     /// backend resolves a stale choice to the camera's default instead.
     #[must_use]
-    pub fn camera_stream_mode(&self, config_key: &str) -> Option<StreamMode> {
+    pub fn camera_stream_mode(&self, config_key: &ConfigKey) -> Option<StreamMode> {
         let saved = self.config.device(config_key).camera_stream_mode?;
         Some(StreamMode {
             size: VideoSize::new(saved.width.get(), saved.height.get()),
@@ -118,7 +118,11 @@ impl AppState {
     /// Announces nothing when `mode` is already saved, so picking the selected
     /// option again does not restart the stream, and nothing for a mode with a zero
     /// in it, which no camera offers.
-    pub fn commit_camera_stream_mode(&mut self, config_key: &str, mode: StreamMode) -> StateEvents {
+    pub fn commit_camera_stream_mode(
+        &mut self,
+        config_key: &ConfigKey,
+        mode: StreamMode,
+    ) -> StateEvents {
         if self.camera_stream_mode(config_key) == Some(mode) {
             return StateEvents::none();
         }
@@ -141,7 +145,7 @@ impl AppState {
     /// one announced change — what a reset or an applied profile writes.
     pub fn commit_camera_settings(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         autos: &[(openlogi_camera::AutoToggle, bool)],
         values: &[(CameraControl, i32)],
     ) -> StateEvents {
@@ -160,7 +164,7 @@ impl AppState {
     }
     fn commit_camera_entries<'a>(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         entries: impl IntoIterator<Item = (&'a str, i32)>,
     ) {
         let mut entries = entries.into_iter().peekable();
@@ -183,12 +187,12 @@ impl AppState {
     /// [`DeviceRecord::inventory_key`](super::DeviceRecord::inventory_key), so two
     /// serial-less same-model units honestly share one settings bag rather than
     /// risk cross-assigning on port moves.
-    pub fn migrate_legacy_camera_key(&mut self, config_key: &str, capture_id: &CameraId) {
+    pub fn migrate_legacy_camera_key(&mut self, config_key: &ConfigKey, capture_id: &CameraId) {
         if self.camera_key_has_settings(config_key) {
             return;
         }
-        let port_key = format!("camera-{capture_id}");
-        if port_key == config_key || !self.camera_key_has_settings(&port_key) {
+        let port_key = ConfigKey::legacy_model(format!("camera-{capture_id}"));
+        if &port_key == config_key || !self.camera_key_has_settings(&port_key) {
             return;
         }
         self.config.edit(|config| {
@@ -202,7 +206,7 @@ impl AppState {
         });
         self.persist_config("camera key migration");
     }
-    fn camera_key_has_settings(&self, key: &str) -> bool {
+    fn camera_key_has_settings(&self, key: &ConfigKey) -> bool {
         let device = self.config.device(key);
         device.camera_controls.is_some()
             || !device.camera_profiles.is_empty()
@@ -212,14 +216,14 @@ impl AppState {
     #[must_use]
     pub fn camera_profiles(
         &self,
-        config_key: &str,
+        config_key: &ConfigKey,
     ) -> std::collections::BTreeMap<String, openlogi_core::config::CameraControls> {
         self.config.device(config_key).camera_profiles.clone()
     }
     /// Save a custom camera profile and persist it.
     pub fn save_camera_profile(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         name: &str,
         snap: openlogi_core::config::CameraControls,
     ) -> StateEvents {
@@ -235,7 +239,7 @@ impl AppState {
     /// profiles are never edited.
     pub fn sync_active_camera_profile(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         snap: openlogi_core::config::CameraControls,
     ) -> StateEvents {
         let Some(active) = self.camera_active_profile(config_key) else {
@@ -247,7 +251,7 @@ impl AppState {
         StateEvent::CameraChanged.into()
     }
     /// Delete a custom camera profile and persist the removal.
-    pub fn delete_camera_profile(&mut self, config_key: &str, name: &str) -> StateEvents {
+    pub fn delete_camera_profile(&mut self, config_key: &ConfigKey, name: &str) -> StateEvents {
         self.config.edit(|config| {
             config.edit_device(config_key, |device| device.delete_camera_profile(name));
         });
@@ -256,13 +260,13 @@ impl AppState {
     }
     /// The camera profile last applied for `config_key`, if any.
     #[must_use]
-    pub fn camera_active_profile(&self, config_key: &str) -> Option<String> {
+    pub fn camera_active_profile(&self, config_key: &ConfigKey) -> Option<String> {
         self.config.device(config_key).camera_profile.clone()
     }
     /// Record (and persist) which camera profile `config_key` last applied.
     pub fn commit_camera_active_profile(
         &mut self,
-        config_key: &str,
+        config_key: &ConfigKey,
         name: Option<String>,
     ) -> StateEvents {
         self.config

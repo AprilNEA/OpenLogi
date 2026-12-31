@@ -4,7 +4,7 @@ use openlogi_core::binding::{
 };
 
 use super::events::StateEvents;
-use super::{AppState, DeviceKey, DeviceRecord, StateEvent};
+use super::{AppState, ConfigKey, DeviceRecord, StateEvent};
 
 impl AppState {
     /// Actions Ring settings for the active device, including its implicit
@@ -34,7 +34,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -86,7 +86,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -110,20 +110,20 @@ impl AppState {
     /// open.
     pub fn reset_action_ring_profile(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         app: &AppProfileKey,
     ) -> StateEvents {
-        self.clear_action_ring_profile(key.as_str(), app);
+        self.clear_action_ring_profile(key, app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
     /// Failed saves preserve the open editor.
     pub fn remove_action_ring_profile(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         app: &AppProfileKey,
     ) -> StateEvents {
-        if self.clear_action_ring_profile(key.as_str(), app)
+        if self.clear_action_ring_profile(key, app)
             && self
                 .action_ring_editing_apps
                 .get(key.as_str())
@@ -134,7 +134,7 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    fn clear_action_ring_profile(&mut self, key: &str, app: &AppProfileKey) -> bool {
+    fn clear_action_ring_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> bool {
         if !self
             .config
             .devices
@@ -157,7 +157,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -173,7 +173,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -189,7 +189,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };

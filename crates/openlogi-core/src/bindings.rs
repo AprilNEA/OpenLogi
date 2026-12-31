@@ -1,7 +1,7 @@
 //! Binding-map construction: overlay the stored per-device (and per-app)
 //! bindings on top of the built-in defaults.
 //!
-//! Keyed by `config_key` (`Option<&str>`) rather than any UI device record so
+//! Keyed by `config_key` (`Option<&ConfigKey>`) rather than any UI device record so
 //! both the agent and the GUI can build the effective map from a [`Config`].
 
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use crate::binding::{
     Action, Binding, ButtonId, Cid, GKeyProfile, GKeySlot, GamingLayout, GestureDirection,
     KeypadPage, default_binding_for, default_binding_on,
 };
-use crate::config::{Config, GamingKeyMode};
+use crate::config::{Config, ConfigKey, GamingKeyMode};
 
 /// For one-shot consumers such as thumb-wheel rotation and the GUI.
 /// Lifecycle-aware button paths use [`button_bindings_for`] so a long press
@@ -22,7 +22,7 @@ use crate::config::{Config, GamingKeyMode};
 #[must_use]
 pub fn bindings_for(
     config: &Config,
-    config_key: Option<&str>,
+    config_key: Option<&ConfigKey>,
     app_bundle: Option<AppContext<'_>>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Action> {
@@ -38,7 +38,7 @@ pub fn bindings_for(
 #[must_use]
 pub fn button_bindings_for(
     config: &Config,
-    config_key: Option<&str>,
+    config_key: Option<&ConfigKey>,
     app_bundle: Option<AppContext<'_>>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Binding> {
@@ -133,7 +133,7 @@ pub fn gaming_press(button: ButtonId, mode: GamingKeyMode, active: GKeyProfile) 
 #[must_use]
 pub fn hidpp_gesture_maps_for(
     config: &Config,
-    config_key: Option<&str>,
+    config_key: Option<&ConfigKey>,
     app_bundle: Option<AppContext<'_>>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
@@ -177,7 +177,7 @@ pub fn hidpp_gesture_maps_for(
 #[must_use]
 pub fn oshook_gestures_for(
     config: &Config,
-    config_key: Option<&str>,
+    config_key: Option<&ConfigKey>,
     app_bundle: Option<AppContext<'_>>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
@@ -208,12 +208,17 @@ mod tests {
     fn an_unset_g_button_projects_its_layouts_stock_function() {
         use crate::binding::G502_LIGHTSPEED;
         let mut cfg = Config::default();
-        cfg.edit_device("0407f", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("0407f"), |device| {
             device
                 .bindings
                 .insert(ButtonId::G7, Binding::Single(Action::None));
         });
-        let g502 = bindings_for(&cfg, Some("0407f"), None, Some(&G502_LIGHTSPEED));
+        let g502 = bindings_for(
+            &cfg,
+            Some(&ConfigKey::legacy_model("0407f")),
+            None,
+            Some(&G502_LIGHTSPEED),
+        );
         assert_eq!(g502.get(&ButtonId::G6), Some(&Action::DpiShift));
         assert_eq!(
             g502.get(&ButtonId::G7),
@@ -221,7 +226,7 @@ mod tests {
             "a stored binding wins over the stock function"
         );
         assert_eq!(g502.get(&ButtonId::G8), Some(&Action::NextDpiPreset));
-        let unknown = bindings_for(&cfg, Some("0407f"), None, None);
+        let unknown = bindings_for(&cfg, Some(&ConfigKey::legacy_model("0407f")), None, None);
         assert_eq!(unknown.get(&ButtonId::G6), Some(&Action::None));
     }
 
@@ -233,13 +238,13 @@ mod tests {
         let mut cfg = Config::default();
         let mut map = BTreeMap::new();
         map.insert(GestureDirection::Up, Action::Copy);
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device
                 .bindings
                 .insert(ButtonId::GestureButton, Binding::Gesture(map));
         });
 
-        let projected = bindings_for(&cfg, Some("2b042"), None, None);
+        let projected = bindings_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None);
         assert_eq!(
             projected.get(&ButtonId::GestureButton),
             Some(&default_binding(ButtonId::GestureButton)),
@@ -251,13 +256,14 @@ mod tests {
     fn lifecycle_projection_preserves_long_press_while_action_projection_uses_short() {
         let mut cfg = Config::default();
         let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::Paste));
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.bindings.insert(ButtonId::Back, binding.clone());
         });
 
-        let lifecycle = button_bindings_for(&cfg, Some("2b042"), None, None);
+        let lifecycle =
+            button_bindings_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None);
         assert_eq!(lifecycle.get(&ButtonId::Back), Some(&binding));
-        let actions = bindings_for(&cfg, Some("2b042"), None, None);
+        let actions = bindings_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None);
         assert_eq!(actions.get(&ButtonId::Back), Some(&Action::Copy));
     }
 
@@ -268,26 +274,26 @@ mod tests {
         // taps. Those taps must stay inert until the user binds the tap
         // itself — a seeded action here fires from incidental thumb contact.
         let mut cfg = Config::default();
-        cfg.edit_device("2b034", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b034"), |device| {
             device
                 .bindings
                 .insert(ButtonId::ThumbwheelScrollUp, Action::VolumeUp.into());
         });
 
-        let projected = bindings_for(&cfg, Some("2b034"), None, None);
+        let projected = bindings_for(&cfg, Some(&ConfigKey::legacy_model("2b034")), None, None);
         assert_eq!(projected.get(&ButtonId::Thumbwheel), Some(&Action::None));
     }
 
     #[test]
     fn an_explicitly_bound_tap_survives_the_inert_default() {
         let mut cfg = Config::default();
-        cfg.edit_device("2b034", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b034"), |device| {
             device
                 .bindings
                 .insert(ButtonId::Thumbwheel, Action::AppExpose.into());
         });
 
-        let projected = bindings_for(&cfg, Some("2b034"), None, None);
+        let projected = bindings_for(&cfg, Some(&ConfigKey::legacy_model("2b034")), None, None);
         assert_eq!(
             projected.get(&ButtonId::Thumbwheel),
             Some(&Action::AppExpose)
@@ -299,13 +305,13 @@ mod tests {
         let mut cfg = Config::default();
         let mut map = BTreeMap::new();
         map.insert(GestureDirection::Click, Action::Paste);
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device
                 .bindings
                 .insert(ButtonId::GestureButton, Binding::Gesture(map));
         });
 
-        let projected = bindings_for(&cfg, Some("2b042"), None, None);
+        let projected = bindings_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None, None);
         assert_eq!(
             projected.get(&ButtonId::GestureButton),
             Some(&Action::Paste)
@@ -315,18 +321,18 @@ mod tests {
     #[test]
     fn oshook_gestures_collects_only_os_hook_gesture_buttons() {
         let mut cfg = Config::default();
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.bindings.insert(
                 ButtonId::Back,
                 Binding::Gesture(BTreeMap::from([(GestureDirection::Up, Action::Copy)])),
             );
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device
                 .bindings
                 .insert(ButtonId::MiddleClick, Action::MiddleClick.into());
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.bindings.insert(
                 ButtonId::GestureButton,
                 Binding::Gesture(BTreeMap::from([(
@@ -336,7 +342,7 @@ mod tests {
             );
         });
 
-        let oshook = oshook_gestures_for(&cfg, Some("2b042"), None);
+        let oshook = oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
         assert_eq!(oshook.len(), 1, "only the gesture-mode Back belongs here");
         assert_eq!(
             oshook.get(&ButtonId::Back),
@@ -349,20 +355,20 @@ mod tests {
     #[test]
     fn oshook_gestures_includes_new_middle_click_gesture() {
         let mut cfg = Config::default();
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::Back, true);
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::Forward, true);
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::MiddleClick, true);
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_direction(ButtonId::MiddleClick, GestureDirection::Up, Action::Copy);
         });
 
-        let oshook = oshook_gestures_for(&cfg, Some("2b042"), None);
+        let oshook = oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
         assert!(oshook.contains_key(&ButtonId::Back), "got: {oshook:?}");
         assert!(oshook.contains_key(&ButtonId::Forward), "got: {oshook:?}");
         assert_eq!(
@@ -384,14 +390,14 @@ mod tests {
     #[test]
     fn hidpp_gesture_maps_includes_every_gesture_mode_source() {
         let mut cfg = Config::default();
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::DpiToggle, true);
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::HapticPanel, true);
         });
 
-        let maps = hidpp_gesture_maps_for(&cfg, Some("2b042"), None);
+        let maps = hidpp_gesture_maps_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
         let dedicated = maps
             .get(&ButtonId::GestureButton)
             .expect("the dedicated button's default gesture mode must survive");
@@ -416,15 +422,16 @@ mod tests {
     #[test]
     fn per_app_override_drops_the_owner_from_the_oshook_gesture_set() {
         let mut cfg = Config::default();
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::Back, true);
         });
         assert!(
-            oshook_gestures_for(&cfg, Some("2b042"), None).contains_key(&ButtonId::Back),
+            oshook_gestures_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None)
+                .contains_key(&ButtonId::Back),
             "Back gestures globally"
         );
 
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_per_app_binding(
                 &"com.apple.Safari".into(),
                 ButtonId::Back,
@@ -434,7 +441,7 @@ mod tests {
         assert!(
             oshook_gestures_for(
                 &cfg,
-                Some("2b042"),
+                Some(&ConfigKey::legacy_model("2b042")),
                 Some(AppContext::Foreground(&"com.apple.Safari".into()))
             )
             .is_empty(),
@@ -443,7 +450,7 @@ mod tests {
         assert!(
             oshook_gestures_for(
                 &cfg,
-                Some("2b042"),
+                Some(&ConfigKey::legacy_model("2b042")),
                 Some(AppContext::Foreground(&"com.other.App".into()))
             )
             .contains_key(&ButtonId::Back)
@@ -458,12 +465,15 @@ mod tests {
             ButtonId::HapticPanel,
         ] {
             let mut cfg = Config::default();
-            cfg.edit_device("2b042", |device| device.set_gesture_mode(button, true));
-            let global = hidpp_gesture_maps_for(&cfg, Some("2b042"), None);
+            cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+                device.set_gesture_mode(button, true);
+            });
+            let global =
+                hidpp_gesture_maps_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
             assert!(global.contains_key(&button));
 
             for action in [Action::Paste, Action::None] {
-                cfg.edit_device("2b042", |device| {
+                cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
                     device.set_per_app_binding(
                         &"com.example.Editor".into(),
                         button,
@@ -475,7 +485,7 @@ mod tests {
                 assert_eq!(
                     hidpp_gesture_maps_for(
                         &cfg,
-                        Some("2b042"),
+                        Some(&ConfigKey::legacy_model("2b042")),
                         Some(AppContext::Foreground(&"com.example.Editor".into()))
                     ),
                     expected
@@ -483,30 +493,33 @@ mod tests {
                 assert_eq!(
                     bindings_for(
                         &cfg,
-                        Some("2b042"),
+                        Some(&ConfigKey::legacy_model("2b042")),
                         Some(AppContext::Foreground(&"com.example.Editor".into())),
                         None
                     )
                     .get(&button),
                     Some(&action)
                 );
-                assert_eq!(hidpp_gesture_maps_for(&cfg, Some("2b042"), None), global);
+                assert_eq!(
+                    hidpp_gesture_maps_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None),
+                    global
+                );
                 assert_eq!(
                     hidpp_gesture_maps_for(
                         &cfg,
-                        Some("2b042"),
+                        Some(&ConfigKey::legacy_model("2b042")),
                         Some(AppContext::Foreground(&"com.example.Other".into()))
                     ),
                     global
                 );
             }
-            cfg.edit_device("2b042", |device| {
+            cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
                 device.set_per_app_binding(&"com.example.Editor".into(), button, None);
             });
             assert_eq!(
                 hidpp_gesture_maps_for(
                     &cfg,
-                    Some("2b042"),
+                    Some(&ConfigKey::legacy_model("2b042")),
                     Some(AppContext::Foreground(&"com.example.Editor".into()))
                 ),
                 global
@@ -517,7 +530,7 @@ mod tests {
     #[test]
     fn hidpp_maps_silent_for_a_demoted_dedicated_button() {
         let mut cfg = Config::default();
-        let maps = hidpp_gesture_maps_for(&cfg, Some("2b042"), None);
+        let maps = hidpp_gesture_maps_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None);
         assert_eq!(
             maps.get(&ButtonId::GestureButton)
                 .and_then(|m| m.get(&GestureDirection::Up)),
@@ -525,14 +538,14 @@ mod tests {
             "the dedicated button gestures by default, seeded"
         );
 
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::GestureButton, false);
         });
-        cfg.edit_device("2b042", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
             device.set_gesture_mode(ButtonId::Back, true);
         });
         assert!(
-            hidpp_gesture_maps_for(&cfg, Some("2b042"), None).is_empty(),
+            hidpp_gesture_maps_for(&cfg, Some(&ConfigKey::legacy_model("2b042")), None).is_empty(),
             "a demoted dedicated button must dispatch nothing over HID++"
         );
     }
@@ -549,21 +562,26 @@ mod tests {
         let left = ButtonId::Control(Cid::LEFT_PAGING);
         let right = ButtonId::Control(Cid::RIGHT_PAGING);
         let mut cfg = Config::default();
-        let single = button_bindings_for(&cfg, Some("keypad"), None, None);
+        let single =
+            button_bindings_for(&cfg, Some(&ConfigKey::legacy_model("keypad")), None, None);
         assert!(!single.contains_key(&left) && !single.contains_key(&right));
 
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device.set_keypad_pages(KeypadPage::new(2).unwrap());
         });
-        let paged = button_bindings_for(&cfg, Some("keypad"), None, None);
+        let paged = button_bindings_for(&cfg, Some(&ConfigKey::legacy_model("keypad")), None, None);
         assert_eq!(paged[&left], Binding::Single(Action::PreviousKeypadPage));
         assert_eq!(paged[&right], Binding::Single(Action::NextKeypadPage));
-        assert!(!button_bindings_for(&cfg, Some("other"), None, None).contains_key(&left));
+        assert!(
+            !button_bindings_for(&cfg, Some(&ConfigKey::legacy_model("other")), None, None)
+                .contains_key(&left)
+        );
 
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device.bindings.insert(right, Binding::Single(Action::Copy));
         });
-        let rebound = button_bindings_for(&cfg, Some("keypad"), None, None);
+        let rebound =
+            button_bindings_for(&cfg, Some(&ConfigKey::legacy_model("keypad")), None, None);
         assert_eq!(rebound[&right], Binding::Single(Action::Copy));
         assert_eq!(rebound[&left], Binding::Single(Action::PreviousKeypadPage));
     }
@@ -601,15 +619,15 @@ mod tests {
     fn shrinking_pages_drops_their_bindings() {
         use crate::binding::GridKey;
         let mut cfg = Config::default();
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device.set_keypad_pages(KeypadPage::new(3).unwrap());
         });
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device
                 .bindings
                 .insert(slot(1, GridKey::Middle), Binding::Single(Action::Copy));
         });
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device
                 .bindings
                 .insert(slot(3, GridKey::Middle), Binding::Single(Action::Paste));
@@ -623,12 +641,12 @@ mod tests {
                 BTreeMap::from([(slot(3, GridKey::TopLeft), Action::Cut)]),
             );
 
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device.set_keypad_pages(KeypadPage::new(2).unwrap());
         });
 
         assert_eq!(
-            cfg.device("keypad").keypad_pages,
+            cfg.device(&ConfigKey::legacy_model("keypad")).keypad_pages,
             KeypadPage::new(2).unwrap()
         );
         let device = &cfg.devices["keypad"];
@@ -643,22 +661,39 @@ mod tests {
         use crate::binding::GridKey;
         let page = |number| KeypadPage::new(number).unwrap();
         let mut cfg = Config::default();
-        cfg.edit_device("keypad", |device| device.set_keypad_pages(page(3)));
-        assert!(!cfg.device("keypad").keypad_page_binds(page(2)));
-        assert!(!cfg.device("unknown").keypad_page_binds(page(1)));
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+            device.set_keypad_pages(page(3));
+        });
+        assert!(
+            !cfg.device(&ConfigKey::legacy_model("keypad"))
+                .keypad_page_binds(page(2))
+        );
+        assert!(
+            !cfg.device(&ConfigKey::legacy_model("unknown"))
+                .keypad_page_binds(page(1))
+        );
 
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device
                 .bindings
                 .insert(slot(2, GridKey::Middle), Binding::Single(Action::Copy));
         });
-        cfg.edit_device("keypad", |device| {
+        cfg.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
             device.set_per_app_binding(&"app".into(), slot(3, GridKey::TopLeft), Some(Action::Cut));
         });
 
-        assert!(cfg.device("keypad").keypad_page_binds(page(2)));
-        assert!(cfg.device("keypad").keypad_page_binds(page(3)));
-        assert!(!cfg.device("keypad").keypad_page_binds(page(1)));
+        assert!(
+            cfg.device(&ConfigKey::legacy_model("keypad"))
+                .keypad_page_binds(page(2))
+        );
+        assert!(
+            cfg.device(&ConfigKey::legacy_model("keypad"))
+                .keypad_page_binds(page(3))
+        );
+        assert!(
+            !cfg.device(&ConfigKey::legacy_model("keypad"))
+                .keypad_page_binds(page(1))
+        );
     }
 
     #[test]

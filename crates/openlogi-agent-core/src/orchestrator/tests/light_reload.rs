@@ -29,7 +29,9 @@ fn settings(enabled: bool, brightness_percent: u8, temperature_kelvin: u16) -> L
 fn config_with(light: Option<LightSettings>) -> Config {
     let mut config = Config::default();
     if let Some(light) = light {
-        config.edit_device(KEY, |device| device.light = Some(light));
+        config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+            device.light = Some(light);
+        });
     }
     config
 }
@@ -81,9 +83,13 @@ fn a_disabled_light_is_written_only_after_enabling() {
     let mut orch = with_light(config_with(Some(initial)), full_light());
     let changed = settings(false, 80, 6500);
     let mut config = config_with(Some(changed));
-    config.edit_device(KEY, |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.enabled = false;
+    });
     assert!(orch.replace_config(config.clone()).is_empty());
-    config.edit_device(KEY, |device| device.enabled = true);
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.enabled = true;
+    });
     assert_eq!(
         orch.replace_config(config),
         vec![LightWrite {
@@ -102,7 +108,7 @@ fn camera_transitions_preserve_controls_changed_on_the_light() {
     };
     let mut orch = with_light(config_with(Some(linked)), full_light());
     orch.lights.changed_on_light.insert(
-        KEY.into(),
+        ConfigKey::legacy_model(KEY),
         openlogi_core::device::ChangedOnLight {
             brightness_percent: Some(openlogi_core::hid::Percent::clamped(37)),
             temperature_kelvin: Some(3200),
@@ -126,7 +132,9 @@ fn camera_transitions_preserve_controls_changed_on_the_light() {
         assert!(orch.camera_transition(active).is_empty());
     }
     orch.config
-        .edit_device(KEY, |device| device.enabled = false);
+        .edit_device(&ConfigKey::legacy_model(KEY), |device| {
+            device.enabled = false;
+        });
     assert!(orch.camera_transition(true).is_empty());
 }
 

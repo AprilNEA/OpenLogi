@@ -26,7 +26,12 @@ fn the_smooth_wheel_is_off_by_default_and_the_switch_saves_and_reloads_only() {
 
     let events = state.commit_smooth_wheel(true);
     assert_eq!(events, [StateEvent::DeviceConfigChanged(key.clone())]);
-    assert!(state.config.device(KNOWN_MOUSE_KEY).smooth_wheel);
+    assert!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(state.current_smooth_wheel());
     let commands = drain(&mut receiver);
     assert!(
@@ -39,7 +44,12 @@ fn the_smooth_wheel_is_off_by_default_and_the_switch_saves_and_reloads_only() {
         state.commit_smooth_wheel(false),
         [StateEvent::DeviceConfigChanged(key)]
     );
-    assert!(!state.config.device(KNOWN_MOUSE_KEY).smooth_wheel);
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(!state.current_smooth_wheel());
     assert!(only_a_reload(&drain(&mut receiver)));
 }
@@ -66,16 +76,28 @@ fn committing_the_current_value_saves_and_reloads_nothing() {
 fn a_link_without_a_hires_wheel_cannot_turn_it_on_but_can_turn_it_off() {
     let (mut state, mut receiver) = mouse_state(false);
     let _ = state.commit_smooth_wheel(true);
-    assert!(!state.config.device(KNOWN_MOUSE_KEY).smooth_wheel);
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(drain(&mut receiver).is_empty());
 
     // Turned on from another link, where the wheel can be diverted.
-    state
-        .config
-        .edit(|config| config.edit_device(KNOWN_MOUSE_KEY, |device| device.smooth_wheel = true));
+    state.config.edit(|config| {
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.smooth_wheel = true;
+        });
+    });
     assert!(state.current_smooth_wheel());
     let _ = state.commit_smooth_wheel(false);
-    assert!(!state.config.device(KNOWN_MOUSE_KEY).smooth_wheel);
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(only_a_reload(&drain(&mut receiver)));
 }
 

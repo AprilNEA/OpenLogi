@@ -48,6 +48,7 @@ use image::{Frame as ImageFrame, RgbaImage};
 use openlogi_camera::{
     CameraAuthorization, CameraId, CaptureError, Frame, StreamMode, StreamModes, UsbLink,
 };
+use openlogi_core::config::ConfigKey;
 
 use crate::state::{AppState, StateEvent};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -131,7 +132,7 @@ impl PreviewLifecycle {
 /// `None` when `target` is not the selected camera — the preview then falls
 /// back to the backend's default and shows no mode dropdowns, rather than
 /// guessing whose settings to use.
-fn saved_mode(target: &CameraId, cx: &App) -> Option<(String, Option<StreamMode>)> {
+fn saved_mode(target: &CameraId, cx: &App) -> Option<(ConfigKey, Option<StreamMode>)> {
     let state = AppState::try_read(cx)?;
     let record = state.current_record().filter(|record| {
         record

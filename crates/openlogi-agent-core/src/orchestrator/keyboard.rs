@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use openlogi_core::app::AppContext;
 use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
-use openlogi_core::config::{Config, GKeyOwner, GamingKeyMode};
+use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
@@ -110,7 +110,7 @@ impl Orchestrator {
         specs
     }
 
-    fn foreground_key_bindings(&self, config_key: &str) -> BTreeMap<ButtonId, Binding> {
+    fn foreground_key_bindings(&self, config_key: &ConfigKey) -> BTreeMap<ButtonId, Binding> {
         button_bindings_for(
             &self.config,
             Some(config_key),
@@ -121,13 +121,13 @@ impl Orchestrator {
 
     fn current_page_of(
         &self,
-        config_key: &str,
+        config_key: &ConfigKey,
         stored: &BTreeMap<ButtonId, Binding>,
     ) -> BTreeMap<ButtonId, Binding> {
         bindings_on_page(stored, self.keypad_page(config_key))
     }
 
-    pub(super) fn keypad_page(&self, config_key: &str) -> KeypadPage {
+    pub(super) fn keypad_page(&self, config_key: &ConfigKey) -> KeypadPage {
         self.keypad_pages
             .get(config_key)
             .copied()
@@ -138,14 +138,14 @@ impl Orchestrator {
     /// Move `device_key`'s keypad one page in `turn`'s direction, wrapping
     /// within its configured pages, and republish what its keys dispatch and
     /// show. A device with a single page (or no key) has nothing to turn.
-    pub fn turn_keypad_page(&mut self, device_key: Option<&str>, turn: PageTurn) {
+    pub fn turn_keypad_page(&mut self, device_key: Option<&ConfigKey>, turn: PageTurn) {
         let Some(key) = device_key else {
             debug!("keypad page turn without a device — ignored");
             return;
         };
         let last = self.config.device(key).keypad_pages;
         if last == KeypadPage::FIRST {
-            debug!(key, "keypad page turn on a single-page device — ignored");
+            debug!(%key, "keypad page turn on a single-page device — ignored");
             return;
         }
         let current = self.keypad_page(key);
@@ -153,7 +153,7 @@ impl Orchestrator {
             PageTurn::Previous => current.previous_within(last),
             PageTurn::Next => current.next_within(last),
         };
-        info!(key, page = %next, of = %last, "keypad page turned");
+        info!(%key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
     }
@@ -286,7 +286,7 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 /// else bound. A per-app override replaces the whole button with a single
 /// action, so its presence captures the key exactly as the same device-wide
 /// binding does.
-fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
+fn binds_keys_in_some_profile(config: &Config, config_key: &ConfigKey) -> bool {
     let device_wide = button_bindings_for(config, Some(config_key), None, None);
     !keyboard_divert_set(&device_wide).captures_nothing()
         || config

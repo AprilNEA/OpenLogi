@@ -5,10 +5,10 @@
 use openlogi_core::hid::{DeviceRoute, EasySwitchHosts, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::EasySwitchLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 /// Kept until another rename is sent or one lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl AppState {
     /// last reading does not accept is a rename from before the reading moved on.
     pub fn rename_easy_switch_host(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         slot: u8,
         name: &str,
     ) -> StateEvents {
@@ -115,7 +115,7 @@ impl AppState {
     /// answer is dropped too.
     pub fn apply_easy_switch_host_renamed(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         write: super::WriteId,
         result: Result<EasySwitchHosts, WriteError>,
@@ -134,7 +134,7 @@ impl AppState {
         StateEvent::EasySwitchChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_easy_switch_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_easy_switch_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<EasySwitchHosts>(key)
     }
 }

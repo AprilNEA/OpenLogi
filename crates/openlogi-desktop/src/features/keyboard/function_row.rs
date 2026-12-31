@@ -46,7 +46,7 @@ use crate::features::binding_editor::{
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
+use crate::state::{AppState, ConfigKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{LIST_FADE_H, MenuRow, control_button, list_fade, paint_leader};
 use crate::ui::theme::{
@@ -218,7 +218,7 @@ pub struct FunctionRowView {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EditScope {
-    device: Option<DeviceKey>,
+    device: Option<ConfigKey>,
     /// `None` for the device's global one.
     profile: Option<openlogi_core::app::AppProfileKey>,
 }

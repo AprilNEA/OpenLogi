@@ -82,7 +82,7 @@ fn only_the_known_keypad_is_a_keypad() {
 
 fn offline_numpad_state(route_key: &str) -> AppState {
     let mut config = Config::default();
-    config.edit_device("serial:keypad-0001", |device| {
+    config.edit_device(&ConfigKey::legacy_model("serial:keypad-0001"), |device| {
         device.set_identity(DeviceIdentity {
             display_name: "MX Creative Keypad".to_string(),
             kind: DeviceKind::Numpad,

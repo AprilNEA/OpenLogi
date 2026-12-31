@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
+use openlogi_core::config::{Config, ConfigKey, DeviceConfig, ScrollResolution};
 use openlogi_core::device::{Capabilities, DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_device_registry::UsbId;
@@ -83,7 +83,7 @@ fn wheel_settings(
 ) -> Option<(Option<ScrollResolution>, Option<bool>)> {
     let capabilities = dev.capabilities?;
     let route_key = stable_id(dev).route_key();
-    let device = config.devices.get(dev.config_key.as_str());
+    let device = config.devices.get(&dev.config_key);
     let resolution = capabilities
         .hires_wheel
         .then(|| device.and_then(|d| d.effective_scroll_resolution(&route_key)))
@@ -112,7 +112,7 @@ pub(super) fn software_scroll_inversion(
     config: &Config,
     devices: &[AgentDevice],
 ) -> ScrollInversion {
-    let wants = |key: &str, route_key: &str| {
+    let wants = |key: &ConfigKey, route_key: &str| {
         config.device(key).enabled
             && config
                 .devices
@@ -120,12 +120,12 @@ pub(super) fn software_scroll_inversion(
                 .is_some_and(|device| device.effective_invert_scroll(route_key))
     };
     // A disabled device gets no firmware writes, so its bit cannot help.
-    let invert_bit = |key: &str, capabilities: Option<Capabilities>| {
+    let invert_bit = |key: &ConfigKey, capabilities: Option<Capabilities>| {
         config.device(key).enabled && capabilities.is_some_and(|caps| caps.scroll_inversion)
     };
     // Per source, each mouse reached through it, by config key: the live
     // inventory entry replaces the saved one for the same mouse.
-    let mut sources: BTreeMap<UsbId, BTreeMap<&str, WheelVote>> = BTreeMap::new();
+    let mut sources: BTreeMap<UsbId, BTreeMap<&ConfigKey, WheelVote>> = BTreeMap::new();
     for (key, device) in &config.devices {
         let wheel = device
             .identity
@@ -272,7 +272,7 @@ pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
         Some(_) => config
             .devices
-            .get(dev.config_key.as_str())
+            .get(&dev.config_key)
             .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
         None => false,
     }
@@ -344,12 +344,12 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
 pub(super) fn configured_dpi(config: &Config, dev: &AgentDevice) -> Option<Dpi> {
     config
         .devices
-        .get(dev.config_key.as_str())
+        .get(&dev.config_key)
         .and_then(|device| device.effective_dpi(&stable_id(dev).route_key()))
 }
 
 /// Logi Options+ ends precision mode on such a change.
-pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &str) -> bool {
+pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &ConfigKey) -> bool {
     // A device with no entry has the default assignments, so a reload that
     // only creates its entry (a first DPI preset, say) changes nothing.
     let empty = DeviceConfig::default();
@@ -396,7 +396,7 @@ pub(super) fn build_devices(
                 continue;
             };
             devices.push(AgentDevice {
-                config_key: config_key.into_string(),
+                config_key: config_key.into_config_key(),
                 model_key: model.model_key(),
                 route,
                 slot: paired.slot,
@@ -428,7 +428,7 @@ pub(super) fn build_devices(
             continue;
         };
         devices.push(AgentDevice {
-            config_key: config_key.into_string(),
+            config_key: config_key.into_config_key(),
             model_key: device.display_name.clone(),
             route: Some(route),
             slot: DIRECT_DEVICE_INDEX,
@@ -459,10 +459,10 @@ pub(super) fn build_devices(
 }
 
 /// One saved device can still occupy more than one Bolt slot.
-fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+fn preferred_device<'a>(devices: &'a [AgentDevice], key: &ConfigKey) -> Option<&'a AgentDevice> {
     devices
         .iter()
-        .filter(|device| device.config_key == key)
+        .filter(|device| &device.config_key == key)
         .min_by(|a, b| b.online.cmp(&a.online).then_with(|| a.slot.cmp(&b.slot)))
 }
 
@@ -497,7 +497,7 @@ pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FollowerCookieWrite {
     /// A clear that does not finish waits again under this config key.
-    pub(super) key: String,
+    pub(super) key: ConfigKey,
     pub(super) follower: DeviceRoute,
     pub(super) release: Vec<LeadCookie>,
     pub(super) link: Vec<LeadCookie>,
@@ -514,8 +514,8 @@ pub(super) struct FollowerCookieWrite {
 /// keyboard's byte is known again once the keyboard reports its unit ID.
 #[derive(Debug, Default)]
 pub(super) struct FollowerCookieState {
-    held: BTreeMap<String, Vec<LeadCookie>>,
-    known: BTreeMap<String, LeadCookie>,
+    held: BTreeMap<ConfigKey, Vec<LeadCookie>>,
+    known: BTreeMap<ConfigKey, LeadCookie>,
 }
 
 impl FollowerCookieState {
@@ -527,15 +527,15 @@ impl FollowerCookieState {
         }
     }
 
-    fn lead(&self, devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
+    fn lead(&self, devices: &[AgentDevice], keyboard: &ConfigKey) -> Option<LeadCookie> {
         lead_cookie(devices, keyboard).or_else(|| self.known.get(keyboard).copied())
     }
 
     fn linked_leads(
         &self,
-        pairs: &BTreeSet<(&str, &str)>,
+        pairs: &BTreeSet<(&ConfigKey, &ConfigKey)>,
         devices: &[AgentDevice],
-        follower: &str,
+        follower: &ConfigKey,
     ) -> Vec<LeadCookie> {
         pairs
             .iter()
@@ -544,14 +544,14 @@ impl FollowerCookieState {
             .collect()
     }
 
-    fn add(&mut self, follower: &str, lead: LeadCookie) {
+    fn add(&mut self, follower: &ConfigKey, lead: LeadCookie) {
         let leads = self.held.entry(follower.to_owned()).or_default();
         if !leads.contains(&lead) {
             leads.push(lead);
         }
     }
 
-    fn forget(&mut self, follower: &str, lead: LeadCookie) {
+    fn forget(&mut self, follower: &ConfigKey, lead: LeadCookie) {
         if let Some(leads) = self.held.get_mut(follower) {
             leads.retain(|held| *held != lead);
             if leads.is_empty() {
@@ -560,27 +560,31 @@ impl FollowerCookieState {
         }
     }
 
-    pub(super) fn requeue(&mut self, follower: &str, leads: impl IntoIterator<Item = LeadCookie>) {
+    pub(super) fn requeue(
+        &mut self,
+        follower: &ConfigKey,
+        leads: impl IntoIterator<Item = LeadCookie>,
+    ) {
         for lead in leads {
             self.add(follower, lead);
         }
     }
 
-    fn take(&mut self, follower: &str) -> Vec<LeadCookie> {
+    fn take(&mut self, follower: &ConfigKey) -> Vec<LeadCookie> {
         self.held.remove(follower).unwrap_or_default()
     }
 
     #[cfg(test)]
-    pub(super) fn held_for(&self, follower: &str) -> &[LeadCookie] {
+    pub(super) fn held_for(&self, follower: &ConfigKey) -> &[LeadCookie] {
         self.held.get(follower).map_or(&[], Vec::as_slice)
     }
 }
 
 #[derive(Default)]
-struct CookiePlan(BTreeMap<String, FollowerCookieWrite>);
+struct CookiePlan(BTreeMap<ConfigKey, FollowerCookieWrite>);
 
 impl CookiePlan {
-    fn entry(&mut self, follower: &str, route: DeviceRoute) -> &mut FollowerCookieWrite {
+    fn entry(&mut self, follower: &ConfigKey, route: DeviceRoute) -> &mut FollowerCookieWrite {
         self.0
             .entry(follower.to_owned())
             .or_insert_with(|| FollowerCookieWrite {
@@ -591,14 +595,14 @@ impl CookiePlan {
             })
     }
 
-    fn release(&mut self, follower: &str, route: DeviceRoute, lead: LeadCookie) {
+    fn release(&mut self, follower: &ConfigKey, route: DeviceRoute, lead: LeadCookie) {
         let write = self.entry(follower, route);
         if !write.release.contains(&lead) {
             write.release.push(lead);
         }
     }
 
-    fn link(&mut self, follower: &str, route: DeviceRoute, lead: LeadCookie) {
+    fn link(&mut self, follower: &ConfigKey, route: DeviceRoute, lead: LeadCookie) {
         let write = self.entry(follower, route);
         if !write.link.contains(&lead) {
             write.link.push(lead);
@@ -607,9 +611,9 @@ impl CookiePlan {
 
     fn follower_online(
         &mut self,
-        pairs: &BTreeSet<(&str, &str)>,
+        pairs: &BTreeSet<(&ConfigKey, &ConfigKey)>,
         devices: &[AgentDevice],
-        follower: &str,
+        follower: &ConfigKey,
         route: &DeviceRoute,
         state: &mut FollowerCookieState,
     ) {
@@ -629,7 +633,7 @@ impl CookiePlan {
     }
 }
 
-fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
+fn host_switch_pairs(config: &Config) -> BTreeSet<(&ConfigKey, &ConfigKey)> {
     config
         .devices
         .iter()
@@ -638,20 +642,20 @@ fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
                 .host_switch_targets
                 .iter()
                 .filter(move |target| *target != keyboard)
-                .map(move |target| (keyboard.as_str(), target.as_str()))
+                .map(move |target| (keyboard, target))
         })
         .collect()
 }
 
 /// A keyboard that is asleep reports no unit ID.
-fn lead_cookie(devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
+fn lead_cookie(devices: &[AgentDevice], keyboard: &ConfigKey) -> Option<LeadCookie> {
     preferred_device(devices, keyboard).and_then(|device| LeadCookie::for_unit_id(device.unit_id))
 }
 
 fn writable_follower(
     config: &Config,
     devices: &[AgentDevice],
-    follower: &str,
+    follower: &ConfigKey,
 ) -> Option<DeviceRoute> {
     if !config.device(follower).enabled {
         return None;
@@ -698,7 +702,7 @@ pub(super) fn changed_follower_cookies(
         }
     }
     for dev in devices {
-        let key = dev.config_key.as_str();
+        let key = &dev.config_key;
         if previous.device(key).enabled {
             continue;
         }
@@ -723,7 +727,7 @@ pub(super) fn reconnect_follower_cookies(
         plan.follower_online(&pairs, devices, &dev.config_key, &route, state);
     }
     for &(keyboard, follower) in &pairs {
-        if keyboard != dev.config_key {
+        if keyboard != &dev.config_key {
             continue;
         }
         if let (Some(lead), Some(route)) = (
@@ -845,7 +849,7 @@ pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> 
         .collect()
 }
 
-pub(super) fn config_keeps_os_layout(config: &Config, key: &str) -> bool {
+pub(super) fn config_keeps_os_layout(config: &Config, key: &ConfigKey) -> bool {
     config.device(key).enabled && config.device(key).keep_os_layout()
 }
 
@@ -971,11 +975,11 @@ pub(super) fn plan_disabled_keys_recovery(
 /// route) is preserved so its configuration remains stable. Standalone raw-HID
 /// devices participate in inventory and settings re-apply but must never
 /// replace the mouse/keyboard capture target when selected in the GUI.
-pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&str>) -> usize {
+pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&ConfigKey>) -> usize {
     let saved = saved.and_then(|key| {
         devices
             .iter()
-            .position(|device| device.config_key == key && is_hidpp_device(device))
+            .position(|device| &device.config_key == key && is_hidpp_device(device))
     });
     saved
         .filter(|&idx| devices[idx].online)

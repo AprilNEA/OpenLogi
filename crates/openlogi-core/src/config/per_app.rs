@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Config, DeviceConfig};
+use super::{Config, ConfigKey, DeviceConfig};
 use crate::app::{AppContext, AppId, AppProfileKey, overlay_for, profile_key_for};
 use crate::binding::{Action, Binding, ButtonId};
 
@@ -10,7 +10,7 @@ impl Config {
     #[must_use]
     pub fn effective_bindings(
         &self,
-        device_key: &str,
+        device_key: &ConfigKey,
         app: Option<AppContext<'_>>,
     ) -> BTreeMap<ButtonId, Binding> {
         let device = self.device(device_key);
@@ -63,7 +63,7 @@ impl DeviceConfig {
 impl Config {
     /// Whether `device_key` has a non-empty overlay for the foreground app `app`.
     #[must_use]
-    pub fn has_app_override(&self, device_key: &str, app: &AppId) -> bool {
+    pub fn has_app_override(&self, device_key: &ConfigKey, app: &AppId) -> bool {
         overlay_for(
             &self.device(device_key).per_app_bindings,
             &self.apps,
@@ -75,7 +75,7 @@ impl Config {
     /// Matched as [`Self::effective_bindings`] matches it; `None` when the global
     /// bindings apply.
     #[must_use]
-    pub fn app_profile_for(&self, device_key: &str, app: &AppId) -> Option<&AppProfileKey> {
+    pub fn app_profile_for(&self, device_key: &ConfigKey, app: &AppId) -> Option<&AppProfileKey> {
         profile_key_for(&self.device(device_key).per_app_bindings, &self.apps, app)
     }
 

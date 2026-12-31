@@ -17,7 +17,7 @@ use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, Binding, ButtonId, GridKey};
 use openlogi_core::config::{
-    Config, DeviceConfig, DisableKey, LightSettings, LinkConfig, ScrollResolution,
+    Config, ConfigKey, DeviceConfig, DisableKey, LightSettings, LinkConfig, ScrollResolution,
     VerticalScrollSensitivity,
 };
 use openlogi_core::device::{
@@ -59,7 +59,7 @@ fn orchestrator(config: Config) -> Orchestrator {
 
 fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
     AgentDevice {
-        config_key: key.to_string(),
+        config_key: ConfigKey::legacy_model(key),
         model_key: key.to_string(),
         route: Some(DeviceRoute::Bolt {
             receiver_uid: "AA00".into(),

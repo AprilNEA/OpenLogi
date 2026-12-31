@@ -366,7 +366,7 @@ mod tests {
     // transport-serial backfill runs on the same probe result.
     #[test]
     fn direct_transport_serial_backfill_preserves_unit_keyed_settings() {
-        use openlogi_core::config::Config;
+        use openlogi_core::config::{Config, ConfigKey};
         use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
         use openlogi_core::hid::DeviceRoute;
 
@@ -385,14 +385,16 @@ mod tests {
         let identity = DeviceIdentity::from_parts(serial, unit_id);
 
         let mut config = Config::default();
-        config.edit_device("unit:fc000000", |device| device.invert_scroll = true);
+        config.edit_device(&ConfigKey::legacy_model("unit:fc000000"), |device| {
+            device.invert_scroll = true;
+        });
 
         let resolved = config
             .resolve_device_key(&stable, Some(&identity))
             .expect("physical unit identity resolves");
         assert_eq!(resolved.as_str(), "unit:fc000000");
         assert!(
-            config.device(resolved.as_str()).invert_scroll,
+            config.device(resolved.as_ref()).invert_scroll,
             "unit-keyed settings must survive transport-serial backfill"
         );
     }

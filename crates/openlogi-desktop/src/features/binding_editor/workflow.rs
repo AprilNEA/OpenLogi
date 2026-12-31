@@ -21,7 +21,7 @@ use openlogi_core::binding::{Action, KeyCombo, WorkflowStep};
 
 use super::PickFn;
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
-use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord};
+use crate::state::{AppState, BindingLayer, ConfigKey, DeviceRecord};
 use crate::ui::components::{control_button, control_input, localize_placeholder};
 use crate::ui::theme::{self, Typography as _};
 
@@ -36,7 +36,7 @@ pub(crate) enum WorkflowScope {
 
 #[derive(PartialEq, Eq)]
 struct WorkflowTarget {
-    device: Option<DeviceKey>,
+    device: Option<ConfigKey>,
     profile: Option<AppProfileKey>,
     layer: Option<BindingLayer>,
 }

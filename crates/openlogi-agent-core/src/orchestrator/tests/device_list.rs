@@ -5,7 +5,7 @@ use openlogi_core::device::UnitId;
 
 fn raw_light_dev(key: &str) -> AgentDevice {
     AgentDevice {
-        config_key: key.to_string(),
+        config_key: ConfigKey::legacy_model(key),
         model_key: "Litra Glow".to_string(),
         route: Some(DeviceRoute::RawHid {
             vendor_id: 0x046d,
@@ -107,7 +107,7 @@ fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
     let mut config = Config::default();
     config
         .devices
-        .entry("receiver:82839805:slot:1".to_string())
+        .entry(ConfigKey::legacy_model("receiver:82839805:slot:1"))
         .or_default()
         .dpi = Some(Dpi::new(3200));
 
@@ -117,7 +117,10 @@ fn build_devices_still_finds_settings_left_under_a_pre_upgrade_receiver_key() {
         &[],
     );
     let device = devices.first().expect("one paired device");
-    assert_eq!(device.config_key, "receiver:82839805:slot:1");
+    assert_eq!(
+        device.config_key,
+        ConfigKey::legacy_model("receiver:82839805:slot:1")
+    );
     assert_eq!(
         config
             .devices
@@ -147,7 +150,10 @@ fn build_devices_skips_transient_zero_unit_direct_identity() {
     assert_eq!(devices.len(), 1);
     // Bare identity, route-independent: the same key the GUI resolves for
     // this device regardless of which route it's reached by.
-    assert_eq!(devices[0].config_key, "serial:abc123");
+    assert_eq!(
+        devices[0].config_key,
+        ConfigKey::legacy_model("serial:abc123")
+    );
 }
 
 #[test]
@@ -189,7 +195,7 @@ fn build_devices_keeps_serial_backed_standalone_lights_beside_hidpp_devices() {
     else {
         panic!("standalone light should be retained");
     };
-    assert_eq!(light.config_key, "serial:glow-1");
+    assert_eq!(light.config_key, ConfigKey::legacy_model("serial:glow-1"));
     assert_eq!(light.light_capabilities, Some(light_capabilities));
     assert!(matches!(light.route, Some(DeviceRoute::RawHid { .. })));
 }
@@ -212,8 +218,12 @@ fn the_agent_reads_settings_under_the_device_key() {
     device
         .links
         .insert("direct:046d:c08d".to_string(), LinkConfig::default());
-    config.devices.insert("unit:6be9d300".to_string(), device);
-    config.edit_device("unit:6be9d300", |device| device.dpi = Some(Dpi::new(1600)));
+    config
+        .devices
+        .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
+    config.edit_device(&ConfigKey::legacy_model("unit:6be9d300"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
 
     let key = config
         .resolve_device_key(&direct_stable_id(), None)
@@ -225,7 +235,10 @@ fn the_agent_reads_settings_under_the_device_key() {
 fn standalone_selection_never_replaces_the_hidpp_capture_target() {
     let devices = [raw_light_dev("light"), dev("mouse", 1, true)];
 
-    assert_eq!(pick_current(&devices, Some("light")), 1);
+    assert_eq!(
+        pick_current(&devices, Some(&ConfigKey::legacy_model("light"))),
+        1
+    );
     assert_eq!(pick_current(&devices, None), 1);
 }
 
@@ -233,21 +246,30 @@ fn standalone_selection_never_replaces_the_hidpp_capture_target() {
 fn runtime_selection_falls_back_from_saved_offline_device_to_online_device() {
     let devices = [dev("saved", 1, false), dev("online", 2, true)];
 
-    assert_eq!(pick_current(&devices, Some("saved")), 1);
+    assert_eq!(
+        pick_current(&devices, Some(&ConfigKey::legacy_model("saved"))),
+        1
+    );
 }
 
 #[test]
 fn runtime_selection_keeps_saved_device_when_it_is_online() {
     let devices = [dev("other", 1, true), dev("saved", 2, true)];
 
-    assert_eq!(pick_current(&devices, Some("saved")), 1);
+    assert_eq!(
+        pick_current(&devices, Some(&ConfigKey::legacy_model("saved"))),
+        1
+    );
 }
 
 #[test]
 fn runtime_selection_keeps_saved_device_when_all_devices_are_offline() {
     let devices = [dev("other", 1, false), dev("saved", 2, false)];
 
-    assert_eq!(pick_current(&devices, Some("saved")), 1);
+    assert_eq!(
+        pick_current(&devices, Some(&ConfigKey::legacy_model("saved"))),
+        1
+    );
 }
 
 #[test]
@@ -257,7 +279,7 @@ fn runtime_selection_tracks_online_transition_without_device_set_change() {
     let saved_key = "unit:01000000";
     let other_key = "unit:02000000";
     let mut config = Config::default();
-    config.set_selected_device(Some(saved_key.to_string()));
+    config.set_selected_device(Some(ConfigKey::legacy_model(saved_key)));
     let mut orchestrator = orchestrator(config);
 
     orchestrator.refresh_inventory(
@@ -271,7 +293,10 @@ fn runtime_selection_tracks_online_transition_without_device_set_change() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert_eq!(orchestrator.current_key(), Some(saved_key));
+    assert_eq!(
+        orchestrator.current_key().map(ConfigKey::as_str),
+        Some(saved_key)
+    );
 
     orchestrator.refresh_inventory(
         InventorySnapshot {
@@ -284,7 +309,10 @@ fn runtime_selection_tracks_online_transition_without_device_set_change() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert_eq!(orchestrator.current_key(), Some(other_key));
+    assert_eq!(
+        orchestrator.current_key().map(ConfigKey::as_str),
+        Some(other_key)
+    );
 }
 
 #[test]
@@ -313,9 +341,9 @@ fn host_switch_link(keyboard: &str, mouse: &str) -> Config {
     let mut config = Config::default();
     config
         .devices
-        .entry(keyboard.into())
+        .entry(ConfigKey::legacy_model(keyboard))
         .or_default()
-        .host_switch_targets = std::iter::once(mouse.into()).collect();
+        .host_switch_targets = vec![ConfigKey::legacy_model(mouse)];
     config
 }
 
@@ -327,7 +355,9 @@ fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
     let (keyboard, mouse) = ("unit:01000000", "unit:02000000");
     let byte = openlogi_hid::LeadCookie::for_unit_id([1, 0, 0, 0].into()).expect("a non-zero byte");
     let mut orchestrator = orchestrator(host_switch_link(keyboard, mouse));
-    orchestrator.follower_cookies().requeue(mouse, [byte]);
+    orchestrator
+        .follower_cookies()
+        .requeue(&ConfigKey::legacy_model(mouse), [byte]);
     let inventory = |mouse_online| {
         [
             direct_inventory_state(0xb023, None, [1, 0, 0, 0].into(), true),
@@ -342,7 +372,12 @@ fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert_eq!(orchestrator.follower_cookies().held_for(mouse), [byte]);
+    assert_eq!(
+        orchestrator
+            .follower_cookies()
+            .held_for(&ConfigKey::legacy_model(mouse)),
+        [byte]
+    );
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: inventory(true).to_vec(),
@@ -351,7 +386,12 @@ fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert!(orchestrator.follower_cookies().held_for(mouse).is_empty());
+    assert!(
+        orchestrator
+            .follower_cookies()
+            .held_for(&ConfigKey::legacy_model(mouse))
+            .is_empty()
+    );
 }
 
 /// The test mouse has no channel, so the planned clear is held again for its
@@ -382,7 +422,12 @@ fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
         InventoryRefreshKind::Observed,
     );
     orchestrator.reload_config(Config::default());
-    assert_eq!(orchestrator.follower_cookies().held_for(mouse), [byte]);
+    assert_eq!(
+        orchestrator
+            .follower_cookies()
+            .held_for(&ConfigKey::legacy_model(mouse)),
+        [byte]
+    );
 }
 
 /// A paired mouse's input comes from the receiver's node, or from a node of

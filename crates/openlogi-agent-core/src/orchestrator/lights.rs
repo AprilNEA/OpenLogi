@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use openlogi_core::config::{Config, ConfigRevision, LightSettings};
+use openlogi_core::config::{Config, ConfigKey, ConfigRevision, LightSettings};
 use openlogi_core::device::{ChangedOnLight, LightCapabilities, LightState};
 use openlogi_core::hid::WriteError;
 use openlogi_hid::{
@@ -30,7 +30,7 @@ use crate::watchers::light::WatchedLight;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenLightChange {
     /// Config key of the light the change was taken from.
-    pub key: String,
+    pub key: ConfigKey,
     /// The values taken.
     pub changed: ChangedOnLight,
 }
@@ -58,11 +58,11 @@ pub(super) struct Lights {
     camera_active: Option<bool>,
     /// A camera-use transition clears these transient choices; they are never
     /// written to the config.
-    pub(super) manual_power: BTreeMap<String, bool>,
-    states: BTreeMap<String, (DeviceRoute, LightState)>,
+    pub(super) manual_power: BTreeMap<ConfigKey, bool>,
+    states: BTreeMap<ConfigKey, (DeviceRoute, LightState)>,
     /// Stand in for the saved values until a save or a GUI write of that control
     /// replaces them.
-    pub(super) changed_on_light: BTreeMap<String, ChangedOnLight>,
+    pub(super) changed_on_light: BTreeMap<ConfigKey, ChangedOnLight>,
     /// A reload replaces these as it replaces the changes above, and a failed write
     /// puts back what is left. A write whose RPC is cancelled before it settles
     /// leaves its claim here; it is never put back.
@@ -255,7 +255,7 @@ impl Orchestrator {
         self.observable.set_lights(lights);
     }
 
-    fn online_light_key(&self, route: &DeviceRoute) -> Option<String> {
+    fn online_light_key(&self, route: &DeviceRoute) -> Option<ConfigKey> {
         self.online_lights()
             .find(|(_, light_route, _)| *light_route == route)
             .map(|(dev, _, _)| dev.config_key.clone())
@@ -294,7 +294,7 @@ impl Orchestrator {
         writes
     }
 
-    pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
+    pub(super) fn effective_light_settings(&self, key: &ConfigKey) -> Option<LightSettings> {
         let mut light = self.config.device(key).light?;
         if let Some(changed) = self.lights.changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
@@ -334,7 +334,7 @@ impl Orchestrator {
         }
     }
 
-    pub(super) fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
+    pub(super) fn effective_online_lights(&self) -> HashMap<ConfigKey, LightSettings> {
         self.online_lights()
             .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, _, _)| {
@@ -350,7 +350,7 @@ impl Orchestrator {
     /// dropped manual override changes the effective power, so it is written too.
     pub(super) fn changed_lights(
         &self,
-        previous: &HashMap<String, LightSettings>,
+        previous: &HashMap<ConfigKey, LightSettings>,
     ) -> Vec<LightWrite> {
         self.online_lights()
             .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
@@ -469,7 +469,7 @@ fn removed<T: Copy>(before: Option<T>, after: Option<T>) -> bool {
 }
 
 fn forget_saved_changes(
-    key: &str,
+    key: &ConfigKey,
     changed: &mut ChangedOnLight,
     previous: &Config,
     config: &Config,
@@ -482,7 +482,7 @@ fn forget_saved_changes(
             removed
                 || chosen
                     .iter()
-                    .any(|light| light.device == key && chose(light))
+                    .any(|light| &light.device == key && chose(light))
         }
     };
     let (enabled_before, enabled_after) = (

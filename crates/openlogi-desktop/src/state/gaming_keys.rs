@@ -1,5 +1,5 @@
 use openlogi_core::binding::GKeyProfile;
-use openlogi_core::config::{GKeyOwner, GamingKeyMode};
+use openlogi_core::config::{ConfigKey, GKeyOwner, GamingKeyMode};
 
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
@@ -94,10 +94,10 @@ impl AppState {
         events
     }
 
-    fn gaming_config_key(&self) -> Option<String> {
+    fn gaming_config_key(&self) -> Option<ConfigKey> {
         self.current_record()
             .filter(|record| record.capabilities.is_some_and(|c| c.g_keys))
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_owned)
+            .cloned()
     }
 }

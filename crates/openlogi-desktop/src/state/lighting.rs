@@ -31,7 +31,7 @@ impl AppState {
             debug!("no active device — lighting change ignored");
             return events;
         };
-        let key = record.persistent_config_key().map(str::to_string);
+        let key = record.persistent_config_key().cloned();
         let target = record.route.clone();
         if let Some(key) = key {
             self.config.edit(|config| {

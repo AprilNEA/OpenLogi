@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Config, DeviceConfig, DeviceIdentity, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity,
+    Config, ConfigKey, DeviceConfig, DeviceIdentity, MomentumScrolling, OnboardMemory,
+    ThumbwheelSensitivity,
 };
 use crate::binding::{
     Action, Binding, ButtonId, GKeyProfile, GamingLayout, KeypadPage, default_binding_on,
@@ -12,23 +13,20 @@ use crate::binding::{
 
 impl Config {
     /// Drop everything recorded for `device_key`.
-    pub fn remove_device(&mut self, device_key: &str) -> bool {
+    pub fn remove_device(&mut self, device_key: &ConfigKey) -> bool {
         self.devices.remove(device_key).is_some()
     }
 
     /// Seed offline placeholder cards with the identities captured while online.
-    pub fn known_identities(&self) -> impl Iterator<Item = (&str, &DeviceIdentity)> {
-        self.devices.iter().filter_map(|(key, device)| {
-            device
-                .identity
-                .as_ref()
-                .map(|identity| (key.as_str(), identity))
-        })
+    pub fn known_identities(&self) -> impl Iterator<Item = (&ConfigKey, &DeviceIdentity)> {
+        self.devices
+            .iter()
+            .filter_map(|(key, device)| device.identity.as_ref().map(|identity| (key, identity)))
     }
 
     /// The device's override when set, else the app-wide default.
     #[must_use]
-    pub fn thumbwheel_sensitivity(&self, device_key: &str) -> ThumbwheelSensitivity {
+    pub fn thumbwheel_sensitivity(&self, device_key: &ConfigKey) -> ThumbwheelSensitivity {
         self.device(device_key)
             .thumbwheel_sensitivity
             .unwrap_or(self.app_settings.thumbwheel_sensitivity)
@@ -38,7 +36,7 @@ impl Config {
     /// Returns whether the stored override changed.
     pub fn set_device_thumbwheel_sensitivity(
         &mut self,
-        device_key: &str,
+        device_key: &ConfigKey,
         sensitivity: ThumbwheelSensitivity,
     ) -> bool {
         let sensitivity =
@@ -54,7 +52,7 @@ impl Config {
 
     /// The device's override when set, else the app-wide default.
     #[must_use]
-    pub fn momentum_scrolling(&self, device_key: &str) -> MomentumScrolling {
+    pub fn momentum_scrolling(&self, device_key: &ConfigKey) -> MomentumScrolling {
         self.device(device_key)
             .momentum_scrolling
             .unwrap_or(self.app_settings.momentum_scrolling)
@@ -64,7 +62,7 @@ impl Config {
     /// Returns whether the stored override changed.
     pub fn set_device_momentum_scrolling(
         &mut self,
-        device_key: &str,
+        device_key: &ConfigKey,
         momentum: MomentumScrolling,
     ) -> bool {
         let momentum = (momentum != self.app_settings.momentum_scrolling).then_some(momentum);
@@ -91,7 +89,7 @@ impl DeviceConfig {
     }
 
     /// Linking a device again keeps the target order already stored.
-    pub fn link_host_switch_target(&mut self, target_key: &str) {
+    pub fn link_host_switch_target(&mut self, target_key: &ConfigKey) {
         if !self
             .host_switch_targets
             .iter()
@@ -102,7 +100,7 @@ impl DeviceConfig {
     }
 
     /// Remove one device from the linked Easy-Switch group.
-    pub fn unlink_host_switch_target(&mut self, target_key: &str) {
+    pub fn unlink_host_switch_target(&mut self, target_key: &ConfigKey) {
         self.host_switch_targets
             .retain(|target| target != target_key);
     }
@@ -208,7 +206,7 @@ impl DeviceConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, DeviceConfig};
+    use super::{Config, ConfigKey, DeviceConfig};
     use crate::app::AppProfileKey;
     use crate::binding::{ButtonId, HeldDrag, KeypadPage};
     use crate::hid::Dpi;
@@ -217,10 +215,13 @@ mod tests {
     fn default_device_reads_and_no_op_edits_do_not_create_saved_entries() {
         let mut config = Config::default();
         let before = toml::to_string(&config).unwrap();
-        assert_eq!(config.device("missing"), &DeviceConfig::default());
+        assert_eq!(
+            config.device(&ConfigKey::legacy_model("missing")),
+            &DeviceConfig::default()
+        );
         assert!(config.devices.is_empty());
 
-        let result = config.edit_device("missing", |device| {
+        let result = config.edit_device(&ConfigKey::legacy_model("missing"), |device| {
             device.enabled = true;
             device.set_keypad_pages(KeypadPage::FIRST);
             device.set_wheel_hold(ButtonId::Back, false);
@@ -230,7 +231,7 @@ mod tests {
             device.set_gshift_binding(ButtonId::Back, None);
             device.set_per_app_binding(&AppProfileKey::from("editor"), ButtonId::Back, None);
             device.delete_camera_profile("absent");
-            device.unlink_host_switch_target("absent");
+            device.unlink_host_switch_target(&ConfigKey::legacy_model("absent"));
             42
         });
         assert_eq!(result, 42);
@@ -238,32 +239,50 @@ mod tests {
 
         config
             .devices
-            .insert("empty".into(), DeviceConfig::default());
+            .insert(ConfigKey::legacy_model("empty"), DeviceConfig::default());
         let before = toml::to_string(&config).unwrap();
-        config.edit_device("empty", |_| {});
+        config.edit_device(&ConfigKey::legacy_model("empty"), |_| {});
         assert_eq!(toml::to_string(&config).unwrap(), before);
 
-        config.edit_device("changed", |device| device.dpi = Some(Dpi::new(1600)));
-        assert_eq!(config.device("changed").dpi, Some(Dpi::new(1600)));
+        config.edit_device(&ConfigKey::legacy_model("changed"), |device| {
+            device.dpi = Some(Dpi::new(1600));
+        });
+        assert_eq!(
+            config.device(&ConfigKey::legacy_model("changed")).dpi,
+            Some(Dpi::new(1600))
+        );
         assert!(!config.devices.contains_key("missing"));
     }
 
     #[test]
     fn host_switch_target_edits_are_idempotent_and_ordered() {
         let mut config = Config::default();
-        config.edit_device("keyboard", |device| {
-            device.link_host_switch_target("mouse-b");
-            device.link_host_switch_target("mouse-a");
-            device.link_host_switch_target("mouse-b");
+        config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
+            device.link_host_switch_target(&ConfigKey::legacy_model("mouse-b"));
+            device.link_host_switch_target(&ConfigKey::legacy_model("mouse-a"));
+            device.link_host_switch_target(&ConfigKey::legacy_model("mouse-b"));
         });
         assert_eq!(
-            config.device("keyboard").host_switch_targets,
+            config
+                .device(&ConfigKey::legacy_model("keyboard"))
+                .host_switch_targets
+                .iter()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
             ["mouse-b", "mouse-a"]
         );
-        config.edit_device("keyboard", |device| {
-            device.unlink_host_switch_target("mouse-b");
-            device.unlink_host_switch_target("missing");
+        config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
+            device.unlink_host_switch_target(&ConfigKey::legacy_model("mouse-b"));
+            device.unlink_host_switch_target(&ConfigKey::legacy_model("missing"));
         });
-        assert_eq!(config.device("keyboard").host_switch_targets, ["mouse-a"]);
+        assert_eq!(
+            config
+                .device(&ConfigKey::legacy_model("keyboard"))
+                .host_switch_targets
+                .iter()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
+            ["mouse-a"]
+        );
     }
 }

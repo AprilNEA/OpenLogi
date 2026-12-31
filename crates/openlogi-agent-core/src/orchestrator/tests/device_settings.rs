@@ -40,7 +40,9 @@ fn publishes(orch: &Orchestrator, source: UsbId) -> bool {
 #[test]
 fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
     let mut config = Config::default();
-    config.edit_device("a", |device| device.invert_scroll = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = true;
+    });
     let mut device = dev("a", 1, true);
     assert!(
         !wheel_inverted(&config, &device),
@@ -76,7 +78,9 @@ fn held_wheel_inversion_follows_the_main_wheel_on_its_link() {
 #[test]
 fn disabling_a_reversed_mouse_never_writes_its_firmware() {
     let mut config = Config::default();
-    config.edit_device("mouse", |device| device.invert_scroll = true);
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.invert_scroll = true;
+    });
     let mut orch = orchestrator(config.clone());
     let mut mouse = dev("mouse", 1, true);
     mouse.capabilities = Some(Capabilities {
@@ -88,10 +92,14 @@ fn disabling_a_reversed_mouse_never_writes_its_firmware() {
     orch.rebuild();
     orch.publications.wheel_writes.lock().unwrap().clear();
 
-    config.edit_device("mouse", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.enabled = false;
+    });
     orch.replace_config(config.clone());
     assert!(wheel_writes_to(&orch, "mouse").is_empty());
-    config.edit_device("mouse", |device| device.enabled = true);
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.enabled = true;
+    });
     orch.replace_config(config);
     assert!(!wheel_writes_to(&orch, "mouse").is_empty());
 }
@@ -101,34 +109,43 @@ fn a_disabled_keyboard_defers_its_fn_lock_until_enabled() {
     use crate::orchestrator::devices::configured_fn_lock;
     let keyboard = keyboard("kbd", 1, true);
     let mut config = Config::default();
-    config.edit_device("kbd", |device| device.fn_lock = Some(true));
-    config.edit_device("kbd", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.fn_lock = Some(true);
+    });
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.enabled = false;
+    });
     assert_eq!(configured_fn_lock(&config, &keyboard), None);
-    config.edit_device("kbd", |device| device.enabled = true);
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.enabled = true;
+    });
     assert_eq!(configured_fn_lock(&config, &keyboard), Some(true));
 }
 
 #[test]
 fn disable_keys_reapply_distinguishes_unmanaged_empty_and_nonempty_config() {
     let mut config = Config::default();
-    assert_eq!(configured_disabled_keys(&config, "keyboard"), None);
+    assert_eq!(
+        configured_disabled_keys(&config, &ConfigKey::legacy_model("keyboard")),
+        None
+    );
 
-    config.edit_device("keyboard", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
         device.disabled_keys = Some(BTreeSet::new());
     });
     assert_eq!(
-        configured_disabled_keys(&config, "keyboard"),
+        configured_disabled_keys(&config, &ConfigKey::legacy_model("keyboard")),
         Some(openlogi_hid::DisableKeysMask::EMPTY)
     );
 
-    config.edit_device("keyboard", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
         device.disabled_keys = Some(BTreeSet::from([
             DisableKey::CapsLock,
             DisableKey::WindowsCommand,
         ]));
     });
     assert_eq!(
-        configured_disabled_keys(&config, "keyboard"),
+        configured_disabled_keys(&config, &ConfigKey::legacy_model("keyboard")),
         Some(
             openlogi_hid::DisableKeysMask::CAPS_LOCK
                 | openlogi_hid::DisableKeysMask::WINDOWS_COMMAND
@@ -139,10 +156,12 @@ fn disable_keys_reapply_distinguishes_unmanaged_empty_and_nonempty_config() {
 #[test]
 fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.scroll_resolution = Some(ScrollResolution::Low);
     });
-    config.edit_device("a", |device| device.invert_scroll = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = true;
+    });
     let mut device = dev("a", 1, true);
 
     device.capabilities = Some(Capabilities {
@@ -181,7 +200,9 @@ fn configured_wheel_mode_gates_resolution_and_inversion_independently() {
 #[test]
 fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
     let mut config = Config::default();
-    config.edit_device("a", |device| device.smooth_wheel = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.smooth_wheel = true;
+    });
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         hires_wheel: true,
@@ -195,18 +216,25 @@ fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
     assert!(!divert(&config));
     config.app_settings.momentum_scrolling.enabled = true;
     assert!(divert(&config));
-    config.set_device_momentum_scrolling("a", openlogi_core::config::MomentumScrolling::default());
+    config.set_device_momentum_scrolling(
+        &ConfigKey::legacy_model("a"),
+        openlogi_core::config::MomentumScrolling::default(),
+    );
     assert!(!divert(&config), "this mouse turned it off for itself");
 }
 
 #[test]
 fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.scroll_resolution = Some(ScrollResolution::High);
     });
-    config.edit_device("a", |device| device.invert_scroll = true);
-    config.edit_device("a", |device| device.smooth_wheel = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = true;
+    });
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.smooth_wheel = true;
+    });
     let wheel = Capabilities {
         hires_wheel: true,
         scroll_inversion: true,
@@ -246,9 +274,13 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     );
     config.app_settings.capture_mouse_events = true;
 
-    config.edit_device("a", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.enabled = false;
+    });
     assert_eq!(main_wheel_divert(&config, &device, true), None, "disabled");
-    config.edit_device("a", |device| device.enabled = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.enabled = true;
+    });
 
     device.capabilities = Some(Capabilities {
         hires_wheel: false,
@@ -259,17 +291,21 @@ fn the_main_wheel_is_diverted_only_with_every_gate_open() {
     assert_eq!(main_wheel_divert(&config, &device, true), None, "unknown");
     device.capabilities = Some(wheel);
 
-    config.edit_device("a", |device| device.smooth_wheel = false);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.smooth_wheel = false;
+    });
     assert_eq!(main_wheel_divert(&config, &device, true), None, "opted out");
 }
 
 #[test]
 fn the_agent_writes_no_wheel_mode_under_a_diverting_session() {
     let mut config = Config::default();
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.scroll_resolution = Some(ScrollResolution::High);
     });
-    config.edit_device("a", |device| device.smooth_wheel = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.smooth_wheel = true;
+    });
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         hires_wheel: true,
@@ -304,7 +340,9 @@ fn configured_wheel_mode_leaves_unset_resolution_unmanaged() {
 #[test]
 fn native_wheel_inversion_is_cleared_only_where_software_reverses() {
     let mut config = Config::default();
-    config.edit_device("inverted", |device| device.invert_scroll = true);
+    config.edit_device(&ConfigKey::legacy_model("inverted"), |device| {
+        device.invert_scroll = true;
+    });
     let mut mouse = dev("inverted", 1, true);
     mouse.capabilities = Some(Capabilities {
         hires_wheel: false,
@@ -312,7 +350,7 @@ fn native_wheel_inversion_is_cleared_only_where_software_reverses() {
         ..Capabilities::default()
     });
     for selected in [None, Some("inverted"), Some("plain")] {
-        config.set_selected_device(selected.map(str::to_string));
+        config.set_selected_device(selected.map(ConfigKey::legacy_model));
         assert_eq!(
             configured_wheel_mode(&config, &mouse, true, &ScrollInversion::default()),
             Some(WheelModeChange::Inversion(true)),
@@ -331,8 +369,10 @@ fn native_wheel_inversion_is_cleared_only_where_software_reverses() {
 #[test]
 fn native_wheel_hook_handoff() {
     let mut config = Config::default();
-    config.edit_device("a", |device| device.invert_scroll = true);
-    config.set_selected_device(Some("a".into()));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = true;
+    });
+    config.set_selected_device(Some(ConfigKey::legacy_model("a")));
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         scroll_inversion: true,
@@ -381,8 +421,8 @@ fn publish_scroll_inversion_uses_the_link_override() {
         ..Capabilities::default()
     });
     let mut config = Config::default();
-    config.set_selected_device(Some("mouse".into()));
-    config.edit_device("mouse", |settings| {
+    config.set_selected_device(Some(ConfigKey::legacy_model("mouse")));
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |settings| {
         settings.links.insert(
             stable_id(&device).route_key(),
             LinkConfig {
@@ -432,8 +472,10 @@ fn scroll_inversion_does_not_follow_the_selected_device() {
         return;
     }
     let mut config = Config::default();
-    config.edit_device("mouse", |device| device.invert_scroll = true);
-    config.set_selected_device(Some("keyboard".into()));
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.invert_scroll = true;
+    });
+    config.set_selected_device(Some(ConfigKey::legacy_model("keyboard")));
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
     keyboard.transport = Some(UsbId::logitech(0xb35b));
@@ -465,7 +507,9 @@ fn a_direct_mouse_missing_from_the_inventory_stays_reversed() {
         return;
     }
     let mut config = Config::default();
-    config.edit_device("mouse", |device| device.invert_scroll = true);
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.invert_scroll = true;
+    });
     let link = stable_id(&direct_mouse("mouse", 0xb023, true)).route_key();
     config
         .devices
@@ -481,7 +525,9 @@ fn a_direct_mouse_missing_from_the_inventory_stays_reversed() {
     );
 
     orch.config
-        .edit_device("mouse", |device| device.enabled = false);
+        .edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+            device.enabled = false;
+        });
     orch.rebuild();
     assert!(
         !publishes(&orch, UsbId::logitech(0xb023)),
@@ -509,8 +555,12 @@ fn a_receiver_serves_each_mouse_with_the_fewest_firmware_bits() {
         mouse
     };
     let mut config = Config::default();
-    config.edit_device("a", |device| device.invert_scroll = true);
-    config.edit_device("b", |device| device.invert_scroll = true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = true;
+    });
+    config.edit_device(&ConfigKey::legacy_model("b"), |device| {
+        device.invert_scroll = true;
+    });
     let mut keyboard = dev("keyboard", 4, true);
     keyboard.kind = DeviceKind::Keyboard;
     let mut orch = orchestrator(config);
@@ -594,7 +644,7 @@ fn configured_report_rate_needs_the_feature_and_a_saved_rate() {
         ..Capabilities::default()
     });
     assert_eq!(configured_report_rate(&config, &device), None);
-    config.edit_device("a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.report_rate = Some(ReportRate::new(2000));
     });
     assert_eq!(
@@ -616,7 +666,9 @@ fn configured_force_sensing_needs_the_capability_and_a_saved_force() {
         ..Capabilities::default()
     });
     assert_eq!(configured_force_sensing(&config, &device), None);
-    config.edit_device("a", |device| device.force_sensing = Some(4500));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.force_sensing = Some(4500);
+    });
     assert_eq!(configured_force_sensing(&config, &device), Some(4500));
     device.capabilities = Some(Capabilities::default());
     assert_eq!(configured_force_sensing(&config, &device), None);
@@ -642,15 +694,31 @@ fn a_reload_writes_a_changed_force_only_to_an_online_enabled_device() {
         sensing("removed", 5, true),
     ];
     let mut previous = Config::default();
-    previous.edit_device("unchanged", |device| device.force_sensing = Some(5000));
-    previous.edit_device("changed", |device| device.force_sensing = Some(5000));
-    previous.edit_device("removed", |device| device.force_sensing = Some(5000));
+    previous.edit_device(&ConfigKey::legacy_model("unchanged"), |device| {
+        device.force_sensing = Some(5000);
+    });
+    previous.edit_device(&ConfigKey::legacy_model("changed"), |device| {
+        device.force_sensing = Some(5000);
+    });
+    previous.edit_device(&ConfigKey::legacy_model("removed"), |device| {
+        device.force_sensing = Some(5000);
+    });
     let mut config = Config::default();
-    config.edit_device("unchanged", |device| device.force_sensing = Some(5000));
-    config.edit_device("changed", |device| device.force_sensing = Some(6000));
-    config.edit_device("disabled", |device| device.force_sensing = Some(6000));
-    config.edit_device("disabled", |device| device.enabled = false);
-    config.edit_device("offline", |device| device.force_sensing = Some(6000));
+    config.edit_device(&ConfigKey::legacy_model("unchanged"), |device| {
+        device.force_sensing = Some(5000);
+    });
+    config.edit_device(&ConfigKey::legacy_model("changed"), |device| {
+        device.force_sensing = Some(6000);
+    });
+    config.edit_device(&ConfigKey::legacy_model("disabled"), |device| {
+        device.force_sensing = Some(6000);
+    });
+    config.edit_device(&ConfigKey::legacy_model("disabled"), |device| {
+        device.enabled = false;
+    });
+    config.edit_device(&ConfigKey::legacy_model("offline"), |device| {
+        device.force_sensing = Some(6000);
+    });
 
     assert_eq!(
         changed_force_sensing(&previous, &config, &devices),
@@ -658,7 +726,9 @@ fn a_reload_writes_a_changed_force_only_to_an_online_enabled_device() {
         "a disabled device is left native, and a removed force writes nothing"
     );
     let disabled = config.clone();
-    config.edit_device("disabled", |device| device.enabled = true);
+    config.edit_device(&ConfigKey::legacy_model("disabled"), |device| {
+        device.enabled = true;
+    });
     assert_eq!(
         changed_force_sensing(&disabled, &config, &devices),
         vec![(bolt(3), 6000)],
@@ -690,9 +760,12 @@ fn linking(links: &[(&str, &[&str])]) -> Config {
     for (keyboard, targets) in links {
         config
             .devices
-            .entry((*keyboard).into())
+            .entry(ConfigKey::legacy_model(*keyboard))
             .or_default()
-            .host_switch_targets = targets.iter().map(|target| (*target).into()).collect();
+            .host_switch_targets = targets
+            .iter()
+            .map(|target| ConfigKey::legacy_model(*target))
+            .collect();
     }
     config
 }
@@ -704,7 +777,7 @@ fn cookie_write(
     link: &[openlogi_hid::LeadCookie],
 ) -> FollowerCookieWrite {
     FollowerCookieWrite {
-        key: key.to_owned(),
+        key: ConfigKey::legacy_model(key),
         follower: bolt(slot),
         release: release.to_vec(),
         link: link.to_vec(),
@@ -833,7 +906,7 @@ fn a_clear_that_did_not_finish_runs_on_the_next_reconnect() {
         dev("mouse", 2, true),
     ];
     let mut state = FollowerCookieState::default();
-    state.requeue("mouse", [lead(1)]);
+    state.requeue(&ConfigKey::legacy_model("mouse"), [lead(1)]);
     assert_eq!(
         reconnect_follower_cookies(&Config::default(), &devices, &devices[1], &mut state),
         vec![cookie_write("mouse", 2, &[lead(1)], &[])]
@@ -849,7 +922,7 @@ fn a_clear_that_did_not_finish_leaves_a_link_made_again() {
         dev("mouse", 2, true),
     ];
     let mut state = FollowerCookieState::default();
-    state.requeue("mouse", [lead(1)]);
+    state.requeue(&ConfigKey::legacy_model("mouse"), [lead(1)]);
     assert_eq!(
         reconnect_follower_cookies(&config, &devices, &devices[1], &mut state),
         vec![cookie_write("mouse", 2, &[], &[lead(1)])]
@@ -865,7 +938,9 @@ fn a_re_enabled_device_gets_the_link_changes_made_while_it_was_disabled() {
     ];
     let disabled = |links: &[(&str, &[&str])]| {
         let mut config = linking(links);
-        config.edit_device("mouse", |device| device.enabled = false);
+        config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+            device.enabled = false;
+        });
         config
     };
     let both = disabled(&[("keyboard", &["mouse"]), ("old", &["mouse"])]);
@@ -911,7 +986,9 @@ fn a_byte_that_another_linked_keyboard_shares_is_not_cleared() {
 #[test]
 fn cookie_writes_skip_an_unknown_keyboard_and_a_disabled_device() {
     let mut config = linking(&[("keyboard", &["mouse", "disabled"])]);
-    config.edit_device("disabled", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("disabled"), |device| {
+        device.enabled = false;
+    });
     let devices = [
         dev("keyboard", 1, true),
         dev("mouse", 2, true),
@@ -984,9 +1061,11 @@ fn host_switch_links_keep_sleeping_targets_but_require_online_keyboard() {
     let mut config = Config::default();
     config
         .devices
-        .entry("keyboard".into())
+        .entry(ConfigKey::legacy_model("keyboard"))
         .or_default()
-        .host_switch_targets = vec!["mouse".into(), "offline".into(), "missing".into()];
+        .host_switch_targets = ["mouse", "offline", "missing"]
+        .map(ConfigKey::legacy_model)
+        .into();
     let devices = [
         dev("keyboard", 1, true),
         dev("mouse", 2, true),
@@ -1021,7 +1100,7 @@ fn host_switch_links_keep_sleeping_targets_but_require_online_keyboard() {
 #[test]
 fn dpi_cycle_drops_offline_device_and_restores_on_return() {
     let mut config = Config::default();
-    config.edit_device("mouse", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
         device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
     });
     let mut orch = orchestrator(config);
@@ -1066,10 +1145,12 @@ fn dpi_cycle_drops_offline_device_and_restores_on_return() {
 fn dpi_shift_returns_to_the_dpi_saved_for_the_current_link() {
     let mouse = dev("mouse", 1, true);
     let mut config = Config::default();
-    config.edit_device("mouse", |device| device.dpi = Some(Dpi::new(1600)));
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
     config
         .devices
-        .entry("mouse".to_string())
+        .entry(ConfigKey::legacy_model("mouse"))
         .or_default()
         .links
         .insert(
@@ -1096,8 +1177,10 @@ fn dpi_shift_returns_to_the_dpi_saved_for_the_current_link() {
 #[tokio::test]
 async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
     let mut config = Config::default();
-    config.edit_device("mouse", |device| device.dpi = Some(Dpi::new(1600)));
-    config.edit_device("mouse", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
         device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
     });
     let mouse = dev("mouse", 1, true);
@@ -1125,7 +1208,7 @@ async fn a_panel_dpi_write_is_where_a_dpi_shift_returns() {
 #[tokio::test]
 async fn a_rejected_panel_dpi_write_makes_a_dpi_shift_read_the_mouse() {
     let mut config = Config::default();
-    config.edit_device("mouse", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
         device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
     });
     let mouse = dev("mouse", 1, true);
@@ -1152,7 +1235,7 @@ async fn a_rejected_panel_dpi_write_makes_a_dpi_shift_read_the_mouse() {
 #[tokio::test]
 async fn a_rejected_panel_dpi_write_keeps_a_preset_picked_meanwhile() {
     let mut config = Config::default();
-    config.edit_device("mouse", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
         device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
     });
     let mouse = dev("mouse", 1, true);
@@ -1254,8 +1337,10 @@ fn a_reconnect_resets_the_dpi_a_shift_returns_to() {
         }),
     ] {
         let mut config = Config::default();
-        config.edit_device("mouse", |device| device.dpi = Some(Dpi::new(1600)));
-        config.edit_device("mouse", |device| {
+        config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+            device.dpi = Some(Dpi::new(1600));
+        });
+        config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
             device.dpi_presets = vec![Dpi::new(800), Dpi::new(1600)];
         });
         let mouse = || AgentDevice {
@@ -1296,18 +1381,18 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     // bound to `Action::None` is diverted just the same: presence in the config is
     // the user's explicit choice to suppress it (#1747), not a reason to leave it
     // native.
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
         );
     });
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::control(0x01f3), Binding::Single(Action::Copy));
     });
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::control(0x00e5), Binding::Single(Action::None));
@@ -1315,7 +1400,7 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     // A K380's multiplatform Back key is a member of the mouse Back family,
     // but bound by number it is this keyboard's key and is diverted here.
     let [_, multiplatform_back, _, _] = BACK_CIDS;
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(multiplatform_back),
             Binding::Single(Action::Paste),
@@ -1334,19 +1419,19 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
             ControlId(0x00e5),
         ])
     );
-    assert_eq!(spec.config_key, "kbd");
+    assert_eq!(spec.config_key, ConfigKey::legacy_model("kbd"));
 }
 
 #[test]
 fn grid_only_bindings_publish_their_index_set() {
     let mut config = Config::default();
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device.bindings.insert(
             ButtonId::grid(GridKey::Middle),
             Binding::Single(Action::Screenshot),
         );
     });
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device.bindings.insert(
             ButtonId::grid(GridKey::BottomRight),
             Binding::Single(Action::None),
@@ -1373,13 +1458,15 @@ fn keyboard_spec_is_absent_without_a_real_binding_or_for_a_disabled_keyboard() {
     );
 
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
         );
     });
-    config.edit_device("kbd", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.enabled = false;
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![keyboard("kbd", 1, true)];
     assert!(
@@ -1411,7 +1498,9 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
     );
 
     let mut config = Config::default();
-    config.edit_device("g915", |device| device.g_key_owner = GKeyOwner::OpenLogi);
+    config.edit_device(&ConfigKey::legacy_model("g915"), |device| {
+        device.g_key_owner = GKeyOwner::OpenLogi;
+    });
     let mut orch = orchestrator(config.clone());
     orch.devices = vec![g915()];
     let spec = sole_keyboard_spec(&orch).expect("a taken row captures");
@@ -1423,7 +1512,7 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
         "MR keeps recording macros while M1–M3 switch profiles"
     );
 
-    config.edit_device("g915", |device| {
+    config.edit_device(&ConfigKey::legacy_model("g915"), |device| {
         device.gaming_key_mode = GamingKeyMode::NineButtons;
     });
     let mut orch = orchestrator(config.clone());
@@ -1444,13 +1533,13 @@ fn a_taken_over_g_key_row_captures_without_bindings() {
 #[test]
 fn every_bound_keyboard_publishes_its_own_spec() {
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
         );
     });
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device.bindings.insert(
             ButtonId::grid(GridKey::Middle),
             Binding::Single(Action::Copy),
@@ -1488,7 +1577,7 @@ fn every_bound_keyboard_publishes_its_own_spec() {
 fn entries_sharing_a_route_publish_one_spec_preferring_the_online_one() {
     let mut config = Config::default();
     for key in ["first", "second"] {
-        config.edit_device(key, |device| {
+        config.edit_device(&ConfigKey::legacy_model(key), |device| {
             device.bindings.insert(
                 ButtonId::grid(GridKey::Middle),
                 Binding::Single(Action::Copy),
@@ -1499,17 +1588,20 @@ fn entries_sharing_a_route_publish_one_spec_preferring_the_online_one() {
     orch.devices = vec![wired_keypad("first", false), wired_keypad("second", true)];
     assert_eq!(
         sole_keyboard_spec(&orch).expect("spec").config_key,
-        "second"
+        ConfigKey::legacy_model("second")
     );
 
     orch.devices = vec![wired_keypad("first", false), wired_keypad("second", false)];
-    assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "first");
+    assert_eq!(
+        sole_keyboard_spec(&orch).expect("spec").config_key,
+        ConfigKey::legacy_model("first")
+    );
 }
 
 #[test]
 fn keyboard_spec_skips_a_keyboard_with_no_bound_controls() {
     let mut config = Config::default();
-    config.edit_device("bound", |device| {
+    config.edit_device(&ConfigKey::legacy_model("bound"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
@@ -1517,10 +1609,16 @@ fn keyboard_spec_skips_a_keyboard_with_no_bound_controls() {
     });
     let mut orch = orchestrator(config);
     orch.devices = vec![keyboard("unbound", 1, true), keyboard("bound", 2, true)];
-    assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "bound");
+    assert_eq!(
+        sole_keyboard_spec(&orch).expect("spec").config_key,
+        ConfigKey::legacy_model("bound")
+    );
 
     orch.devices = vec![keyboard("unbound", 1, true), keyboard("bound", 2, false)];
-    assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "bound");
+    assert_eq!(
+        sole_keyboard_spec(&orch).expect("spec").config_key,
+        ConfigKey::legacy_model("bound")
+    );
 }
 
 #[test]
@@ -1529,7 +1627,7 @@ fn keyboard_spec_ignores_an_unbound_stale_slot_while_the_live_keyboard_sleeps() 
     // bindings. When the live slot naps, the session must stay on it rather
     // than be torn down because an unbound slot sorted first.
     let mut config = Config::default();
-    config.edit_device("live", |device| {
+    config.edit_device(&ConfigKey::legacy_model("live"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
@@ -1537,7 +1635,10 @@ fn keyboard_spec_ignores_an_unbound_stale_slot_while_the_live_keyboard_sleeps() 
     });
     let mut orch = orchestrator(config);
     orch.devices = vec![keyboard("stale", 1, false), keyboard("live", 2, false)];
-    assert_eq!(sole_keyboard_spec(&orch).expect("spec").config_key, "live");
+    assert_eq!(
+        sole_keyboard_spec(&orch).expect("spec").config_key,
+        ConfigKey::legacy_model("live")
+    );
 }
 
 /// A keyboard paired to two slots of one receiver has an entry per slot under
@@ -1545,7 +1646,7 @@ fn keyboard_spec_ignores_an_unbound_stale_slot_while_the_live_keyboard_sleeps() 
 #[test]
 fn keyboard_specs_say_which_of_two_links_is_online() {
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
@@ -1567,12 +1668,12 @@ fn keyboard_spec_never_diverts_reserved_controls() {
     // The Easy-Switch host keys belong to the host-switch session and the primary
     // clicks must never be swallowed.
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::control(0x00d1), Binding::Single(Action::Copy));
     });
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::control(0x0050), Binding::Single(Action::Copy));
@@ -1582,12 +1683,12 @@ fn keyboard_spec_never_diverts_reserved_controls() {
     assert!(sole_keyboard_spec(&orch).is_none());
 
     let mut config = Config::default();
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device
             .bindings
             .insert(ButtonId::control(0x00d1), Binding::Single(Action::Copy));
     });
-    config.edit_device("kbd", |device| {
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
         device.bindings.insert(
             ButtonId::control(0x010a),
             Binding::Single(Action::Screenshot),
@@ -1623,13 +1724,13 @@ fn keypad_key_faces_follow_the_bound_actions() {
     use openlogi_core::binding::ActionRingIcon;
 
     let mut config = Config::default();
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device.bindings.insert(
             ButtonId::grid(GridKey::Middle),
             Binding::Single(Action::Copy),
         );
     });
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device.bindings.insert(
             ButtonId::grid(GridKey::BottomRight),
             Binding::Single(Action::None),
@@ -1655,7 +1756,7 @@ fn keypad_key_faces_follow_the_bound_actions() {
 #[test]
 fn key_display_specs_need_a_present_enabled_display_keypad() {
     let mut config = Config::default();
-    config.edit_device("other", |device| {
+    config.edit_device(&ConfigKey::legacy_model("other"), |device| {
         device.bindings.insert(
             ButtonId::grid(GridKey::Middle),
             Binding::Single(Action::Copy),
@@ -1668,7 +1769,9 @@ fn key_display_specs_need_a_present_enabled_display_keypad() {
     assert!(orch.key_display_specs_for().is_empty());
 
     let mut config = Config::default();
-    config.edit_device("keypad", |device| device.enabled = false);
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        device.enabled = false;
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![wired_keypad("keypad", true)];
     assert!(orch.key_display_specs_for().is_empty());
@@ -1792,7 +1895,9 @@ fn another_device_reconnecting_leaves_the_keypad_painted() {
 #[test]
 fn a_paged_keypad_with_nothing_bound_captures_its_paging_keys() {
     let mut config = Config::default();
-    config.edit_device("keypad", |device| device.set_keypad_pages(page(2)));
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        device.set_keypad_pages(page(2));
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![wired_keypad("keypad", true)];
 
@@ -1808,7 +1913,9 @@ fn a_paged_keypad_with_nothing_bound_captures_its_paging_keys() {
     );
 
     orch.config
-        .edit_device("keypad", |device| device.set_keypad_pages(page(1)));
+        .edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+            device.set_keypad_pages(page(1));
+        });
     assert!(
         sole_keyboard_spec(&orch).is_none(),
         "one page leaves the paging keys native"
@@ -1828,18 +1935,20 @@ fn on_page(number: u8, key: GridKey) -> ButtonId {
 
 fn paged_keypad() -> Orchestrator {
     let mut config = Config::default();
-    config.edit_device("keypad", |device| device.set_keypad_pages(page(2)));
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+        device.set_keypad_pages(page(2));
+    });
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device
             .bindings
             .insert(on_page(1, GridKey::Middle), Binding::Single(Action::Copy));
     });
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device
             .bindings
             .insert(on_page(2, GridKey::Middle), Binding::Single(Action::Paste));
     });
-    config.edit_device("keypad", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device
             .bindings
             .insert(on_page(2, GridKey::TopLeft), Binding::Single(Action::Undo));
@@ -1875,7 +1984,7 @@ fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {
         Some(&Binding::Single(Action::NextKeypadPage))
     );
 
-    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
+    orch.turn_keypad_page(Some(&ConfigKey::legacy_model("keypad")), PageTurn::Next);
     let second = sole_keyboard_spec(&orch).expect("spec");
     assert_eq!(
         second.grid, first.grid,
@@ -1904,7 +2013,7 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     assert_eq!(face(&orch, GridKey::Middle), icon(Action::Copy));
     assert_eq!(face(&orch, GridKey::TopLeft), KeyFace::Blank);
 
-    orch.turn_keypad_page(Some("keypad"), PageTurn::Previous);
+    orch.turn_keypad_page(Some(&ConfigKey::legacy_model("keypad")), PageTurn::Previous);
     assert_eq!(
         face(&orch, GridKey::Middle),
         icon(Action::Paste),
@@ -1912,7 +2021,7 @@ fn the_lcd_follows_the_current_page_and_turns_wrap() {
     );
     assert_eq!(face(&orch, GridKey::TopLeft), icon(Action::Undo));
 
-    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
+    orch.turn_keypad_page(Some(&ConfigKey::legacy_model("keypad")), PageTurn::Next);
     assert_eq!(
         face(&orch, GridKey::Middle),
         icon(Action::Copy),
@@ -1925,16 +2034,27 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
     use crate::runtime::PageTurn;
     let mut orch = orchestrator(Config::default());
     orch.devices = vec![wired_keypad("keypad", true)];
-    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
+    orch.turn_keypad_page(Some(&ConfigKey::legacy_model("keypad")), PageTurn::Next);
     orch.turn_keypad_page(None, PageTurn::Next);
-    assert_eq!(orch.keypad_page("keypad"), page(1));
+    assert_eq!(
+        orch.keypad_page(&ConfigKey::legacy_model("keypad")),
+        page(1)
+    );
 
     let mut orch = paged_keypad();
-    orch.turn_keypad_page(Some("keypad"), PageTurn::Next);
-    assert_eq!(orch.keypad_page("keypad"), page(2));
+    orch.turn_keypad_page(Some(&ConfigKey::legacy_model("keypad")), PageTurn::Next);
+    assert_eq!(
+        orch.keypad_page(&ConfigKey::legacy_model("keypad")),
+        page(2)
+    );
     orch.config
-        .edit_device("keypad", |device| device.set_keypad_pages(page(1)));
-    assert_eq!(orch.keypad_page("keypad"), page(1));
+        .edit_device(&ConfigKey::legacy_model("keypad"), |device| {
+            device.set_keypad_pages(page(1));
+        });
+    assert_eq!(
+        orch.keypad_page(&ConfigKey::legacy_model("keypad")),
+        page(1)
+    );
 }
 
 /// A Bolt receiver inventory with an online mouse per `(slot, unit id)`,
@@ -1966,7 +2086,7 @@ fn wheel_writes_to(orch: &Orchestrator, key: &str) -> Vec<WheelModeChange> {
         .lock()
         .expect("wheel writes")
         .iter()
-        .filter(|(written, _)| written == key)
+        .filter(|(written, _)| written.as_str() == key)
         .map(|(_, change)| *change)
         .collect()
 }

@@ -606,7 +606,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
         shift_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
-        selected_device: Some("mouse".into()),
+        selected_device: Some(ConfigKey::legacy_model("mouse")),
         pointer: Some(PointerSelection::new(
             PointerTarget::Desktop,
             BTreeSet::from([ButtonId::Back]),
@@ -618,7 +618,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     assert_eq!(focus(&maps, ButtonId::Forward), Some(FocusBinding::Shared));
     // No app profile changes the G-Shift layer, so focus shares its binding
     // even where the base layer differs.
-    maps.shift_held.insert("mouse".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("mouse"));
     assert_eq!(
         maps.press_binding(ButtonId::Back).0,
         Some(Action::Copy.into())
@@ -828,7 +828,7 @@ fn resolve_gesture_click_falls_back_when_click_is_absent() {
 #[test]
 fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let mut maps = HookMaps {
-        selected_device: Some("g502".into()),
+        selected_device: Some(ConfigKey::legacy_model("g502")),
         ..HookMaps::default()
     };
     maps.gestures.insert(ButtonId::Back, BTreeMap::new());
@@ -838,7 +838,7 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(is_gesture && binding.is_none());
 
-    maps.shift_held.insert("g502".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("g502"));
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
@@ -864,7 +864,7 @@ fn m650_route() -> openlogi_hid::DeviceRoute {
 }
 
 fn m650_session(epoch: u64) -> crate::runtime::HidppSessionId {
-    crate::runtime::HidppSessionId::with_epoch("m650", epoch)
+    crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("m650"), epoch)
 }
 
 #[test]
@@ -1071,12 +1071,12 @@ fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
 fn mx_master_3s_diverting_middle() -> HookMaps {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
-        selected_device: Some("mx-master-3s".into()),
+        selected_device: Some(ConfigKey::legacy_model("mx-master-3s")),
         selected_route: Some(bolt_route(2)),
         ..HookMaps::default()
     };
     maps.diverted_buttons.record(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
         &bolt_route(2),
         ButtonId::MiddleClick,
     );
@@ -1105,7 +1105,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
     );
     // The release follows its press even when the session ends in between.
     hooks.write().expect("maps").diverted_buttons.release(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
     );
     assert_eq!(
         handle_button(

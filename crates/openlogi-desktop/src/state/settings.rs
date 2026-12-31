@@ -1,13 +1,12 @@
 //! A `commit_*` whose value is already set writes nothing and is still reported.
 
-use super::device_key::DeviceKey;
 use super::devices::SettingsKey;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, ConfigKey, DeviceViewMode,
     MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
     UiScale, VerticalScrollSensitivity,
 };
@@ -162,7 +161,7 @@ impl AppState {
     }
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).
     #[must_use]
-    pub fn device_enabled(&self, key: &str) -> bool {
+    pub fn device_enabled(&self, key: &ConfigKey) -> bool {
         self.config.device(key).enabled
     }
 
@@ -174,21 +173,21 @@ impl AppState {
         key: &SettingsKey,
         custom_name: &str,
     ) -> StateEvents {
-        if !self.devices.records.iter().any(|record| {
+        let Some(record) = self.devices.records.iter().find(|record| {
             record.record_identity() == *record_key && record.settings_key().as_ref() == Some(key)
-        }) {
+        }) else {
             return StateEvents::none();
-        }
-        let record_key = record_key.as_str();
+        };
+        let name_key = record.name_key();
         let custom_name = match custom_name.trim() {
             "" => None,
             name => Some(name.to_string()),
         };
-        if self.config.device(record_key).custom_name.as_deref() == custom_name.as_deref() {
+        if self.config.device(&name_key).custom_name.as_deref() == custom_name.as_deref() {
             return StateEvent::InventoryChanged.into();
         }
         self.config.edit(|config| {
-            config.edit_device(record_key, |device| {
+            config.edit_device(&name_key, |device| {
                 device.custom_name.clone_from(&custom_name);
             });
         });
@@ -199,7 +198,7 @@ impl AppState {
             .devices
             .records
             .iter_mut()
-            .filter(|record| record.record_key() == record_key)
+            .filter(|record| record.record_identity() == *record_key)
         {
             record.display_name = custom_name
                 .clone()
@@ -211,7 +210,7 @@ impl AppState {
     /// The agent tears down or re-arms the device's capture session on reload.
     pub fn commit_device_enabled(&mut self, key: &SettingsKey, enabled: bool) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
-        let key = key.as_str();
+        let key = key.device_key();
         if self.config.device(key).enabled == enabled {
             return events;
         }
@@ -224,7 +223,7 @@ impl AppState {
     /// The effective thumb-wheel sensitivity for `key` (its per-device
     /// override, else the app-wide default).
     #[must_use]
-    pub fn device_thumbwheel_sensitivity(&self, key: &str) -> ThumbwheelSensitivity {
+    pub fn device_thumbwheel_sensitivity(&self, key: &ConfigKey) -> ThumbwheelSensitivity {
         self.config.thumbwheel_sensitivity(key)
     }
 
@@ -238,7 +237,7 @@ impl AppState {
         sensitivity: ThumbwheelSensitivity,
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
-        let key = key.as_str();
+        let key = key.device_key();
         if !self
             .config
             .edit(|config| config.set_device_thumbwheel_sensitivity(key, sensitivity))
@@ -292,13 +291,13 @@ impl AppState {
     /// The effective momentum-scrolling settings for `key` (its per-device
     /// override, else the app-wide default).
     #[must_use]
-    pub fn device_momentum_scrolling(&self, key: &str) -> MomentumScrolling {
+    pub fn device_momentum_scrolling(&self, key: &ConfigKey) -> MomentumScrolling {
         self.config.momentum_scrolling(key)
     }
 
     /// Whether `key` has its own momentum-scrolling settings.
     #[must_use]
-    pub fn has_device_momentum_scrolling(&self, key: &str) -> bool {
+    pub fn has_device_momentum_scrolling(&self, key: &ConfigKey) -> bool {
         self.config
             .devices
             .get(key)
@@ -319,11 +318,10 @@ impl AppState {
     /// follows Settings → General again instead of pinning today's values.
     pub fn commit_device_momentum_scrolling(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         momentum: MomentumScrolling,
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.clone()).into();
-        let key = key.as_str();
         if !self
             .config
             .edit(|config| config.set_device_momentum_scrolling(key, momentum))

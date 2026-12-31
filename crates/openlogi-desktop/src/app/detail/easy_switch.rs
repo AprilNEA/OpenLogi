@@ -27,7 +27,7 @@ use gpui_kit::component::{
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, WriteError};
 
 use super::TabColumns;
-use crate::state::{AppState, DeviceKey, EasySwitchLoad, HostRenameRefusal};
+use crate::state::{AppState, ConfigKey, EasySwitchLoad, HostRenameRefusal};
 use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
@@ -35,7 +35,7 @@ use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 const TILES_ACROSS: usize = 3;
 
 pub(super) struct EasySwitchFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: EasySwitchLoad,
     reachable: bool,
     refusal: Option<HostRenameRefusal>,
@@ -98,7 +98,7 @@ pub(super) fn easy_switch_card(
 }
 
 fn host_tiles(
-    key: &DeviceKey,
+    key: &ConfigKey,
     hosts: &Arc<EasySwitchHosts>,
     reachable: bool,
     refusal: Option<&HostRenameRefusal>,
@@ -136,7 +136,7 @@ fn host_tiles(
 /// The text column shrinks and wraps, so a long name or translation cannot push
 /// the rename out of the tile.
 fn host_tile(
-    key: &DeviceKey,
+    key: &ConfigKey,
     hosts: &EasySwitchHosts,
     slot: &EasySwitchSlot,
     reachable: bool,
@@ -296,7 +296,7 @@ fn name_caption(check: NameCheck, max: usize, tried: bool) -> SharedString {
     }
 }
 
-fn open_rename_dialog(window: &mut Window, cx: &mut App, key: DeviceKey, slot: &EasySwitchSlot) {
+fn open_rename_dialog(window: &mut Window, cx: &mut App, key: ConfigKey, slot: &EasySwitchSlot) {
     let channel = slot.index + 1;
     let index = slot.index;
     let max = usize::from(slot.name_max_len);
@@ -377,7 +377,7 @@ mod tests {
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::{AppState, DeviceKey, HostRenameRefusal, Load, Sources};
+    use crate::state::{AppState, ConfigKey, HostRenameRefusal, Load, Sources};
 
     const ROWS: [&str; 3] = [
         "easy-switch-slot-0",
@@ -428,7 +428,7 @@ mod tests {
     impl Render for CardHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = EasySwitchFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(self.0.clone())),
                 reachable: true,
                 refusal: self.1.clone(),
@@ -524,7 +524,7 @@ mod tests {
     impl Render for RootedCard {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = EasySwitchFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(hosts(true))),
                 reachable: self.reachable,
                 refusal: None,
@@ -581,7 +581,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let cx = dialog_window(cx);
-        let key = DeviceKey::from("direct:046d:b35b:unit:a393cae0");
+        let key = ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0");
         let unnamed = EasySwitchSlot {
             name: None,
             ..slot(1, Some("Studio"))
@@ -645,7 +645,7 @@ mod tests {
             let card = |load, reachable| {
                 easy_switch_card(
                     Some(EasySwitchFacts {
-                        key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                        key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                         load,
                         reachable,
                         refusal: None,

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
-use openlogi_core::config::{Config, canonical_device_key};
+use openlogi_core::config::{Config, ConfigKey, canonical_device_key};
 use openlogi_core::device::{
     BatteryAttention, BatteryInfo, BatteryLevel, Capabilities, DeviceKind, LightCapabilities,
     StandaloneDevice, UnitId, prettify_codename,
@@ -500,7 +500,7 @@ impl Known {
         let key = config.resolve_device_key(stable, identity);
         let name = key
             .as_ref()
-            .and_then(|key| config.device(key.as_str()).custom_name.as_deref())
+            .and_then(|key| config.device(key.as_ref()).custom_name.as_deref())
             .map(str::to_owned);
         let key = key.or_else(|| canonical_device_key(stable, identity));
         let settings = key
@@ -523,7 +523,7 @@ impl Known {
         capabilities: Capabilities,
         stable: &DeviceStableId,
     ) -> Controls {
-        let key = self.key.as_ref().map(PhysicalDeviceKey::as_str);
+        let key: Option<&ConfigKey> = self.key.as_ref().map(AsRef::as_ref);
         let device = key.and_then(|key| config.devices.get(key));
         let route_key = stable.route_key();
         Controls {
@@ -554,7 +554,7 @@ pub struct SeenCamera {
     /// The name it reports.
     pub name: String,
     /// The key its settings live under (`camera:…`).
-    pub key: String,
+    pub key: ConfigKey,
     /// Whether an application is capturing from it.
     pub in_use: bool,
 }
@@ -585,8 +585,8 @@ impl CameraRow {
                     .as_deref()
                     .map_or_else(|| camera.name.clone(), str::to_owned),
                 in_use: camera.in_use,
-                preview: DeeplinkCommand::PreviewCamera(camera.key.clone()),
-                settings: DeeplinkCommand::OpenCamera(camera.key.clone()),
+                preview: DeeplinkCommand::PreviewCamera(camera.key.to_string()),
+                settings: DeeplinkCommand::OpenCamera(camera.key.to_string()),
             })
             .collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));

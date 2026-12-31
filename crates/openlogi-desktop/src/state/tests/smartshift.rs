@@ -118,7 +118,7 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
 
         let persisted = state
             .config
-            .device(KNOWN_MOUSE_KEY)
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
             .smartshift
             .expect("the write is saved for the known mouse");
         assert!(
@@ -170,7 +170,7 @@ fn answer_smartshift_read(
     route
 }
 
-fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad {
+fn smartshift_load(cx: &gpui::TestAppContext, key: &ConfigKey) -> SmartShiftLoad {
     cx.read(|cx| {
         AppState::try_read(cx)
             .expect("state installed")

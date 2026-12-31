@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device_order::DeviceStableId;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs};
 use tracing::debug;
@@ -452,7 +452,7 @@ impl Orchestrator {
         self.shared.write_orders.disabled_keys.sync_policy(
             route,
             dev.resolve_config_key(&self.config)
-                .and_then(|key| configured_disabled_keys(&self.config, key.as_str())),
+                .and_then(|key| configured_disabled_keys(&self.config, key.as_ref())),
         )
     }
 
@@ -478,7 +478,7 @@ impl Orchestrator {
 
 pub(super) fn configured_disabled_keys(
     config: &Config,
-    device_key: &str,
+    device_key: &ConfigKey,
 ) -> Option<DisableKeysMask> {
     if !config.device(device_key).enabled {
         return None;

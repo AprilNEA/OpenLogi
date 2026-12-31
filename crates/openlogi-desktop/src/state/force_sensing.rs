@@ -3,11 +3,11 @@
 use openlogi_core::hid::{ForceSensingInfo, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::load::ForceSensingLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active device has a force-sensing button whose force
@@ -120,7 +120,7 @@ impl AppState {
     /// value does not stand in for its own.
     pub fn apply_force_sensing_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: super::WriteId,
         force: u16,
         result: Result<ForceSensingInfo, WriteError>,
@@ -148,26 +148,26 @@ impl AppState {
         StateEvent::ForceSensingChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_force_sensing_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_force_sensing_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<ForceSensingInfo>(key)
     }
 
     /// The agent writes the saved force again when a device connects, so a refused
     /// write no longer stands, and the device is read again so the slider follows
     /// it.
-    pub(super) fn force_sensing_reconnected(&mut self, key: &DeviceKey) {
+    pub(super) fn force_sensing_reconnected(&mut self, key: &ConfigKey) {
         self.pointer.refused_force_sensing.remove(key);
         self.pointer.reads.refresh::<ForceSensingInfo>(key);
     }
 
-    fn save_force_sensing(&mut self, key: &DeviceKey, force: u16) {
+    fn save_force_sensing(&mut self, key: &ConfigKey, force: u16) {
         let Some(persistent_key) = self
             .devices
             .records
             .iter()
-            .find(|record| record.config_key == key.as_str())
+            .find(|record| &record.config_key == key)
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return;
         };

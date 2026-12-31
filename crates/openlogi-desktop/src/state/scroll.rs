@@ -2,7 +2,7 @@
 
 use tracing::debug;
 
-use openlogi_core::config::{Config, MomentumScrolling};
+use openlogi_core::config::{Config, ConfigKey, MomentumScrolling};
 
 use crate::state::devices::DeviceRecord;
 
@@ -61,7 +61,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — invert-scroll change ignored");
             return events;
@@ -99,7 +99,7 @@ impl AppState {
         };
         self.config
             .devices
-            .get(record.config_key.as_str())
+            .get(&record.config_key)
             .is_some_and(|device| {
                 device.links.iter().any(|(route, link)| {
                     route != &record.route_key
@@ -114,7 +114,7 @@ impl AppState {
     ) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some((key, supported)) = self.current_record().and_then(|record| {
-            let key = record.persistent_config_key()?.to_string();
+            let key = record.persistent_config_key()?.clone();
             Some((
                 key,
                 record
@@ -193,7 +193,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — smooth-wheel change ignored");
             return events;
@@ -219,7 +219,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — glide and smooth-wheel change ignored");
             return events;
@@ -244,7 +244,7 @@ impl AppState {
 
 pub(crate) fn set_scroll_resolution_if_supported(
     config: &mut Config,
-    key: &str,
+    key: &ConfigKey,
     supported: bool,
     resolution: Option<openlogi_core::config::ScrollResolution>,
 ) -> bool {
@@ -257,7 +257,7 @@ pub(crate) fn set_scroll_resolution_if_supported(
 
 #[cfg(test)]
 mod tests {
-    use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
+    use openlogi_core::config::{Config, ConfigKey, DeviceConfig, LinkConfig, LinkOverrides};
     use openlogi_core::device::{Capabilities, DeviceKind, UnitId};
 
     use crate::services::assets::AssetResolver;
@@ -269,9 +269,9 @@ mod tests {
     impl AppState {
         /// Lets a test pin `config_key` / `route_key` independently of any real HID++
         /// probe.
-        fn set_current_record_for_test(&mut self, config_key: &str, route_key: &str) {
+        fn set_current_record_for_test(&mut self, config_key: &ConfigKey, route_key: &str) {
             let record = DeviceRecord {
-                config_key: config_key.to_string(),
+                config_key: config_key.clone(),
                 canonical_key: None,
                 persistent: true,
                 route_key: route_key.to_string(),
@@ -327,9 +327,11 @@ mod tests {
             );
         }
         let mut config = Config::default();
-        config.devices.insert("unit:6be9d300".to_string(), device);
+        config
+            .devices
+            .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
         let mut state = test_state(config);
-        state.set_current_record_for_test("unit:6be9d300", links[0].0);
+        state.set_current_record_for_test(&ConfigKey::legacy_model("unit:6be9d300"), links[0].0);
         state
     }
 

@@ -3,6 +3,73 @@ use std::collections::BTreeSet;
 use super::*;
 
 #[test]
+fn config_keys_preserve_released_spellings_and_exact_identity() {
+    let source = r#"schema_version = 13
+selected_device = "serial:MiXeD"
+[devices."serial:MiXeD"]
+host_switch_targets = ["Legacy Model", "serial:mixed"]
+[devices."serial:mixed"]
+enabled = false
+[devices."Legacy Model"]
+"#;
+    let config: Config = toml::from_str(source).expect("released string keys");
+    let physical =
+        crate::device_order::PhysicalDeviceKey::parse("serial:MiXeD").expect("physical serial key");
+    let key = ConfigKey::from(physical.clone());
+    assert_eq!(key, physical.as_ref().clone());
+    assert_eq!(config.selected_device(), Some(&key));
+    assert!(config.device(&key).enabled);
+    assert!(
+        !config
+            .device(&ConfigKey::legacy_model("serial:mixed"))
+            .enabled
+    );
+    assert_eq!(
+        config
+            .devices
+            .keys()
+            .map(ConfigKey::as_str)
+            .collect::<Vec<_>>(),
+        ["Legacy Model", "serial:MiXeD", "serial:mixed"]
+    );
+    assert_eq!(
+        config
+            .device(&key)
+            .host_switch_targets
+            .iter()
+            .map(ConfigKey::as_str)
+            .collect::<Vec<_>>(),
+        ["Legacy Model", "serial:mixed"]
+    );
+    let encoded = toml::to_string(&config).expect("serialize keys");
+    let value: toml::Value = toml::from_str(&encoded).expect("saved TOML");
+    let original: toml::Value = toml::from_str(source).expect("original TOML");
+    assert_eq!(value["selected_device"], original["selected_device"]);
+    assert_eq!(
+        value["devices"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        original["devices"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        value["devices"]["serial:MiXeD"]["host_switch_targets"],
+        original["devices"]["serial:MiXeD"]["host_switch_targets"]
+    );
+    let keys = std::collections::HashSet::from([
+        key.clone(),
+        ConfigKey::legacy_model("serial:mixed"),
+        key,
+    ]);
+    assert_eq!(keys.len(), 2);
+}
+
+#[test]
 fn rejects_next_schema_version_but_accepts_v1() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
@@ -48,10 +115,16 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
 
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v9 config");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
-    assert_eq!(config.device("keyboard").disabled_keys.as_ref(), None);
+    assert_eq!(
+        config
+            .device(&ConfigKey::legacy_model("keyboard"))
+            .disabled_keys
+            .as_ref(),
+        None
+    );
 
     let disabled_keys = BTreeSet::from([DisableKey::CapsLock, DisableKey::WindowsCommand]);
-    config.edit_device("keyboard", |device| {
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
         device.disabled_keys = Some(disabled_keys.clone());
     });
     file.save(&config).expect("save v10 config");
@@ -63,7 +136,10 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     );
     let reloaded = Config::load_from_path(&path).expect("reload v10 config");
     assert_eq!(
-        reloaded.device("keyboard").disabled_keys.as_ref(),
+        reloaded
+            .device(&ConfigKey::legacy_model("keyboard"))
+            .disabled_keys
+            .as_ref(),
         Some(&disabled_keys)
     );
 }
@@ -93,7 +169,7 @@ Forward = { click = "Copy", wheel = "HorizontalScroll" }
     .expect("write v12 config");
 
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 config");
-    config.edit_device(KEY, |device| {
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
         device.set_drag_hold(ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
     });
     file.save(&config).expect("save the current schema");
@@ -111,7 +187,7 @@ Forward = { click = "Copy", wheel = "HorizontalScroll" }
     );
     assert!(!reloaded.flow.clipboard);
     assert_eq!(
-        reloaded.device(KEY).bindings,
+        reloaded.device(&ConfigKey::legacy_model(KEY)).bindings,
         BTreeMap::from([
             (
                 ButtonId::Back,

@@ -7,11 +7,11 @@
 use openlogi_core::hid::{FnLockState, WriteError};
 use tracing::warn;
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::FnLockLoad;
 use super::{AppState, StateEvent};
 use crate::state::devices::DeviceRecord;
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active device reports an Fn-lock control (HID++ `0x40a2`
@@ -63,7 +63,7 @@ impl AppState {
             return events;
         };
         let device_key = record.device_key();
-        let persistent_key = record.persistent_config_key().map(str::to_string);
+        let persistent_key = record.persistent_config_key().cloned();
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
             self.config.edit(|config| {
@@ -104,7 +104,7 @@ impl AppState {
     /// optimistic value does not stand in for its own.
     pub fn apply_fn_lock_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: super::WriteId,
         result: Result<FnLockState, WriteError>,
     ) -> StateEvents {
@@ -121,7 +121,7 @@ impl AppState {
         StateEvent::FnLockChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_fn_lock_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_fn_lock_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<FnLockState>(key)
     }
 }

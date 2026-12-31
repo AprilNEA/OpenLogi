@@ -59,7 +59,13 @@ fn fn_lock_toggle_persists_the_setting_and_writes_the_keyboard_directly() {
     let events = state.commit_fn_lock(true);
 
     assert_eq!(events, [StateEvent::FnLockChanged(key.clone())]);
-    assert_eq!(state.config.device(&config_key).fn_lock, Some(true));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(&config_key))
+            .fn_lock,
+        Some(true)
+    );
     // Nothing has been read from the keyboard yet, so the toggle shows the
     // setting it just wrote rather than the pre-write default.
     assert!(state.current_fn_lock_shown());
@@ -93,7 +99,13 @@ fn fn_lock_toggle_is_inert_on_a_keyboard_without_the_control() {
 
     let _ = state.commit_fn_lock(true);
 
-    assert_eq!(state.config.device(&config_key).fn_lock, None);
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(&config_key))
+            .fn_lock,
+        None
+    );
     assert!(drain(&mut receiver).is_empty());
 }
 
@@ -185,7 +197,8 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
     assert!(
         moved(|record| {
             record.settings_revision += 1;
-            record.config_key.push_str("-other");
+            record.config_key =
+                ConfigKey::transient_runtime(format!("{}-other", record.config_key));
         })
         .is_empty()
     );

@@ -19,6 +19,7 @@ use gpui::{App, Context, Entity, Global};
 use openlogi_core::app::{AppAliases, AppId, AppProfileKey, ForegroundApp, profile_applies_to};
 use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
+pub(crate) use openlogi_core::config::ConfigKey;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::hid::{Dpi, SmartShiftStatus};
 use tokio::sync::mpsc;
@@ -26,7 +27,6 @@ use tracing::warn;
 
 pub use backlight::DurationSteps;
 pub use config::ConfigPersistence;
-pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
 pub(crate) use device_session::{WriteId, WriteTracker};
 pub use devices::DeviceRecord;
@@ -80,7 +80,6 @@ mod bindings;
 pub use bindings::BindingLayer;
 mod camera;
 mod config;
-mod device_key;
 mod device_session;
 mod device_store;
 mod devices;
@@ -189,7 +188,7 @@ pub struct AppState {
     devices: DeviceStore,
     receivers: Vec<ReceiverSlots>,
     bindings: BindingState,
-    action_ring_editing_apps: BTreeMap<String, AppProfileKey>,
+    action_ring_editing_apps: BTreeMap<ConfigKey, AppProfileKey>,
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
     lights: LightSession,
@@ -253,7 +252,7 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn retry_read<T: DeviceSetting>(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_read<T: DeviceSetting>(&mut self, key: &ConfigKey) -> StateEvents {
         self.pointer.reads.retry::<T>(key);
         T::changed(key.clone()).into()
     }

@@ -1,6 +1,6 @@
 use std::fs;
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
 use openlogi_core::paths::CONFIG_FILE;
 
@@ -61,8 +61,14 @@ async fn saves_verified_dpi_then_reloads_preserving_comments_and_other_devices()
             Box::new(move |request| {
                 assert!(matches!(request, AgentRequest::ReloadConfig {}));
                 let saved = Config::load_from_path(&reload_path).unwrap();
-                assert_eq!(saved.device("unit:12345678").dpi, Some(1200.into()));
-                assert_eq!(saved.device("unit:87654321").dpi, Some(2600.into()));
+                assert_eq!(
+                    saved.device(&ConfigKey::legacy_model("unit:12345678")).dpi,
+                    Some(1200.into())
+                );
+                assert_eq!(
+                    saved.device(&ConfigKey::legacy_model("unit:87654321")).dpi,
+                    Some(2600.into())
+                );
                 assert_eq!(saved.devices.len(), 2);
                 assert!(
                     fs::read_to_string(reload_path)
@@ -146,7 +152,7 @@ async fn failed_reload_reports_that_the_setting_is_already_saved() {
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .device("unit:12345678")
+            .device(&ConfigKey::legacy_model("unit:12345678"))
             .dpi,
         Some(1200.into())
     );
@@ -230,7 +236,7 @@ async fn smartshift_save_validates_the_floor_and_preserves_torque() {
             assert_eq!(result["data"]["persistence"], "saved");
             let saved = Config::load_from_path(&path)
                 .unwrap()
-                .device("unit:12345678")
+                .device(&ConfigKey::legacy_model("unit:12345678"))
                 .smartshift
                 .unwrap();
             assert_eq!(saved.mode, openlogi_core::config::WheelMode::Free);
@@ -273,11 +279,15 @@ async fn saves_fn_lock_to_the_existing_legacy_entry() {
     assert_eq!(result["data"]["persistence"], "saved");
     let config = Config::load_from_path(&path).unwrap();
     assert_eq!(
-        config.device("receiver:test-receiver:slot:3").fn_lock,
+        config
+            .device(&ConfigKey::legacy_model("receiver:test-receiver:slot:3"))
+            .fn_lock,
         Some(false)
     );
     assert_eq!(
-        config.device("receiver:test-receiver:slot:3").dpi,
+        config
+            .device(&ConfigKey::legacy_model("receiver:test-receiver:slot:3"))
+            .dpi,
         Some(400.into())
     );
     assert_eq!(config.devices.len(), 1);
@@ -318,7 +328,7 @@ async fn saves_keep_os_layout_and_reloads_without_a_device_write() {
     assert!(
         !Config::load_from_path(&path)
             .unwrap()
-            .device("unit:12345678")
+            .device(&ConfigKey::legacy_model("unit:12345678"))
             .keep_os_layout()
     );
 }
@@ -382,7 +392,9 @@ async fn saves_a_verified_report_rate_then_reloads() {
                 assert!(matches!(request, AgentRequest::ReloadConfig {}));
                 let saved = Config::load_from_path(&reload_path).unwrap();
                 assert_eq!(
-                    saved.device("unit:12345678").report_rate,
+                    saved
+                        .device(&ConfigKey::legacy_model("unit:12345678"))
+                        .report_rate,
                     Some(ReportRate::new(1000))
                 );
                 AgentResponse::ReloadConfig(Ok(()))
@@ -479,7 +491,7 @@ async fn lost_reload_acknowledgement_keeps_the_saved_preference() {
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .device("unit:12345678")
+            .device(&ConfigKey::legacy_model("unit:12345678"))
             .fn_lock,
         Some(true)
     );

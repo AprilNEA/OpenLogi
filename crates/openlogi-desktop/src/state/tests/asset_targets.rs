@@ -12,7 +12,7 @@ fn known_offline_device_is_an_asset_sync_target() {
         extended_model_id: 2,
     };
     let mut config = Config::default();
-    config.edit_device("2b034", |device| {
+    config.edit_device(&ConfigKey::legacy_model("2b034"), |device| {
         device.set_identity(DeviceIdentity {
             display_name: "MX Anywhere 3S".to_string(),
             kind: DeviceKind::Mouse,

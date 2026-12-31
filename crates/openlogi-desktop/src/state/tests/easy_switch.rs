@@ -115,7 +115,7 @@ fn installed_and_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     state: AppState,
     reading: EasySwitchHosts,
-) -> (DeviceKey, DeviceRoute) {
+) -> (ConfigKey, DeviceRoute) {
     let key = state.current_record().expect("keyboard").device_key();
     install(state, cx);
     let route = answer_hosts_read(receiver, &reading);
@@ -124,7 +124,7 @@ fn installed_and_read(
     (key, route)
 }
 
-fn rename(cx: &mut gpui::TestAppContext, key: &DeviceKey, slot: u8, name: &str) -> StateEvents {
+fn rename(cx: &mut gpui::TestAppContext, key: &ConfigKey, slot: u8, name: &str) -> StateEvents {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
             state.rename_easy_switch_host(key, slot, name)
@@ -134,7 +134,7 @@ fn rename(cx: &mut gpui::TestAppContext, key: &DeviceKey, slot: u8, name: &str) 
 
 fn renamed(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     route: &DeviceRoute,
     write: crate::state::WriteId,
     result: Result<EasySwitchHosts, WriteError>,

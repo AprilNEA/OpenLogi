@@ -3,16 +3,20 @@ use super::*;
 #[test]
 fn set_gesture_direction_upgrades_single_to_gesture() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_direction(ButtonId::Back, GestureDirection::Up, Action::Copy);
     });
 
-    match cfg.device("2b042").bindings.get(&ButtonId::Back) {
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::Back)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(
                 map.get(&GestureDirection::Click),
@@ -30,11 +34,15 @@ fn set_gesture_direction_on_fresh_gesture_button_seeds_click() {
     // persist a `Click`, so the click projection is the canonical default
     // rather than `Action::None` (which reads as a no-op press).
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_direction(ButtonId::GestureButton, GestureDirection::Up, Action::Copy);
     });
 
-    match cfg.device("2b042").bindings.get(&ButtonId::GestureButton) {
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::GestureButton)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(map.get(&GestureDirection::Up), Some(&Action::Copy));
             assert_eq!(
@@ -52,10 +60,14 @@ fn set_gesture_direction_on_fresh_gesture_button_seeds_click() {
 #[test]
 fn set_gesture_mode_seeds_a_fresh_button_with_full_directions() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, true);
     });
-    match cfg.device("2b042").bindings.get(&ButtonId::GestureButton) {
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::GestureButton)
+    {
         Some(Binding::Gesture(map)) => {
             for dir in GestureDirection::ALL {
                 assert_eq!(map.get(&dir), Some(&default_gesture_binding(dir)));
@@ -66,10 +78,14 @@ fn set_gesture_mode_seeds_a_fresh_button_with_full_directions() {
 
     // All five directions, not just a Click, so the GUI's shown defaults are
     // exactly what the runtime dispatches.
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::Forward, true);
     });
-    match cfg.device("2b042").bindings.get(&ButtonId::Forward) {
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::Forward)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(
                 map.get(&GestureDirection::Click),
@@ -86,33 +102,43 @@ fn set_gesture_mode_seeds_a_fresh_button_with_full_directions() {
         }
         other => panic!("expected full gesture map for Forward, got {other:?}"),
     }
-    assert!(cfg.device("2b042").is_gesture_mode(ButtonId::GestureButton));
-    assert!(cfg.device("2b042").is_gesture_mode(ButtonId::Forward));
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::Forward)
+    );
 }
 
 #[test]
 fn gesture_state_roundtrips_through_shapes_without_the_owner_field() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::Back, true);
     });
-    cfg.edit_device("4082d", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("4082d"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, false);
     });
 
     let parsed = write_and_read(&cfg);
-    assert!(parsed.device("2b042").is_gesture_mode(ButtonId::Back));
     assert!(
         parsed
-            .device("2b042")
+            .device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::Back)
+    );
+    assert!(
+        parsed
+            .device(&ConfigKey::legacy_model("2b042"))
             .is_gesture_mode(ButtonId::GestureButton),
         "the dedicated button's default gesture mode is untouched by Back's promotion"
     );
-    assert!(
-        ButtonId::ALL
-            .iter()
-            .all(|button| !parsed.device("4082d").is_gesture_mode(*button))
-    );
+    assert!(ButtonId::ALL.iter().all(|button| {
+        !parsed
+            .device(&ConfigKey::legacy_model("4082d"))
+            .is_gesture_mode(*button)
+    }));
 
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(!body.contains("gesture_owner"), "got: {body}");
@@ -138,36 +164,47 @@ Back = \"Copy\"
     let cfg =
         Config::load_from_path(&path).expect("an invalid gesture_owner must not fail the load");
     assert_eq!(
-        cfg.device("2b042").bindings.get(&ButtonId::Back),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::Back),
         Some(&Binding::Single(Action::Copy))
     );
-    assert!(cfg.device("2b042").is_gesture_mode(ButtonId::GestureButton));
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
 }
 
 #[test]
 fn gesture_mode_is_per_button_and_not_exclusive() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::MiddleClick, true);
     });
 
-    assert!(cfg.device("2b042").is_gesture_mode(ButtonId::GestureButton));
-    assert!(cfg.device("2b042").is_gesture_mode(ButtonId::MiddleClick));
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::MiddleClick)
+    );
 }
 
 #[test]
 fn set_gesture_mode_on_keeps_click_and_seeds_directions() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Single(Action::Copy));
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::Back, true);
     });
 
-    let bindings = &cfg.device("2b042").bindings;
+    let bindings = &cfg.device(&ConfigKey::legacy_model("2b042")).bindings;
     let Some(Binding::Gesture(map)) = bindings.get(&ButtonId::Back) else {
         panic!(
             "expected a gesture binding, got {:?}",
@@ -192,20 +229,25 @@ fn set_gesture_mode_on_keeps_click_and_seeds_directions() {
 #[test]
 fn set_gesture_mode_off_demotes_to_the_click_action() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_direction(
             ButtonId::GestureButton,
             GestureDirection::Click,
             Action::Paste,
         );
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, false);
     });
 
-    assert!(!cfg.device("2b042").is_gesture_mode(ButtonId::GestureButton));
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
     assert_eq!(
-        cfg.device("2b042").bindings.get(&ButtonId::GestureButton),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::GestureButton),
         Some(&Binding::Single(Action::Paste))
     );
 }
@@ -217,17 +259,19 @@ fn set_gesture_mode_off_without_click_falls_back_to_the_default() {
     let mut cfg = Config::default();
     let mut map = BTreeMap::new();
     map.insert(GestureDirection::Up, Action::Copy);
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device
             .bindings
             .insert(ButtonId::Back, Binding::Gesture(map));
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::Back, false);
     });
 
     assert_eq!(
-        cfg.device("2b042").bindings.get(&ButtonId::Back),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::Back),
         Some(&Binding::Single(Action::MouseBack))
     );
 }
@@ -238,21 +282,28 @@ fn off_then_on_restores_customized_swipe_arms() {
     // swipe arms: re-enabling restores the map exactly as it was — the
     // guarantee the owner-lock model gave via dormant maps.
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, true);
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_direction(ButtonId::GestureButton, GestureDirection::Up, Action::Copy);
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, false);
     });
-    assert!(!cfg.device("2b042").is_gesture_mode(ButtonId::GestureButton));
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
 
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, true);
     });
-    match cfg.device("2b042").bindings.get(&ButtonId::GestureButton) {
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::GestureButton)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(
                 map.get(&GestureDirection::Up),
@@ -271,16 +322,20 @@ fn re_promoting_a_genuine_single_keeps_it_as_click() {
     // promoting keeps their action as the Click arm instead of resetting
     // the whole binding to the canonical default map.
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.bindings.insert(
             ButtonId::GestureButton,
             Binding::Single(default_binding(ButtonId::GestureButton)),
         );
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, true);
     });
-    match cfg.device("2b042").bindings.get(&ButtonId::GestureButton) {
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::GestureButton)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(
                 map.get(&GestureDirection::Click),
@@ -295,23 +350,23 @@ fn re_promoting_a_genuine_single_keeps_it_as_click() {
 #[test]
 fn disabled_gesture_maps_survive_a_save_load_cycle() {
     let mut cfg = Config::default();
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_direction(
             ButtonId::GestureButton,
             GestureDirection::Down,
             Action::Paste,
         );
     });
-    cfg.edit_device("2b042", |device| {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, false);
     });
 
     let mut restored = write_and_read(&cfg);
-    restored.edit_device("2b042", |device| {
+    restored.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, true);
     });
     match restored
-        .device("2b042")
+        .device(&ConfigKey::legacy_model("2b042"))
         .bindings
         .get(&ButtonId::GestureButton)
     {

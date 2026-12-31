@@ -657,7 +657,7 @@ fn confirmation_budget_survives_config_key_adoption() {
 
     let legacy = "receiver:aa00:slot:1";
     let mut config = Config::default();
-    config.edit_device(legacy, |device| {
+    config.edit_device(&ConfigKey::legacy_model(legacy), |device| {
         device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
     });
     let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
@@ -674,7 +674,10 @@ fn confirmation_budget_survives_config_key_adoption() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert_eq!(orchestrator.devices[0].config_key, legacy);
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::legacy_model(legacy)
+    );
     assert!(orchestrator.needs_reapply_confirmation());
 
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
@@ -689,7 +692,10 @@ fn confirmation_budget_survives_config_key_adoption() {
         InventoryRefreshKind::SettingsConfirmation,
     );
 
-    assert_eq!(orchestrator.devices[0].config_key, canonical.as_str());
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::from(canonical.clone())
+    );
     assert_eq!(
         orchestrator
             .reapply

@@ -7,10 +7,10 @@ use tracing::{debug, warn};
 
 use crate::state::devices::DeviceRecord;
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::DpiLoad;
 use super::{AppState, DEFAULT_DPI, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// HID++ `0x2201` / `0x2202`. A device without it has no DPI to read, so none
@@ -20,7 +20,7 @@ impl AppState {
         self.current_record().is_some_and(has_adjustable_dpi)
     }
 
-    pub(crate) fn retry_dpi_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_dpi_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<DpiInfo>(key)
     }
 
@@ -35,7 +35,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — DPI presets kept in memory only");
             return events;
@@ -72,7 +72,7 @@ impl AppState {
     }
     /// Query flights fence disconnected routes; this selected-device check prevents
     /// an old gallery card from changing the shared visible value.
-    pub(crate) fn apply_dpi_read(&mut self, key: &DeviceKey) {
+    pub(crate) fn apply_dpi_read(&mut self, key: &ConfigKey) {
         if !self.is_current_device(key) {
             return;
         }
@@ -141,7 +141,7 @@ impl AppState {
     /// newer write left.
     pub fn apply_dpi_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: super::WriteId,
         dpi: Dpi,
         result: Result<(), WriteError>,
@@ -179,14 +179,14 @@ impl AppState {
 
     /// A device with a transient identity, or one forgotten while the write was in
     /// flight, has nothing to save under.
-    fn persist_dpi(&mut self, key: &DeviceKey, dpi: Dpi) {
+    fn persist_dpi(&mut self, key: &ConfigKey, dpi: Dpi) {
         let Some(persistent_key) = self
             .devices
             .records
             .iter()
-            .find(|record| record.config_key == key.as_str())
+            .find(|record| &record.config_key == key)
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!(key = %key, "transient device DPI applied without persistence");
             return;
@@ -208,7 +208,7 @@ impl AppState {
         self.for_current_device(StateEvent::DpiChanged)
     }
 
-    pub(crate) fn dpi_load_for(&self, key: &DeviceKey) -> DpiLoad {
+    pub(crate) fn dpi_load_for(&self, key: &ConfigKey) -> DpiLoad {
         self.pointer
             .reads
             .load::<DpiInfo>(key)

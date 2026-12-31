@@ -115,7 +115,10 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(state.devices().len(), 5);
 
     let receiver_mouse = profile_device(&state, [79, 76, 68, 1].into());
-    assert_eq!(receiver_mouse.config_key, "unit:4f4c4401");
+    assert_eq!(
+        receiver_mouse.config_key,
+        ConfigKey::legacy_model("unit:4f4c4401")
+    );
     assert_eq!(
         receiver_mouse.route,
         Some(DeviceRoute::Bolt {
@@ -146,7 +149,10 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(offline_mouse.battery, None);
 
     let keyboard = profile_device(&state, [79, 76, 68, 2].into());
-    assert_eq!(keyboard.config_key, "unit:4f4c4402");
+    assert_eq!(
+        keyboard.config_key,
+        ConfigKey::legacy_model("unit:4f4c4402")
+    );
     assert_eq!(
         keyboard.capabilities,
         profile.inventories[0].paired[2].capabilities
@@ -154,7 +160,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(percentage_of(keyboard.battery.as_ref()), Some(100));
 
     let direct = profile_device(&state, [79, 76, 68, 3].into());
-    assert_eq!(direct.config_key, "unit:4f4c4403");
+    assert_eq!(direct.config_key, ConfigKey::legacy_model("unit:4f4c4403"));
     assert_eq!(
         direct.route,
         Some(DeviceRoute::Direct {
@@ -169,7 +175,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(percentage_of(direct.battery.as_ref()), Some(55));
 
     let light = profile_device(&state, [79, 76, 68, 4].into());
-    assert_eq!(light.config_key, "unit:4f4c4404");
+    assert_eq!(light.config_key, ConfigKey::legacy_model("unit:4f4c4404"));
     assert_eq!(
         light.route,
         Some(DeviceRoute::RawHid {
@@ -400,9 +406,12 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut config = Config::default();
-    config.edit_device("receiver:82839805:slot:1", |device| {
-        device.dpi = Some(Dpi::new(3200));
-    });
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:82839805:slot:1"),
+        |device| {
+            device.dpi = Some(Dpi::new(3200));
+        },
+    );
     let mut state = AppState::new(Sources {
         persistence: ConfigPersistence::ReadOnly("simulated unwritable config.toml".to_string()),
         ..Sources::in_memory(config, &resolver, commands)
@@ -455,9 +464,12 @@ fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut config = Config::default();
-    config.edit_device("receiver:82839805:slot:1", |device| {
-        device.dpi = Some(Dpi::new(3200));
-    });
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:82839805:slot:1"),
+        |device| {
+            device.dpi = Some(Dpi::new(3200));
+        },
+    );
     let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
     let mut half_read = receiver_inventory();
     half_read.paired[0]
@@ -466,12 +478,20 @@ fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
         .expect("the fixture carries model info")
         .unit_id = UnitId::UNKNOWN;
     let _ = state.refresh_inventories(&[half_read], &[], &resolver, &[]);
-    assert_eq!(state.devices()[0].config_key, "receiver:82839805:slot:1");
+    assert_eq!(
+        state.devices()[0].config_key,
+        ConfigKey::legacy_model("receiver:82839805:slot:1")
+    );
 
     for snapshot in 1..=INVENTORY_MISS_GRACE + 1 {
         let _ = state.refresh_inventories(&[receiver_inventory()], &[], &resolver, &[]);
         assert_eq!(
-            state.config.devices.keys().collect::<Vec<_>>(),
+            state
+                .config
+                .devices
+                .keys()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
             ["unit:6be9d300"],
             "after {snapshot} full reads"
         );
@@ -545,7 +565,7 @@ fn inventory_with_battery(unit_id: UnitId, percentage: u8) -> DeviceInventory {
 /// The shape a sleeping Bluetooth mouse leaves behind after a restart.
 fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
     let mut config = Config::default();
-    config.edit_device("2b034", |device| {
+    config.edit_device(&ConfigKey::legacy_model("2b034"), |device| {
         device.set_identity(DeviceIdentity {
             display_name: "MX Anywhere 3S".to_string(),
             kind: DeviceKind::Mouse,
@@ -616,9 +636,11 @@ fn a_failed_save_keeps_the_forgotten_device() {
 
     assert_eq!(state.devices().len(), 1, "the card must stay");
     assert!(
-        state
-            .config
-            .edit(|config| config.device("2b034").identity.as_ref().is_some()),
+        state.config.edit(|config| config
+            .device(&ConfigKey::legacy_model("2b034"))
+            .identity
+            .as_ref()
+            .is_some()),
         "the persisted entry must survive the failed save"
     );
 }
@@ -645,7 +667,7 @@ fn forget_target(state: &mut AppState) -> (RecordKey, SettingsKey) {
         .settings_key()
         .expect("a unit id makes the mouse persistent");
     state.config.edit(|config| {
-        config.edit_device(config_key.as_str(), |device| {
+        config.edit_device(config_key.device_key(), |device| {
             device.dpi = Some(Dpi::new(1600));
         });
     });
@@ -1072,7 +1094,9 @@ fn a_forgotten_keyboard_takes_its_disable_keys_snapshot_with_it() {
 fn an_asleep_device_stays_on_the_slot_holding_legacy_settings() {
     let slot_key = "receiver:ol-bolt-uid-0002:slot:4";
     let mut config = Config::default();
-    config.edit_device(slot_key, |device| device.dpi = Some(Dpi::new(1600)));
+    config.edit_device(&ConfigKey::legacy_model(slot_key), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[keyboard_pairings(&[2, 3, 4], None)],
@@ -1083,7 +1107,7 @@ fn an_asleep_device_stays_on_the_slot_holding_legacy_settings() {
         panic!("one keyboard must be one card: {:?}", state.devices());
     };
     assert_eq!(card.route, Some(bolt_slot(4)));
-    assert_eq!(card.config_key, slot_key);
+    assert_eq!(card.config_key, ConfigKey::legacy_model(slot_key));
     assert_eq!(card.stale_pairings, [bolt_slot(2), bolt_slot(3)]);
 }
 
@@ -1100,9 +1124,12 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
         registry_model_id: None,
     };
     let mut config = Config::default();
-    config.edit_device("receiver:ol-bolt-uid-0002:slot:2", |device| {
-        device.set_identity(identity);
-    });
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:ol-bolt-uid-0002:slot:2"),
+        |device| {
+            device.set_identity(identity);
+        },
+    );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[keyboard_pairings(&[2, 4], Some(4))],

@@ -3,7 +3,7 @@ use std::time::Duration;
 use super::*;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
-use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
+use openlogi_core::config::{ConfigKey, ThumbwheelSensitivity, VerticalScrollSensitivity};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::session::gesture::{CaptureRole, CapturedControl};
 use openlogi_hid::{CaptureChannelSlot, DeviceRoute};
@@ -20,7 +20,7 @@ fn physical_key() -> PhysicalDeviceKey {
 }
 
 fn session_id(epoch: u64) -> HidppSessionId {
-    HidppSessionId::with_epoch("mouse-a", epoch)
+    HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), epoch)
 }
 
 fn plan() -> DeviceCapturePlan {
@@ -28,7 +28,7 @@ fn plan() -> DeviceCapturePlan {
         &openlogi_core::config::Config::default(),
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -562,7 +562,7 @@ fn capture_target_changes_schedule_the_old_session_for_retirement() {
         &openlogi_core::config::Config::default(),
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: session.target().route.clone(),
             layout: None,
         },
@@ -639,7 +639,7 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
     let old_plan = plan();
     let physical_key = old_plan.target.physical_key.clone();
     let mut adopted_plan = old_plan.clone();
-    adopted_plan.dispatch.config_key = "unit:00000001".to_owned();
+    adopted_plan.dispatch.config_key = ConfigKey::legacy_model("unit:00000001");
     assert_eq!(old_plan.target, adopted_plan.target);
 
     let mut sessions = HashMap::from([(physical_key.clone(), live_session_from_plan(7, old_plan))]);
@@ -657,7 +657,7 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
     );
     running.rekey(&wanted[&physical_key].dispatch.config_key);
     assert!(running.is_active());
-    assert_eq!(running.id().device_key(), "unit:00000001");
+    assert_eq!(running.id().device_key().as_str(), "unit:00000001");
     assert!(
         sessions.contains_key(&physical_key),
         "the old session must keep the one physical slot until ordered Done"
@@ -667,7 +667,7 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
 #[test]
 fn active_session_adopts_action_only_plan_changes_without_rearming() {
     let mut config = openlogi_core::config::Config::default();
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device
             .bindings
             .insert(ButtonId::DpiToggle, Binding::Single(Action::Copy));
@@ -676,7 +676,7 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -686,7 +686,7 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
     );
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device
             .bindings
             .insert(ButtonId::DpiToggle, Binding::Single(Action::Paste));
@@ -695,7 +695,7 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -720,19 +720,20 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
 #[test]
 fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
     let mut config = openlogi_core::config::Config::default();
+    let key = ConfigKey::legacy_model("mouse-a");
     let device = || crate::capture_plan::PlanDevice {
         physical_key: physical_key(),
-        config_key: "mouse-a",
+        config_key: &key,
         route: route(),
         layout: None,
     };
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device.set_gesture_mode(ButtonId::GestureButton, true);
     });
     let first = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device.set_gesture_direction(
             ButtonId::GestureButton,
             GestureDirection::Right,
@@ -757,14 +758,14 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
         Some(&Action::MissionControl)
     );
 
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device
             .bindings
             .insert(ButtonId::DpiToggle, Binding::Single(Action::Copy));
     });
     let base = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     let mut session = live_session_from_plan(8, base.clone());
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device.set_per_app_binding(
             &"com.example.Editor".into(),
             ButtonId::DpiToggle,
@@ -795,7 +796,7 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
 #[test]
 fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     let mut config = openlogi_core::config::Config::default();
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device.bindings.insert(
             ButtonId::ThumbwheelScrollUp,
             Binding::Single(Action::NextTab),
@@ -805,7 +806,7 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -815,7 +816,7 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.edit_device("mouse-a", |device| {
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
         device.bindings.insert(
             ButtonId::ThumbwheelScrollUp,
             Binding::Single(Action::VolumeUp),
@@ -825,7 +826,7 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -847,12 +848,15 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     assert!(session.is_active());
 
-    config.set_device_thumbwheel_sensitivity("mouse-a", ThumbwheelSensitivity::MIN);
+    config.set_device_thumbwheel_sensitivity(
+        &ConfigKey::legacy_model("mouse-a"),
+        ThumbwheelSensitivity::MIN,
+    );
     let rescaled = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },

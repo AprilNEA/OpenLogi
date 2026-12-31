@@ -105,7 +105,7 @@ pub(super) struct DeviceSession {
 }
 
 impl super::AppState {
-    pub(super) fn has_pending_device_write<T: 'static>(&self, key: &super::DeviceKey) -> bool {
+    pub(super) fn has_pending_device_write<T: 'static>(&self, key: &super::ConfigKey) -> bool {
         self.devices
             .sessions
             .get(key)
@@ -113,7 +113,7 @@ impl super::AppState {
             .is_some_and(WriteTracker::has_pending)
     }
 
-    pub(super) fn begin_device_write<T: 'static>(&mut self, key: &super::DeviceKey) -> WriteId {
+    pub(super) fn begin_device_write<T: 'static>(&mut self, key: &super::ConfigKey) -> WriteId {
         self.devices
             .sessions
             .entry(key.clone())
@@ -126,7 +126,7 @@ impl super::AppState {
 
     pub(super) fn finish_device_write<T: 'static>(
         &mut self,
-        key: &super::DeviceKey,
+        key: &super::ConfigKey,
         id: WriteId,
     ) -> bool {
         self.devices
@@ -138,7 +138,7 @@ impl super::AppState {
 
     pub(super) fn finish_ordered_device_write<T: 'static>(
         &mut self,
-        key: &super::DeviceKey,
+        key: &super::ConfigKey,
         id: WriteId,
     ) -> Option<bool> {
         let writes = self

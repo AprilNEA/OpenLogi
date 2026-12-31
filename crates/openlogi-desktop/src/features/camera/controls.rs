@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_kit::component::{WindowExt as _, input::InputState, v_flex};
 use openlogi_camera::{AutoToggle, CameraControl, CameraId, ControlRange, PanTilt};
-use openlogi_core::config::CameraControls;
+use openlogi_core::config::{CameraControls, ConfigKey};
 use tracing::debug;
 
 use crate::state::{AppState, StateEvent};
@@ -116,7 +116,7 @@ pub struct CameraControlsPanel {
     hw: Arc<Hardware>,
     /// Persistence key (`camera:vid:pid:serial:…` or legacy `camera-<uid>`);
     /// `None` until a load lands.
-    key: Option<String>,
+    key: Option<ConfigKey>,
     /// OS capture id (may change with USB port).
     uid: Option<CameraId>,
     pending: Option<Pending>,
@@ -157,7 +157,7 @@ struct AutoRow {
 
 /// Replacing it drops the task, so a superseded load never lands.
 struct Pending {
-    key: String,
+    key: ConfigKey,
     uid: CameraId,
     /// `true` while the read runs; `false` while waiting out [`RETRY_INTERVAL`].
     reading: bool,
@@ -198,7 +198,7 @@ impl CameraControlsPanel {
         }
     }
 
-    fn active_camera(cx: &Context<Self>) -> Option<(String, CameraId)> {
+    fn active_camera(cx: &Context<Self>) -> Option<(ConfigKey, CameraId)> {
         let record = AppState::try_read(cx)?.current_record()?;
         if !matches!(record.kind, openlogi_core::device::DeviceKind::Camera) {
             return None;
@@ -211,14 +211,14 @@ impl CameraControlsPanel {
 
     /// The parent renders this panel only while the camera is on screen, so
     /// render is the lifecycle switch, as for the preview.
-    fn ensure_built(&mut self, key: &str, uid: &CameraId, cx: &mut Context<Self>) {
-        if self.key.as_deref() == Some(key) && self.uid.as_ref() == Some(uid) {
+    fn ensure_built(&mut self, key: &ConfigKey, uid: &CameraId, cx: &mut Context<Self>) {
+        if self.key.as_ref() == Some(key) && self.uid.as_ref() == Some(uid) {
             return;
         }
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| p.key == key && &p.uid == uid)
+            .is_some_and(|p| &p.key == key && &p.uid == uid)
         {
             return;
         }
@@ -255,7 +255,7 @@ impl CameraControlsPanel {
                 .ok();
         });
         self.pending = Some(Pending {
-            key: key.to_string(),
+            key: key.clone(),
             uid: uid.clone(),
             reading: true,
             _cancel: cancel,
@@ -317,11 +317,11 @@ impl CameraControlsPanel {
         range: ControlRange,
         shown: i32,
         uid: &CameraId,
-        key: &str,
+        key: &ConfigKey,
         cx: &mut Context<Self>,
     ) {
         let uid_for_event = uid.clone();
-        let key_for_event = key.to_string();
+        let key_for_event = key.clone();
         // A drag updates the label; the USB write lands once on release so we
         // don't flood the camera with intermediate values. UVC ranges can be
         // entirely negative (exposure reports e.g. -11..-2), which
@@ -349,7 +349,7 @@ impl CameraControlsPanel {
         &mut self,
         control: CameraControl,
         uid: &CameraId,
-        key: &str,
+        key: &ConfigKey,
         v: i32,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -565,7 +565,7 @@ impl CameraControlsPanel {
 
     fn commit_batch(
         &mut self,
-        key: &str,
+        key: &ConfigKey,
         autos: &[(AutoToggle, bool)],
         values: &[(CameraControl, i32)],
         window: &mut Window,
