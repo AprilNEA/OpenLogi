@@ -466,38 +466,23 @@ impl GestureManagerState {
     }
 
     fn expedite_pending_restores(&mut self) {
-        let now = Instant::now();
-        for slot in self.slots.values_mut() {
-            if let Some(pending) = slot
-                .recovery_mut()
-                .and_then(|recovery| recovery.pending_restore.as_mut())
-            {
-                pending.retry_at = now;
-            }
-        }
+        capture_manager::expedite_pending_restores(
+            self.slots
+                .values_mut()
+                .filter_map(CaptureSlot::recovery_mut),
+        );
     }
 
     fn has_pending_restores(&self) -> bool {
-        self.slots.values().any(|slot| {
-            slot.recovery()
-                .is_some_and(|recovery| recovery.pending_restore.is_some())
-        })
+        capture_manager::has_pending_restores(self.slots.values().filter_map(CaptureSlot::recovery))
     }
 
     async fn reconcile(
         &mut self,
         requests: &ReceiverRequestState,
-        device_io_allowed: bool,
         published: &Arc<CapturePublication>,
         channels: &SessionChannels,
     ) {
-        // Keep existing passive listeners and their firmware ownership intact
-        // while the host has paused device I/O. Retiring them here would issue
-        // restoration writes during a DarkWake; retries and successors wait
-        // for the full wake instead.
-        if !device_io_allowed {
-            return;
-        }
         let now = Instant::now();
         let wanted = wanted_sessions(requests, published);
         for (key, slot) in &mut self.slots {
@@ -694,7 +679,7 @@ impl CaptureManager for GestureManager {
 
     async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published) {
         self.state
-            .reconcile(requests, true, published, &self.channels)
+            .reconcile(requests, published, &self.channels)
             .await;
     }
 

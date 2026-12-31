@@ -443,15 +443,11 @@ impl KeyboardManagerState {
     }
 
     fn expedite_pending_restores(&mut self) {
-        let now = tokio::time::Instant::now();
-        for slot in self.slots.values_mut() {
-            if let Some(pending) = slot
-                .recovery_mut()
-                .and_then(|recovery| recovery.pending_restore.as_mut())
-            {
-                pending.retry_at = now;
-            }
-        }
+        capture_manager::expedite_pending_restores(
+            self.slots
+                .values_mut()
+                .filter_map(CaptureSlot::recovery_mut),
+        );
     }
 
     /// A later session on a forgotten route starts from its own plan.
@@ -463,25 +459,15 @@ impl KeyboardManagerState {
     }
 
     fn has_pending_restores(&self) -> bool {
-        self.slots.values().any(|slot| {
-            slot.recovery()
-                .is_some_and(|recovery| recovery.pending_restore.is_some())
-        })
+        capture_manager::has_pending_restores(self.slots.values().filter_map(CaptureSlot::recovery))
     }
 
     async fn reconcile(
         &mut self,
         requests: &ReceiverRequestState,
-        device_io_allowed: bool,
         published: &[KeyboardSpec],
         channels: &KeyboardSessionChannels,
     ) {
-        // Preserve the passive listeners and diverted-key ownership across
-        // display sleep. Stopping or retrying them while suspended would issue
-        // the same proactive HID writes that can promote macOS DarkWake.
-        if !device_io_allowed {
-            return;
-        }
         let now = tokio::time::Instant::now();
         let wanted = wanted_sessions(requests, published);
         for (route, slot) in &mut self.slots {
@@ -695,7 +681,7 @@ async fn drain_for_shutdown(
         }
         state.expedite_pending_restores();
         let requests = receiver_requests.borrow().clone();
-        state.reconcile(&requests, true, &[], channels).await;
+        state.reconcile(&requests, &[], channels).await;
         if state.has_pending_restores() {
             tokio::time::sleep(RETRY_DELAY).await;
         }
@@ -713,7 +699,7 @@ impl CaptureManager for KeyboardManager {
 
     async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published) {
         self.state
-            .reconcile(requests, true, published, &self.channels)
+            .reconcile(requests, published, &self.channels)
             .await;
     }
 

@@ -6,6 +6,7 @@ use openlogi_hid::{DeviceIoGate, PendingCaptureRestore};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::capture_session::CaptureRecovery;
 use super::retry::wait_for_deadline;
 use super::shutdown::ManagerCompletion;
 use crate::receiver_access::ReceiverRequestState;
@@ -13,6 +14,23 @@ use crate::receiver_access::ReceiverRequestState;
 pub(super) struct PendingRestore {
     pub(super) token: PendingCaptureRestore,
     pub(super) retry_at: Instant,
+}
+
+pub(super) fn expedite_pending_restores<'a>(
+    recoveries: impl Iterator<Item = &'a mut CaptureRecovery<PendingRestore>>,
+) {
+    let now = Instant::now();
+    for recovery in recoveries {
+        if let Some(pending) = &mut recovery.pending_restore {
+            pending.retry_at = now;
+        }
+    }
+}
+
+pub(super) fn has_pending_restores<'a>(
+    mut recoveries: impl Iterator<Item = &'a CaptureRecovery<PendingRestore>>,
+) -> bool {
+    recoveries.any(|recovery| recovery.pending_restore.is_some())
 }
 
 pub(super) trait CaptureManager {

@@ -452,7 +452,7 @@ async fn each_published_keyboard_runs_its_own_session() {
     ];
 
     state
-        .reconcile(&ReceiverRequestState::default(), true, &both, &channels)
+        .reconcile(&ReceiverRequestState::default(), &both, &channels)
         .await;
     for route in [target().route, keypad_route()] {
         assert!(
@@ -466,12 +466,7 @@ async fn each_published_keyboard_runs_its_own_session() {
     }
 
     state
-        .reconcile(
-            &ReceiverRequestState::default(),
-            true,
-            &both[..1],
-            &channels,
-        )
+        .reconcile(&ReceiverRequestState::default(), &both[..1], &channels)
         .await;
     assert!(
         state.slots[&target().route]
@@ -589,7 +584,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     let mut state = KeyboardManagerState::new(actions.dispatcher());
     let wait = Duration::from_secs(5);
 
-    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
         .await
         .expect("the first reconcile arms the keyboard");
     tokio::time::timeout(wait, async {
@@ -622,7 +617,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     // The production loop expedites owed restores on a registry change.
     republish_scripted_channel(&registry, "keyboard", &shared);
     state.expedite_pending_restores();
-    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
         .await
         .expect("the reconcile after the republish finishes its restore");
     assert!(
@@ -633,7 +628,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
 
     // Only the restart pacing remains.
     tokio::time::sleep(RETRY_DELAY).await;
-    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
         .await
         .expect("the reconcile after the restart pacing finishes");
     assert!(
@@ -812,7 +807,6 @@ impl UnreachableKeyboard {
         self.state
             .reconcile(
                 &ReceiverRequestState::default(),
-                true,
                 std::slice::from_ref(spec),
                 &self.channels,
             )
