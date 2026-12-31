@@ -101,6 +101,41 @@ fn a_disabled_light_is_written_only_after_enabling() {
 }
 
 #[test]
+fn camera_transitions_preserve_controls_changed_on_the_light() {
+    let linked = LightSettings {
+        auto_camera: true,
+        ..settings(false, 65, 4600)
+    };
+    let mut orch = with_light(config_with(Some(linked)), full_light());
+    orch.lights.changed_on_light.insert(
+        KEY.into(),
+        openlogi_core::device::ChangedOnLight {
+            brightness_percent: Some(37),
+            temperature_kelvin: Some(3200),
+            ..Default::default()
+        },
+    );
+    for active in [true, false] {
+        assert_eq!(
+            orch.camera_transition(active),
+            vec![LightWrite {
+                route: route(),
+                light: LightSettings {
+                    enabled: active,
+                    brightness_percent: 37,
+                    temperature_kelvin: Some(3200),
+                    ..linked
+                },
+                capabilities: full_light(),
+            }]
+        );
+        assert!(orch.camera_transition(active).is_empty());
+    }
+    orch.config.set_device_enabled(KEY, false);
+    assert!(orch.camera_transition(true).is_empty());
+}
+
+#[test]
 fn a_change_the_light_cannot_take_is_not_written() {
     let brightness_only = LightCapabilities {
         power: true,

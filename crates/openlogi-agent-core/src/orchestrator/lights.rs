@@ -262,32 +262,34 @@ impl Orchestrator {
     /// Only effective power is transient; persisted manual power and the remaining
     /// light settings are unchanged.
     pub fn set_camera_active(&mut self, active: bool) {
+        let writes = self.camera_transition(active);
+        self.write_lights(writes);
+    }
+
+    pub(super) fn camera_transition(&mut self, active: bool) -> Vec<LightWrite> {
         if self.lights.camera_active == Some(active) {
-            return;
+            return Vec::new();
         }
         let previous = self.lights.camera_active;
         self.lights.camera_active = Some(active);
         self.observable.set_camera_active(active);
         self.lights.manual_power.clear();
-        let mut applied = 0;
-        for dev in self.devices.iter().filter(|dev| {
-            dev.online && dev.route.is_some() && self.config.device_enabled(&dev.config_key)
-        }) {
-            let (Some(capabilities), Some(mut light)) = (
-                dev.light_capabilities,
-                self.config
-                    .light(&dev.config_key)
-                    .filter(|light| light.auto_camera),
-            ) else {
-                continue;
-            };
-            light.enabled = active;
-            self.shared
-                .hardware
-                .set_light_in_background(dev.route.clone(), &light, capabilities);
-            applied += 1;
-        }
-        info!(previous = ?previous, active, lights = applied, "applied camera-linked light state");
+        let writes: Vec<_> = self
+            .online_lights()
+            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter_map(|(dev, route, capabilities)| {
+                let light = self
+                    .effective_light_settings(&dev.config_key)
+                    .filter(|light| light.auto_camera)?;
+                Some(LightWrite {
+                    route: route.clone(),
+                    light,
+                    capabilities,
+                })
+            })
+            .collect();
+        info!(previous = ?previous, active, lights = writes.len(), "applied camera-linked light state");
+        writes
     }
 
     pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
