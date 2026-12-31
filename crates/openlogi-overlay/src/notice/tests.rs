@@ -188,16 +188,72 @@ fn the_window_fits_its_cards_and_their_shadow() {
 #[test]
 fn the_stack_sits_centred_above_the_bottom_edge() {
     let area = Bounds::new(point(px(0.0), px(37.0)), size(px(1512.0), px(875.0)));
-    let origin = bottom_centre(area, stack_size(1));
+    let origin = bottom_centre(area, stack_size(1), px(BOTTOM_MARGIN));
     // (1512 - 344) / 2 = 584; 37 + 875 - 88 - 48 = 776.
     assert_eq!(origin, point(px(584.0), px(776.0)));
+}
+
+/// The test display is 1920×1080.
+#[gpui::test]
+fn indicators_open_at_the_notices_place_and_above_them_while_they_show(cx: &mut TestAppContext) {
+    let origins = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            [
+                crate::lock_key::window_options(cx),
+                crate::backlight::window_options(cx),
+            ]
+            .map(|options| {
+                options
+                    .window_bounds
+                    .map(|bounds| bounds.get_bounds().origin)
+            })
+        })
+    };
+    // Centred: (1920 - 360) / 2 = 780 and (1920 - 280) / 2 = 820. With no notice
+    // the bottom edges sit 48 px up: 1080 - 48 - 72 = 960 and 1080 - 48 - 88 = 944.
+    assert_eq!(
+        origins(cx),
+        [
+            Some(point(px(780.0), px(960.0))),
+            Some(point(px(820.0), px(944.0)))
+        ]
+    );
+
+    let cards = vec![
+        low_battery(1, None, Some(15)),
+        low_battery(2, None, Some(9)),
+    ];
+    let notice = cx.open_window(stack_size(2), |_, _| NoticeView {
+        cards,
+        shelf: Rc::new(RefCell::new(NoticeShelf::default())),
+    });
+    // Two cards make a window of 2 × 64 + 8 + 2 × 12 = 160 px.
+    assert_eq!(
+        origins(cx),
+        [
+            Some(point(px(780.0), px(800.0))),
+            Some(point(px(820.0), px(784.0)))
+        ]
+    );
+
+    notice
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the notice window is open");
+    assert_eq!(
+        origins(cx),
+        [
+            Some(point(px(780.0), px(960.0))),
+            Some(point(px(820.0), px(944.0)))
+        ],
+        "an indicator returns to the bottom once the notices are gone"
+    );
 }
 
 #[test]
 fn the_stack_stays_inside_an_area_too_small_for_it() {
     let area = Bounds::new(point(px(100.0), px(50.0)), size(px(200.0), px(60.0)));
     assert_eq!(
-        bottom_centre(area, stack_size(1)),
+        bottom_centre(area, stack_size(1), px(BOTTOM_MARGIN)),
         point(px(100.0), px(50.0))
     );
 }

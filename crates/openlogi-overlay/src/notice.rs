@@ -114,13 +114,27 @@ pub(crate) fn stack_size(count: usize) -> Size<Pixels> {
     )
 }
 
-/// Where the lock-key and backlight indicators open: level with the notices, on
-/// the primary display.
+/// How far an indicator sits above the bottom of the usable area: level with the
+/// notices, or on top of the stack while one shows. Both cards are translucent,
+/// so an indicator over a notice would leave neither readable.
+pub(crate) fn indicator_margin(cx: &App) -> Pixels {
+    let stack = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<NoticeView>())
+        .find_map(|notice| {
+            let count = notice.read(cx).ok()?.cards.len();
+            Some(stack_size(count).height)
+        });
+    px(BOTTOM_MARGIN) + stack.unwrap_or_default()
+}
+
+/// Where the lock-key and backlight indicators open on the primary display.
 pub(crate) fn indicator_bounds(cx: &App, size: Size<Pixels>) -> gpui::Bounds<Pixels> {
     let origin = cx
         .primary_display()
         .map_or_else(gpui::Point::default, |display| {
-            bottom_centre(display.visible_bounds(), size)
+            bottom_centre(display.visible_bounds(), size, indicator_margin(cx))
         });
     gpui::Bounds::new(origin, size)
 }
@@ -130,10 +144,11 @@ pub(crate) fn indicator_bounds(cx: &App, size: Size<Pixels>) -> gpui::Bounds<Pix
 pub(crate) fn bottom_centre(
     area: gpui::Bounds<Pixels>,
     window: Size<Pixels>,
+    margin: Pixels,
 ) -> gpui::Point<Pixels> {
     let desired = gpui::point(
         area.origin.x + (area.size.width - window.width) / 2.0,
-        area.bottom() - window.height - px(BOTTOM_MARGIN),
+        area.bottom() - window.height - margin,
     );
     let max = gpui::point(
         (area.right() - window.width).max(area.origin.x),

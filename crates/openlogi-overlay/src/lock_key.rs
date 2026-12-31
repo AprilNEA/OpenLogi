@@ -12,7 +12,7 @@ use openlogi_ui::action_icons::LOCK_KEY_ICON;
 use openlogi_ui::color::{self, neutral};
 
 use crate::backlight::open_window;
-use crate::notice::indicator_bounds;
+use crate::notice::{indicator_bounds, indicator_margin};
 use crate::platform::IndicatorBackend;
 
 /// Wide enough for the longest translated title on one line.
@@ -96,8 +96,11 @@ pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
     };
     let title = window_title();
     if open.is_empty() {
-        let options = cx.update(|cx| window_options(cx));
-        open_window(options, IndicatorBackend::current(), async |options| {
+        let (options, backend) = cx.update(|cx| {
+            let backend = IndicatorBackend::current(indicator_margin(cx));
+            (window_options(cx), backend)
+        });
+        open_window(options, backend, async |options| {
             let title = title.clone();
             cx.open_window(options, move |window, cx| {
                 window.set_window_title(&title);
@@ -117,7 +120,7 @@ pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
     }
 }
 
-fn window_options(cx: &App) -> WindowOptions {
+pub(crate) fn window_options(cx: &App) -> WindowOptions {
     let bounds = indicator_bounds(cx, Size::new(px(WIDTH), px(HEIGHT)));
     WindowOptions {
         titlebar: None,
