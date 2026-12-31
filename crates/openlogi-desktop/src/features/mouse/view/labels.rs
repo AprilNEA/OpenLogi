@@ -317,10 +317,12 @@ impl RenderOnce for LabelTrigger {
     }
 }
 
-/// The label card's text and icon for one control.
+/// The label card's text and icon for one control. `holds` is the action
+/// holding each long-press button runs where the open profile uses it.
 pub(super) fn binding_label_for_control(
     control: MouseControlId,
     bindings: &std::collections::BTreeMap<ButtonId, Action>,
+    holds: &std::collections::BTreeMap<ButtonId, Action>,
     gesture_buttons: &[ButtonId],
 ) -> BindingLabel {
     if control
@@ -339,8 +341,16 @@ pub(super) fn binding_label_for_control(
                 .get(&button)
                 .cloned()
                 .unwrap_or_else(|| default_binding(button));
+            let press = localized_action_label(&action);
             BindingLabel {
-                text: localized_action_label(&action),
+                text: match holds.get(&button) {
+                    Some(hold) => tr!(
+                        "actions.press_and_hold_actions",
+                        press => press.to_string(),
+                        hold => localized_action_label(hold).to_string()
+                    ),
+                    None => press,
+                },
                 icon: Some(action_icon_path(&action)),
             }
         }
