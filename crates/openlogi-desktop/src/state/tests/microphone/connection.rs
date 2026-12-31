@@ -91,10 +91,14 @@ fn see(cx: &mut gpui::TestAppContext, inventory: DeviceInventory) {
 
 /// Unplug the microphone and plug it in again where it was.
 fn replug(cx: &mut gpui::TestAppContext) {
+    see(cx, offline_microphone());
+    see(cx, mic_inventory(true, false));
+}
+
+fn offline_microphone() -> DeviceInventory {
     let mut offline = mic_inventory(true, false);
     offline.paired[0].online = false;
-    see(cx, offline);
-    see(cx, mic_inventory(true, false));
+    offline
 }
 
 /// Connect the same microphone another way: its key stays, its route does
@@ -131,8 +135,8 @@ fn an_answer_from_before_a_replug_does_not_replace_its_reading(cx: &mut gpui::Te
     replug(cx);
     assert_eq!(
         shown_gain(cx),
-        Load::Ready(Arc::new(gain(50))),
-        "the choice went to the earlier connection, so it is not known to hold"
+        Load::Loading,
+        "nothing from the earlier connection is known to hold"
     );
     let fresh = context.gain_read();
     answer_read(cx, fresh, 30);
@@ -154,6 +158,63 @@ fn a_refusal_from_before_a_new_route_reads_nothing(cx: &mut gpui::TestAppContext
     let events = context.answer_write(cx, write, Err(WriteError::AgentUnavailable));
 
     assert!(events.is_empty(), "nothing changed");
+    assert!(context.gain_reads().is_empty());
+}
+
+#[gpui::test]
+fn an_answer_that_comes_while_offline_waits_for_the_microphones_return(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut context = create_test_context(cx);
+    for answer in [Err(WriteError::AgentUnavailable), Ok(gain(70))] {
+        let write = context.choose_gain(cx, 70);
+        see(cx, offline_microphone());
+
+        let events = context.answer_write(cx, write, answer);
+
+        assert!(context.gain_reads().is_empty(), "nothing can answer yet");
+        assert!(events.is_empty(), "nothing changed");
+        see(cx, mic_inventory(true, false));
+        assert_eq!(shown_gain(cx), Load::Loading);
+        let fresh = context.gain_read();
+        answer_read(cx, fresh, 30);
+        assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(30))));
+        assert!(context.gain_reads().is_empty(), "one read is enough");
+    }
+}
+
+/// Only an offline microphone is left unread: one that is merely not on
+/// screen can still answer.
+#[gpui::test]
+fn a_refusal_reads_an_online_microphone_that_is_not_selected(cx: &mut gpui::TestAppContext) {
+    let (state, commands) = yeti_x_beside_a_mouse();
+    let key = state.current_record().expect("microphone").device_key();
+    install(state, cx);
+    let mut context = TestContext { key, commands };
+    assert_eq!(answer_every_read(drain(&mut context.commands), KNOBS), 5);
+    cx.run_until_parked();
+    let write = context.choose_gain(cx, 70);
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| select(state, false)));
+
+    let _ = context.answer_write(cx, write, Err(WriteError::AgentUnavailable));
+
+    let again = context.gain_read();
+    answer_read(cx, again, 55);
+    let _ = cx.update(|cx| AppState::update(cx, |state, _| select(state, true)));
+    assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(55))));
+}
+
+#[gpui::test]
+fn a_change_announced_while_offline_waits_for_the_microphones_return(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut context = create_test_context(cx);
+    see(cx, offline_microphone());
+
+    let mut changed = offline_microphone();
+    changed.paired[0].settings_revision = 1;
+    see(cx, changed);
+
     assert!(context.gain_reads().is_empty());
 }
 

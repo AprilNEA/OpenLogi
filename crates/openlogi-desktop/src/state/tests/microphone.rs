@@ -375,15 +375,16 @@ fn a_reconnect_reads_volume_and_pattern_again(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     drain(&mut receiver);
-    let _ = cx.update(|cx| {
-        AppState::update(cx, |state, _| {
+    cx.update(|cx| {
+        let _ = AppState::update(cx, |state, _| {
             state.refresh_inventories(
                 &[output_inventory(true, true)],
                 &[],
                 &AssetResolver::new(),
                 &[],
             )
-        })
+        });
+        AppState::load_current_device_reads(cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -633,15 +634,16 @@ fn a_reconnect_reads_the_microphone_again(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     drain(&mut receiver);
-    let _ = cx.update(|cx| {
-        AppState::update(cx, |state, _| {
+    cx.update(|cx| {
+        let _ = AppState::update(cx, |state, _| {
             state.refresh_inventories(
                 &[mic_inventory(true, true)],
                 &[],
                 &AssetResolver::new(),
                 &[],
             )
-        })
+        });
+        AppState::load_current_device_reads(cx);
     });
     cx.run_until_parked();
     assert_eq!(
