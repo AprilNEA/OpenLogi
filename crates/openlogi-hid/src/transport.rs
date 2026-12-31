@@ -476,23 +476,8 @@ fn configure_channel_sw_ids(channel: &mut HidppChannel, node: &NodeId) -> Result
     Ok(())
 }
 
-pub(crate) async fn open_hidpp_channel(
-    dev: &async_hid::Device,
-    device_io: DeviceIoGate,
-) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-    open_hidpp_channel_inner(dev, device_io, None).await
-}
-
 /// `observer` is installed before the channel's reader thread starts.
-pub(crate) async fn open_hidpp_channel_with_observer(
-    dev: &async_hid::Device,
-    device_io: DeviceIoGate,
-    observer: Arc<dyn ChannelObserver>,
-) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-    open_hidpp_channel_inner(dev, device_io, Some(observer)).await
-}
-
-async fn open_hidpp_channel_inner(
+pub(crate) async fn open_hidpp_channel(
     dev: &async_hid::Device,
     device_io: DeviceIoGate,
     observer: Option<Arc<dyn ChannelObserver>>,
@@ -506,45 +491,28 @@ async fn open_hidpp_channel_inner(
     // route by report id (see WindowsHidppChannel). Elsewhere one node carries
     // both reports (or is long-only), handled by AsyncHidChannel.
     #[cfg(target_os = "windows")]
-    {
-        let raw = WindowsHidppChannel::open(dev, info.clone(), device_io)
-            .await
-            .map_err(backend_error)?;
-        let channel = match hidpp_channel_from_raw(raw, observer).await {
-            Ok(mut c) => {
-                configure_channel_sw_ids(&mut c, &node_id(&info))?;
-                Arc::new(c)
-            }
-            Err(e) => {
-                debug!(name = %info.name, error = ?e, "not a HID++ channel");
-                return Ok(None);
-            }
-        };
-        Ok(Some(channel))
-    }
+    let raw = WindowsHidppChannel::open(dev, info.clone(), device_io)
+        .await
+        .map_err(backend_error)?;
 
     #[cfg(not(target_os = "windows"))]
-    {
+    let raw = {
         let (reader, writer) = dev.open().await.map_err(open_error)?;
         device_io.ensure_allowed()?;
         let long_only = is_long_only_collection(info.usage_page, info.usage_id);
-        let raw = AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io);
-        let channel = match hidpp_channel_from_raw(raw, observer).await {
-            Ok(mut c) => {
-                configure_channel_sw_ids(&mut c, &node_id(&info))?;
-                Arc::new(c)
-            }
-            Err(e) => {
-                debug!(name = %info.name, error = ?e, "not a HID++ channel");
-                return Ok(None);
-            }
-        };
-        // Logged once per actual open. The inventory watcher reuses channels across
-        // reconciliations, so a steadily-connected device should log this on first
-        // sight (and on reconnect) only — not every pass.
-        debug!(name = %info.name, vid = format_args!("{:04x}", info.vendor_id), "opened HID++ channel");
-        Ok(Some(channel))
-    }
+        AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io)
+    };
+    let mut channel = match hidpp_channel_from_raw(raw, observer).await {
+        Ok(channel) => channel,
+        Err(error) => {
+            debug!(name = %info.name, ?error, "not a HID++ channel");
+            return Ok(None);
+        }
+    };
+    configure_channel_sw_ids(&mut channel, &node_id(&info))?;
+    // The inventory watcher reuses channels, so log actual opens only.
+    debug!(name = %info.name, vid = format_args!("{:04x}", info.vendor_id), "opened HID++ channel");
+    Ok(Some(Arc::new(channel)))
 }
 
 pub(crate) async fn hidpp_channel_from_raw(

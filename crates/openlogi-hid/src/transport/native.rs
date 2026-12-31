@@ -18,13 +18,14 @@ use openlogi_device::backend::{
 };
 
 use crate::recording::{
-    RecordedChannelOpenOutcome, RecordedRawWriterOpenOutcome, RecordingRawWriter, RecordingSink,
+    ChannelCapture, RecordedChannelOpenOutcome, RecordedRawWriterOpenOutcome, RecordingRawWriter,
+    RecordingSink,
 };
 
 use super::hotplug::LogitechNodes;
 use super::{
     device_io_gate, enumerate_devices, is_hidpp_node, node_vendor_ids, open_hidpp_channel,
-    open_hidpp_channel_with_observer, watch_nodes,
+    watch_nodes,
 };
 
 /// On macOS, `async-hid` emits one [`Device`] per usage pair, but every one of
@@ -178,35 +179,30 @@ impl HidBackend for NativeBackend {
     }
 
     async fn open_hidpp(&self, node: &NodeInfo) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-        let Some(recording) = &self.recording else {
+        let mut capture = self
+            .recording
+            .as_ref()
+            .map(|recording| recording.begin_channel(node.clone()))
+            .transpose()
+            .map_err(|error| BackendError::Backend(error.to_string()))?;
+        let observer = capture.as_ref().map(ChannelCapture::observer);
+        let result = async {
             self.device_io.ensure_allowed()?;
             let device = self.handle(node)?;
-            return open_hidpp_channel(&device, self.device_io.clone()).await;
-        };
-
-        let mut capture = recording
-            .begin_channel(node.clone())
-            .map_err(|error| BackendError::Backend(error.to_string()))?;
-        let observer = capture.observer();
-        let result = match self.device_io.ensure_allowed() {
-            Ok(()) => match self.handle(node) {
-                Ok(device) => {
-                    open_hidpp_channel_with_observer(&device, self.device_io.clone(), observer)
-                        .await
-                }
-                Err(error) => Err(error),
-            },
-            Err(suspended) => Err(suspended.into()),
-        };
-        let outcome = match &result {
-            Ok(Some(channel)) => RecordedChannelOpenOutcome::Opened {
-                supports_short: channel.report_support.supports_short(),
-                supports_long: channel.report_support.supports_long(),
-            },
-            Ok(None) => RecordedChannelOpenOutcome::NotHidpp,
-            Err(error) => RecordedChannelOpenOutcome::Failed(error.to_string()),
-        };
-        capture.complete(outcome);
+            open_hidpp_channel(&device, self.device_io.clone(), observer).await
+        }
+        .await;
+        if let Some(capture) = &mut capture {
+            let outcome = match &result {
+                Ok(Some(channel)) => RecordedChannelOpenOutcome::Opened {
+                    supports_short: channel.report_support.supports_short(),
+                    supports_long: channel.report_support.supports_long(),
+                },
+                Ok(None) => RecordedChannelOpenOutcome::NotHidpp,
+                Err(error) => RecordedChannelOpenOutcome::Failed(error.to_string()),
+            };
+            capture.complete(outcome);
+        }
         result
     }
 
