@@ -35,9 +35,9 @@ use super::features::{BatteryProbe, ProbedFeatures};
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v21 adds the `0x4523` index to `EventFeatureIndices`, for the Game Mode
+/// v22 adds the `0x4523` index to `EventFeatureIndices`, for the Game Mode
 /// indicator.
-const SCHEMA_VERSION: u32 = 21;
+const SCHEMA_VERSION: u32 = 22;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.

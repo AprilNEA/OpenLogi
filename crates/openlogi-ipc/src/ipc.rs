@@ -38,14 +38,11 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
-///      the default input mute action and indicator, including its display
-///      options. `Action::{MouseButton6, MouseButton7, MouseButton8,
-///      MouseButton9}` appended after them — extra mouse buttons 6-9 as
-///      bindable output.
+/// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
+///      swipe while held and dragged.
 ///      `LockKey::GameMode` appended — a gaming keyboard's Game Mode turning
 ///      on or off, for the lock-key indicator.
-pub const PROTOCOL_VERSION: u32 = 48;
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 mod button_map;
 mod device;
+mod drag_hold;
 #[cfg(feature = "fs")]
 mod edit;
 #[cfg(feature = "fs")]
@@ -76,10 +77,9 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v12 adds `clipboard` to the `[flow]` section. A file without it loads with
-/// clipboard sync on. It also adds the microphone indicator settings, off when
-/// absent.
-pub const SCHEMA_VERSION: u32 = 12;
+/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
+/// bindings.
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

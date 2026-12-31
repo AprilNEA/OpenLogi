@@ -181,12 +181,13 @@ enum PressBehavior {
     },
     /// Release must not also fire the short action.
     LongPressFired,
-    WheelHoldPending {
+    /// A wheel-hold or drag-hold press that has not been used yet.
+    HoldPending {
         click: Action,
     },
-    /// The wheel moved during the press, which made it a virtual thumb wheel;
+    /// The hold was used, as a virtual thumb wheel or a trackpad drag, so
     /// release fires nothing.
-    WheelHoldScrolled,
+    HoldUsed,
 }
 
 impl PressBehavior {
@@ -200,7 +201,10 @@ impl PressBehavior {
                 long: binding.long().clone(),
                 deadline: pressed_at + LONG_PRESS_THRESHOLD,
             },
-            Some(Binding::WheelHold(binding)) => Self::WheelHoldPending {
+            Some(Binding::WheelHold(binding)) => Self::HoldPending {
+                click: binding.click().clone(),
+            },
+            Some(Binding::DragHold(binding)) => Self::HoldPending {
                 click: binding.click().clone(),
             },
         }
@@ -212,8 +216,8 @@ impl PressBehavior {
             Self::LifecycleOnly
             | Self::Immediate(_)
             | Self::LongPressFired
-            | Self::WheelHoldPending { .. }
-            | Self::WheelHoldScrolled => None,
+            | Self::HoldPending { .. }
+            | Self::HoldUsed => None,
         }
     }
 
@@ -223,25 +227,24 @@ impl PressBehavior {
             Self::LifecycleOnly
             | Self::LongPressPending { .. }
             | Self::LongPressFired
-            | Self::WheelHoldPending { .. }
-            | Self::WheelHoldScrolled => None,
+            | Self::HoldPending { .. }
+            | Self::HoldUsed => None,
         }
     }
 
     fn release_action(&self) -> Option<&Action> {
         match self {
             Self::LongPressPending { short, .. } => Some(short),
-            Self::WheelHoldPending { click } => Some(click),
-            Self::LifecycleOnly
-            | Self::Immediate(_)
-            | Self::LongPressFired
-            | Self::WheelHoldScrolled => None,
+            Self::HoldPending { click } => Some(click),
+            Self::LifecycleOnly | Self::Immediate(_) | Self::LongPressFired | Self::HoldUsed => {
+                None
+            }
         }
     }
 
-    fn wheel_moved(&mut self) {
-        if matches!(self, Self::WheelHoldPending { .. }) {
-            *self = Self::WheelHoldScrolled;
+    fn hold_used(&mut self) {
+        if matches!(self, Self::HoldPending { .. }) {
+            *self = Self::HoldUsed;
         }
     }
 
@@ -329,7 +332,7 @@ enum ButtonInput {
     Up { key: PressKey, released_at: Instant },
     Pulse(ActivePress),
     TriggerWhilePressed { token: PressToken, action: Action },
-    WheelWhilePressed { token: PressToken },
+    HoldUsedWhilePressed { token: PressToken },
 }
 
 enum ButtonCommand {
@@ -372,11 +375,11 @@ impl ButtonState {
         self.active.remove(&token.key)
     }
 
-    fn wheel_moved(&mut self, token: &PressToken) {
+    fn hold_used(&mut self, token: &PressToken) {
         if let Some(press) = self.active.get_mut(&token.key)
             && press.token == *token
         {
-            press.behavior.wheel_moved();
+            press.behavior.hold_used();
         }
     }
 
@@ -410,10 +413,14 @@ impl ButtonState {
         // A lifecycle-only press (a gesture hold) holds no output, and its own
         // swipe may be what changed the hovered window (Next Desktop). Follow
         // the pointer instead of canceling, so one hold can chain swipes; the
-        // press-time focus fallback stays with it.
+        // press-time focus fallback stays with it. A hold already used (a
+        // drag hold mid-swipe, a wheel hold that scrolled) owes no output
+        // either, and a drag through Spaces moves the window under it.
         for press in self.active.values_mut() {
-            if press.behavior == PressBehavior::LifecycleOnly
-                && let ActionDispatchTarget::Pointer { target, .. } = &mut press.target
+            if matches!(
+                press.behavior,
+                PressBehavior::LifecycleOnly | PressBehavior::HoldUsed
+            ) && let ActionDispatchTarget::Pointer { target, .. } = &mut press.target
             {
                 *target = current;
             }
@@ -602,14 +609,20 @@ impl ButtonInputHandle {
         )
     }
 
-    pub(crate) fn try_wheel_while_pressed(&self, token: &PressToken) -> bool {
+    /// A binding, profile or capture-owner change since the press ends its
+    /// generation.
+    pub(crate) fn is_current(&self, token: &PressToken) -> bool {
+        token.generation == self.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn try_hold_used_while_pressed(&self, token: &PressToken) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         if token.generation != generation {
             return false;
         }
         self.try_input(
             generation,
-            ButtonInput::WheelWhilePressed {
+            ButtonInput::HoldUsedWhilePressed {
                 token: token.clone(),
             },
         )

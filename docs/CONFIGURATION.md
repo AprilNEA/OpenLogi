@@ -66,10 +66,11 @@ v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
 sync on.
 v12 also adds the microphone indicator settings. A v11 file without them loads
 with the indicator off.
+v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
 
 ## Shape
 
-`schema_version` is required and currently `12`. `selected_device` is an
+`schema_version` is required and currently `13`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -146,15 +147,18 @@ optional physical device key.
   is back on. A notice already on screen still closes on its own.
 - `lock_key_notifications` (default `true`): when a keyboard with the HID++
   `LockKeyState` feature (`0x4220`) reports Caps Lock turning on or off, the
-  agent shows an indicator in the centre of the screen for 1.5 seconds. On
-  Windows and Linux it does the same for Num Lock and Scroll Lock. macOS gives
-  those two keys no meaning, so they show nothing there. A change replaces the
-  one on screen. The state a keyboard reports when it connects is not
-  announced. With the setting off the agent shows nothing, and an indicator
+  agent shows an indicator at the bottom of the primary display for 1.5
+  seconds. On Windows and Linux it does the same for Num Lock and Scroll Lock.
+  macOS gives those two keys no meaning, so they show nothing there. A change
+  replaces the one on screen. The state a keyboard reports when it connects is
+  not announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown. A gaming
   keyboard whose Game Mode key reports over `0x4523`, such as the PRO X TKL
   LIGHTSPEED, has Game Mode turning on or off shown the same way, on every
-  platform.
+  platform. The keyboard backlight indicator opens in the same place. While a
+  low-battery notice is showing on that display, both open above it, and a
+  notice that appears later closes them. On Wayland the compositor picks the
+  display, and one without layer-shell support picks the position too.
 - `microphone_mute_indicator` (default `false`, macOS only): show a badge while
   the default input's Core Audio master mute property reports muted.
   `microphone_indicator_show_text` (default `true`) includes the label; set it
@@ -882,15 +886,54 @@ OpenLogi, so OpenLogi hands both back to the firmware when the binding changes,
 the device disconnects, or the agent exits. It never sets the firmware's
 persistent flag, so the diversion does not outlive a device power cycle.
 
-In the desktop app, select `Back` or `Forward` in the default profile and turn
-on **Hold to scroll sideways**. The switch appears only on mice that report raw
-wheel on that button; a binding carried over to another mouse still shows it,
-so it can be turned off. Picking a different action for the button keeps the
-wheel hold and changes `click`. A button in gesture mode offers the switch too:
-turning it on leaves gesture mode with the gesture map's `Click` as the press,
-and turning gestures back on restores the saved directions. The setting is per
-device, not per application: an app profile that gives the button its own
-action replaces the wheel hold in that application.
+In the desktop app, select `Back` or `Forward` in the default profile and pick
+**Hold to scroll sideways** in the **Mode** list. The list shows one row per
+way the button can behave: **Single action**, **Gestures**, **Hold to scroll
+sideways** and **Hold and drag**, each only on mice that can run it. A mode
+carried over to another mouse stays listed while the button is in it, so it can
+be left. Picking a mode keeps the button's click action: leaving gesture mode
+keeps the gesture map's `Click` as the press, and picking **Gestures** again
+restores the saved directions. Picking a different action for the button keeps
+the wheel hold and changes `click`. The setting is per device, not per
+application, so the list shows only in the default profile: an app profile that
+gives the button its own action replaces the wheel hold in that application.
+
+A drag-hold binding on `Back` or `Forward` plays a trackpad swipe while the
+button is held and the mouse moves, as Mac Mouse Fix's click and drag does:
+
+```toml
+Back = { click = "Paste", drag = "ThreeFingerSwipe" }
+Forward = { click = "Copy", drag = "TwoFingerSwipe" }
+```
+
+`TwoFingerSwipe` scrolls the view under the pointer with the hand, glides
+on after a flick, and swipes between pages where the app supports it.
+`ThreeFingerSwipe` switches Spaces sideways, opens Mission Control upward and
+App Exposé downward, following the hand; on release the Dock finishes or
+springs back as it does on a trackpad. Releasing the button before the mouse
+has moved about 0.3 mm fires `click`; a press that dragged fires nothing else.
+OpenLogi works that distance out from the DPI it last set, or from 1000 DPI when
+it never set one. While a drag-hold button is held, the thumb wheel beside it is
+ignored, so a thumb brushing it does not scroll sideways mid-swipe.
+
+The swipe needs macOS, raw-XY reporting on that button (the device reports
+it as the `drag_hold` capability), and the mouse hook, so OpenLogi can post
+events (the Accessibility permission). Without them OpenLogi captures the
+button for `click` alone. The pointer stays still while you drag, as on a
+trackpad: OpenLogi cannot tell when a page stops scrolling, so a pointer
+following the hand would run off the page at its end. Canceling the press, by a capture change or
+a binding reload, ends the swipe without a glide, and a session that ends
+stops a glide still running.
+
+In the desktop app, select `Back` or `Forward` in the default profile, pick
+**Hold and drag** in the **Mode** list, and choose what the drag plays:
+**Scroll and swipe pages** (`TwoFingerSwipe`) or **Spaces and Mission Control**
+(`ThreeFingerSwipe`). The mode appears only on macOS, on mice that report raw
+XY on that button. A binding carried over still shows it without the swipe
+choice, so it can be left.
+Picking a different action keeps the drag and changes `click`. Like wheel hold
+it is per device: an app profile that gives the button its own action replaces
+it there.
 
 An Actions Ring entry wraps the action and may add an icon or literal label:
 
