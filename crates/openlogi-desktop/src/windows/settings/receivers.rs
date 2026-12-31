@@ -118,7 +118,6 @@ fn occupant_field(
             .child(action_button(
                 SharedString::from(format!("receiver-{receiver_index}-unpair-{slot}")),
                 tr!("receivers.unpair"),
-                pal,
                 move |cx| {
                     let name = slot_name(cx, &occupant);
                     AppState::apply(cx, |state| {

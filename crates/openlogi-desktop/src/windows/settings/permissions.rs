@@ -12,15 +12,9 @@ use super::{
 #[cfg(target_os = "macos")]
 use super::{AppState, InteractiveElement, Permission};
 use super::{Entity, IconName, Palette, SettingPage, SettingsView};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::ui::components::control_button;
-#[cfg(target_os = "macos")]
-use crate::ui::theme::FocusRingStyle as _;
-#[cfg(target_os = "macos")]
-use crate::ui::theme::PressableStyle as _;
 use crate::ui::theme::Typography as _;
-#[cfg(target_os = "macos")]
-use gpui_kit::base::Button as BaseButton;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use openlogi_permissions as permissions;
 #[cfg(target_os = "linux")]
@@ -473,20 +467,10 @@ fn permission_field(
         .debug_selector(move || format!("{id}-field"))
         .child(status_el)
         .child(
-            BaseButton::new(id)
+            control_button(id)
+                .outline()
                 .debug_selector(move || id.into())
-                .accessibility_label(action_label.clone())
-                .px_2()
-                .py_1()
-                .rounded(pal.control_radius)
-                .border_1()
-                .border_color(pal.border)
-                .text_caption()
-                .cursor_pointer()
-                .bg(pal.control)
-                .pressable_fill(false, pal)
-                .focus_visible(move |s| s.focus_ring(pal))
-                .child(action_label)
+                .label(action_label)
                 .on_click(move |event, window, cx| {
                     // Accessibility must be prompted in the agent (it owns the
                     // hook); prompting in the GUI would authorize the wrong

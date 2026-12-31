@@ -9,8 +9,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, button::Button, h_flex,
-    input::InputState, scroll::ScrollableElement as _, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, h_flex, input::InputState,
+    scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, default_binding, default_binding_on,
@@ -409,8 +409,7 @@ fn inherited_gesture_inspector(
             app => app.to_string()
         )))
         .child(
-            Button::new("inspector-edit-default-gestures")
-                .small()
+            control_button("inspector-edit-default-gestures")
                 .w_full()
                 .label(tr!("actions.edit_default_gestures"))
                 .on_click(move |_, _, cx| {
@@ -728,8 +727,7 @@ fn thumbwheel_inspector(
         .when(is_overridden, |panel| {
             let observer = picker.view.clone();
             panel.child(
-                Button::new("inspector-thumbwheel-use-default")
-                    .small()
+                control_button("inspector-thumbwheel-use-default")
                     .w_full()
                     .icon(IconName::Undo)
                     .label(tr!("profiles.use_the_default_profile"))
@@ -1143,7 +1141,7 @@ fn custom_shortcut_editor(
                 )
                 .child(
                     div().track_focus(picker.shortcut_record_focus).child(
-                        Button::new(format!("{id_prefix}-custom-shortcut-record"))
+                        control_button(format!("{id_prefix}-custom-shortcut-record"))
                             .debug_selector(move || format!("{id_prefix}-custom-shortcut-record"))
                             .compact()
                             .selected(recording)
@@ -1160,7 +1158,7 @@ fn custom_shortcut_editor(
                     ),
                 )
                 .child(
-                    Button::new(format!("{id_prefix}-custom-shortcut-add"))
+                    control_button(format!("{id_prefix}-custom-shortcut-add"))
                         .debug_selector(move || format!("{id_prefix}-custom-shortcut-add"))
                         .compact()
                         .label(tr!("common.add"))

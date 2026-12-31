@@ -24,7 +24,7 @@ use crate::features::binding_editor::{
     PickFn, application_editor, compact_panel, divider, editor_scroll_list, title,
 };
 use crate::state::AppState;
-use crate::ui::components::{MenuRow, control_input};
+use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{self, Palette, Typography as _};
 use gpui::{
     App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
@@ -237,7 +237,7 @@ fn application_editor_card(
                 ))
                 .child(
                     h_flex().justify_end().child(
-                        Button::new("editor-cancel")
+                        control_button("editor-cancel")
                             .ghost()
                             .label(tr!("common.cancel"))
                             .on_click(move |_e, _window, cx| {
@@ -269,7 +269,7 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
         .gap_2()
         .justify_end()
         .child(
-            Button::new("editor-cancel")
+            control_button("editor-cancel")
                 .ghost()
                 .label(tr!("common.cancel"))
                 .on_click(move |_e, _window, cx| {
@@ -277,7 +277,7 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
                 }),
         )
         .child(
-            Button::new("editor-save")
+            control_button("editor-save")
                 .debug_selector(|| "key-editor-save".into())
                 .primary()
                 .label(tr!("common.save"))
@@ -355,7 +355,7 @@ fn workflow_editor_card(
                         }),
                 )
                 .child(
-                    Button::new("wf-save")
+                    control_button("wf-save")
                         .primary()
                         .label(tr!("actions.save_workflow"))
                         .on_click({
