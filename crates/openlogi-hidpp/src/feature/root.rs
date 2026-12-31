@@ -26,8 +26,7 @@ impl CreatableFeature for RootFeature {
 impl Feature for RootFeature {}
 
 impl RootFeature {
-    /// If the device only supports the root feature version 1, the
-    /// [`FeatureInformation::version`] field will be `0` for all features.
+    /// `None` when the device does not have the feature.
     pub async fn get_feature(&self, id: u16) -> Result<Option<FeatureInformation>, Hidpp20Error> {
         self.get_feature_with(id, crate::protocol::WriteCompletion::Bounded)
             .await
@@ -50,12 +49,10 @@ impl RootFeature {
     ) -> Result<Option<FeatureInformation>, Hidpp20Error> {
         let [id_hi, id_lo] = id.to_be_bytes();
         let args = [id_hi, id_lo, 0];
-        let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(0, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(0, args).await
-            }
-        }?;
+        let response = self
+            .endpoint
+            .call_with_completion(0, args, completion)
+            .await?;
         let payload = response.extend_payload();
         if payload[0] == 0 {
             return Ok(None);
@@ -101,7 +98,7 @@ pub struct FeatureInformation {
     /// version of the same feature will behave as expected for every later
     /// version.
     ///
-    /// This field was added in feature version 1 and will be `0` for all older
-    /// versions.
+    /// Version 1 of the root feature added this field. A device with version 0
+    /// answers `0` for every feature.
     pub version: u8,
 }

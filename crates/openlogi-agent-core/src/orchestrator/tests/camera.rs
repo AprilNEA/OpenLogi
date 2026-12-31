@@ -9,7 +9,7 @@ fn camera_automation_overrides_only_effective_power() {
         LightSettings {
             enabled: true,
             auto_camera: true,
-            brightness_percent: 65,
+            brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         },
@@ -20,7 +20,7 @@ fn camera_automation_overrides_only_effective_power() {
     assert_eq!(
         orch.effective_light_settings(key).map(|light| (
             light.enabled,
-            light.brightness_percent,
+            light.brightness_percent.into_inner(),
             light.temperature_kelvin
         )),
         Some((false, 65, Some(4600)))
@@ -30,7 +30,7 @@ fn camera_automation_overrides_only_effective_power() {
     assert_eq!(
         orch.effective_light_settings(key).map(|light| (
             light.enabled,
-            light.brightness_percent,
+            light.brightness_percent.into_inner(),
             light.temperature_kelvin
         )),
         Some((true, 65, Some(4600)))
@@ -50,7 +50,7 @@ fn manual_camera_light_override_is_transient() {
         LightSettings {
             enabled: true,
             auto_camera: true,
-            brightness_percent: 65,
+            brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         },
@@ -94,7 +94,7 @@ fn config_reload_keeps_manual_override_for_parameter_edits() {
         LightSettings {
             enabled: false,
             auto_camera: true,
-            brightness_percent: 65,
+            brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         },
@@ -109,7 +109,7 @@ fn config_reload_keeps_manual_override_for_parameter_edits() {
         LightSettings {
             enabled: false,
             auto_camera: true,
-            brightness_percent: 80,
+            brightness_percent: openlogi_core::hid::Percent::clamped(80),
             temperature_kelvin: Some(6500),
             color: None,
         },
@@ -119,7 +119,7 @@ fn config_reload_keeps_manual_override_for_parameter_edits() {
     assert_eq!(
         orch.effective_light_settings(key).map(|light| (
             light.enabled,
-            light.brightness_percent,
+            light.brightness_percent.into_inner(),
             light.temperature_kelvin
         )),
         Some((true, 80, Some(6500)))
@@ -136,7 +136,7 @@ fn config_reload_clears_override_when_camera_mode_changes() {
         LightSettings {
             enabled: true,
             auto_camera: true,
-            brightness_percent: 65,
+            brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         },
@@ -150,7 +150,7 @@ fn config_reload_clears_override_when_camera_mode_changes() {
         LightSettings {
             enabled: true,
             auto_camera: false,
-            brightness_percent: 65,
+            brightness_percent: openlogi_core::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         },

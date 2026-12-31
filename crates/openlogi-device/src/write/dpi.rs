@@ -1,12 +1,12 @@
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hidpp::{
-    channel::{ChannelError, HidppChannel},
+    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature,
-        adjustable_dpi::AdjustableDpiFeature,
+        adjustable_dpi::{AdjustableDpiFeature, DefaultDpiQuery},
         device_information::DeviceInformationFeature,
         extended_dpi::{
             DpiDirection, DpiRange, ExtendedDpiFeature, SensorCapabilities, SetDpiParameters,
@@ -17,9 +17,9 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::SharedChannel;
 use crate::backend::HidBackend;
-use crate::channel::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
+use crate::channel::route::DeviceRoute;
+use crate::{SharedChannel, WeakSharedChannel};
 
 use super::{HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, with_route};
 
@@ -74,8 +74,7 @@ enum CachedDpiIdentity {
 }
 
 struct CachedDpi {
-    channel: Weak<HidppChannel>,
-    device_index: u8,
+    channel: WeakSharedChannel,
     identity: CachedDpiIdentity,
     kind: CachedDpiKind,
     supported: DpiCapabilities,
@@ -87,17 +86,10 @@ struct CachedDpi {
 static DPI_CACHE: Mutex<Vec<CachedDpi>> = Mutex::new(Vec::new());
 
 fn cached_dpi(
-    channel: &Arc<HidppChannel>,
-    device_index: u8,
+    shared: &SharedChannel,
 ) -> Option<(CachedDpiIdentity, CachedDpiKind, DpiCapabilities)> {
     let mut entries = DPI_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    let pos = entries.iter().position(|entry| {
-        entry.device_index == device_index
-            && entry
-                .channel
-                .upgrade()
-                .is_some_and(|live| Arc::ptr_eq(&live, channel))
-    })?;
+    let pos = entries.iter().position(|entry| entry.channel.is(shared))?;
     let entry = entries.remove(pos);
     let hit = (entry.identity, entry.kind, entry.supported.clone());
     entries.push(entry);
@@ -105,24 +97,18 @@ fn cached_dpi(
 }
 
 fn store_cached_dpi(
-    channel: &Arc<HidppChannel>,
-    device_index: u8,
+    shared: &SharedChannel,
     identity: CachedDpiIdentity,
     kind: CachedDpiKind,
     supported: DpiCapabilities,
 ) {
     let mut entries = DPI_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    entries.retain(|entry| {
-        entry.channel.upgrade().is_some_and(|live| {
-            !(entry.device_index == device_index && Arc::ptr_eq(&live, channel))
-        })
-    });
+    entries.retain(|entry| entry.channel.upgrade().is_some() && !entry.channel.is(shared));
     if entries.len() >= MAX_CACHED_DPI_CHANNELS {
         entries.remove(0);
     }
     entries.push(CachedDpi {
-        channel: Arc::downgrade(channel),
-        device_index,
+        channel: shared.downgrade(),
         identity,
         kind,
         supported,
@@ -130,33 +116,23 @@ fn store_cached_dpi(
 }
 
 fn update_cached_extended_capabilities(
-    channel: &Arc<HidppChannel>,
-    device_index: u8,
+    shared: &SharedChannel,
     sensor_capabilities: SensorCapabilities,
 ) {
     let mut entries = DPI_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(entry) = entries.iter_mut().find(|entry| {
-        entry.device_index == device_index
-            && entry
-                .channel
-                .upgrade()
-                .is_some_and(|live| Arc::ptr_eq(&live, channel))
-    }) && let CachedDpiKind::Extended {
-        sensor_capabilities: slot,
-        ..
-    } = &mut entry.kind
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.channel.is(shared))
+        && let CachedDpiKind::Extended {
+            sensor_capabilities: slot,
+            ..
+        } = &mut entry.kind
     {
         *slot = Some(sensor_capabilities);
     }
 }
 
-fn evict_cached_dpi(channel: &Arc<HidppChannel>, device_index: u8) {
+fn evict_cached_dpi(shared: &SharedChannel) {
     let mut entries = DPI_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    entries.retain(|entry| {
-        entry.channel.upgrade().is_some_and(|live| {
-            !(entry.device_index == device_index && Arc::ptr_eq(&live, channel))
-        })
-    });
+    entries.retain(|entry| entry.channel.upgrade().is_some() && !entry.channel.is(shared));
 }
 
 /// `0x2201 AdjustableDpi` is the original; `0x2202 ExtendedAdjustableDpi` is
@@ -288,7 +264,14 @@ impl DpiFeature {
         let default = match self {
             Self::Adjustable {
                 feature, version, ..
-            } => feature.get_sensor_default_dpi(*version, SENSOR).await?,
+            } => {
+                feature
+                    .get_sensor_default_dpi(DefaultDpiQuery {
+                        feature_version: *version,
+                        sensor_index: SENSOR,
+                    })
+                    .await?
+            }
             Self::Extended { feature, .. } => {
                 let dpi = feature
                     .get_sensor_dpi_parameters(SENSOR)
@@ -310,19 +293,14 @@ impl DpiFeature {
                 let ranges = feature
                     .get_sensor_dpi_ranges(SENSOR, DpiDirection::X)
                     .await?;
-                Ok(expand_dpi_ranges(&ranges))
+                DpiRange::expand(&ranges)
             }
         }
     }
 
     /// Caches `0x2202` sensor capabilities on first read so subsequent writes
     /// skip `getSensorCapabilities`.
-    async fn set_dpi(
-        &mut self,
-        channel: &Arc<HidppChannel>,
-        device_index: u8,
-        dpi: Dpi,
-    ) -> Result<(), Hidpp20Error> {
+    async fn set_dpi(&mut self, shared: &SharedChannel, dpi: Dpi) -> Result<(), Hidpp20Error> {
         let dpi = dpi.into();
         match self {
             Self::Adjustable { feature, .. } => feature.set_sensor_dpi(SENSOR, dpi).await,
@@ -343,7 +321,7 @@ impl DpiFeature {
                 } else {
                     let caps = feature.get_sensor_capabilities(SENSOR).await?.capabilities;
                     *sensor_capabilities = Some(caps);
-                    update_cached_extended_capabilities(channel, device_index, caps);
+                    update_cached_extended_capabilities(shared, caps);
                     caps
                 };
                 let current = feature.get_sensor_dpi_parameters(SENSOR).await?;
@@ -372,47 +350,16 @@ async fn feature_info(
         .map_err(|e| classify_hidpp_error(e, HidppOperation::ResolveFeature, feature_hex))
 }
 
-/// A stepped range's endpoints are inclusive and the high endpoint is always
-/// selectable even when it is not an exact multiple of `step` from the low one.
-/// Adjacent ranges may share an endpoint; `DpiCapabilities::new` deduplicates.
-pub(super) fn expand_dpi_ranges(ranges: &[DpiRange]) -> Vec<u16> {
-    let mut values = Vec::new();
-    for range in ranges {
-        match *range {
-            DpiRange::Fixed(value) => values.push(value),
-            DpiRange::Stepped { from, to, step } => {
-                // `step` is never 0 and `to >= from` — the decoder rejects both
-                // as a malformed response — so this terminates.
-                let mut value = u32::from(from);
-                while value < u32::from(to) {
-                    if let Ok(value) = u16::try_from(value) {
-                        values.push(value);
-                    }
-                    value += u32::from(step);
-                }
-                values.push(to);
-            }
-        }
-    }
-    values
-}
-
 /// Read the current DPI on sensor 0.
 pub async fn get_dpi(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<Dpi, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        get_dpi_on_channel(&channel, index).await
+        get_dpi_on(&channel).await
     })
     .await
 }
 
-async fn get_dpi_on_channel(
-    channel: &Arc<hidpp::channel::HidppChannel>,
-    index: u8,
-) -> Result<Dpi, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+async fn get_dpi_on(shared: &SharedChannel) -> Result<Dpi, WriteError> {
+    let mut device = shared.open().await?;
     let feature = DpiFeature::open(&mut device).await?;
     feature
         .current_dpi()
@@ -441,9 +388,8 @@ pub async fn get_dpi_info(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<DpiInfo, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        get_dpi_info_on_channel(&channel, index).await
+        get_dpi_info_on(&channel).await
     })
     .await
 }
@@ -492,11 +438,12 @@ fn is_stale_cached_feature_error(error: &WriteError) -> bool {
 }
 
 async fn verify_cached_dpi(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     operation: HidppOperation,
 ) -> Result<Option<(CachedDpiKind, DpiCapabilities)>, WriteError> {
-    let Some((identity, kind, supported)) = cached_dpi(channel, index) else {
+    let channel = shared.channel();
+    let index = shared.device_index();
+    let Some((identity, kind, supported)) = cached_dpi(shared) else {
         return Ok(None);
     };
     match identity {
@@ -512,11 +459,11 @@ async fn verify_cached_dpi(
             {
                 Ok(Ok(info)) if info.unit_id == unit_id => Ok(Some((kind, supported))),
                 Ok(Ok(_)) => {
-                    evict_cached_dpi(channel, index);
+                    evict_cached_dpi(shared);
                     Ok(None)
                 }
                 Ok(Err(error)) if is_stale_cached_identity_error(&error) => {
-                    evict_cached_dpi(channel, index);
+                    evict_cached_dpi(shared);
                     Ok(None)
                 }
                 Err(_) => {
@@ -525,15 +472,11 @@ async fn verify_cached_dpi(
                         timeout = ?CACHE_IDENTITY_PROBE_TIMEOUT,
                         "cached DPI identity check timed out; evicting cache"
                     );
-                    evict_cached_dpi(channel, index);
+                    evict_cached_dpi(shared);
                     Ok(None)
                 }
-                Ok(Err(Hidpp20Error::Channel(ChannelError::Timeout))) => {
-                    evict_cached_dpi(channel, index);
-                    Err(WriteError::RequestTimedOut { operation })
-                }
                 Ok(Err(error)) => {
-                    evict_cached_dpi(channel, index);
+                    evict_cached_dpi(shared);
                     Err(classify_hidpp_error(
                         error,
                         operation,
@@ -550,10 +493,11 @@ async fn verify_cached_dpi(
 /// capabilities after a slot replacement.
 async fn probe_cache_identity(
     device: &mut Device,
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
 ) -> Option<CachedDpiIdentity> {
-    if index == DIRECT_DEVICE_INDEX {
+    let channel = shared.channel();
+    let index = shared.device_index();
+    if shared.is_direct() {
         return Some(CachedDpiIdentity::Direct);
     }
     if let Ok(identity) = tokio::time::timeout(CACHE_IDENTITY_PROBE_TIMEOUT, async {
@@ -580,12 +524,12 @@ async fn probe_cache_identity(
     }
 }
 
-pub(super) async fn get_dpi_info_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<DpiInfo, WriteError> {
+/// Read current DPI and supported values on an already-open [`SharedChannel`].
+pub async fn get_dpi_info_on(shared: &SharedChannel) -> Result<DpiInfo, WriteError> {
+    let channel = shared.channel();
+    let index = shared.device_index();
     if let Some((kind, capabilities)) =
-        verify_cached_dpi(channel, index, HidppOperation::ReadDpiCapabilities).await?
+        verify_cached_dpi(shared, HidppOperation::ReadDpiCapabilities).await?
     {
         let feature = DpiFeature::from_cached(channel, index, kind);
         let feature_hex = feature.id();
@@ -597,16 +541,14 @@ pub(super) async fn get_dpi_info_on_channel(
                 });
             }
             Err(error) => {
-                evict_cached_dpi(channel, index);
+                evict_cached_dpi(shared);
                 if !is_stale_cached_hidpp_error(&error) {
                     return Err(classify_dpi_error(feature_hex, error));
                 }
             }
         }
     }
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let feature = DpiFeature::open(&mut device).await?;
     let feature_hex = feature.id();
     let sensor_count = feature
@@ -631,10 +573,9 @@ pub(super) async fn get_dpi_info_on_channel(
     // immediately without extra HID++ traffic. Receiver slots require a live
     // `0x0003` unit ID (populated on the write path so one-shot read probes do
     // not add extra packets to receiver discovery).
-    if index == DIRECT_DEVICE_INDEX {
+    if shared.is_direct() {
         store_cached_dpi(
-            channel,
-            index,
+            shared,
             CachedDpiIdentity::Direct,
             feature.cached_kind(),
             capabilities.clone(),
@@ -664,9 +605,8 @@ pub async fn set_dpi(
     route: &DeviceRoute,
     dpi: Dpi,
 ) -> Result<(), WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        set_dpi_on_channel(&channel, index, dpi).await
+        set_dpi_on(&channel, dpi).await
     })
     .await
 }
@@ -675,27 +615,23 @@ pub async fn set_dpi(
 /// not in the device-reported supported list, and with
 /// [`WriteError::DpiNotApplied`] when the device still reads back a different
 /// value after one re-write.
-pub(super) async fn set_dpi_on_channel(
-    channel: &Arc<hidpp::channel::HidppChannel>,
-    index: u8,
-    dpi: Dpi,
-) -> Result<(), WriteError> {
-    set_dpi_target_on_channel(channel, index, DpiTarget::Value(dpi))
+pub async fn set_dpi_on(shared: &SharedChannel, dpi: Dpi) -> Result<(), WriteError> {
+    set_dpi_target_on(shared, DpiTarget::Value(dpi))
         .await
         .map(|_| ())
 }
 
-/// `None` when [`DpiTarget::Default`] finds no default.
-async fn set_dpi_target_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+/// Returns the DPI written, or `None` when [`DpiTarget::Default`] finds no
+/// default. Resolving and writing in one call keeps both on one transport turn.
+pub async fn set_dpi_target_on(
+    shared: &SharedChannel,
     target: DpiTarget,
 ) -> Result<Option<Dpi>, WriteError> {
-    if let Some((kind, supported)) =
-        verify_cached_dpi(channel, index, HidppOperation::WriteDpi).await?
-    {
+    let channel = shared.channel();
+    let index = shared.device_index();
+    if let Some((kind, supported)) = verify_cached_dpi(shared, HidppOperation::WriteDpi).await? {
         let mut feature = DpiFeature::from_cached(channel, index, kind);
-        match apply_dpi_target(channel, index, &mut feature, &supported, target).await {
+        match apply_dpi_target(shared, &mut feature, &supported, target).await {
             Ok(written) => return Ok(written),
             // Validation / readback verdicts are facts about the device, not a
             // stale cached feature index. Keep the cache and surface directly.
@@ -705,20 +641,18 @@ async fn set_dpi_target_on_channel(
             Err(error) if is_stale_cached_feature_error(&error) => {
                 // Stale cached feature index (e.g., another mouse took the slot):
                 // evict and fall through once to a fresh ping and lookup.
-                evict_cached_dpi(channel, index);
+                evict_cached_dpi(shared);
             }
             Err(error) => {
                 // Explicit device rejection or transport failure: evict the
                 // cache conservatively, and return without sending a duplicate
                 // write to the mouse.
-                evict_cached_dpi(channel, index);
+                evict_cached_dpi(shared);
                 return Err(error);
             }
         }
     }
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let mut feature = DpiFeature::open(&mut device).await?;
     let feature_hex = feature.id();
     let write_error = |e| classify_hidpp_error(e, HidppOperation::WriteDpi, feature_hex);
@@ -728,25 +662,19 @@ async fn set_dpi_target_on_channel(
     // DPI may clamp it, ignore it or reject it, none of which the caller asked
     // for.
     let supported = DpiCapabilities::new(feature.supported_dpi().await.map_err(write_error)?)?;
-    if let Some(identity) = probe_cache_identity(&mut device, channel, index).await {
-        store_cached_dpi(
-            channel,
-            index,
-            identity,
-            feature.cached_kind(),
-            supported.clone(),
-        );
+    if let Some(identity) = probe_cache_identity(&mut device, shared).await {
+        store_cached_dpi(shared, identity, feature.cached_kind(), supported.clone());
     }
-    apply_dpi_target(channel, index, &mut feature, &supported, target).await
+    apply_dpi_target(shared, &mut feature, &supported, target).await
 }
 
 async fn apply_dpi_target(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     feature: &mut DpiFeature,
     supported: &DpiCapabilities,
     target: DpiTarget,
 ) -> Result<Option<Dpi>, WriteError> {
+    let index = shared.device_index();
     let feature_hex = feature.id();
     let write_error = |e| classify_hidpp_error(e, HidppOperation::WriteDpi, feature_hex);
     let dpi = match target {
@@ -763,10 +691,7 @@ async fn apply_dpi_target(
     if !supported.contains(dpi) {
         return Err(WriteError::DpiUnsupported { requested: dpi });
     }
-    feature
-        .set_dpi(channel, index, dpi)
-        .await
-        .map_err(write_error)?;
+    feature.set_dpi(shared, dpi).await.map_err(write_error)?;
     // Read back to confirm the firmware accepted the value. A mismatch is a
     // silent failure mode that's otherwise invisible — a device in a low-power
     // state can ACK the write yet keep the old value. A single re-write
@@ -782,10 +707,7 @@ async fn apply_dpi_target(
         debug!(index, %dpi, "wrote DPI (verified)");
         return Ok(Some(dpi));
     }
-    feature
-        .set_dpi(channel, index, dpi)
-        .await
-        .map_err(write_error)?;
+    feature.set_dpi(shared, dpi).await.map_err(write_error)?;
     match feature.current_dpi().await {
         Ok(retried) if retried == dpi => {
             tracing::info!(
@@ -806,25 +728,6 @@ async fn apply_dpi_target(
             Ok(Some(dpi))
         }
     }
-}
-
-/// The fast path that skips enumeration and channel setup.
-pub async fn set_dpi_on(shared: &SharedChannel, dpi: Dpi) -> Result<(), WriteError> {
-    set_dpi_on_channel(shared.channel(), shared.device_index(), dpi).await
-}
-
-/// Returns the DPI written, or `None` when [`DpiTarget::Default`] finds no
-/// default. Resolving and writing in one call keeps both on one transport turn.
-pub async fn set_dpi_target_on(
-    shared: &SharedChannel,
-    target: DpiTarget,
-) -> Result<Option<Dpi>, WriteError> {
-    set_dpi_target_on_channel(shared.channel(), shared.device_index(), target).await
-}
-
-/// Read current DPI and supported values on an already-open [`SharedChannel`].
-pub async fn get_dpi_info_on(shared: &SharedChannel) -> Result<DpiInfo, WriteError> {
-    get_dpi_info_on_channel(shared.channel(), shared.device_index()).await
 }
 
 #[cfg(test)]

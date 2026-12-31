@@ -34,7 +34,7 @@ use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
 use super::{Holder, InventoryDevice, LocalDevices};
-use crate::flow::handoff::LATE_ARRIVAL;
+use crate::flow::handoff::{LATE_ARRIVAL, TransferId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
@@ -50,7 +50,7 @@ enum Sighting {
     /// taken to be where it was.
     Coming {
         from: PublicKey,
-        transfer_id: u64,
+        transfer_id: TransferId,
         until: Instant,
     },
 }
@@ -134,6 +134,14 @@ impl Presence {
             )
     }
 
+    /// Applies from the next inventory on. Forgets where a device was that is not
+    /// part of Flow any more: its next move would go unseen.
+    pub(crate) fn set_config(&mut self, config: Arc<FlowConfig>) {
+        self.sightings
+            .retain(|key, _| config.devices().iter().any(|device| device.key() == key));
+        self.config = config;
+    }
+
     /// A device that connects here is held here, whatever a peer said before.
     pub(crate) fn inventory_changed(&mut self, inventory: &[InventoryDevice]) {
         let joined = LocalDevices::join(&self.config, inventory);
@@ -211,10 +219,13 @@ impl Presence {
         request: &proto::HandoffRequest,
         now: Instant,
     ) -> bool {
+        let Some(transfer_id) = TransferId::new(request.transfer_id) else {
+            return false;
+        };
         let changed = self.peer_holds(peer, &request.devices);
         let coming = Sighting::Coming {
             from: peer,
-            transfer_id: request.transfer_id,
+            transfer_id,
             until: now + LATE_ARRIVAL,
         };
         self.note(&request.devices, coming);
@@ -224,6 +235,9 @@ impl Presence {
     /// `peer` took a request back before it switched a device: they are still
     /// there.
     pub(crate) fn peer_keeps(&mut self, peer: PublicKey, cancelled: u64) {
+        let Some(cancelled) = TransferId::new(cancelled) else {
+            return;
+        };
         for sighting in self.sightings.values_mut() {
             if let Sighting::Coming {
                 from, transfer_id, ..

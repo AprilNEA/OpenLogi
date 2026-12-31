@@ -15,8 +15,8 @@ use openlogi_core::binding::{
 };
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
-    RingObservation,
+    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
+    Generation, RingObservation,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -80,12 +80,12 @@ pub enum ActionRingRelease {
     /// Held with no slot highlighted, so the ring closed without an action.
     Cancelled {
         /// The session that closed.
-        session_id: u64,
+        session_id: ActionRingSessionId,
     },
     /// Held over a slot, so the ring closed and that slot's action runs.
     Activated {
         /// The session that closed.
-        session_id: u64,
+        session_id: ActionRingSessionId,
         /// The action to run.
         activation: ActionRingActivation,
     },
@@ -132,7 +132,10 @@ impl State {
         matches!(&self.active, Some(session) if !session.actions.is_empty())
     }
 
-    fn active_session(&mut self, session_id: u64) -> Result<&mut Session, ActionRingCommandError> {
+    fn active_session(
+        &mut self,
+        session_id: ActionRingSessionId,
+    ) -> Result<&mut Session, ActionRingCommandError> {
         match self.active.as_mut() {
             Some(session) if session.invocation.session_id == session_id => Ok(session),
             _ => Err(ActionRingCommandError::SessionNotFound),
@@ -169,7 +172,8 @@ impl Default for ActionRingManager {
 impl ActionRingManager {
     /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
-        let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let session_id =
+            ActionRingSessionId::new(self.next_session.fetch_add(1, Ordering::Relaxed));
         let mut actions = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
@@ -210,7 +214,7 @@ impl ActionRingManager {
     ///
     /// Dismissing simply removes the session, so a trigger press racing the
     /// close finds none and opens a fresh ring.
-    pub fn dismiss_active(&self) -> Option<u64> {
+    pub fn dismiss_active(&self) -> Option<ActionRingSessionId> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         let dismissed = if state.showing() {
@@ -241,12 +245,7 @@ impl ActionRingManager {
 
     /// Serve one [`Agent::observe_action_ring`](openlogi_ipc::Agent::observe_action_ring).
     pub async fn observe(&self, since: Generation) -> RingObservation {
-        let mut rx = self.published.subscribe();
-        let changed = rx.wait_for(|observed| observed.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(observed)) => observed.clone(),
-            Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
-        }
+        crate::observable::observe_change(&self.published, since).await
     }
 
     fn publish(&self, state: &State) {
@@ -270,7 +269,7 @@ impl ActionRingManager {
     /// the HID++ haptic queue.
     pub fn hover(
         &self,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
         let mut state = self.state();
@@ -290,7 +289,7 @@ impl ActionRingManager {
 
     /// Releasing the held trigger now cancels rather than choosing the slot the
     /// pointer last passed over.
-    pub fn unhover(&self, session_id: u64) -> Result<(), ActionRingCommandError> {
+    pub fn unhover(&self, session_id: ActionRingSessionId) -> Result<(), ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         state.active_session(session_id)?.hovered = None;
@@ -300,7 +299,7 @@ impl ActionRingManager {
     /// Consume a session and return the snapshotted action for `slot`.
     pub fn activate(
         &self,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<ActionRingActivation, ActionRingCommandError> {
         let mut state = self.state();
@@ -347,7 +346,7 @@ impl ActionRingManager {
     }
 
     /// Cancel `session_id` if it is still active.
-    pub fn cancel(&self, session_id: u64) {
+    pub fn cancel(&self, session_id: ActionRingSessionId) {
         let mut state = self.state();
         if state
             .active
@@ -567,7 +566,7 @@ mod tests {
     fn a_subscriber_hears_every_way_a_ring_closes() {
         let manager = ActionRingManager::default();
         let mut ring = manager.subscribe();
-        let closes: [fn(&ActionRingManager, u64); 3] = [
+        let closes: [fn(&ActionRingManager, ActionRingSessionId); 3] = [
             |manager, session| assert_eq!(manager.dismiss_active(), Some(session)),
             |manager, session| {
                 manager

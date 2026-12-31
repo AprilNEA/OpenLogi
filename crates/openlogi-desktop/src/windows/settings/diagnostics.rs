@@ -78,9 +78,7 @@ fn input_conflict_field(cx: &mut App) -> gpui::Div {
 fn current_taps(cx: &App) -> Vec<openlogi_hook::EventTapInfo> {
     #[cfg(debug_assertions)]
     {
-        AppState::try_global(cx)
-            .map(|state| state.read(cx))
-            .map_or_else(Default::default, |s| s.event_taps().to_vec())
+        AppState::try_read(cx).map_or_else(Default::default, |s| s.event_taps().to_vec())
     }
     #[cfg(not(debug_assertions))]
     {
@@ -91,16 +89,14 @@ fn current_taps(cx: &App) -> Vec<openlogi_hook::EventTapInfo> {
 
 #[cfg(debug_assertions)]
 fn monitor_list(pal: Palette, cx: &mut App) -> impl IntoElement {
-    let lines: Vec<String> = AppState::try_global(cx)
-        .map(|state| state.read(cx))
-        .map_or_else(Vec::new, |s| {
-            s.monitor_events()
-                .iter()
-                .rev()
-                .take(20)
-                .map(format_monitor_event)
-                .collect()
-        });
+    let lines: Vec<String> = AppState::try_read(cx).map_or_else(Vec::new, |s| {
+        s.monitor_events()
+            .iter()
+            .rev()
+            .take(20)
+            .map(format_monitor_event)
+            .collect()
+    });
 
     let mut col = v_flex().w_full().mt_2().gap_1().child(
         div()

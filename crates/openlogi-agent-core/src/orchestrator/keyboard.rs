@@ -1,11 +1,13 @@
 //! What the keyboard capture sessions take over and what a keypad's keys do
 //! and show on its current page.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use openlogi_core::app::AppContext;
 use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::config::{Config, GKeyOwner, GamingKeyMode};
+use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
 
@@ -112,7 +114,7 @@ impl Orchestrator {
         button_bindings_for(
             &self.config,
             Some(config_key),
-            self.current_app.as_deref(),
+            self.current_app.as_ref().map(AppContext::Foreground),
             None,
         )
     }
@@ -197,9 +199,9 @@ struct KeyboardCandidate<'a> {
 /// `grid` keys.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct KeyboardDivertSet {
-    wanted: BTreeMap<u16, ButtonId>,
+    wanted: BTreeSet<ControlId>,
     reserved: Vec<u16>,
-    grid: BTreeMap<u8, ButtonId>,
+    grid: BTreeSet<GridKey>,
 }
 
 impl KeyboardDivertSet {
@@ -240,7 +242,7 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
         // the session.
         if let Some(slot) = button.grid_slot() {
             if is_bound_key(binding) {
-                set.grid.insert(slot.key.index(), ButtonId::grid(slot.key));
+                set.grid.insert(slot.key);
             }
             continue;
         }
@@ -250,7 +252,7 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
         if is_reserved_keyboard_control(cid) {
             set.reserved.push(cid);
         } else {
-            set.wanted.insert(cid, *button);
+            set.wanted.insert(ControlId(cid));
         }
     }
     set

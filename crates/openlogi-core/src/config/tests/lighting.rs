@@ -8,7 +8,7 @@ fn lighting_roundtrips_per_device() {
         Lighting {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
-            brightness: 75,
+            brightness: crate::hid::Percent::clamped(75),
         },
     );
     let restored = write_and_read(&cfg);
@@ -17,7 +17,7 @@ fn lighting_roundtrips_per_device() {
         Some(Lighting {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
-            brightness: 75,
+            brightness: crate::hid::Percent::clamped(75),
         })
     );
     assert_eq!(restored.lighting("absent"), None);
@@ -31,7 +31,7 @@ fn standalone_light_settings_roundtrip_per_device() {
         LightSettings {
             enabled: false,
             auto_camera: false,
-            brightness_percent: 65,
+            brightness_percent: crate::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         },
@@ -42,7 +42,7 @@ fn standalone_light_settings_roundtrip_per_device() {
         Some(LightSettings {
             enabled: false,
             auto_camera: false,
-            brightness_percent: 65,
+            brightness_percent: crate::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         })
@@ -65,6 +65,25 @@ fn standalone_light_brightness_outside_percentage_range_is_rejected() {
 }
 
 #[test]
+fn loading_a_config_rejects_brightness_above_one_hundred() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    for (section, field) in [("light", "brightness_percent"), ("lighting", "brightness")] {
+        fs::write(
+            &path,
+            format!("schema_version = 3\n[devices.keyboard.{section}]\n{field} = 101\n"),
+        )
+        .expect("write config");
+        let error = Config::load_from_path(&path).expect_err("101 was never a valid brightness");
+        assert!(
+            error
+                .to_string()
+                .contains("brightness must be between 0 and 100, got 101")
+        );
+    }
+}
+
+#[test]
 fn standalone_light_camera_automation_roundtrips() {
     let mut cfg = Config::default();
     cfg.set_light(
@@ -72,7 +91,7 @@ fn standalone_light_camera_automation_roundtrips() {
         LightSettings {
             enabled: true,
             auto_camera: true,
-            brightness_percent: 80,
+            brightness_percent: crate::hid::Percent::clamped(80),
             temperature_kelvin: Some(5000),
             color: None,
         },
@@ -155,8 +174,10 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
         .expect("a serial names the light");
     let dim = |path: &std::path::Path| {
         let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).expect("load");
-        edit.set(DeviceSetting::Light(LightCommand::BrightnessPercent(40)))
-            .expect("a light command is never refused");
+        edit.set(DeviceSetting::Light(LightCommand::BrightnessPercent(
+            crate::hid::Percent::clamped(40),
+        )))
+        .expect("a light command is never refused");
         edit.commit().expect("save");
         Config::load_from_path(path)
             .expect("reload")

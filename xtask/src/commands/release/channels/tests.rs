@@ -6,7 +6,7 @@ use strum::VariantArray as _;
 
 use super::{Args, ChannelFile, Outcome, destination, feed_items, write_channels, write_files};
 use crate::commands::release::latest_json::Manifest;
-use crate::support::update_feed::{MacArch, appcast_url};
+use crate::support::update_feed::{MacArch, UpdateHost};
 
 const BASE: &str = "https://updates.example";
 
@@ -95,7 +95,7 @@ fn record(mirror: &Path, tag: &str, build: &str) {
 /// As the publish job wrote it before records.
 fn stable_feed(arch: MacArch, items: &[(&str, &str)]) -> String {
     appcast(
-        &appcast_url(BASE, arch),
+        &UpdateHost::from(BASE).appcast_url(arch),
         "OpenLogi updates (stable channel)",
         items
             .iter()
@@ -123,7 +123,7 @@ fn args(mirror: &Path, out: &Path, tag: &str) -> Args {
         tag: tag.into(),
         mirror: mirror.to_path_buf(),
         output_dir: out.join("stage"),
-        base_url: format!("{BASE}/"),
+        base_url: format!("{BASE}/").parse().unwrap(),
     }
 }
 

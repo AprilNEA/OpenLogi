@@ -15,7 +15,7 @@ impl PhysicalCursorPosition {
     /// Use the DPI of the monitor resolved from this same physical sample.
     pub(super) fn into_logical(self, dpi: MonitorDpi) -> CursorPosition {
         let base = f64::from(LOGICAL_DPI.get());
-        CursorPosition {
+        CursorPosition::Logical {
             x: f64::from(self.x) / (f64::from(dpi.x.get()) / base),
             y: f64::from(self.y) / (f64::from(dpi.y.get()) / base),
         }
@@ -60,9 +60,13 @@ mod tests {
             ((192, 144), (750.5, -602.0)),
         ] {
             let physical = PhysicalCursorPosition { x: 1501, y: -903 };
-            let logical = physical.into_logical(MonitorDpi::try_from(raw_dpi).unwrap());
-            assert!((logical.x - expected.0).abs() < 1e-9, "DPI: {raw_dpi:?}");
-            assert!((logical.y - expected.1).abs() < 1e-9, "DPI: {raw_dpi:?}");
+            let CursorPosition::Logical { x, y } =
+                physical.into_logical(MonitorDpi::try_from(raw_dpi).unwrap())
+            else {
+                panic!("Windows returns logical coordinates");
+            };
+            assert!((x - expected.0).abs() < 1e-9, "DPI: {raw_dpi:?}");
+            assert!((y - expected.1).abs() < 1e-9, "DPI: {raw_dpi:?}");
         }
     }
 
@@ -74,7 +78,7 @@ mod tests {
         };
         assert_eq!(
             physical.into_logical(MonitorDpi::default()),
-            CursorPosition {
+            CursorPosition::Logical {
                 x: -2_147_483_648.0,
                 y: 2_147_483_647.0,
             }
@@ -89,7 +93,7 @@ mod tests {
             let physical = PhysicalCursorPosition { x: -1501, y: 903 };
             assert_eq!(
                 physical.into_logical(dpi.unwrap_or_default()),
-                CursorPosition {
+                CursorPosition::Logical {
                     x: -1501.0,
                     y: 903.0,
                 }

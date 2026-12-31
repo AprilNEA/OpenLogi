@@ -73,8 +73,8 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    ActionRingCommandError, ActionRingInvocation, ActionRingSessionId, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
     FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, Identity, InventoryHealth,
     LockKeyChange, LockKeyObservation, MonitorEvent, NoticeKind, NoticeObservation, OBSERVE_HOLD,
     Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
@@ -513,7 +513,7 @@ impl State {
     /// deduplicated shape the real agent publishes.
     fn foreground(&self) -> ForegroundApps {
         let app = |(id, name): (&str, &str)| ForegroundApp {
-            id: id.to_string(),
+            id: id.into(),
             display_name: name.to_string(),
         };
         let elapsed = self.clock.elapsed().as_secs() / FOREGROUND_SWITCH_PERIOD.as_secs();
@@ -865,6 +865,8 @@ struct MockAgent {
     lock_keys: LockKeyIndicator,
     backlight: BacklightOverlayManager,
     disconnects: Arc<watch::Sender<()>>,
+    /// Wakes indicator observations after a settings reload.
+    settings_reloaded: Arc<watch::Sender<()>>,
     /// Tests set their own.
     settings: fn() -> AppSettings,
 }
@@ -876,6 +878,7 @@ impl MockAgent {
             snapshot: snapshot_of(&state),
         };
         let (disconnects, _) = watch::channel(());
+        let (settings_reloaded, _) = watch::channel(());
         Self {
             state: Arc::new(Mutex::new(state)),
             served: Arc::new(Mutex::new(served)),
@@ -883,7 +886,22 @@ impl MockAgent {
             lock_keys: LockKeyIndicator::default(),
             backlight: BacklightOverlayManager::default(),
             disconnects: Arc::new(disconnects),
+            settings_reloaded: Arc::new(settings_reloaded),
             settings: app_settings,
+        }
+    }
+
+    fn microphone_indicator_state(&self) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        let settings = (self.settings)();
+        let state = if settings.microphone_mute_indicator {
+            openlogi_ipc::MicrophoneMuteState::Muted
+        } else {
+            openlogi_ipc::MicrophoneMuteState::Unavailable
+        };
+        openlogi_ipc::MicrophoneIndicatorObservation {
+            state,
+            appearance: settings.microphone_indicator_appearance(),
+            language: settings.language,
         }
     }
 
@@ -931,6 +949,23 @@ fn snapshot_of(state: &State) -> AgentSnapshot {
               the real server impl, which is the point of the mock"
 )]
 impl Agent for MockAgent {
+    async fn microphone_indicator(
+        self,
+        _: Context,
+        previous: openlogi_ipc::MicrophoneIndicatorObservation,
+    ) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        let mut reloads = self.settings_reloaded.subscribe();
+        let current = self.microphone_indicator_state();
+        if current != previous {
+            return current;
+        }
+        tokio::select! {
+            _ = reloads.changed() => {}
+            () = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        self.microphone_indicator_state()
+    }
+
     async fn protocol_version(self, _: Context) -> u32 {
         PROTOCOL_VERSION
     }
@@ -965,6 +1000,7 @@ impl Agent for MockAgent {
             call = state.reload_calls,
             "reload_config (no-op in the mock)"
         );
+        self.settings_reloaded.send_replace(());
         Ok(())
     }
 
@@ -993,7 +1029,7 @@ impl Agent for MockAgent {
     async fn action_ring_hover(
         self,
         _: Context,
-        _session_id: u64,
+        _session_id: ActionRingSessionId,
         _slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
@@ -1002,13 +1038,13 @@ impl Agent for MockAgent {
     async fn action_ring_activate(
         self,
         _: Context,
-        _session_id: u64,
+        _session_id: ActionRingSessionId,
         _slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }
 
-    async fn action_ring_cancel(self, _: Context, _session_id: u64) {}
+    async fn action_ring_cancel(self, _: Context, _session_id: ActionRingSessionId) {}
 
     async fn set_dpi(self, _: Context, route: DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
         let mut state = self.state.lock().await;
@@ -1262,6 +1298,7 @@ impl Agent for MockAgent {
         _saved: SavedConfig,
     ) -> Result<(), ConfigReloadError> {
         info!("reload_saved_config (no-op in the mock)");
+        self.settings_reloaded.send_replace(());
         Ok(())
     }
 
@@ -1271,6 +1308,7 @@ impl Agent for MockAgent {
         _saved: SavedConfig,
     ) -> Result<SavedConfigVerdict, ConfigReloadError> {
         info!("reload_saved_config_with_verdict (accepted no-op in the mock)");
+        self.settings_reloaded.send_replace(());
         Ok(SavedConfigVerdict::Accepted)
     }
     async fn observe_notices(self, _: Context, since: Generation) -> NoticeObservation {
@@ -1528,7 +1566,7 @@ impl Agent for MockAgent {
     async fn action_ring_unhover(
         self,
         _: Context,
-        _session_id: u64,
+        _session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }

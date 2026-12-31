@@ -2,6 +2,7 @@
 //! agent's launchd service plist, and the check that every Mach-O the bundle
 //! promises is actually there.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -45,23 +46,33 @@ pub(crate) const HELPERS: [EmbeddedHelper; 2] = [
 /// unified once.
 pub(super) fn build_release_binaries(
     root: &Path,
-    xcode_env: &[(String, String)],
+    xcode_env: &BTreeMap<String, String>,
     target: Option<&str>,
 ) -> Result<()> {
     let sh = Shell::new()?;
     let _repo = sh.push_dir(root);
-    let mut targets = vec!["--package", "openlogi-desktop", "--bin", "openlogi-desktop"];
+    let mut targets = vec![
+        "--package",
+        brand::GUI_EXECUTABLE,
+        "--bin",
+        brand::GUI_EXECUTABLE,
+    ];
     for helper in &HELPERS {
         targets.extend(["--package", helper.package, "--bin", helper.binary]);
     }
-    targets.extend(["--package", "openlogi", "--bin", "openlogi"]);
+    targets.extend([
+        "--package",
+        brand::CLI_EXECUTABLE,
+        "--bin",
+        brand::CLI_EXECUTABLE,
+    ]);
     if let Some(target) = target {
         targets.extend(["--target", target]);
     }
 
     println!("==> release binaries (build)");
     cmd!(sh, "cargo build --locked --release {targets...}")
-        .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+        .envs(xcode_env)
         .run()?;
     Ok(())
 }

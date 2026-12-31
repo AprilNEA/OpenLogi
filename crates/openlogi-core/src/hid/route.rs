@@ -27,7 +27,7 @@ pub use openlogi_device_registry::receiver::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::device::{DeviceInventory, RawDeviceAddress};
+use crate::device::{DeviceInventory, PairedDevice, RawDeviceAddress};
 
 /// HID++ self-index that addresses a directly-attached device's own features.
 pub const DIRECT_DEVICE_INDEX: u8 = 0xff;
@@ -117,6 +117,17 @@ impl From<&RawDeviceAddress> for DeviceRoute {
 }
 
 impl DeviceRoute {
+    /// Find the paired device addressed by this route in an inventory snapshot.
+    #[must_use]
+    pub fn find_in<'a>(&self, inventories: &'a [DeviceInventory]) -> Option<&'a PairedDevice> {
+        inventories.iter().find_map(|inventory| {
+            inventory
+                .paired
+                .iter()
+                .find(|device| Self::for_slot(inventory, device.slot).as_ref() == Some(self))
+        })
+    }
+
     /// Direct routes cannot prove identity because they carry only VID/PID.
     #[must_use]
     pub fn shares_transport(&self, other: &Self) -> bool {

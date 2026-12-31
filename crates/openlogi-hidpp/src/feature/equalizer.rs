@@ -125,7 +125,7 @@ impl EqualizerFeature {
         Ok(frequencies)
     }
 
-    /// In dB. `band_count` is the value from [`EqInfo::band_count`] (at most 15,
+    /// In dB. `band_count` is the value from [`EqInfo::band_count`] (at most 16,
     /// the number of gains a single response carries).
     pub async fn get_frequency_gains(
         &self,

@@ -502,25 +502,10 @@ fn validate_setting_values(settings: &ProfileDeviceSettings) -> Result<(), Fixtu
 
 fn validate_dpi(route: &DeviceRoute, dpi: &DpiInfo) -> Result<(), FixtureError> {
     let values = dpi.capabilities.values();
-    if values.is_empty() {
-        return Err(FixtureError::invalid(
-            "device profile",
-            format!("route {route} has an empty DPI capability list"),
-        ));
-    }
     if values.iter().any(|dpi| dpi.into_inner() == 0) {
         return Err(FixtureError::invalid(
             "device profile",
             format!("route {route} has a zero DPI capability"),
-        ));
-    }
-    if values
-        .array_windows::<2>()
-        .any(|[left, right]| left >= right)
-    {
-        return Err(FixtureError::invalid(
-            "device profile",
-            format!("route {route} DPI capabilities must be sorted and unique"),
         ));
     }
     if !dpi.capabilities.contains(dpi.current) {
@@ -599,9 +584,7 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
             ));
         }
         if let Some(name) = &slot.name
-            && (name.is_empty()
-                || name.contains('\0')
-                || name.len() > usize::from(slot.name_max_len))
+            && slot.validate_name(name).is_err()
         {
             return invalid(format!(
                 "slot {} name does not fit its {} bytes",
@@ -619,7 +602,7 @@ fn validate_backlight(route: &DeviceRoute, backlight: BacklightState) -> Result<
             format!("route {route} backlight has no levels"),
         ));
     }
-    if backlight.current_level >= backlight.nb_levels {
+    if backlight.current_level.into_inner() >= backlight.nb_levels {
         return Err(FixtureError::invalid(
             "device profile",
             format!(
@@ -928,7 +911,7 @@ impl HidCassette {
     }
 }
 
-fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError> {
+pub(super) fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError> {
     if actual == FIXTURE_SCHEMA_VERSION {
         Ok(())
     } else {
@@ -940,7 +923,11 @@ fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError
     }
 }
 
-fn validate_name(asset: &'static str, field: &str, value: &str) -> Result<(), FixtureError> {
+pub(super) fn validate_name(
+    asset: &'static str,
+    field: &str,
+    value: &str,
+) -> Result<(), FixtureError> {
     if value.trim().is_empty() {
         Err(FixtureError::invalid(
             asset,
@@ -1142,7 +1129,7 @@ mod tests {
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 3,
+            current_level: 3.into(),
             nb_levels: 8,
             power_save: false,
             duration: None,

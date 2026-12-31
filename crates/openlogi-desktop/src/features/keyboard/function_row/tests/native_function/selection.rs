@@ -28,8 +28,20 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 
 /// Callers hold `LOCALE_LOCK`.
 fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-    let bounds = cx.debug_bounds(selector).expect("action row is rendered");
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    let list = cx
+        .debug_bounds("scrollbar-overlay")
+        .expect("the action list is rendered");
+    let row = cx.debug_bounds(selector).expect("action row is rendered");
+    if !list.contains(&row.center()) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), list.center().y - row.center().y)),
+            ..Default::default()
+        });
+        redraw(cx);
+    }
+    let row = cx.debug_bounds(selector).expect("action row is rendered");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
     redraw(cx);
 }
 
@@ -75,7 +87,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .per_app_overrides(KEY, APP)
+            .per_app_overrides(KEY, &APP.into())
             .unwrap()[&CALCULATOR],
         Action::Copy
     );
@@ -84,7 +96,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert!(
         Config::load_from_path(&path)
             .unwrap()
-            .per_app_overrides(KEY, APP)
+            .per_app_overrides(KEY, &APP.into())
             .is_none()
     );
     click(cx, "panel-action-Copy");
@@ -92,7 +104,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     click(cx, "panel-action-Copy");
     assert_copy_selection(cx, true);
     let saved = Config::load_from_path(&path).unwrap();
-    assert!(saved.per_app_overrides(KEY, APP).is_none());
+    assert!(saved.per_app_overrides(KEY, &APP.into()).is_none());
     assert_eq!(
         saved.stored_bindings(KEY)[&CALCULATOR],
         Binding::Single(Action::Copy)
@@ -128,7 +140,7 @@ fn keyboard_native_inspector_distinguishes_inherited_and_explicit_actions() {
         Action::None,
         Action::TypeText("example".into()),
     ] {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_binding(KEY, CALCULATOR, Binding::Single(action.clone()));
         let (mut state, _) = keyboard_state(config, ConfigPersistence::MemoryOnly);
         let target = KeyTarget::Control(CALCULATOR);

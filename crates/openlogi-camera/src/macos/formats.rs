@@ -3,7 +3,7 @@
 //! with the frame-rate ranges it runs at. Plain data in and out, so the
 //! decisions are testable without a camera.
 
-use crate::{StreamMode, StreamModes};
+use crate::{StreamMode, StreamModes, VideoSize};
 
 /// A UVC camera reports each rate as a range of one, so these only name the
 /// rates of a range that genuinely varies (a built-in camera's 1–30 fps).
@@ -38,8 +38,7 @@ impl RateRange {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DeviceFormat {
-    pub width: u32,
-    pub height: u32,
+    pub size: VideoSize,
     /// The format's `videoSupportedFrameRateRanges`, in the device's order.
     pub rates: Vec<RateRange>,
 }
@@ -84,8 +83,7 @@ pub(crate) fn offered(formats: &[DeviceFormat]) -> StreamModes {
     StreamModes::new(formats.iter().flat_map(|format| {
         format.rates.iter().flat_map(move |range| {
             range.rates().into_iter().map(move |fps| StreamMode {
-                width: format.width,
-                height: format.height,
+                size: format.size,
                 fps,
             })
         })
@@ -99,7 +97,7 @@ pub(crate) fn choose(formats: &[DeviceFormat], requested: Option<StreamMode>) ->
     formats
         .iter()
         .enumerate()
-        .filter(|(_, format)| (format.width, format.height) == mode.resolution())
+        .filter(|(_, format)| format.size == mode.size)
         .find_map(|(format, listed)| {
             listed
                 .rates
@@ -124,14 +122,16 @@ mod tests {
     use super::*;
 
     const fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-        StreamMode { width, height, fps }
+        StreamMode {
+            size: VideoSize::new(width, height),
+            fps,
+        }
     }
 
     /// A format whose ranges are `(min, max)` fps pairs.
     fn format(width: u32, height: u32, ranges: &[(f64, f64)]) -> DeviceFormat {
         DeviceFormat {
-            width,
-            height,
+            size: VideoSize::new(width, height),
             rates: ranges
                 .iter()
                 .map(|&(min, max)| RateRange { min, max })
@@ -156,7 +156,10 @@ mod tests {
     #[test]
     fn ntsc_rates_round_to_the_whole_rate() {
         let formats = [format(1280, 720, &[(29.97, 29.97), (59.94, 59.94)])];
-        assert_eq!(offered(&formats).rates_at((1280, 720)), [60, 30]);
+        assert_eq!(
+            offered(&formats).rates_at(VideoSize::new(1280, 720)),
+            [60, 30]
+        );
     }
 
     #[test]
@@ -167,15 +170,15 @@ mod tests {
             format(1920, 1080, &[uvc(30.0), uvc(60.0)]),
         ];
         let modes = offered(&formats);
-        assert_eq!(modes.resolutions(), [(1920, 1080)]);
-        assert_eq!(modes.rates_at((1920, 1080)), [60, 30, 5]);
+        assert_eq!(modes.resolutions(), [VideoSize::new(1920, 1080)]);
+        assert_eq!(modes.rates_at(VideoSize::new(1920, 1080)), [60, 30, 5]);
     }
 
     #[test]
     fn a_range_that_spans_rates_offers_the_standard_ones_inside_it() {
         let formats = [format(1280, 720, &[(1.0, 30.0)])];
         assert_eq!(
-            offered(&formats).rates_at((1280, 720)),
+            offered(&formats).rates_at(VideoSize::new(1280, 720)),
             [30, 25, 24, 20, 15, 10, 5]
         );
     }
@@ -184,7 +187,7 @@ mod tests {
     fn a_spanning_range_never_offers_a_rate_outside_it() {
         // 30 fps would be a 1/30 s duration, shorter than this camera's floor.
         let formats = [format(1280, 720, &[(10.0, 29.97)])];
-        let rates = offered(&formats).rates_at((1280, 720));
+        let rates = offered(&formats).rates_at(VideoSize::new(1280, 720));
         assert_eq!(rates, [25, 24, 20, 15, 10]);
     }
 

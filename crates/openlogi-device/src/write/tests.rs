@@ -9,20 +9,19 @@ use hidpp::protocol::v20::ErrorType;
 
 use crate::SharedChannel;
 use crate::channel::scripted::{
-    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, reporting_writes,
-    scripted_channel, scripted_mouse,
+    ScriptedControl, ScriptedRawHidChannel, feature_error, is_reporting_read_for, long_reply,
+    reporting_writes, scripted_channel, scripted_mouse, short_reply,
 };
 use crate::reprog_controls::CidFlags;
 use crate::write::diagnostics::{
-    RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply, dump_features_on_channel,
-    dump_firmware_entities_on_channel, dump_reprog_reporting_on_channel,
-    raw_feature_calls_on_channel, read_battery_raw_on_channel, release_reprog_controls_on_channel,
+    RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply, dump_features_on,
+    dump_firmware_entities_on, dump_reprog_reporting_on, raw_feature_calls_on, read_battery_raw_on,
+    release_reprog_controls_on,
 };
-use crate::write::dpi::expand_dpi_ranges;
 use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
 use crate::write::smartshift::{
-    is_missing_enhanced, is_transient_smartshift_error, smartshift_to_wheel,
-    status_matches_desired, wheel_mode_to_smartshift,
+    is_transient_smartshift_error, smartshift_to_wheel, status_matches_desired,
+    wheel_mode_to_smartshift,
 };
 use crate::write::{HidppFeatureErrorKind, HidppOperation};
 use crate::{
@@ -31,6 +30,21 @@ use crate::{
 };
 use hidpp::feature::device_information::DeviceEntityType;
 use openlogi_core::hid::DisableKeysMask;
+
+fn channel_at(channel: &Arc<HidppChannel>, index: u8) -> SharedChannel {
+    let route = if index == 0xff {
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        }
+    } else {
+        DeviceRoute::Bolt {
+            receiver_uid: "write-test".into(),
+            slot: index,
+        }
+    };
+    SharedChannel::new(Arc::clone(channel), route)
+}
 
 const TEST_THRESHOLD: SmartShiftThreshold = match SmartShiftThreshold::try_new(10) {
     Ok(value) => value,
@@ -62,11 +76,7 @@ fn disable_keys_response(request: &[u8], disabled: &AtomicU8, mismatch: bool) ->
         _ => return None,
     }
 
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload[..3]);
-    Some(response)
+    Some(short_reply(request, [payload[0], payload[1], payload[2]]))
 }
 
 async fn disable_keys_channel(
@@ -118,11 +128,7 @@ async fn hidden_disable_keys_channel(
             _ => return None,
         }
 
-        let mut response = vec![0u8; 7];
-        response[0] = 0x10;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload[..3]);
-        Some(response)
+        Some(short_reply(request, [payload[0], payload[1], payload[2]]))
     });
     let channel = scripted_channel(raw).await;
     (
@@ -149,7 +155,8 @@ async fn disable_keys_reads_exact_raw_masks() -> Result<(), WriteError> {
 #[tokio::test]
 async fn disable_keys_write_mask_is_capability_bounded() -> Result<(), WriteError> {
     let (shared, handle) = disable_keys_channel(false).await;
-    let state = set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await?;
+    let state =
+        set_disable_keys_write_through_on(&shared, DisableKeysMask::CAPS_LOCK, || Ok(())).await?;
     assert_eq!(state.disabled.bits(), 0xa1);
     let writes = handle.written_reports();
     let set = writes
@@ -164,7 +171,7 @@ async fn disable_keys_write_mask_is_capability_bounded() -> Result<(), WriteErro
 async fn disable_keys_mismatch_checks_complete_supported_mask() {
     let (shared, _) = disable_keys_channel(true).await;
     assert!(matches!(
-        set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await,
+        set_disable_keys_write_through_on(&shared, DisableKeysMask::CAPS_LOCK, || Ok(())).await,
         Err(WriteError::WriteNotApplied {
             operation: HidppOperation::WriteDisableKeys,
             feature_hex: 0x4521,
@@ -185,7 +192,7 @@ async fn hidden_or_engineering_disable_keys_root_lookup_never_reads_or_writes() 
             })
         ));
         assert!(matches!(
-            set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await,
+            set_disable_keys_write_through_on(&shared, DisableKeysMask::CAPS_LOCK, || Ok(())).await,
             Err(WriteError::FeatureUnsupported {
                 feature_hex: 0x4521
             })
@@ -232,31 +239,6 @@ fn smartshift_to_wheel_round_trips() {
     for mode in [SmartShiftMode::Free, SmartShiftMode::Ratchet] {
         assert_eq!(wheel_mode_to_smartshift(smartshift_to_wheel(mode)), mode);
     }
-}
-
-#[test]
-fn missing_enhanced_triggers_fallback() {
-    assert!(is_missing_enhanced(&WriteError::FeatureUnsupported {
-        feature_hex: 0x2111,
-    }));
-}
-
-#[test]
-fn missing_legacy_does_not_trigger_fallback() {
-    // A device missing 0x2110 must NOT loop back — it genuinely has no
-    // SmartShift.
-    assert!(!is_missing_enhanced(&WriteError::FeatureUnsupported {
-        feature_hex: 0x2110,
-    }));
-}
-
-#[test]
-fn transport_errors_do_not_trigger_fallback() {
-    // Real failures must propagate, not be masked by a fallback attempt.
-    assert!(!is_missing_enhanced(&WriteError::DeviceUnreachable {
-        index: 0xff,
-    }));
-    assert!(!is_missing_enhanced(&WriteError::Hidpp("boom".into())));
 }
 
 #[test]
@@ -317,7 +299,7 @@ fn status_match_preserves_absent_torque() {
 
 #[test]
 fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
-    let frames = per_key_frames(0x03, 0x27, 0x11, 0x22, 0x33);
+    let frames = per_key_frames(0x03, 0x27, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33));
 
     assert_eq!(frames.len(), 17);
     assert!(frames.iter().all(|report| report.len() == 64));
@@ -396,7 +378,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 4,
+            current_level: 4.into(),
             nb_levels: 8,
             power_save: false,
             duration: None,
@@ -406,7 +388,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
 
     // The scripted device reports no 0x8070 effect engine, so Auto must fall
     // back to 0x8080 without opening a second transport.
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let written = handle.written_reports();
     let very_long: Vec<_> = written
@@ -428,11 +410,12 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
 #[test]
 fn stepped_dpi_ranges_expand_onto_their_step_grid() {
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 400,
             to: 800,
             step: 100,
-        }]),
+        }])
+        .unwrap(),
         [400, 500, 600, 700, 800]
     );
 }
@@ -443,11 +426,12 @@ fn a_stepped_range_always_offers_its_high_endpoint() {
     // high endpoint selectable regardless — dropping it would put a device's
     // maximum DPI out of reach.
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 100,
             to: 1000,
             step: 300,
-        }]),
+        }])
+        .unwrap(),
         [100, 400, 700, 1000]
     );
 }
@@ -455,7 +439,7 @@ fn a_stepped_range_always_offers_its_high_endpoint() {
 #[test]
 fn fixed_and_stepped_ranges_mix_in_one_description() {
     assert_eq!(
-        expand_dpi_ranges(&[
+        DpiRange::expand(&[
             DpiRange::Fixed(200),
             DpiRange::Stepped {
                 from: 400,
@@ -463,7 +447,8 @@ fn fixed_and_stepped_ranges_mix_in_one_description() {
                 step: 100,
             },
             DpiRange::Fixed(1600),
-        ]),
+        ])
+        .unwrap(),
         [200, 400, 500, 600, 1600]
     );
 }
@@ -473,7 +458,7 @@ fn adjacent_ranges_may_share_an_endpoint() {
     // The device reports one range's high value as the next one's low value;
     // `DpiCapabilities::new` is what deduplicates, so the raw expansion is
     // allowed to repeat it.
-    let values = expand_dpi_ranges(&[
+    let values = DpiRange::expand(&[
         DpiRange::Stepped {
             from: 100,
             to: 300,
@@ -484,7 +469,8 @@ fn adjacent_ranges_may_share_an_endpoint() {
             to: 500,
             step: 100,
         },
-    ]);
+    ])
+    .unwrap();
     assert_eq!(values, [100, 200, 300, 300, 400, 500]);
     assert_eq!(
         DpiCapabilities::new(values).expect("non-empty").values(),
@@ -501,11 +487,12 @@ fn adjacent_ranges_may_share_an_endpoint() {
 #[test]
 fn a_single_value_range_yields_just_that_value() {
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 800,
             to: 800,
             step: 50,
-        }]),
+        }])
+        .unwrap(),
         [800]
     );
 }
@@ -603,7 +590,10 @@ fn zone_presence_bits_decode_lsb_first_from_the_page_base() {
 
     collect_present_zones(0, &bitfield, &mut zones);
 
-    assert_eq!(zones, [1, 2, 15]);
+    assert_eq!(
+        zones.iter().map(|zone| zone.get()).collect::<Vec<_>>(),
+        [1, 2, 15]
+    );
 }
 
 #[test]
@@ -614,7 +604,10 @@ fn zone_presence_pages_are_offset_by_their_base() {
 
     collect_present_zones(112, &bitfield, &mut zones);
 
-    assert_eq!(zones, [112]);
+    assert_eq!(
+        zones.iter().map(|zone| zone.get()).collect::<Vec<_>>(),
+        [112]
+    );
 }
 
 #[test]
@@ -624,7 +617,10 @@ fn zone_presence_skips_sentinels_and_padding_past_255() {
     // 0xff are the feature's own end-of-list sentinels.
     let mut zones = Vec::new();
     collect_present_zones(0, &[0b0000_0001; 14], &mut zones);
-    assert!(!zones.contains(&0), "zone 0 is an end-of-list sentinel");
+    assert!(
+        !zones.iter().any(|zone| zone.get() == 0),
+        "zone 0 is an end-of-list sentinel"
+    );
 
     let mut last_page = [0u8; 14];
     last_page[3] = 0b1000_0000; // id 255 — the other sentinel
@@ -648,7 +644,7 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
         },
     );
 
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let written = handle.written_reports();
     let long_on = |function: u8| {
@@ -702,7 +698,7 @@ async fn a_per_key_v2_request_answered_busy_is_resent() -> Result<(), WriteError
         },
     );
 
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let commits = handle
         .written_reports()
@@ -730,7 +726,7 @@ async fn a_per_key_v2_request_that_stays_busy_fails_after_the_backoff() {
         },
     );
 
-    let error = set_keyboard_color_on(&shared, 0x11, 0x22, 0x33)
+    let error = set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33))
         .await
         .expect_err("a commit that stays Busy must fail");
 
@@ -873,12 +869,11 @@ fn scripted_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 /// `0x2202 ExtendedAdjustableDpi` and **no** `0x2201 AdjustableDpi` is the shape
@@ -940,12 +935,11 @@ fn extended_dpi_scripted_response(
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 struct DrowsyDpiState {
@@ -998,12 +992,11 @@ fn adjustable_dpi_drowsy_response(
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 /// `0x8081 PerKeyLighting2` with neither `0x8070` nor `0x8080`.
@@ -1040,12 +1033,11 @@ fn per_key_v2_scripted_response(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 const DEVICE_INFO_INDEX: u8 = 0x03;
@@ -1107,12 +1099,11 @@ fn g502_plus_two_failing_entities(request: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 fn is_fw_info_for(request: &[u8], entity: u8) -> bool {
@@ -1135,7 +1126,7 @@ async fn an_entity_the_device_cannot_describe_does_not_stop_the_dump() {
     let (raw, handle) = ScriptedRawHidChannel::with_responder(g502_plus_two_failing_entities);
     let channel = scripted_device_info_channel(raw).await;
 
-    let entities = dump_firmware_entities_on_channel(&channel, 1)
+    let entities = dump_firmware_entities_on(&channel_at(&channel, 1))
         .await
         .expect("an entity the device cannot describe is a row, not a failed dump");
 
@@ -1211,7 +1202,7 @@ async fn a_channel_failure_aborts_the_dump_instead_of_blaming_the_firmware() {
         });
     let channel = scripted_device_info_channel(raw).await;
 
-    let error = dump_firmware_entities_on_channel(&channel, 1)
+    let error = dump_firmware_entities_on(&channel_at(&channel, 1))
         .await
         .expect_err("a dead route is not an entity-local failure");
     assert!(matches!(error, WriteError::Hidpp(_)), "got {error:?}");
@@ -1250,12 +1241,11 @@ fn voltage_only_battery(request: &[u8], voltage: bool) -> Option<Vec<u8>> {
         _ => return None,
     };
 
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = if long { 0x11 } else { 0x10 };
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 #[tokio::test]
@@ -1266,7 +1256,7 @@ async fn the_raw_battery_read_reports_a_voltage_only_device() {
         ScriptedRawHidChannel::with_responder(|request| voltage_only_battery(request, true));
     let channel = scripted_channel(raw).await;
 
-    let line = read_battery_raw_on_channel(&channel, 1)
+    let line = read_battery_raw_on(&channel_at(&channel, 1))
         .await
         .expect("a 0x1001 device has a readable battery");
     assert_eq!(
@@ -1281,7 +1271,7 @@ async fn the_raw_battery_read_fails_only_without_any_battery_feature() {
         ScriptedRawHidChannel::with_responder(|request| voltage_only_battery(request, false));
     let channel = scripted_channel(raw).await;
 
-    let error = read_battery_raw_on_channel(&channel, 1)
+    let error = read_battery_raw_on(&channel_at(&channel, 1))
         .await
         .expect_err("no battery feature to read");
     assert_eq!(
@@ -1293,8 +1283,9 @@ async fn the_raw_battery_read_fails_only_without_any_battery_feature() {
 }
 
 /// A multi-host keyboard: `0x40a3` at index 0x09 and `0x1815 HostsInfo` at
-/// index 0x0a reporting host slot 2 as current. The getter reports inversion ON
-/// even after a write, since this responder is stateless.
+/// index 0x0a reporting host slot 2 as current. Every slot holds inversion ON,
+/// even after a write, since this responder is stateless. As on the MX Keys S,
+/// a get or set for `0xff` answers inversion OFF and touches no slot.
 fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
@@ -1314,6 +1305,9 @@ fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         }
         // getFeatureInfo: capabilities, descriptor caps, 3 hosts, current = 2.
         (0x0a, 0x00) => payload[..4].copy_from_slice(&[0x07, 0x00, 3, 2]),
+        (0x09, 0x00 | 0x01) if request[4] == 0xff => {
+            payload[..4].copy_from_slice(&[0xff, 0, 1, 1]);
+        }
         // getGlobalFnInversion(host): inversion ON (media keys first).
         (0x09, 0x00) => payload[..4].copy_from_slice(&[request[4], 1, 1, 1]),
         // setGlobalFnInversion(host, state): echo host and the written state.
@@ -1322,11 +1316,7 @@ fn multi_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
     }
     // Long replies: `getFeatureInfo` and the inversion echoes carry four
     // payload bytes, one more than a short report holds.
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(long_reply(request, payload))
 }
 
 #[tokio::test]
@@ -1341,7 +1331,7 @@ async fn fn_lock_addresses_the_current_host_slot_read_from_hosts_info() -> Resul
         },
     );
 
-    // Inversion ON in firmware reads back as Fn-lock off.
+    // Inversion ON in slot 2 reads back as Fn-lock off.
     let state = get_fn_lock_on(&shared).await?;
     assert_eq!(
         state,
@@ -1355,16 +1345,7 @@ async fn fn_lock_addresses_the_current_host_slot_read_from_hosts_info() -> Resul
         .into_iter()
         .find(|report| report[2] == 0x09 && report[3] >> 4 == 0x00)
         .expect("a getGlobalFnInversion read");
-    // A read addresses the spec's 0xff "current host": every firmware answers
-    // it, and it must not depend on 0x1815 being readable.
-    assert_eq!(get[4], 0xff);
-    assert!(
-        !handle
-            .written_reports()
-            .into_iter()
-            .any(|report| report[2] == 0x0a),
-        "a read never asks 0x1815 which slot is current"
-    );
+    assert_eq!(get[4], 2, "a read addresses the slot 0x1815 names");
 
     let written = set_fn_lock_on(&shared, true).await?;
     assert!(written.fn_lock);
@@ -1399,7 +1380,7 @@ fn multi_host_keyboard_with_unreadable_hosts_info(request: &[u8]) -> Option<Vec<
 }
 
 #[tokio::test]
-async fn fn_lock_write_does_not_guess_the_host_when_hosts_info_is_unreadable() {
+async fn fn_lock_does_not_guess_the_host_when_hosts_info_is_unreadable() {
     let (raw, handle) =
         ScriptedRawHidChannel::with_responder(multi_host_keyboard_with_unreadable_hosts_info);
     let channel = scripted_channel(raw).await;
@@ -1411,33 +1392,48 @@ async fn fn_lock_write_does_not_guess_the_host_when_hosts_info_is_unreadable() {
         },
     );
 
-    let error = set_fn_lock_on(&shared, true)
-        .await
-        .expect_err("a keyboard with 0x1815 that cannot say which slot is current fails the write");
+    let busy = |operation| WriteError::HidppFeature {
+        operation,
+        feature_hex: 0x1815,
+        kind: HidppFeatureErrorKind::Busy,
+    };
     assert_eq!(
-        error,
-        WriteError::HidppFeature {
-            operation: HidppOperation::WriteFnLock,
-            feature_hex: 0x1815,
-            kind: HidppFeatureErrorKind::Busy,
-        }
+        set_fn_lock_on(&shared, true).await,
+        Err(busy(HidppOperation::WriteFnLock))
     );
-    // Nothing was written to 0x40a3: a 0xff-addressed write is the one the
-    // MX Keys S firmware drops, so it is never sent as a guess.
+    assert_eq!(
+        get_fn_lock_on(&shared).await,
+        Err(busy(HidppOperation::ReadFnLock))
+    );
     assert!(
         !handle
             .written_reports()
             .into_iter()
-            .any(|report| report[2] == 0x09 && report[3] >> 4 == 0x01),
-        "no setGlobalFnInversion without a known host slot"
+            .any(|report| report[2] == 0x09),
+        "0x40a3 is not asked about a guessed host slot"
+    );
+}
+
+#[tokio::test]
+async fn fn_lock_gives_up_early_on_a_silent_hosts_info() {
+    let (raw, _handle) = ScriptedRawHidChannel::with_responder(|request| {
+        let hosts_info = request.len() >= 4 && request[2] == 0x0a;
+        (!hosts_info).then(|| multi_host_keyboard_response(request))?
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb378,
+        },
     );
 
-    // The read does not need the slot: 0xff reads work on the MX Keys S, so
-    // the GUI still learns the keyboard's own state while 0x1815 is busy.
-    let state = get_fn_lock_on(&shared)
-        .await
-        .expect("a read addresses the current host directly");
-    assert!(!state.fn_lock);
+    assert_eq!(
+        within_deadline("the slot lookup of a read", get_fn_lock_on(&shared)).await,
+        Err(WriteError::RequestTimedOut {
+            operation: HidppOperation::ReadFnLock
+        })
+    );
 }
 
 /// A keyboard with only the original `0x40a0` (at index 0x0c), whose state
@@ -1461,11 +1457,7 @@ fn legacy_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         (0x0c, 0x01) => {}
         _ => return None,
     }
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(short_reply(request, payload))
 }
 
 #[tokio::test]
@@ -1553,11 +1545,7 @@ fn stubborn_single_host_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {
         (0x0b, 0x00 | 0x01) => payload[..2].copy_from_slice(&[1, 1]),
         _ => return None,
     }
-    let mut response = vec![0u8; 7];
-    response[0] = 0x10;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload[..3]);
-    Some(response)
+    Some(short_reply(request, [payload[0], payload[1], payload[2]]))
 }
 
 #[tokio::test]
@@ -1643,12 +1631,11 @@ fn color_led_effects_device(
             (COLOR_LED_EFFECTS_INDEX, 0x03) => true,
             _ => return None,
         };
-        let mut response = vec![0u8; if long { 20 } else { 7 }];
-        response[0] = if long { 0x11 } else { 0x10 };
-        response[1..4].copy_from_slice(&request[1..4]);
-        let payload_len = response.len() - 4;
-        response[4..].copy_from_slice(&payload[..payload_len]);
-        Some(response)
+        Some(if long {
+            long_reply(request, payload)
+        } else {
+            short_reply(request, [payload[0], payload[1], payload[2]])
+        })
     }
 }
 
@@ -1701,7 +1688,12 @@ async fn a_fixed_colour_targets_each_zones_own_fixed_effect() -> Result<(), Writ
     ];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     assert_eq!(zone_effect_writes(&handle), [(0, 2), (1, 2)]);
     Ok(())
@@ -1723,7 +1715,12 @@ async fn a_fixed_colour_reaches_every_reported_zone() -> Result<(), WriteError> 
     ];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     assert_eq!(
         zone_effect_writes(&handle),
@@ -1737,8 +1734,12 @@ async fn a_keyboard_whose_zones_offer_no_fixed_colour_is_not_written() {
     const ZONES: ScriptedZones = &[(0x0001, &[0x0003, 0x0004]), (0x0002, &[0x0000])];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1755,8 +1756,12 @@ async fn a_keyboard_reporting_no_zones_is_not_written() {
     // The writer used to guess effect index 1 on zones 0..4 here.
     let (shared, handle) = color_led_effects_shared(&[]).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1776,8 +1781,12 @@ async fn a_zone_whose_info_is_rejected_is_not_written_with_a_guessed_index() {
     const ZONES: ScriptedZones = &[(0x0042, &[0x0003, 0x0004])];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1822,8 +1831,12 @@ async fn a_rejected_per_key_frame_fails_the_write_before_the_commit() {
         },
     );
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1854,8 +1867,12 @@ async fn a_rejected_per_key_commit_fails_the_write() {
         },
     );
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1881,7 +1898,12 @@ async fn per_key_frames_are_fenced_before_their_one_commit() -> Result<(), Write
         },
     );
 
-    set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     let written = handle.written_reports();
     let last_frame = written
@@ -1950,12 +1972,11 @@ fn yeti_x_feature_table(request: &[u8], refused: u8) -> Option<Vec<u8>> {
     }
 
     let long = request[0] == 0x11;
-    let mut response = vec![0u8; if long { 20 } else { 7 }];
-    response[0] = request[0];
-    response[1..4].copy_from_slice(&request[1..4]);
-    let payload_len = response.len() - 4;
-    response[4..].copy_from_slice(&payload[..payload_len]);
-    Some(response)
+    Some(if long {
+        long_reply(request, payload)
+    } else {
+        short_reply(request, [payload[0], payload[1], payload[2]])
+    })
 }
 
 #[tokio::test]
@@ -1963,7 +1984,7 @@ async fn a_refused_root_index_leaves_out_only_the_root_row() {
     let (raw, _handle) =
         ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 0));
     let channel = scripted_channel(raw).await;
-    let entries = dump_features_on_channel(&channel, 0xff)
+    let entries = dump_features_on(&channel_at(&channel, 0xff))
         .await
         .expect("a refused root row is not a failed dump");
     let rows: Vec<(u8, u16)> = entries
@@ -1979,7 +2000,7 @@ async fn a_refused_index_after_the_root_still_fails_the_dump() {
     let (raw, _handle) =
         ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 3));
     let channel = scripted_channel(raw).await;
-    let error = dump_features_on_channel(&channel, 0xff)
+    let error = dump_features_on(&channel_at(&channel, 0xff))
         .await
         .expect_err("only the root row may be refused");
     assert!(
@@ -2029,11 +2050,7 @@ fn raw_feature_device(request: &[u8], offered: bool) -> Option<Vec<u8>> {
         (RAW_FEATURE_INDEX, 0x01) => return Some(feature_error(request, 0x02)),
         _ => return None,
     }
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+    Some(long_reply(request, payload))
 }
 
 fn raw_function_0_payload() -> [u8; RAW_FEATURE_PARAMS] {
@@ -2052,9 +2069,8 @@ async fn raw_feature_calls_answer_each_call_in_order() {
         ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, true));
     let channel = scripted_channel(raw).await;
 
-    let answers = raw_feature_calls_on_channel(
-        &channel,
-        1,
+    let answers = raw_feature_calls_on(
+        &channel_at(&channel, 1),
         0x1b05,
         &[raw_call(0, &[]), raw_call(1, &[0xab, 0xcd])],
     )
@@ -2086,7 +2102,7 @@ async fn raw_feature_calls_find_no_feature_the_device_lacks() {
         ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, false));
     let channel = scripted_channel(raw).await;
 
-    let answer = raw_feature_calls_on_channel(&channel, 1, 0x1b05, &[raw_call(0, &[])])
+    let answer = raw_feature_calls_on(&channel_at(&channel, 1), 0x1b05, &[raw_call(0, &[])])
         .await
         .expect("the lookup answers");
 
@@ -2109,9 +2125,8 @@ async fn raw_feature_calls_keep_the_answers_before_a_lost_call() {
     );
     let channel = scripted_channel(raw).await;
 
-    let answers = raw_feature_calls_on_channel(
-        &channel,
-        1,
+    let answers = raw_feature_calls_on(
+        &channel_at(&channel, 1),
         0x1b05,
         &[raw_call(0, &[]), raw_call(2, &[]), raw_call(1, &[])],
     )
@@ -2145,11 +2160,14 @@ async fn raw_feature_calls_reach_the_root_at_index_zero() {
 
     // A ping, with a byte past what a short report carries to tell it apart
     // from the one `Device::new` sends.
-    let answers =
-        raw_feature_calls_on_channel(&channel, 1, 0x0000, &[raw_call(1, &[0, 0, 0x5a, 0xc3])])
-            .await
-            .expect("the call goes out")
-            .expect("every device has the root");
+    let answers = raw_feature_calls_on(
+        &channel_at(&channel, 1),
+        0x0000,
+        &[raw_call(1, &[0, 0, 0x5a, 0xc3])],
+    )
+    .await
+    .expect("the call goes out")
+    .expect("every device has the root");
 
     assert_eq!(answers.index, 0);
     let mut ping = [0u8; RAW_FEATURE_PARAMS];
@@ -2234,9 +2252,12 @@ async fn the_control_dump_reports_each_controls_current_reporting() {
     let (channel, handle) =
         scripted_mouse_channel(vec![STALE_BACK, STALE_VIRTUAL, NATIVE_MIDDLE], None).await;
 
-    let entries = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 1))
-        .await
-        .expect("a scripted mouse dumps");
+    let entries = within_deadline(
+        "the dump",
+        dump_reprog_reporting_on(&channel_at(&channel, 1)),
+    )
+    .await
+    .expect("a scripted mouse dumps");
 
     assert_eq!(entries.len(), 3);
     assert_eq!(
@@ -2273,9 +2294,12 @@ async fn a_control_whose_reporting_the_device_refuses_is_reported_as_unreadable(
     });
     let channel = within_deadline("channel setup", scripted_channel(raw)).await;
 
-    let entries = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 1))
-        .await
-        .expect("one refused readback does not fail the table");
+    let entries = within_deadline(
+        "the dump",
+        dump_reprog_reporting_on(&channel_at(&channel, 1)),
+    )
+    .await
+    .expect("one refused readback does not fail the table");
 
     assert_eq!(entries.len(), 2);
     assert!(entries[0].reporting.is_some());
@@ -2293,7 +2317,10 @@ async fn release_lands_diverted_controls_on_native_and_leaves_the_rest_alone() {
 
     let released = within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+        release_reprog_controls_on(&SharedChannel::new(
+            Arc::clone(&channel),
+            MOUSE_ROUTE.clone(),
+        )),
     )
     .await
     .expect("a scripted mouse releases");
@@ -2340,7 +2367,7 @@ async fn release_keeps_the_kernels_m650_back_diversion() {
 
     within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &m650),
+        release_reprog_controls_on(&SharedChannel::new(Arc::clone(&channel), m650.clone())),
     )
     .await
     .expect("a scripted mouse releases");
@@ -2353,9 +2380,12 @@ async fn release_keeps_the_kernels_m650_back_diversion() {
 
     // The scripted mouse keeps answering the state it was built with, so this
     // reads both controls as still diverted.
-    let table = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 0xff))
-        .await
-        .expect("a scripted mouse dumps");
+    let table = within_deadline(
+        "the dump",
+        dump_reprog_reporting_on(&channel_at(&channel, 0xff)),
+    )
+    .await
+    .expect("a scripted mouse dumps");
     assert_eq!(
         table
             .iter()
@@ -2380,7 +2410,10 @@ async fn release_skips_a_control_whose_reporting_cannot_be_read() {
 
     let released = within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+        release_reprog_controls_on(&SharedChannel::new(
+            Arc::clone(&channel),
+            MOUSE_ROUTE.clone(),
+        )),
     )
     .await
     .expect("the readable control still releases");
@@ -2399,7 +2432,10 @@ async fn a_refused_release_write_is_an_error() {
 
     let error = within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+        release_reprog_controls_on(&SharedChannel::new(
+            Arc::clone(&channel),
+            MOUSE_ROUTE.clone(),
+        )),
     )
     .await
     .expect_err("a control the device will not release is a failure");

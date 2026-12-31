@@ -34,12 +34,7 @@ pub enum Effect<'a> {
     /// in [`Action::held_chord`] rather than in this IR.
     HeldKey(&'a KeyCombo),
     /// Synthesise one scroll tick; each backend applies its own tick magnitude.
-    Scroll {
-        /// Horizontal direction: -1 left, 1 right, 0 none.
-        dx: i8,
-        /// Vertical direction: -1 down, 1 up, 0 none.
-        dy: i8,
-    },
+    Scroll(ScrollDirection),
     /// Fire a media/volume key.
     Media(MediaKey),
     /// A window-manager or power action with no shared cross-platform chord.
@@ -61,6 +56,32 @@ pub enum Effect<'a> {
     AgentSide,
 }
 
+/// One of the four axis-aligned scroll actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollDirection {
+    /// Scroll vertically upward.
+    Up,
+    /// Scroll vertically downward.
+    Down,
+    /// Scroll horizontally leftward.
+    Left,
+    /// Scroll horizontally rightward.
+    Right,
+}
+
+impl ScrollDirection {
+    /// Return horizontal and vertical components for the backend's distance.
+    #[must_use]
+    pub const fn components(self, distance: i32) -> (i32, i32) {
+        match self {
+            Self::Up => (0, distance),
+            Self::Down => (0, -distance),
+            Self::Left => (-distance, 0),
+            Self::Right => (distance, 0),
+        }
+    }
+}
+
 /// A physical mouse button an [`Effect::Click`] should press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MouseButton {
@@ -74,6 +95,14 @@ pub enum MouseButton {
     Back,
     /// Extra "forward" side button (button 5).
     Forward,
+    /// Extra button 6.
+    Button6,
+    /// Extra button 7.
+    Button7,
+    /// Extra button 8.
+    Button8,
+    /// Extra button 9.
+    Button9,
 }
 
 /// A named shortcut whose chord is the same *concept* on every OS but not
@@ -137,6 +166,8 @@ pub enum MediaKey {
     VolumeDown,
     /// Toggle system mute.
     Mute,
+    /// Toggle the default microphone mute.
+    MicrophoneMute,
 }
 
 /// A window-manager or power action with no shared cross-platform chord; a
@@ -188,6 +219,10 @@ impl Action {
             Action::MiddleClick => Effect::Click(MouseButton::Middle),
             Action::MouseBack => Effect::Click(MouseButton::Back),
             Action::MouseForward => Effect::Click(MouseButton::Forward),
+            Action::MouseButton6 => Effect::Click(MouseButton::Button6),
+            Action::MouseButton7 => Effect::Click(MouseButton::Button7),
+            Action::MouseButton8 => Effect::Click(MouseButton::Button8),
+            Action::MouseButton9 => Effect::Click(MouseButton::Button9),
 
             Action::Copy => Effect::Shortcut(Shortcut::Copy),
             Action::Paste => Effect::Shortcut(Shortcut::Paste),
@@ -225,6 +260,7 @@ impl Action {
             Action::VolumeUp => Effect::Media(MediaKey::VolumeUp),
             Action::VolumeDown => Effect::Media(MediaKey::VolumeDown),
             Action::MuteVolume => Effect::Media(MediaKey::Mute),
+            Action::MuteMicrophone => Effect::Media(MediaKey::MicrophoneMute),
 
             Action::CycleDpiPresets
             | Action::NextDpiPreset
@@ -243,10 +279,10 @@ impl Action {
             | Action::OpenApplication(_)
             | Action::HoldModifier(_) => Effect::AgentSide,
 
-            Action::ScrollUp => Effect::Scroll { dx: 0, dy: 1 },
-            Action::ScrollDown => Effect::Scroll { dx: 0, dy: -1 },
-            Action::HorizontalScrollLeft => Effect::Scroll { dx: -1, dy: 0 },
-            Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
+            Action::ScrollUp => Effect::Scroll(ScrollDirection::Up),
+            Action::ScrollDown => Effect::Scroll(ScrollDirection::Down),
+            Action::HorizontalScrollLeft => Effect::Scroll(ScrollDirection::Left),
+            Action::HorizontalScrollRight => Effect::Scroll(ScrollDirection::Right),
 
             Action::CustomShortcut(combo) => Effect::Key(combo),
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {

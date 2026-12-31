@@ -3,6 +3,8 @@ use std::time::{Duration, Instant, SystemTime};
 use openlogi_hid::inventory::PROBE_CACHE_FRESHNESS;
 use openlogi_hid::inventory::events::HidppEventSource;
 
+use super::InventoryRefreshKind;
+
 /// For repair and confirmation passes, only while an explicit lifecycle contract
 /// needs them.
 pub(super) const FAST_RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -121,10 +123,15 @@ impl Schedule {
     /// A successful low-frequency recovery also delivers a confirmation whose
     /// fast enumeration budget was exhausted. Other lifecycle snapshots do not
     /// consume the orchestrator's confirmation budget.
-    pub(super) fn confirms_settings(&self, trigger: ReconcileTrigger) -> bool {
-        trigger == ReconcileTrigger::SettingsConfirmation
+    pub(super) fn refresh_kind(&self, trigger: ReconcileTrigger) -> InventoryRefreshKind {
+        if trigger == ReconcileTrigger::SettingsConfirmation
             || (trigger == ReconcileTrigger::RecoveryScan
                 && matches!(self.confirmation, Some(Confirmation::AwaitingRecovery)))
+        {
+            InventoryRefreshKind::SettingsConfirmation
+        } else {
+            InventoryRefreshKind::Observed
+        }
     }
 
     /// Retire a confirmation only when its snapshot reached the orchestrator.
@@ -137,9 +144,11 @@ impl Schedule {
         clock: ScanClock,
     ) {
         self.retry_due = None;
-        match (self.confirms_settings(trigger), outcome) {
-            (true, ScanOutcome::Snapshot { .. }) => self.confirmation = None,
-            (true, ScanOutcome::Failed) => {
+        match (self.refresh_kind(trigger), outcome) {
+            (InventoryRefreshKind::SettingsConfirmation, ScanOutcome::Snapshot { .. }) => {
+                self.confirmation = None;
+            }
+            (InventoryRefreshKind::SettingsConfirmation, ScanOutcome::Failed) => {
                 if let Some(Confirmation::Scheduled { failures, .. }) = self.confirmation {
                     self.confirmation = Some(if failures + 1 < FAST_RETRY_LIMIT {
                         Confirmation::Scheduled {
@@ -151,13 +160,13 @@ impl Schedule {
                     });
                 }
             }
-            (false, ScanOutcome::Snapshot { .. }) => {
+            (InventoryRefreshKind::Observed, ScanOutcome::Snapshot { .. }) => {
                 if matches!(self.confirmation, Some(Confirmation::AwaitingRecovery)) {
                     self.confirmation = None;
                     self.request_settings_confirmation(clock.finished);
                 }
             }
-            (false, ScanOutcome::Failed) => {}
+            (InventoryRefreshKind::Observed, ScanOutcome::Failed) => {}
         }
         self.recovery_due = clock.started + RECOVERY_SCAN_PERIOD;
 
@@ -375,7 +384,10 @@ mod tests {
 
         assert_eq!(schedule.next_deadline().1, DeadlinePurpose::RecoveryScan);
         assert_eq!(schedule.retry_count, FAST_RETRY_LIMIT);
-        assert!(schedule.confirms_settings(ReconcileTrigger::RecoveryScan));
+        assert_eq!(
+            schedule.refresh_kind(ReconcileTrigger::RecoveryScan),
+            InventoryRefreshKind::SettingsConfirmation
+        );
         let recovery = schedule.next_deadline().0;
         schedule.scan_finished(
             ReconcileTrigger::RecoveryScan,
@@ -384,7 +396,10 @@ mod tests {
             },
             closed(recovery),
         );
-        assert!(!schedule.confirms_settings(ReconcileTrigger::RecoveryScan));
+        assert_eq!(
+            schedule.refresh_kind(ReconcileTrigger::RecoveryScan),
+            InventoryRefreshKind::Observed
+        );
         assert!(schedule.confirmation.is_none());
     }
 
@@ -420,9 +435,15 @@ mod tests {
             ScanOutcome::Failed,
             closed(recovery),
         );
-        assert!(schedule.confirms_settings(ReconcileTrigger::RecoveryScan));
+        assert_eq!(
+            schedule.refresh_kind(ReconcileTrigger::RecoveryScan),
+            InventoryRefreshKind::SettingsConfirmation
+        );
         let repaired = schedule.next_deadline().0;
-        assert!(!schedule.confirms_settings(ReconcileTrigger::RepairRetry));
+        assert_eq!(
+            schedule.refresh_kind(ReconcileTrigger::RepairRetry),
+            InventoryRefreshKind::Observed
+        );
         schedule.scan_finished(
             ReconcileTrigger::RepairRetry,
             ScanOutcome::Snapshot {

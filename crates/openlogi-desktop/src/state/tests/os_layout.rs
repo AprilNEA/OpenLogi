@@ -7,13 +7,7 @@ fn keyboard_state(os_layout: bool) -> (AppState, tokio::sync::mpsc::UnboundedRec
     if let Some(capabilities) = inventory.paired[0].capabilities.as_mut() {
         capabilities.os_layout = os_layout;
     }
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[inventory])
 }
 
 #[test]

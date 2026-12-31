@@ -157,7 +157,7 @@ pub struct LightingPanel {
 
 impl LightingPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial = AppState::try_read(cx).map_or(100, |s| s.lighting().brightness);
+        let initial = AppState::try_read(cx).map_or(100, |s| s.lighting().brightness.into_inner());
         // The slider drives the device only on release, to avoid streaming a
         // frame burst to the keyboard for every intermediate drag value.
         let brightness = CommitSlider::new(
@@ -168,7 +168,7 @@ impl LightingPanel {
                 AppState::apply(cx, |state| {
                     let mut lighting = state.lighting();
                     lighting.enabled = true;
-                    lighting.brightness = pct;
+                    lighting.brightness = openlogi_core::hid::Percent::clamped(pct);
                     state.commit_lighting(lighting)
                 });
             },
@@ -297,7 +297,8 @@ impl Render for LightingPanel {
 
         // Follows a device switch or an external edit, without disturbing an
         // in-progress drag.
-        self.brightness.sync(lighting.brightness, window, cx);
+        self.brightness
+            .sync(lighting.brightness.into_inner(), window, cx);
 
         // So the closed picker opens on the device's color after a device switch or a
         // preset pick.
@@ -349,7 +350,10 @@ impl Render for LightingPanel {
                     Slider::new(self.brightness.slider()).horizontal(),
                 )
                 .value(
-                    format!("{}%", self.brightness.shown(lighting.brightness)),
+                    format!(
+                        "{}%",
+                        self.brightness.shown(lighting.brightness.into_inner())
+                    ),
                     ["100%"],
                 ),
             )

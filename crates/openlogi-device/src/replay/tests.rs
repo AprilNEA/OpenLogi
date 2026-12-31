@@ -9,8 +9,7 @@ use openlogi_core::device::{
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, CassetteExchange, DeviceProfile, FIXTURE_SCHEMA_VERSION,
-    FixtureError, HidCassette, ProfileDeviceSettings, ProfileSetting, ProfileSupport,
-    ReportSupport, RequestMatch,
+    FixtureError, HidCassette, ProfileDeviceSettings, ProfileSetting, ProfileSupport, RequestMatch,
 };
 
 use crate::backend::{HidBackend, RawWriter};
@@ -20,6 +19,7 @@ use crate::{
     get_dpi,
 };
 
+use super::test_support::{cassette, h20, node_info, replay_channel, short};
 use super::*;
 
 mod slot_state;
@@ -263,7 +263,7 @@ fn profile_validator_rejects_route_and_setting_inconsistencies() {
         enabled: true,
         mode: BacklightMode::PermanentManual,
         status: BacklightStatus::PermanentManual,
-        current_level: 4,
+        current_level: 4.into(),
         nb_levels: 4,
         power_save: false,
         duration: None,
@@ -573,8 +573,20 @@ async fn direct_profile_probe_runs_through_production_enumerator() {
 
 #[tokio::test]
 async fn receiver_backed_dpi_read_runs_through_production_route() {
-    let fixture = receiver_dpi_fixture();
+    let mut fixture = receiver_dpi_fixture();
     fixture.profile.validate().expect("valid semantic profile");
+    let denied_node = NodeId::from("denied-direct-keyboard".to_string());
+    fixture.topology.nodes.insert(
+        0,
+        ReplayNode {
+            info: node_info(denied_node.clone(), 0xb35b, "Denied Direct Keyboard"),
+            presence: NodePresence::Present,
+            open_outcome: OpenOutcome::Denied,
+            channel: None,
+            raw_writer: RawWriterAvailability::Capture,
+            receiver_slots: Vec::new(),
+        },
+    );
     let backend = ReplayBackend::new(fixture.topology, vec![fixture.cassette])
         .expect("valid receiver replay fixture");
 
@@ -583,6 +595,10 @@ async fn receiver_backed_dpi_read_runs_through_production_route() {
         .expect("receiver-backed DPI read succeeds");
 
     assert_eq!(dpi, Dpi::new(800));
+    assert_eq!(
+        backend.open_count(&denied_node).expect("known denied node"),
+        0
+    );
     assert_eq!(backend.open_count(&fixture.node_id).expect("known node"), 1);
     backend.require_complete().expect("DPI cassette consumed");
 }
@@ -918,48 +934,6 @@ fn topology(info: NodeInfo, channel: &str, receiver_slots: Vec<ReceiverSlot>) ->
             raw_writer: RawWriterAvailability::Capture,
             receiver_slots,
         }],
-        channels: vec![ReplayChannel {
-            id: channel.to_string(),
-            connection: ChannelConnection::Connected,
-            report_support: ReportSupport::ShortAndLong,
-        }],
+        channels: vec![replay_channel(channel)],
     }
-}
-
-fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
-    NodeInfo {
-        id,
-        vendor_id: 0x046d,
-        product_id,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
-        name: name.to_string(),
-        manufacturer: Some("Logitech".to_string()),
-        serial_number: None,
-    }
-}
-
-fn cassette(name: &str, channel: &str, exchanges: Vec<CassetteExchange>) -> HidCassette {
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: name.to_string(),
-        channel: channel.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
-}
-
-fn h20(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10, device, feature, function, payload[0], payload[1], payload[2],
-    ]
 }

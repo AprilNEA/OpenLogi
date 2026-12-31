@@ -22,7 +22,7 @@ fn disabled_keys_roundtrip_and_clear_per_device() {
     let restored = write_and_read(&cfg);
     assert_eq!(restored.disabled_keys("keyboard"), Some(&desired));
 
-    cfg.clear_disabled_keys("keyboard");
+    cfg.devices.get_mut("keyboard").unwrap().disabled_keys = None;
     assert_eq!(cfg.disabled_keys("keyboard"), None);
 }
 
@@ -199,10 +199,40 @@ fn the_g_key_choices_survive_route_adoption() {
 }
 
 #[test]
+fn thumbwheel_sensitivity_clears_an_override_at_the_app_wide_value() {
+    use crate::config::ThumbwheelSensitivity;
+
+    let mut config = Config::default();
+    let inherited = config.app_settings.thumbwheel_sensitivity;
+    assert!(!config.set_device_thumbwheel_sensitivity("absent", inherited));
+    assert!(!config.devices.contains_key("absent"));
+
+    assert!(config.set_device_thumbwheel_sensitivity("mouse", ThumbwheelSensitivity::MIN));
+    assert!(!config.set_device_thumbwheel_sensitivity("mouse", ThumbwheelSensitivity::MIN));
+    assert_eq!(
+        write_and_read(&config).thumbwheel_sensitivity("mouse"),
+        ThumbwheelSensitivity::MIN
+    );
+    assert!(config.set_device_thumbwheel_sensitivity("mouse", inherited));
+    let body = toml::to_string_pretty(&config).expect("serialize");
+    assert!(
+        !body.contains("thumbwheel_sensitivity"),
+        "a cleared override is omitted: {body}"
+    );
+    config.app_settings.thumbwheel_sensitivity = ThumbwheelSensitivity::MAX;
+    assert_eq!(
+        write_and_read(&config).thumbwheel_sensitivity("mouse"),
+        ThumbwheelSensitivity::MAX
+    );
+}
+
+#[test]
 fn momentum_scrolling_overrides_per_device_and_falls_back_to_the_app_wide_value() {
     use crate::config::MomentumScrolling;
     let mut cfg = Config::default();
     cfg.app_settings.momentum_scrolling.enabled = true;
+    assert!(!cfg.set_device_momentum_scrolling("absent", cfg.app_settings.momentum_scrolling));
+    assert!(!cfg.devices.contains_key("absent"));
     assert_eq!(
         cfg.momentum_scrolling("mouse"),
         cfg.app_settings.momentum_scrolling
@@ -212,14 +242,16 @@ fn momentum_scrolling_overrides_per_device_and_falls_back_to_the_app_wide_value(
         glide_ms: 800,
         ..MomentumScrolling::default()
     };
-    cfg.set_device_momentum_scrolling("mouse", Some(own));
+    assert!(cfg.set_device_momentum_scrolling("mouse", own));
+    assert!(!cfg.set_device_momentum_scrolling("mouse", own));
     let restored = write_and_read(&cfg);
     assert_eq!(restored.momentum_scrolling("mouse"), own);
     assert!(
         restored.momentum_scrolling("absent").enabled,
         "a device without an override follows the app-wide value"
     );
-    cfg.set_device_momentum_scrolling("mouse", None);
+    assert!(cfg.set_device_momentum_scrolling("mouse", cfg.app_settings.momentum_scrolling));
+    assert!(!cfg.set_device_momentum_scrolling("mouse", cfg.app_settings.momentum_scrolling));
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(
         !body.contains("[devices.mouse.momentum_scrolling]"),
@@ -237,7 +269,7 @@ fn a_momentum_override_survives_route_adoption() {
         enabled: true,
         ..MomentumScrolling::default()
     };
-    config.set_device_momentum_scrolling(route, Some(own));
+    config.set_device_momentum_scrolling(route, own);
     let canonical = crate::device_order::PhysicalDeviceKey::parse("unit:4f4c4403").expect("valid");
     assert!(config.adopt_route(&canonical, route, None));
     assert_eq!(config.momentum_scrolling("unit:4f4c4403"), own);

@@ -42,13 +42,7 @@ fn numpad_state(
             hidpp10: false,
         }],
     };
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[inventory])
 }
 
 fn page(number: u8) -> KeypadPage {
@@ -87,7 +81,7 @@ fn only_the_known_keypad_is_a_keypad() {
 }
 
 fn offline_numpad_state(route_key: &str) -> AppState {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(
         "serial:keypad-0001",
         DeviceIdentity {

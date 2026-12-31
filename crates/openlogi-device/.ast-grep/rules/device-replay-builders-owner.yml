@@ -1,0 +1,15 @@
+id: device-replay-builders-owner
+language: Rust
+severity: error
+message: Use openlogi_device::replay::test_support for replay node, channel, cassette, and report builders.
+files:
+  - crates/openlogi-device/src/replay/**/*.rs
+  - crates/openlogi-device/src/inventory/replay_test_support.rs
+  - crates/openlogi-agent-core/src/watchers/**/replay_tests.rs
+ignores:
+  - crates/openlogi-device/src/replay/test_support.rs
+rule:
+  kind: function_item
+  has:
+    field: name
+    regex: '^(node_info|replay_channel|cassette|h20|short|long|hidpp20_(short|long|exchange)|exact(_echo(_exchange)?)?)$'

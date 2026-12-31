@@ -1,0 +1,20 @@
+id: inject-macos-continuous-scroll-owner
+language: rust
+severity: error
+message: Route continuous scrolling through post_continuous_scroll while retaining the caller's independent quantizer.
+files:
+  - crates/openlogi-inject/src/inject/macos/scroll.rs
+rule:
+  pattern: continuous_scroll_event($$$ARGS)
+  not:
+    inside:
+      any:
+        - kind: function_item
+          has:
+            field: name
+            regex: ^post_continuous_scroll$
+        - kind: mod_item
+          has:
+            field: name
+            regex: ^tests$
+      stopBy: end

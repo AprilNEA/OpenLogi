@@ -18,8 +18,7 @@ use crate::state::{AppState, DpiLoad};
 pub fn collect(cx: &App) -> DiagnosticsReport {
     let resolver = AssetResolver::new();
     let assets = asset_info(&resolver);
-    let state = AppState::try_global(cx);
-    let state = state.as_ref().map(|state| state.read(cx));
+    let state = AppState::try_read(cx);
     let app = app_info(
         state,
         crate::platform::updater::channel_in_use(cx),
@@ -63,7 +62,7 @@ fn app_info(
         inventory: status.map(|s| inventory_state(s.inventory)),
         os: std::env::consts::OS.to_string(),
         os_version: crate::platform::os::os_version(),
-        arch: arch_label().to_string(),
+        arch: crate::platform::updater::release_arch().to_string(),
         system_locale: sys_locale::get_locale(),
         ui_language: state.and_then(AppState::language).map(str::to_string),
         accessibility_granted: status.map(|s| s.accessibility_granted),
@@ -149,7 +148,7 @@ fn collect_devices(state: &AppState) -> Vec<DeviceDiag> {
                 dpi: dpi_summary(state.dpi_load_for(&record.device_key())),
                 // Diagnostics are model-level by contract. The runtime config
                 // key may contain a receiver UID or raw-device serial.
-                config_key: record.model_key.clone(),
+                model_key: record.model_key.clone(),
                 wpid: record.wpid,
                 model_ids: model.map(|m| m.model_ids),
                 extended_model_id: model.map(|m| m.extended_model_id),
@@ -190,13 +189,6 @@ fn redact_home(path: &Path) -> String {
         }
     }
     shown
-}
-
-fn arch_label() -> &'static str {
-    match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        other => other,
-    }
 }
 
 #[cfg(test)]
@@ -270,7 +262,7 @@ mod collect_devices_tests {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let mut state =
-                AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+                AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
             let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
             state.store_inventory_snapshot(&inventories);
 

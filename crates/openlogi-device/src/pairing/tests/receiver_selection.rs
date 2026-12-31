@@ -10,7 +10,7 @@ use crate::replay::{
 use crate::{NodeId, NodeInfo};
 
 use super::super::{
-    PairingError, PairingEvent, ReceiverFamily, ReceiverIdentityCache, ReceiverSelector,
+    PairingError, PairingEvent, ReceiverIdentityCache, ReceiverProtocol, ReceiverSelector,
     ReceiverTarget, list_pairing_receivers, open_receiver, open_receiver_with_inventory,
     run_pairing,
 };
@@ -34,7 +34,23 @@ fn backend(tag: &str) -> ReplayBackend {
 /// `receivers` are `(name, product ID, unique ID)`. Each answers only its
 /// unique-ID read.
 fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
-    let mut nodes = Vec::new();
+    let mut nodes = vec![ReplayNode {
+        info: NodeInfo {
+            id: node_id(tag, "denied-keyboard"),
+            vendor_id: 0x046d,
+            product_id: 0xb35b,
+            usage_page: 0xff00,
+            usage_id: 2,
+            name: "Unrelated keyboard".into(),
+            manufacturer: None,
+            serial_number: None,
+        },
+        presence: NodePresence::Present,
+        open_outcome: OpenOutcome::Denied,
+        channel: None,
+        raw_writer: RawWriterAvailability::Unavailable,
+        receiver_slots: Vec::new(),
+    }];
     let mut channels = Vec::new();
     let mut cassettes = Vec::new();
     for &(name, product_id, uid) in receivers {
@@ -118,7 +134,7 @@ async fn route_selection_reports_an_open_error() {
         open_receiver(
             &backend,
             &ReceiverTarget::Route {
-                family: ReceiverFamily::Unifying,
+                family: ReceiverProtocol::Unifying,
                 uid: "11223344",
             }
         )
@@ -263,7 +279,7 @@ async fn an_unselected_receiver_open_error_does_not_block_the_selected_receiver(
     let opened = open_receiver(&backend, &ReceiverTarget::Selector(&target(0xc548, BOLT_B)))
         .await
         .expect("a different receiver's open failure must not block the chosen Bolt");
-    assert!(matches!(opened.family, ReceiverFamily::Bolt));
+    assert!(matches!(opened.family, ReceiverProtocol::Bolt));
     assert_eq!(backend.channel_lifetime_count("bolt-b").unwrap(), 1);
 }
 
@@ -339,7 +355,7 @@ async fn selects_second_bolt_by_uid_even_with_unifying_first() {
     )
     .await
     .expect("selected Bolt receiver opens");
-    assert!(matches!(opened.family, ReceiverFamily::Bolt));
+    assert!(matches!(opened.family, ReceiverProtocol::Bolt));
     assert_eq!(
         backend
             .open_count(&node_id("second-bolt", "unifying"))
@@ -369,7 +385,7 @@ async fn selects_unifying_by_its_serial_without_opening_bolt() {
     )
     .await
     .expect("selected Unifying receiver opens");
-    assert!(matches!(opened.family, ReceiverFamily::Unifying));
+    assert!(matches!(opened.family, ReceiverProtocol::Unifying));
     assert_eq!(
         backend.open_count(&node_id("unifying", "bolt-a")).unwrap(),
         0
@@ -435,7 +451,7 @@ async fn selects_the_second_unifying_receiver_by_its_unique_id() {
     )
     .await
     .expect("the selected Unifying receiver opens");
-    assert!(matches!(opened.family, ReceiverFamily::Unifying));
+    assert!(matches!(opened.family, ReceiverProtocol::Unifying));
     assert_eq!(backend.channel_lifetime_count("unifying-a").unwrap(), 0);
     assert_eq!(backend.channel_lifetime_count("unifying-b").unwrap(), 1);
     for channel in ["unifying-a", "unifying-b"] {
@@ -494,16 +510,16 @@ async fn listing_reports_the_unique_id_of_every_receiver_family() {
         listed,
         vec![
             (
-                ReceiverFamily::Unifying,
+                ReceiverProtocol::Unifying,
                 0xc52b,
                 Some(UNIFYING_A.to_owned())
             ),
             (
-                ReceiverFamily::Unifying,
+                ReceiverProtocol::Unifying,
                 0xc52b,
                 Some(UNIFYING_B.to_owned())
             ),
-            (ReceiverFamily::Bolt, 0xc548, Some(BOLT_A.to_owned())),
+            (ReceiverProtocol::Bolt, 0xc548, Some(BOLT_A.to_owned())),
         ],
         "each listed ID must be one a `ReceiverUid` selection can name"
     );

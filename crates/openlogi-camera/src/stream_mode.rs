@@ -18,33 +18,62 @@ use std::fmt;
 
 /// Sharp in the preview box at a fraction of a 4K frame's decode, copy and
 /// upload cost.
-pub(crate) const DEFAULT_RESOLUTION: (u32, u32) = (1280, 720);
+pub(crate) const DEFAULT_RESOLUTION: VideoSize = VideoSize {
+    width: 1280,
+    height: 720,
+};
 
 pub(crate) const DEFAULT_FPS: u32 = 30;
 
-/// One frame size and rate a camera can stream.
+/// A video frame's width and height in pixels. Raw driver metadata may contain
+/// zero dimensions; [`StreamModes::new`] excludes those sizes from offered modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StreamMode {
+pub struct VideoSize {
     /// Frame width in pixels.
     pub width: u32,
     /// Frame height in pixels.
     pub height: u32,
+}
+
+impl VideoSize {
+    /// Pair the width and height reported by a driver.
+    #[must_use]
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    /// The pixel count, widened so every pair of driver dimensions fits.
+    #[must_use]
+    pub const fn area(self) -> u64 {
+        self.width as u64 * self.height as u64
+    }
+
+    /// Whether either dimension is zero.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+impl fmt::Display for VideoSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
+/// One frame size and rate a camera can stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StreamMode {
+    /// Frame dimensions in pixels.
+    pub size: VideoSize,
     /// Drivers report a frame *interval*; it is rounded to the nearest whole rate,
     /// so an NTSC `29.97` reads as `30`.
     pub fps: u32,
 }
 
-impl StreamMode {
-    /// The frame size as `(width, height)`.
-    #[must_use]
-    pub const fn resolution(self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-}
-
 impl fmt::Display for StreamMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}x{} @ {} fps", self.width, self.height, self.fps)
+        write!(f, "{} @ {} fps", self.size, self.fps)
     }
 }
 
@@ -70,11 +99,6 @@ pub(crate) fn whole_fps(numerator: u32, denominator: u32) -> Option<u32> {
         .filter(|fps| *fps > 0)
 }
 
-const fn area((width, height): (u32, u32)) -> u64 {
-    // `as` is a lossless widening here; `From` is not usable in a `const fn`.
-    width as u64 * height as u64
-}
-
 /// Every mode is for the pixel format the backend streams, largest frame first
 /// and fastest rate first within a frame size. The ordering is part of the
 /// contract: a UI lists resolutions and rates in the order they come out of
@@ -89,14 +113,14 @@ impl StreamModes {
     pub fn new(modes: impl IntoIterator<Item = StreamMode>) -> Self {
         let mut modes: Vec<StreamMode> = modes
             .into_iter()
-            .filter(|mode| mode.width > 0 && mode.height > 0 && mode.fps > 0)
+            .filter(|mode| !mode.size.is_empty() && mode.fps > 0)
             .collect();
         // Width settles a tie between frame sizes of equal area, and with the
         // area it fixes the height, so equal modes end up adjacent.
         modes.sort_by_key(|mode| {
             (
-                Reverse(area(mode.resolution())),
-                Reverse(mode.width),
+                Reverse(mode.size.area()),
+                Reverse(mode.size.width),
                 Reverse(mode.fps),
             )
         });
@@ -124,11 +148,11 @@ impl StreamModes {
 
     /// The distinct frame sizes on offer, largest first.
     #[must_use]
-    pub fn resolutions(&self) -> Vec<(u32, u32)> {
-        let mut sizes: Vec<(u32, u32)> = Vec::new();
+    pub fn resolutions(&self) -> Vec<VideoSize> {
+        let mut sizes: Vec<VideoSize> = Vec::new();
         for mode in self.iter() {
-            if !sizes.contains(&mode.resolution()) {
-                sizes.push(mode.resolution());
+            if !sizes.contains(&mode.size) {
+                sizes.push(mode.size);
             }
         }
         sizes
@@ -137,9 +161,9 @@ impl StreamModes {
     /// The frame rates on offer at `resolution`, fastest first. Empty when the
     /// camera does not offer that size.
     #[must_use]
-    pub fn rates_at(&self, resolution: (u32, u32)) -> Vec<u32> {
+    pub fn rates_at(&self, resolution: VideoSize) -> Vec<u32> {
         self.iter()
-            .filter(|mode| mode.resolution() == resolution)
+            .filter(|mode| mode.size == resolution)
             .map(|mode| mode.fps)
             .collect()
     }
@@ -147,11 +171,11 @@ impl StreamModes {
     /// A tie goes to the larger frame size and to the slower rate.
     #[must_use]
     pub fn default_mode(&self) -> Option<StreamMode> {
-        let wanted = area(DEFAULT_RESOLUTION);
+        let wanted = DEFAULT_RESOLUTION.area();
         let resolution = self
             .resolutions()
             .into_iter()
-            .min_by_key(|&size| (area(size).abs_diff(wanted), Reverse(area(size))))?;
+            .min_by_key(|&size| (size.area().abs_diff(wanted), Reverse(size.area())))?;
         self.nearest_rate(resolution, DEFAULT_FPS)
     }
 
@@ -174,14 +198,14 @@ impl StreamModes {
     pub fn with_resolution(
         &self,
         current: StreamMode,
-        resolution: (u32, u32),
+        resolution: VideoSize,
     ) -> Option<StreamMode> {
         self.nearest_rate(resolution, current.fps)
     }
 
-    fn nearest_rate(&self, resolution: (u32, u32), fps: u32) -> Option<StreamMode> {
+    fn nearest_rate(&self, resolution: VideoSize, fps: u32) -> Option<StreamMode> {
         self.iter()
-            .filter(|mode| mode.resolution() == resolution)
+            .filter(|mode| mode.size == resolution)
             .min_by_key(|mode| (mode.fps.abs_diff(fps), mode.fps))
     }
 }
@@ -191,7 +215,10 @@ mod tests {
     use super::*;
 
     const fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-        StreamMode { width, height, fps }
+        StreamMode {
+            size: VideoSize::new(width, height),
+            fps,
+        }
     }
 
     /// The shape of a StreamCam's MJPEG list, abridged: two sizes with 60, and
@@ -239,16 +266,26 @@ mod tests {
     #[test]
     fn frames_of_equal_area_stay_distinct_and_ordered() {
         let modes = StreamModes::new([mode(960, 960, 30), mode(1280, 720, 30)]);
-        assert_eq!(modes.resolutions(), [(1280, 720), (960, 960)]);
+        assert_eq!(
+            modes.resolutions(),
+            [VideoSize::new(1280, 720), VideoSize::new(960, 960)]
+        );
     }
 
     #[test]
     fn resolutions_are_distinct_and_rates_follow_their_frame() {
         let modes = streamcam();
-        assert_eq!(modes.resolutions(), [(1920, 1080), (1280, 720), (640, 360)]);
-        assert_eq!(modes.rates_at((1280, 720)), [60, 30, 24]);
-        assert_eq!(modes.rates_at((640, 360)), [30]);
-        assert!(modes.rates_at((800, 600)).is_empty());
+        assert_eq!(
+            modes.resolutions(),
+            [
+                VideoSize::new(1920, 1080),
+                VideoSize::new(1280, 720),
+                VideoSize::new(640, 360)
+            ]
+        );
+        assert_eq!(modes.rates_at(VideoSize::new(1280, 720)), [60, 30, 24]);
+        assert_eq!(modes.rates_at(VideoSize::new(640, 360)), [30]);
+        assert!(modes.rates_at(VideoSize::new(800, 600)).is_empty());
     }
 
     #[test]
@@ -316,7 +353,7 @@ mod tests {
     fn a_new_resolution_keeps_the_rate_when_it_is_offered() {
         let modes = streamcam();
         assert_eq!(
-            modes.with_resolution(mode(1280, 720, 60), (1920, 1080)),
+            modes.with_resolution(mode(1280, 720, 60), VideoSize::new(1920, 1080)),
             Some(mode(1920, 1080, 60))
         );
     }
@@ -326,12 +363,12 @@ mod tests {
         let modes = streamcam();
         // 640x360 only does 30.
         assert_eq!(
-            modes.with_resolution(mode(1920, 1080, 60), (640, 360)),
+            modes.with_resolution(mode(1920, 1080, 60), VideoSize::new(640, 360)),
             Some(mode(640, 360, 30))
         );
         // 24 is not offered at 1080p; 30 is nearer than 60.
         assert_eq!(
-            modes.with_resolution(mode(1280, 720, 24), (1920, 1080)),
+            modes.with_resolution(mode(1280, 720, 24), VideoSize::new(1920, 1080)),
             Some(mode(1920, 1080, 30))
         );
     }
@@ -339,7 +376,7 @@ mod tests {
     #[test]
     fn a_resolution_the_camera_does_not_offer_is_not_a_choice() {
         assert_eq!(
-            streamcam().with_resolution(mode(1280, 720, 30), (800, 600)),
+            streamcam().with_resolution(mode(1280, 720, 30), VideoSize::new(800, 600)),
             None
         );
     }

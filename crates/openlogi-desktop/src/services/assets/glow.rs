@@ -18,11 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use gpui::{App, RenderImage};
+use openlogi_assets::METADATA_FILES;
 use serde::Deserialize;
 use tracing::warn;
-
-/// Newest schema first.
-const META_FILES: [&str; 3] = ["core_metadata.json", "metadata_full.json", "metadata.json"];
 
 /// The same ~1k scale as the pipeline-baked masks, and what keeps the flood
 /// fill cheap.
@@ -314,7 +312,7 @@ fn measure(image_path: &Path) -> Measurement {
 }
 
 fn load_glow_geometry(dir: &Path) -> Option<GlowGeometry> {
-    let mask = META_FILES.iter().find_map(|name| {
+    let mask = METADATA_FILES.iter().find_map(|name| {
         let text = std::fs::read_to_string(dir.join(name)).ok()?;
         serde_json::from_str::<MetaGlow>(&text).ok()?.glow
     })?;

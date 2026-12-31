@@ -2,7 +2,6 @@ use hidpp::channel::HidppChannel;
 use hidpp::device::Device;
 use tokio::sync::{mpsc, oneshot};
 
-use super::accum::handle_reprog;
 use super::arm::{divert_controls, plan_diverts};
 use super::*;
 use crate::backend::NodeId;
@@ -33,6 +32,14 @@ const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {
     product_id: 0xb35b,
 };
 
+const fn captured(cid: u16, button: ButtonId, role: CaptureRole) -> CapturedControl {
+    CapturedControl {
+        cid: ControlId(cid),
+        button,
+        role,
+    }
+}
+
 /// Without the release of leaked diversions.
 async fn arm_controls_into(
     device: &Device,
@@ -42,7 +49,16 @@ async fn arm_controls_into(
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
     let plan = plan_diverts(device, chan, slot, spec, armed).await?;
-    divert_controls(device, chan, slot, spec, plan, armed).await
+    let route = if slot == 0xff {
+        TEST_ROUTE
+    } else {
+        DeviceRoute::Bolt {
+            receiver_uid: "capture-test".into(),
+            slot,
+        }
+    };
+    let shared = SharedChannel::new(Arc::clone(chan), route);
+    divert_controls(device, &shared, spec, plan, armed).await
 }
 
 fn reporting(

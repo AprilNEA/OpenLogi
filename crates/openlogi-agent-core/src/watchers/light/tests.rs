@@ -4,9 +4,7 @@ use std::time::Duration;
 use openlogi_hid::replay::{
     NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode, ReplayTopology,
 };
-use openlogi_hid::{
-    DeviceRoute, LITRA_GLOW_PRODUCT_ID, LitraModel, NodeId, NodeInfo, device_io_channel,
-};
+use openlogi_hid::{DeviceRoute, LITRA_GLOW_PRODUCT_ID, NodeId, NodeInfo, device_io_channel};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -60,7 +58,6 @@ impl Running {
                 usage_id: 0x0202,
                 identity: format!("serial:{}", serial.to_ascii_lowercase()),
             },
-            model: LitraModel::Glow,
         };
         let (_, device_io) = device_io_channel();
         let hardware = HardwareContext::injected(backend.clone(), device_io);

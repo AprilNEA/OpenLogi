@@ -33,13 +33,14 @@ use hook_retry::HookRetry;
 use openlogi_agent_core::action_ring::ActionRingRelease;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
-use openlogi_agent_core::observable::ObservableState;
+use openlogi_agent_core::observable::{HookState, ObservableState};
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::{ActionRequest, hook};
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
+use openlogi_agent_core::watchers::shutdown::StopOutcome;
 use openlogi_core::config::Config;
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
@@ -49,6 +50,7 @@ use tracing::{debug, info, warn};
 use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
+use crate::pairing::PairingManager;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
@@ -236,6 +238,7 @@ impl Wanted {
             inputs,
             backlight_overlay,
             ring_haptics,
+            pairing,
             #[cfg(target_os = "macos")]
                 server: _,
             demand,
@@ -254,6 +257,7 @@ impl Wanted {
                 inputs,
                 backlight_overlay,
                 ring_haptics,
+                pairing,
                 signals,
                 shutdown_requests,
                 hidpp_watchers: WatcherFleet::Inactive,
@@ -281,6 +285,7 @@ struct Running {
     inputs: InputServices,
     backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
+    pairing: Arc<PairingManager>,
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
     hidpp_watchers: WatcherFleet,
@@ -438,13 +443,18 @@ impl Running {
     }
 
     async fn publish_hook(&self) {
-        let installed = self.hook.is_some();
+        let state = if !Hook::has_accessibility() {
+            HookState::PermissionMissing
+        } else if self.hook.is_some() {
+            HookState::Installed
+        } else {
+            HookState::Available
+        };
         self.orchestrator
             .lock()
             .await
-            .set_os_mouse_hook_available(installed);
-        self.observable
-            .set_accessibility_and_hook(Hook::has_accessibility(), installed);
+            .set_os_mouse_hook_available(state == HookState::Installed);
+        self.observable.set_hook_state(state);
     }
 
     async fn apply_watcher(
@@ -463,7 +473,7 @@ impl Running {
                 #[cfg(target_os = "linux")]
                 let has_devices = matches!(
                     &event,
-                    InventoryEvent::Snapshot { inventories, .. } if !inventories.is_empty()
+                    InventoryEvent::Snapshot { snapshot, .. } if !snapshot.inventories.is_empty()
                 );
                 self.apply_inventory(event, inventory_refresh).await;
                 #[cfg(target_os = "linux")]
@@ -521,21 +531,11 @@ impl Running {
     async fn apply_inventory(&self, event: InventoryEvent, refresh: &InventoryRefresh) {
         match event {
             InventoryEvent::Snapshot {
-                inventories,
-                standalone,
-                hid_open_failures,
-                confirms_volatile_settings,
+                snapshot,
+                refresh: kind,
             } => {
                 let mut orchestrator = self.orchestrator.lock().await;
-                if confirms_volatile_settings {
-                    orchestrator.refresh_inventory_for_settings_confirmation(
-                        &inventories,
-                        &standalone,
-                        hid_open_failures,
-                    );
-                } else {
-                    orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
-                }
+                orchestrator.refresh_inventory(snapshot, kind);
                 let confirm_settings = orchestrator.needs_reapply_confirmation();
                 drop(orchestrator);
                 if confirm_settings {
@@ -551,7 +551,6 @@ impl Running {
                 self.orchestrator.lock().await.reapply_after_system_resume();
             }
             InventoryEvent::BacklightChanged {
-                device_index: _,
                 current_level,
                 levels,
                 visible,
@@ -669,12 +668,7 @@ impl Running {
                 self.hook_retry.installed(Instant::now());
             }
         }
-        self.orchestrator
-            .lock()
-            .await
-            .set_os_mouse_hook_available(self.hook.is_some());
-        self.observable
-            .set_accessibility_and_hook(granted, self.hook.is_some());
+        self.publish_hook().await;
     }
 
     /// macOS applies a late grant only to a process started after it, hence the
@@ -735,11 +729,12 @@ impl Running {
                 self.shut_down("the app was uninstalled", None).await;
             }
             ShutdownRequest::Restart { path, retry } => {
-                // A replacement ends the ring session as an exit does, and
-                // the successor knows nothing of an enable this agent owes:
+                // A replacement ends pairing and the ring session as an exit
+                // does, and the successor knows nothing of an enable this agent owes:
                 // hand it back while inventory still publishes the channels.
                 // No session arms until the agent stays, see
                 // `restart_hidpp_watchers`.
+                self.pairing.finish().await;
                 self.ring_haptics.finish().await;
                 self.hidpp_watchers
                     .begin_replacement(Replacement { path, retry });
@@ -748,9 +743,12 @@ impl Running {
     }
 
     /// Called only after the old fleet has acknowledged teardown.
-    fn complete_replacement(&mut self, request: Replacement, stopped: bool) {
-        if !stopped {
-            warn!("HID++ teardown was unclean — refusing replacement and retrying");
+    fn complete_replacement(&mut self, request: Replacement, stopped: StopOutcome) {
+        if !stopped.is_stopped() {
+            warn!(
+                ?stopped,
+                "HID++ teardown was unclean — refusing replacement and retrying"
+            );
             self.restart_hidpp_watchers();
             let _ = request.retry.send(());
             return;
@@ -760,7 +758,8 @@ impl Running {
 
     fn restart_hidpp_watchers(&mut self) {
         // The agent stays — at startup, or after a replacement that did not
-        // happen — so ring sessions arm the haptic engine again.
+        // happen — so pairing and ring sessions may start again.
+        self.pairing.resume();
         self.ring_haptics.resume();
         self.hidpp_watchers =
             WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
@@ -803,6 +802,9 @@ impl Running {
     ) -> ! {
         #[cfg(target_os = "macos")]
         armed_session::clear();
+        // A pairing session holds every receiver, so it ends before anything
+        // else needs a device.
+        self.pairing.finish().await;
         self.shared.release_rgb_control().await;
         self.leave(reason, tray_guard).await
     }
@@ -811,6 +813,7 @@ impl Running {
     /// the armed-session record stays for it to find.
     #[cfg(target_os = "macos")]
     async fn hand_over(&mut self, reason: &str) -> ! {
+        self.pairing.finish().await;
         self.leave(reason, None).await
     }
 
@@ -834,7 +837,7 @@ impl Running {
 
     /// End after [`Self::complete_replacement`] resolved firmware
     /// ownership, so a successor starts from native device state. A handover
-    /// like [`Self::hand_over`]: the successor finds the armed session.
+    /// like `hand_over`: the successor finds the armed session.
     #[cfg(any(target_os = "macos", not(unix)))]
     fn exit_after_replacement_teardown(&mut self, reason: &str) -> ! {
         self.release_and_exit(reason, None)

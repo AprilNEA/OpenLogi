@@ -68,19 +68,11 @@ pub struct PairingSessionEvent {
     pub event: PairingEvent,
 }
 
-/// Dropping the control sender cancels the current session and stops the
-/// watcher.
-#[must_use]
-pub fn spawn() -> (
-    mpsc::UnboundedSender<PairingControl>,
-    mpsc::UnboundedReceiver<PairingSessionEvent>,
-) {
-    spawn_with_hardware(HardwareContext::production())
-}
-
 /// Spawn the watcher over one coherent hardware context. Production callers
 /// normally obtain this context from the agent's shared runtime; tests may
 /// inject a replay backend and lifecycle gate.
+/// Dropping the control sender abandons the current session; cancel first to
+/// restore the receiver.
 #[must_use]
 pub fn spawn_with_hardware(
     hardware: HardwareContext,
@@ -178,7 +170,6 @@ async fn run_with<F, Fut>(
                         }
                     }
                     Some(PairingControl::Pair { .. } | PairingControl::Cancel { .. }) => {}
-                    // App shutting down: dropping `session` cancels it.
                     None => return,
                 },
             }

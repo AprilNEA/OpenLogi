@@ -6,6 +6,7 @@ use openlogi_hid::{DeviceIoGate, PendingCaptureRestore};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use super::capture_session::CaptureRecovery;
 use super::retry::wait_for_deadline;
 use super::shutdown::ManagerCompletion;
 use crate::receiver_access::ReceiverRequestState;
@@ -15,12 +16,35 @@ pub(super) struct PendingRestore {
     pub(super) retry_at: Instant,
 }
 
+pub(super) fn expedite_pending_restores<'a>(
+    recoveries: impl Iterator<Item = &'a mut CaptureRecovery<PendingRestore>>,
+) {
+    let now = Instant::now();
+    for recovery in recoveries {
+        if let Some(pending) = &mut recovery.pending_restore {
+            pending.retry_at = now;
+        }
+    }
+}
+
+pub(super) fn has_pending_restores<'a>(
+    mut recoveries: impl Iterator<Item = &'a CaptureRecovery<PendingRestore>>,
+) -> bool {
+    recoveries.any(|recovery| recovery.pending_restore.is_some())
+}
+
 pub(super) trait CaptureManager {
     type Published: Clone;
     type Event;
+    type Channels;
 
     /// Only called while host device I/O is allowed.
-    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published);
+    async fn reconcile(
+        &mut self,
+        requests: &ReceiverRequestState,
+        published: &Self::Published,
+        channels: &Self::Channels,
+    );
 
     /// Returns whether the report calls for a reconcile.
     fn handle_session_event(
@@ -45,10 +69,12 @@ pub(super) trait CaptureManager {
         events: &mut mpsc::UnboundedReceiver<Self::Event>,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
         published: &watch::Receiver<Self::Published>,
+        channels: &Self::Channels,
     );
 }
 
 pub(super) struct ManagerInputs<M: CaptureManager> {
+    pub(super) channels: M::Channels,
     pub(super) published: watch::Receiver<M::Published>,
     /// These suspend capture on every device that pairing or a host transition
     /// takes.
@@ -77,6 +103,7 @@ pub(super) async fn run<M: CaptureManager>(
     inputs: ManagerInputs<M>,
 ) -> ManagerCompletion {
     let ManagerInputs {
+        channels,
         mut published,
         mut receiver_requests,
         mut registry_changes,
@@ -92,7 +119,7 @@ pub(super) async fn run<M: CaptureManager>(
             if device_io.allows_io() {
                 let requests = receiver_requests.borrow_and_update().clone();
                 let wanted = published.borrow_and_update().clone();
-                manager.reconcile(&requests, &wanted).await;
+                manager.reconcile(&requests, &wanted, &channels).await;
             }
         }
 
@@ -108,7 +135,7 @@ pub(super) async fn run<M: CaptureManager>(
 
             _ = &mut shutdown => {
                 manager
-                    .drain_for_shutdown(&mut events, &receiver_requests, &published)
+                    .drain_for_shutdown(&mut events, &receiver_requests, &published, &channels)
                     .await;
                 return ManagerCompletion::Graceful;
             }

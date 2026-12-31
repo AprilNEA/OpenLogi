@@ -105,6 +105,18 @@ pub struct EasySwitchSlot {
     pub os: Option<HostOsInfo>,
 }
 
+impl EasySwitchSlot {
+    /// Validate an unmodified name against this slot's UTF-8 byte budget.
+    pub fn validate_name(&self, name: &str) -> Result<(), WriteError> {
+        if name.is_empty() || name.contains('\0') || name.len() > usize::from(self.name_max_len) {
+            return Err(WriteError::HostNameRejected {
+                max_len: self.name_max_len,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The Easy-Switch channels of a multi-host device, read from `0x1815`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EasySwitchHosts {
@@ -133,11 +145,7 @@ impl EasySwitchHosts {
             .filter(|slot| slot.paired)
             .ok_or(WriteError::HostSlotEmpty { slot: index })?;
         let name = name.trim();
-        if name.is_empty() || name.contains('\0') || name.len() > usize::from(slot.name_max_len) {
-            return Err(WriteError::HostNameRejected {
-                max_len: slot.name_max_len,
-            });
-        }
+        slot.validate_name(name)?;
         Ok(name)
     }
 }

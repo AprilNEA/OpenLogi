@@ -1,0 +1,11 @@
+id: device-capture-control-owner
+language: rust
+severity: error
+message: Use session::gesture::CapturedControl with its CaptureRole instead of parallel control lists.
+files:
+  - crates/**/*.rs
+rule:
+  kind: field_declaration
+  has:
+    field: name
+    regex: '^(divert_gesture_sources|divert_gesture_buttons|divert_buttons|divert_wheel_buttons|gesture_cids|gesture_button_cids|dpi_cids|button_cids|wheel_button_cids)$'

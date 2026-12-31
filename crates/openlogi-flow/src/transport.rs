@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{
     frame::{Envelope, FrameError, FrameKind, InboundRole, InvalidDecision},
     generated as proto,
-    negotiation::{HelloRejection, Negotiated, SendGate, negotiate},
+    negotiation::{HelloRejection, Negotiated, ProtocolRange, SendGate, negotiate},
     pairing::{PairingSession, PairingState},
     sas::{HelloDigest, PublicKey, RandomError, SessionNonce},
 };
@@ -250,12 +250,6 @@ pub struct IncomingConnection {
 }
 
 impl IncomingConnection {
-    /// A hint, never identity.
-    #[must_use]
-    pub fn remote_address(&self) -> SocketAddr {
-        self.incoming.remote_address()
-    }
-
     /// Runs no TLS handshake.
     pub fn refuse(self) {
         self.incoming.refuse();
@@ -873,7 +867,8 @@ impl IncomingRpc {
         Ok(())
     }
 
-    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`.
+    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`. Returns
+    /// once the peer has received all of it.
     pub async fn respond_bulk(
         mut self,
         head: Envelope,
@@ -892,7 +887,11 @@ impl IncomingRpc {
         validate_sequence_frame(&end, FrameKind::ChunkEnd)?;
         end.write_to(&mut self.send).await?;
         self.send.finish()?;
-        Ok(())
+        // Until here it may all be in the send buffer.
+        match self.send.stopped().await.map_err(quinn::WriteError::from)? {
+            None => Ok(()),
+            Some(code) => Err(quinn::WriteError::Stopped(code).into()),
+        }
     }
 }
 
@@ -951,6 +950,9 @@ pub enum TransportError {
     /// Reading a QUIC stream failed.
     #[error("QUIC stream read failed: {0}")]
     Read(#[from] quinn::ReadError),
+    /// The peer did not receive all of a QUIC stream.
+    #[error("QUIC stream write failed: {0}")]
+    Write(#[from] quinn::WriteError),
     /// Sending a QUIC datagram failed.
     #[error("QUIC datagram send failed: {0}")]
     SendDatagram(#[from] quinn::SendDatagramError),
@@ -1120,11 +1122,8 @@ fn validate_local_hello(hello: &proto::Hello, public_key: PublicKey) -> Result<(
             "session nonce must be empty; the endpoint draws one per connection",
         ));
     }
-    if hello.proto_min == 0 || hello.proto_min > hello.proto_max {
-        return Err(TransportError::InvalidLocalHello(
-            "protocol version range is invalid",
-        ));
-    }
+    ProtocolRange::try_from(hello)
+        .map_err(|_| TransportError::InvalidLocalHello("protocol version range is invalid"))?;
     Ok(())
 }
 
@@ -1297,7 +1296,7 @@ fn payload_decodes(envelope: &Envelope) -> bool {
 }
 
 impl FrameKind {
-    const fn is_pretrust(self) -> bool {
+    fn is_pretrust(self) -> bool {
         matches!(self.wire_value(), 0x0001..=0x001f)
     }
 }

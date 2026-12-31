@@ -52,14 +52,15 @@ fn wrapped_commands_join_under_either_line_ending() {
 /// A copy nothing checks is a copy that drifts.
 ///
 /// Only the jobs whose plan does not depend on the host are compared. The
-/// other seven pick their invocation — or whether they can run at all — from
+/// other eight pick their invocation — or whether they can run at all — from
 /// what the machine has: `typos` needs typos-cli and `ast-grep` its binary (CI
 /// runs both through actions), `shell` needs shellcheck and shfmt, `msrv` a
 /// toolchain, `cargo-deny` either the binary or nix, `clippy (windows)` a cross
-/// std, `wasm` the wasm32 std. Each is documented as a proxy
-/// for its CI job rather than a copy of it, and `wasm` gets
-/// [`wasm_checks_the_crates_ci_checks`] instead, which compares the crate list
-/// rather than a plan.
+/// std, `wasm` the wasm32 std, `lean proofs` elan and bubblewrap. Each is
+/// documented as a proxy for its CI job rather than a copy of it. `wasm` gets
+/// [`wasm_checks_the_crates_ci_checks`] and `lean proofs`
+/// [`lean_runs_the_checks_ci_runs`] instead, which compare what they run rather
+/// than a plan.
 #[test]
 fn ci_yml_runs_what_this_runner_runs() {
     let Some(workflow) = workflow() else {
@@ -109,6 +110,19 @@ fn wasm_checks_the_crates_ci_checks() {
             commands.contains(&format!("-p {crate_name}")),
             "ci.yml's wasm job does not check {crate_name}"
         );
+    }
+}
+
+/// Without Lean the job skips itself, so its plan cannot be compared either.
+#[test]
+fn lean_runs_the_checks_ci_runs() {
+    let Some(workflow) = workflow() else {
+        return;
+    };
+    let commands = workflow_commands(&workflow);
+    for args in super::steps::LAKE_CHECKS {
+        let command = format!("run: lake {}", args.join(" "));
+        assert!(commands.contains(&command), "ci.yml has no `{command}`");
     }
 }
 
@@ -279,6 +293,8 @@ fn jobs_name_the_hosts_ci_gives_them() {
     assert_eq!(hosts(Job::Msrv), vec![Host::Linux, Host::Macos]);
     // Natively on Windows, everywhere else as the cross-lint proxy.
     assert_eq!(hosts(Job::ClippyWindows), Host::ANY.to_vec());
+    // `lake check` runs in a bubblewrap sandbox, which only Linux has.
+    assert_eq!(hosts(Job::Lean), vec![Host::Linux]);
     // macOS only: nothing cross-lints the macOS cfg.
     assert_eq!(hosts(Job::ClippyMacos), vec![Host::Macos]);
 }

@@ -13,6 +13,7 @@ use openlogi_core::config::{
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::device_order::PhysicalDeviceKey;
+use openlogi_core::hid::EasySwitchHosts;
 use openlogi_ipc::{
     FlowEdgeOff, FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingPhase,
     FlowStatus,
@@ -316,11 +317,7 @@ pub(crate) fn forgotten(
 
 /// Kinds that move the pointer or type, the ones a Flow handoff is for.
 fn takes_part_in_flow(kind: DeviceKind) -> bool {
-    kind.is_keyboard_family()
-        || matches!(
-            kind,
-            DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad
-        )
+    kind.is_keyboard_family() || kind.is_pointing()
 }
 
 impl AppState {
@@ -389,7 +386,11 @@ impl AppState {
                 row.switchable &= switchable;
                 continue;
             }
-            let current = match self.pointer.reads.easy_switch_load(&record.device_key()) {
+            let current = match self
+                .pointer
+                .reads
+                .load::<EasySwitchHosts>(&record.device_key())
+            {
                 Some(Load::Ready(hosts)) => {
                     hosts.current.and_then(|slot| FlowHostSlot::new(slot).ok())
                 }
@@ -434,6 +435,14 @@ impl AppState {
         self.commit_flow("Flow modifier", |flow| {
             let mut flow = flow.clone();
             flow.require_modifier = required;
+            Ok(flow)
+        })
+    }
+
+    pub(crate) fn commit_flow_clipboard(&mut self, synced: bool) -> StateEvents {
+        self.commit_flow("Flow clipboard", |flow| {
+            let mut flow = flow.clone();
+            flow.clipboard = synced;
             Ok(flow)
         })
     }

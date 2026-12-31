@@ -37,12 +37,33 @@ impl KeyModifiers {
 /// Serializes as its string form (via `Display`) so it can be a TOML map key:
 /// `[keyboard.bindings]` keys are `[mod+]+key`, e.g. `"f1"` or
 /// `"shift+cmd+f5"`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// A trigger requires a [`FunctionKey`], so an arbitrary virtual keycode cannot
+/// become a binding:
+///
+/// ```compile_fail
+/// use openlogi_core::config::{KeyModifiers, KeyTrigger};
+/// let trigger = KeyTrigger { key: 0x7a, modifiers: KeyModifiers::default() };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyTrigger {
-    /// Platform virtual keycode (macOS `kVK_*`).
-    pub keycode: u16,
+    /// The programmable function-row key.
+    pub key: FunctionKey,
     /// Modifier mask that must also be held.
     pub modifiers: KeyModifiers,
+}
+
+impl Ord for KeyTrigger {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Persisted binding rows follow virtual keycodes, not function-row order.
+        (self.key.keycode(), self.modifiers).cmp(&(other.key.keycode(), other.modifiers))
+    }
+}
+
+impl PartialOrd for KeyTrigger {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl std::fmt::Display for KeyTrigger {
@@ -60,8 +81,7 @@ impl std::fmt::Display for KeyTrigger {
                 separator = "+";
             }
         }
-        let key = FunctionKey::from_keycode(self.keycode).ok_or(std::fmt::Error)?;
-        write!(f, "{separator}{}", key.name())
+        write!(f, "{separator}{}", self.key.name())
     }
 }
 
@@ -101,11 +121,10 @@ impl std::str::FromStr for KeyTrigger {
             }
         }
         let key = key_part[0].to_ascii_lowercase();
-        let keycode = FunctionKey::from_name(&key)
-            .ok_or_else(|| ParseTriggerError(format!("unknown key '{key}'")))?
-            .keycode();
+        let key = FunctionKey::from_name(&key)
+            .ok_or_else(|| ParseTriggerError(format!("unknown key '{key}'")))?;
         Ok(KeyTrigger {
-            keycode,
+            key,
             modifiers: mods,
         })
     }

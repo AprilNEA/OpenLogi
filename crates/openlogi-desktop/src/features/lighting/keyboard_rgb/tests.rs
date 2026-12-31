@@ -271,7 +271,7 @@ mod picker {
             let client = swr_core::SwrClient::builder().build(runtime.clone());
             let state = cx.new(|_| {
                 let mut state = AppState::new(Sources {
-                    config: Config::ephemeral(),
+                    config: Config::default(),
                     inventories: &inventories,
                     standalone: &[],
                     resolver: &AssetResolver::new(),

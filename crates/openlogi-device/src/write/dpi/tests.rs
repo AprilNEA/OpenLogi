@@ -3,7 +3,9 @@ use std::sync::{Mutex, PoisonError};
 use hidpp::feature::extended_dpi::{Lod, SensorCapabilities};
 
 use super::*;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 use crate::write::HidppFeatureErrorKind;
 
 const ADJUSTABLE_INDEX: u8 = 0x04;
@@ -163,29 +165,21 @@ impl Sensor for ExtendedSensor {
 }
 
 fn respond<S: Sensor>(sensor: &mut S, request: &[u8]) -> Option<Vec<u8>> {
-    let mut payload = [0u8; 16];
-    match (request[2], request[3] >> 4) {
-        (0x00, 0x01) => payload[0] = 4,
-        (0x00, 0x00) => {
-            let feature_id = u16::from_be_bytes([request[4], request[5]]);
-            if feature_id == S::FEATURE_ID {
-                payload[0] = S::INDEX;
-                payload[2] = sensor.version();
-            }
+    let feature = Some(ScriptedFeature {
+        id: S::FEATURE_ID,
+        index: S::INDEX,
+        version: sensor.version(),
+    });
+    feature_reply(request, feature, || {
+        if request[2] != S::INDEX {
+            return None;
         }
-        (index, _) if index == S::INDEX => {
-            if let Some(error) = sensor.rejects(request) {
-                return Some(feature_error(request, error));
-            }
-            payload = sensor.respond(request)?;
+        if let Some(error) = sensor.rejects(request) {
+            return Some(feature_error(request, error));
         }
-        _ => return None,
-    }
-    let mut response = vec![0u8; 20];
-    response[0] = 0x11;
-    response[1..4].copy_from_slice(&request[1..4]);
-    response[4..].copy_from_slice(&payload);
-    Some(response)
+        let payload = sensor.respond(request)?;
+        Some(crate::channel::scripted::long_reply(request, payload))
+    })
 }
 
 struct Harness {
@@ -197,9 +191,6 @@ impl Harness {
     async fn new<S: Sensor>(sensor: S) -> Self {
         let sensor = Mutex::new(sensor);
         let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-                return None;
-            }
             respond(
                 &mut *sensor.lock().unwrap_or_else(PoisonError::into_inner),
                 request,
@@ -651,11 +642,7 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
             }
             _ => return None,
         }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+        Some(crate::channel::scripted::long_reply(request, payload))
     });
     let shared = SharedChannel::new(
         scripted_channel(raw).await,
@@ -756,11 +743,7 @@ async fn cached_dpi_read_reopens_after_invalid_function() -> Result<(), WriteErr
             (ADJUSTABLE_INDEX, _) => return Some(feature_error(request, INVALID_FUNCTION_ID)),
             _ => return None,
         }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+        Some(crate::channel::scripted::long_reply(request, payload))
     });
     let shared = SharedChannel::new(
         scripted_channel(raw).await,
@@ -877,11 +860,7 @@ async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteErr
                 }
                 _ => return None,
             }
-            let mut response = vec![0u8; 20];
-            response[0] = 0x11;
-            response[1..4].copy_from_slice(&request[1..4]);
-            response[4..].copy_from_slice(&payload);
-            Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
         });
         let shared = SharedChannel::new(
             scripted_channel(raw).await,
@@ -911,7 +890,7 @@ async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteErr
             "DPI write must still land after a silent cache identity probe"
         );
         assert!(
-            cached_dpi(shared.channel(), 1).is_none(),
+            cached_dpi(&shared).is_none(),
             "slot must remain uncached when 0x0003 identity probe times out"
         );
     }
@@ -971,11 +950,7 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
             }
             _ => return None,
         }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+        Some(crate::channel::scripted::long_reply(request, payload))
     });
     let shared = SharedChannel::new(
         scripted_channel(raw).await,
@@ -985,7 +960,7 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
         },
     );
     set_dpi_on(&shared, Dpi::new(1600)).await?;
-    assert!(cached_dpi(shared.channel(), 2).is_some());
+    assert!(cached_dpi(&shared).is_some());
 
     mouse
         .lock()
@@ -1007,6 +982,6 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
         mouse.lock().unwrap_or_else(PoisonError::into_inner).current,
         800
     );
-    assert!(cached_dpi(shared.channel(), 2).is_none());
+    assert!(cached_dpi(&shared).is_none());
     Ok(())
 }

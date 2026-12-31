@@ -62,15 +62,26 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
+sync on.
+v12 also adds the microphone indicator settings. A v11 file without them loads
+with the indicator off.
+v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `13`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
 
-- startup, update, menu-bar / tray, input-capture, and asset-download toggles
+- startup, update, input-capture, and asset-download toggles
+- `show_in_menu_bar` controls the macOS menu-bar icon and the Windows tray icon.
+  On macOS, if the icon stays enabled but has no host window, OpenLogi can offer
+  to recreate it once. Click **Open Menu Bar Settings…** to check the OpenLogi
+  switch without dismissing the alert. Return to the alert and click **Try again**.
+  OpenLogi never changes the system setting. To retry later,
+  turn **Show in menu bar** off and back on in OpenLogi.
 - `asset_source`: `automatic`, `openlogi`, `cloudflare`, or `fastly`
 - `language`, `appearance`, `device_view_mode` (`grid`, `list`, or `carousel`),
   optional theme names, and optional UI radius
@@ -136,12 +147,24 @@ optional physical device key.
   is back on. A notice already on screen still closes on its own.
 - `lock_key_notifications` (default `true`): when a keyboard with the HID++
   `LockKeyState` feature (`0x4220`) reports Caps Lock turning on or off, the
-  agent shows an indicator in the centre of the screen for 1.5 seconds. On
-  Windows and Linux it does the same for Num Lock and Scroll Lock. macOS gives
-  those two keys no meaning, so they show nothing there. A change replaces the
-  one on screen. The state a keyboard reports when it connects is not
-  announced. With the setting off the agent shows nothing, and an indicator
-  already on screen still closes on its own. Fn Lock is not shown.
+  agent shows an indicator at the bottom of the primary display for 1.5
+  seconds. On Windows and Linux it does the same for Num Lock and Scroll Lock.
+  macOS gives those two keys no meaning, so they show nothing there. A change
+  replaces the one on screen. The state a keyboard reports when it connects is
+  not announced. With the setting off the agent shows nothing, and an indicator
+  already on screen still closes on its own. Fn Lock is not shown. The keyboard
+  backlight indicator opens in the same place. While a low-battery notice is
+  showing on that display, both open above it, and a notice that appears later
+  closes them. On Wayland the compositor picks the display, and one without
+  layer-shell support picks the position too.
+- `microphone_mute_indicator` (default `false`, macOS only): show a badge while
+  the default input's Core Audio master mute property reports muted.
+  `microphone_indicator_show_text` (default `true`) includes the label; set it
+  to `false` for an icon-only badge. `microphone_indicator_position` defaults
+  to `top_right` and also accepts `top_left`, `top_center`, `middle_left`,
+  `middle_right`, `bottom_left`, `bottom_center`, and `bottom_right`. The badge
+  appears on each display. An app's own software mute may not change this
+  property, and an unreadable property hides the badge.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →
@@ -540,6 +563,9 @@ and devices here. Its fields are:
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
   Control is held.
+- `clipboard` (default `true`): text copied here goes with the pointer to the
+  computer it crosses to, and text that comes with it from there replaces this
+  computer's clipboard. See [Copied text](#copied-text).
 - `[[flow.peers]]`: one trusted machine each, with a `name`, its
   `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
   `addresses`. Each address is an IP, a hostname, or `host:port`, tried
@@ -602,8 +628,10 @@ the computer it wakes on.
   where you put it. So does one that wakes after the two computers lost their
   connection.
 - A second mouse or a trackball does not follow. Move its pointer off the edge.
-- After the background agent restarts or a `[flow]` setting changes, a sleeping
-  keyboard has to connect to that computer once before it can follow.
+- After the background agent restarts, or after you turn Flow off and on, change
+  `clipboard` or a computer in `[[flow.peers]]`, or add the keyboard to
+  `[[flow.devices]]`, a sleeping keyboard has to connect to that computer once
+  before it can follow.
 
 Over Bluetooth a mouse can take several seconds to connect to the other
 computer. The pointer then moves to the edge you entered through when the mouse
@@ -613,10 +641,41 @@ After a Flow handoff to Windows, the first wheel notch can scroll in the opposit
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
+#### Copied text
+
+Text you copied goes with the pointer when both computers run Windows and have
+`clipboard` on. macOS and Linux do not send or receive it yet. Only plain text
+goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
+
+It goes over the same encrypted connection as the handoff, and only to the
+computer the pointer crosses to. What a password manager marks as private never
+goes. A password you select and copy yourself carries no such mark, so it does.
+
+Changing `clipboard` reconnects the computers.
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
-`BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
+`BrowserBack`, `PlayPause`, `MuteMicrophone`, `CycleDpiPresets`, and `ShowActionsRing`.
+
+Bind `MuteMicrophone` to a button, keyboard key, or Actions Ring slot to toggle
+the default input device’s mute on macOS and Windows. Linux sends the native
+microphone mute key, which the desktop environment handles. The optional mute
+indicator is available on macOS only; see `[app_settings]` above.
+
+`MouseButton6` to `MouseButton9` press an extra mouse button, for apps that bind
+one, such as CAD programs, Blender, and games. The desktop app lists them as
+**Button 6** to **Button 9**. An app may count them differently:
+
+| Action | macOS button number, from 0 | Linux evdev code | X11 button |
+| --- | --- | --- | --- |
+| `MouseButton6` | 5 | `BTN_FORWARD` | 10 |
+| `MouseButton7` | 6 | `BTN_BACK` | 11 |
+| `MouseButton8` | 7 | `BTN_TASK` | 12 |
+| `MouseButton9` | 8 | `0x118` | 13 |
+
+Windows cannot synthesize a button past 5. The desktop app leaves these actions
+out there, and one written into the file by hand does nothing when pressed.
 
 On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
 the player in use: the first one playing, else the only paused one, else the
@@ -689,6 +748,36 @@ MiddleClick = { OpenApplication = { path = "~/Downloads", display_name = "Downlo
 DpiToggle = { short = "ShowDesktop", long = "MissionControl" }
 ```
 
+### Type Text
+
+`TypeText` types a literal string into the focused application. Bind it to a button, keyboard key, Actions Ring slot, or workflow step, for example `Back = { TypeText = "Hello, world!\n" }`. Newline and tab press Enter and Tab, so the application may submit a form or move focus. Type Text never reads or replaces the clipboard.
+
+| Session | Text transport and limits |
+| --- | --- |
+| macOS | Unicode keyboard events, with the existing Accessibility permission. |
+| Windows | `SendInput` Unicode packets, including Chinese and emoji as UTF-16 surrogate pairs. Applications must accept Unicode input. Windows blocks injection into a higher-integrity application, such as an administrator window, and into the secure desktop. |
+| Linux X11 | XTEST uses existing layout keys where possible and temporarily maps unused keys for other characters, including Chinese and emoji. Long texts are split into batches when their distinct characters exceed the available spare keys. Requires XTEST and an unpressed, unmapped spare key for characters outside the layout; OpenLogi restores the mapping, held modifiers, layout group, and Caps Lock state. A latched one-shot modifier or group is refused rather than consumed. |
+| Linux Wayland with `zwp_virtual_keyboard_manager_v1` | A private Unicode keymap, as in `wtype`. Compositors such as Sway, Hyprland, and labwc expose this protocol; the compositor must also authorize the client. Chinese and emoji do not need keys in the physical layout. |
+| Linux Wayland without that protocol, including GNOME/Mutter and KDE/KWin | Layout-mapped uinput keystrokes. Shift, AltGr, and dead-key/compose sequences follow the compositor's keymap and the agent's locale. Requires write access to `/dev/uinput`, normally granted by OpenLogi's udev rules. Any character that cannot be mapped rejects the entire string before typing begins. |
+
+On the mapped-uinput path, KDE's keyboard service reports the active layout group. When the active group is unknown, OpenLogi types only if every group gives the complete string identical keystrokes. OpenLogi temporarily lifts and restores modifiers held by its own actions without ending their holds. **Release physical modifiers before using this fallback:** Wayland does not let OpenLogi neutralize a modifier held on another keyboard. Caps Lock follows the keyboard LEDs exposed by Linux; unavailable LEDs mean Caps Lock is assumed off, and disagreeing LEDs reject the string. A compositor-provided keymap and a matching locale compose table are required.
+
+GNOME/Mutter and KDE/KWin therefore cannot currently type layout-independent Chinese or emoji through OpenLogi's Wayland fallback. Supporting those characters without the clipboard needs an authorized text/input-method integration or compositor support for a text-capable emulation protocol, such as libei's `ei_text`. A RemoteDesktop portal session with ordinary libei keycodes alone still uses the compositor's layout and does not solve arbitrary Unicode. OpenLogi does not open such a portal session or register an input method.
+
+On Linux and Windows, a dedicated worker serializes complete text actions, so long text does not occupy the input callback and two text actions do not interleave. Workflow steps wait for their text before continuing. Other applications and physical typing can still change focus or input state during an action. A transport failure is logged and stops the action; OpenLogi does not retry a partially typed string through another transport. Windows also attempts to release unfinished Unicode packets and restore lifted keys after a partial `SendInput`; Windows can deny those recovery events too.
+
+X11 changes all spare-key mappings for a batch in one request, waits for clients to fetch the keymap, and keeps that mapping stable until the batch finishes and settles. The original map is restored once at the end. A client slower than the settling interval can still read a later mapping and type a wrong character, particularly between batches. X11 provides no acknowledgement that an application consumed a keymap change. Wayland applications must also handle Unicode keymaps correctly: native GTK accepted Chinese and emoji in testing, while the tested Chromium build truncated a non-BMP emoji even though its key event named the correct character.
+
+### Workflows
+
+Select **Workflow…** from a keyboard key's Power User list, a mouse button's action picker, or an Actions Ring slot. Existing workflow bindings show **Edit workflow…** in the mouse and ring pickers. All three use the same step editor.
+
+Use **Add Step** to insert typed text, a key or shortcut, a delay in milliseconds, or a shell command. AppleScript steps can be added only on macOS. Existing AppleScript steps remain visible and editable on other platforms, with a warning that they run only on macOS. [Type Text](#type-text) has the same platform and session limits inside workflows as it does in a standalone binding.
+
+Edit a step's field directly. Text and script fields accept multiple lines. The arrow buttons move a step one position; the remove button deletes only that step. **Save Workflow** commits the complete ordered list. **Cancel** discards the draft. An empty list, empty text, an invalid shortcut, a blank command, or a delay outside the unsigned 64-bit whole-millisecond range disables saving and shows an inline explanation. Zero milliseconds is valid.
+
+### Custom shortcuts
+
 In the desktop app, `CustomShortcut` can also be bound directly without editing
 `config.toml`: select a key in a keyboard's **Keys** tab and choose **Power
 User → Custom Shortcut** in the inspector, or select an **Actions Ring** slot
@@ -696,8 +785,7 @@ and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 `Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
-the draft open. The Actions Ring editor uses **Add** and leaves invalid input
-unchanged without showing an error.
+the draft open. The Actions Ring editor uses **Add** and shows an inline error while keeping invalid input available to correct.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 
@@ -720,6 +808,19 @@ so `Cmd+C` copies everywhere. `Super` (aliases `Win`, `Meta`) always presses the
 platform's logo key — Command on macOS, the Windows key, `KEY_LEFTMETA` on Linux —
 so `Win+L` locks Windows and `Super+End` reaches GNOME and KDE shortcuts bound to
 Super.
+
+A chord names the character, not the key's position: `Ctrl+Z` presses the key
+that types `z` under the active keyboard layout. On Linux a chord also gets the
+modifier the layout needs for a symbol, such as Shift for `/` on QWERTZ and
+AZERTY or `AltGr` for `[`. A digit presses its key in the digit row without a
+modifier, also where the layout types it only with one. A character the layout
+does not type keeps the key's US position.
+
+On Linux the layout comes from the Wayland compositor or the X server. With
+several layouts in a Wayland session, only KDE Plasma tells OpenLogi which one
+is active; other desktops use the first. While the desktop does not answer, the
+last layout it reported counts. A chord that needs a layout before the first
+answer is not sent.
 
 A chord has exactly one other key, and it may stand alone (`PageUp` with no
 modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,
@@ -825,15 +926,54 @@ OpenLogi, so OpenLogi hands both back to the firmware when the binding changes,
 the device disconnects, or the agent exits. It never sets the firmware's
 persistent flag, so the diversion does not outlive a device power cycle.
 
-In the desktop app, select `Back` or `Forward` in the default profile and turn
-on **Hold to scroll sideways**. The switch appears only on mice that report raw
-wheel on that button; a binding carried over to another mouse still shows it,
-so it can be turned off. Picking a different action for the button keeps the
-wheel hold and changes `click`. A button in gesture mode offers the switch too:
-turning it on leaves gesture mode with the gesture map's `Click` as the press,
-and turning gestures back on restores the saved directions. The setting is per
-device, not per application: an app profile that gives the button its own
-action replaces the wheel hold in that application.
+In the desktop app, select `Back` or `Forward` in the default profile and pick
+**Hold to scroll sideways** in the **Mode** list. The list shows one row per
+way the button can behave: **Single action**, **Gestures**, **Hold to scroll
+sideways** and **Hold and drag**, each only on mice that can run it. A mode
+carried over to another mouse stays listed while the button is in it, so it can
+be left. Picking a mode keeps the button's click action: leaving gesture mode
+keeps the gesture map's `Click` as the press, and picking **Gestures** again
+restores the saved directions. Picking a different action for the button keeps
+the wheel hold and changes `click`. The setting is per device, not per
+application, so the list shows only in the default profile: an app profile that
+gives the button its own action replaces the wheel hold in that application.
+
+A drag-hold binding on `Back` or `Forward` plays a trackpad swipe while the
+button is held and the mouse moves, as Mac Mouse Fix's click and drag does:
+
+```toml
+Back = { click = "Paste", drag = "ThreeFingerSwipe" }
+Forward = { click = "Copy", drag = "TwoFingerSwipe" }
+```
+
+`TwoFingerSwipe` scrolls the view under the pointer with the hand, glides
+on after a flick, and swipes between pages where the app supports it.
+`ThreeFingerSwipe` switches Spaces sideways, opens Mission Control upward and
+App Exposé downward, following the hand; on release the Dock finishes or
+springs back as it does on a trackpad. Releasing the button before the mouse
+has moved about 0.3 mm fires `click`; a press that dragged fires nothing else.
+OpenLogi works that distance out from the DPI it last set, or from 1000 DPI when
+it never set one. While a drag-hold button is held, the thumb wheel beside it is
+ignored, so a thumb brushing it does not scroll sideways mid-swipe.
+
+The swipe needs macOS, raw-XY reporting on that button (the device reports
+it as the `drag_hold` capability), and the mouse hook, so OpenLogi can post
+events (the Accessibility permission). Without them OpenLogi captures the
+button for `click` alone. The pointer stays still while you drag, as on a
+trackpad: OpenLogi cannot tell when a page stops scrolling, so a pointer
+following the hand would run off the page at its end. Canceling the press, by a capture change or
+a binding reload, ends the swipe without a glide, and a session that ends
+stops a glide still running.
+
+In the desktop app, select `Back` or `Forward` in the default profile, pick
+**Hold and drag** in the **Mode** list, and choose what the drag plays:
+**Scroll and swipe pages** (`TwoFingerSwipe`) or **Spaces and Mission Control**
+(`ThreeFingerSwipe`). The mode appears only on macOS, on mice that report raw
+XY on that button. A binding carried over still shows it without the swipe
+choice, so it can be left.
+Picking a different action keeps the drag and changes `click`. Like wheel hold
+it is per device: an app profile that gives the button its own action replaces
+it there.
 
 An Actions Ring entry wraps the action and may add an icon or literal label:
 

@@ -36,10 +36,7 @@ fn is_pointing_device(record: &DeviceRecord) -> bool {
     record
         .capabilities
         .is_some_and(|capabilities| capabilities.pointer)
-        || matches!(
-            record.kind,
-            DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Touchpad
-        )
+        || record.kind.is_pointing()
 }
 
 impl AppState {
@@ -211,7 +208,7 @@ mod tests {
                 &[HOSTS_INFO],
             ),
         ];
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_selected_device(Some("unit:01020304".to_string()));
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         let state = AppState::new(Sources {

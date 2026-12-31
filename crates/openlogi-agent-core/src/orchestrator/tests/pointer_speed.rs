@@ -103,7 +103,12 @@ fn assignments_change_with_bindings_but_not_with_other_settings() {
     assert!(assignments_changed(&previous, &rebound, "a"));
 
     let mut per_app = previous.clone();
-    per_app.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+    per_app.set_per_app_binding(
+        "a",
+        &"browser".into(),
+        ButtonId::Back,
+        Some(Action::BrowserBack),
+    );
     assert!(assignments_changed(&previous, &per_app, "a"));
 
     assert!(assignments_changed(&Config::default(), &previous, "a"));

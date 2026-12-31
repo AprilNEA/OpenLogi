@@ -67,7 +67,7 @@ fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8
 
 fn wheel_hold_spec() -> CaptureSpec {
     CaptureSpec {
-        divert_wheel_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![captured(BACK, ButtonId::Back, CaptureRole::WheelHold)],
         ..CaptureSpec::default()
     }
 }
@@ -112,8 +112,10 @@ async fn a_raw_wheel_control_arms_raw_wheel_and_reads_the_multiplier() {
             [(BACK, 0x23, 0x0c)],
             "hires {hires}"
         );
-        assert_eq!(armed.wheel_button_cids, [(BACK, ButtonId::Back)]);
-        assert!(armed.button_cids.is_empty());
+        assert_eq!(
+            armed.controls,
+            [captured(BACK, ButtonId::Back, CaptureRole::WheelHold)]
+        );
         assert_eq!(
             armed.hires_per_notch,
             if hires { NonZeroU8::new(8) } else { None }
@@ -125,8 +127,10 @@ async fn a_raw_wheel_control_arms_raw_wheel_and_reads_the_multiplier() {
 async fn a_control_without_raw_wheel_holds_as_a_plain_click() {
     let (armed, _channel, handle) = arm(DIVERTABLE, true).await;
     assert_eq!(reporting_writes(&handle), [(BACK, 0x23, 0x00)]);
-    assert_eq!(armed.button_cids, [(BACK, ButtonId::Back)]);
-    assert!(armed.wheel_button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        [captured(BACK, ButtonId::Back, CaptureRole::Press)]
+    );
     assert_eq!(armed.hires_per_notch, None);
     assert!(
         handle
@@ -141,7 +145,7 @@ async fn a_control_without_raw_wheel_holds_as_a_plain_click() {
 async fn a_non_divertable_control_is_left_alone() {
     let (armed, _channel, handle) = arm(0x0800, true).await;
     assert_eq!(reporting_writes(&handle), []);
-    assert!(armed.wheel_button_cids.is_empty() && armed.button_cids.is_empty());
+    assert!(armed.controls.is_empty());
 }
 
 /// Arming it again would overwrite its reporting and record a second restore
@@ -149,13 +153,18 @@ async fn a_non_divertable_control_is_left_alone() {
 #[tokio::test]
 async fn a_control_armed_for_its_click_is_not_armed_again_for_the_wheel() {
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![
+            captured(BACK, ButtonId::Back, CaptureRole::Press),
+            captured(BACK, ButtonId::Back, CaptureRole::WheelHold),
+        ],
         ..wheel_hold_spec()
     };
     let (armed, _channel, handle) = arm_spec(DIVERTABLE_RAW_WHEEL, true, &spec).await;
     assert_eq!(reporting_writes(&handle), [(BACK, 0x23, 0x00)]);
-    assert_eq!(armed.button_cids, [(BACK, ButtonId::Back)]);
-    assert!(armed.wheel_button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        [captured(BACK, ButtonId::Back, CaptureRole::Press)]
+    );
 }
 
 fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
@@ -244,7 +253,7 @@ async fn arm_kernel_diverted_m650_back() -> (
     let channel = scripted_channel(raw).await;
     let device = Device::new(channel.clone(), 0xff).await.unwrap();
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![captured(BACK, ButtonId::Back, CaptureRole::Press)],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();

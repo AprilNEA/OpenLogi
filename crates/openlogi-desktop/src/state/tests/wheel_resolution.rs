@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn gui_state_saves_and_clears_supported_wheel_resolution() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     assert!(set_scroll_resolution_if_supported(
         &mut config,
         "mouse",
@@ -25,7 +25,7 @@ fn gui_state_saves_and_clears_supported_wheel_resolution() {
 
 #[test]
 fn gui_state_ignores_unsupported_wheel_resolution() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     assert!(!set_scroll_resolution_if_supported(
         &mut config,
         "mouse",

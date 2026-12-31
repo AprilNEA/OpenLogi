@@ -4,18 +4,31 @@
 use gpui::{Bounds, PathBuilder, Pixels, Point, Window, hsla, point, px, rgb};
 
 use super::hotspots::{Hotspot, MouseControlId};
+use crate::ui::callouts::{Spot, leader};
 use crate::ui::theme::ACCENT_BLUE;
-
-/// How far past the silhouette a leader's 45° run may reach. Kept small
-/// enough to fit inside the gap between mouse and card so the run never ends
-/// inside the card; a run that would reach further steepens instead.
-pub(crate) const STUB: f32 = 10.;
 
 /// Which side of the mouse a label sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
     Right,
+}
+
+impl Side {
+    /// Between a mouse-local x and the distance from this side's edge inward.
+    fn mirror(self, x: f32, mouse_w: f32) -> f32 {
+        match self {
+            Self::Left => x,
+            Self::Right => mouse_w - x,
+        }
+    }
+
+    pub(super) fn spot(self, (x, y): (f32, f32), mouse_w: f32) -> Spot {
+        Spot {
+            depth: self.mirror(x, mouse_w),
+            along: y,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,33 +128,22 @@ fn paint_one(
 /// In mouse-local coordinates, from the hotspot centre to the card's
 /// mouse-facing edge, `card_edge_inset` outside the silhouette.
 pub fn route(
-    (hx, hy): (f32, f32),
+    hotspot: (f32, f32),
     side: Side,
     label_y: f32,
     mouse_w: f32,
     card_edge_inset: f32,
 ) -> Vec<(f32, f32)> {
-    let rise = (label_y - hy).abs();
-    if rise < 0.5 {
-        let anchor_x = match side {
-            Side::Left => -card_edge_inset,
-            Side::Right => mouse_w + card_edge_inset,
-        };
-        return vec![(hx, hy), (anchor_x, label_y)];
-    }
-    let (turn_x, anchor_x) = match side {
-        Side::Left => ((hx - rise).max((-STUB).min(hx)), -card_edge_inset),
-        Side::Right => (
-            (hx + rise).min((mouse_w + STUB).max(hx)),
-            mouse_w + card_edge_inset,
-        ),
-    };
-    vec![(hx, hy), (turn_x, label_y), (anchor_x, label_y)]
+    leader(side.spot(hotspot, mouse_w), label_y, card_edge_inset)
+        .into_iter()
+        .map(|corner| (side.mirror(corner.depth, mouse_w), corner.along))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::callouts::STUB;
 
     #[test]
     fn a_level_card_gets_one_straight_leader() {

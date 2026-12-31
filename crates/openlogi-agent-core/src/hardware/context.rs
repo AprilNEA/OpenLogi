@@ -7,7 +7,7 @@ use openlogi_hid::inventory::persist::ProbeCacheStore;
 use openlogi_hid::pairing::ReceiverIdentityCache;
 use openlogi_hid::{
     ChannelPool, DeviceIoGate, DeviceRoute, Enumerator, FileProbeCacheStore, InventoryError,
-    LightWatch, LitraModel, PairingCommand, PairingEvent, ReceiverSelector,
+    LightWatch, PairingCommand, PairingEvent, ReceiverSelector,
 };
 use tokio::sync::mpsc;
 
@@ -21,6 +21,7 @@ pub struct HardwareContext {
     channel_pool: ChannelPool,
     probe_cache: Option<Arc<dyn ProbeCacheStore>>,
     receiver_identities: ReceiverIdentityCache,
+    pub(super) light_order: super::WriteOrder,
 }
 
 impl HardwareContext {
@@ -43,13 +44,6 @@ impl HardwareContext {
         Self::from_parts(backend, device_io, None)
     }
 
-    /// Supply an explicit persistent probe-cache store.
-    #[must_use]
-    pub fn with_probe_cache(mut self, store: Arc<dyn ProbeCacheStore>) -> Self {
-        self.probe_cache = Some(store);
-        self
-    }
-
     /// A read capability for the shared host-lifecycle gate.
     #[must_use]
     pub fn device_io(&self) -> DeviceIoGate {
@@ -70,7 +64,6 @@ impl HardwareContext {
         route: &DeviceRoute,
         command: LightCommand,
     ) -> Result<(), WriteError> {
-        super::light::cancel_light_reapply(route);
         super::light::apply_light(self, route, command).await
     }
 
@@ -126,19 +119,17 @@ impl HardwareContext {
     pub(super) async fn apply_litra(
         &self,
         route: &DeviceRoute,
-        model: LitraModel,
         command: LightCommand,
     ) -> Result<Option<LightState>, WriteError> {
-        openlogi_hid::write::apply_litra(&*self.backend, route, model, command).await
+        openlogi_hid::write::apply_litra(&*self.backend, route, command).await
     }
 
     /// `None` when only the light's raw report reaches it.
     pub(crate) async fn watch_litra(
         &self,
         route: &DeviceRoute,
-        model: LitraModel,
     ) -> Result<Option<LightWatch>, WriteError> {
-        openlogi_hid::write::watch_litra(&*self.backend, route, model).await
+        openlogi_hid::write::watch_litra(&*self.backend, route).await
     }
 
     fn from_parts(
@@ -153,6 +144,7 @@ impl HardwareContext {
             channel_pool,
             probe_cache,
             receiver_identities: ReceiverIdentityCache::default(),
+            light_order: super::WriteOrder::default(),
         }
     }
 }

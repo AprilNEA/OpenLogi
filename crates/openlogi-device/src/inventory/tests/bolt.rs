@@ -3,7 +3,7 @@
 use super::*;
 
 fn paired_slots(probe: &NodeProbe) -> Vec<u8> {
-    let Some(inventory) = probe.inventory.as_ref() else {
+    let Some(inventory) = probe.result.inventory() else {
         panic!("expected an inventory");
     };
     inventory.paired.iter().map(|d| d.slot).collect()
@@ -13,14 +13,9 @@ fn paired_slots(probe: &NodeProbe) -> Vec<u8> {
 fn bolt_probe_is_complete_when_count_matches_readable_slots() {
     // `join` yields the occupied slots in slot order, so the devices must come
     // out ordered without an explicit sort.
-    let probe = assemble_bolt_probe(
-        bolt_receiver_info(),
-        Some(2),
-        vec![bolt_slot(1), bolt_slot(2)],
-    );
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Healthy { complete: true },
+    let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1), bolt_slot(2)]);
+    assert!(
+        matches!(probe.result, ProbeResult::Healthy(_)),
         "a count matching the readable slots is authoritative and complete"
     );
     assert_eq!(paired_slots(&probe), vec![1, 2], "slots surface in order");
@@ -36,16 +31,15 @@ fn bolt_probe_publishes_offline_duplicate_pairing_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
-        Some(2),
+        2,
         vec![
             bolt_slot_with_identity(2, unit_id, true),
             bolt_slot_with_identity(3, unit_id, false),
         ],
     );
 
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Healthy { complete: true },
+    assert!(
+        matches!(probe.result, ProbeResult::Healthy(_)),
         "every readable slot keeps the probe healthy"
     );
     assert_eq!(
@@ -65,7 +59,7 @@ fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
     let unit_id = [0x4e, 0x51, 0x01, 0xc4];
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
-        Some(2),
+        2,
         vec![
             bolt_slot_with_identity(2, unit_id, false),
             bolt_slot_with_identity(3, unit_id, true),
@@ -83,7 +77,7 @@ fn bolt_probe_keeps_earlier_offline_duplicate_before_online_slot() {
 fn bolt_probe_keeps_distinct_units_of_the_same_model() {
     let probe = assemble_bolt_probe(
         bolt_receiver_info(),
-        Some(2),
+        2,
         vec![
             bolt_slot_with_identity(2, [1, 2, 3, 4], true),
             bolt_slot_with_identity(3, [1, 2, 3, 5], false),
@@ -103,7 +97,7 @@ fn bolt_probe_keeps_unkeyed_slots_separate() {
         let (device, _) = bolt_slot_with_identity(slot, [0; 4], false);
         (device, CacheOutcome::Unkeyed)
     };
-    let probe = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![unkeyed(2), unkeyed(3)]);
+    let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![unkeyed(2), unkeyed(3)]);
 
     assert_eq!(
         paired_slots(&probe),
@@ -117,30 +111,15 @@ fn bolt_probe_is_incomplete_when_a_counted_slot_is_unreadable() {
     // Presenting a partial walk as the new truth is the #218 regression: it must
     // stay incomplete so the ledger replays the last good snapshot instead of
     // dropping the missing device.
-    let probe = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
+    let probe = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1)]);
     assert_eq!(
         paired_slots(&probe),
         vec![1],
         "only the readable slot surfaces"
     );
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Partial,
+    assert!(
+        matches!(probe.result, ProbeResult::Partial(_)),
         "an incomplete Bolt walk is not authoritative, but the receiver answered"
-    );
-}
-
-#[test]
-fn bolt_probe_is_incomplete_when_the_count_register_is_unanswered() {
-    // A parked/unresponsive receiver channel returns no pairing count. Even with
-    // slots surfaced from arrival events, the walk can't be trusted as the whole
-    // truth.
-    let probe = assemble_bolt_probe(bolt_receiver_info(), None, vec![bolt_slot(1), bolt_slot(2)]);
-    assert_eq!(paired_slots(&probe), vec![1, 2]);
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Failed,
-        "no count register means we couldn't fully check"
     );
 }
 
@@ -270,12 +249,11 @@ async fn a_receiver_probe_that_waited_for_its_register_phase_keeps_its_whole_io_
         "the probe waited for the phase and the slot ran to its own budget: {:?}",
         started.elapsed()
     );
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Healthy { complete: true },
+    assert!(
+        matches!(probe.result, ProbeResult::Healthy(_)),
         "the wait must not have eaten into the I/O budget"
     );
-    let inventory = probe.inventory.expect("the receiver answered");
+    let inventory = probe.result.inventory().expect("the receiver answered");
     assert_eq!(
         inventory.receiver.unique_id.as_deref(),
         Some("0000000012345678")
@@ -319,8 +297,8 @@ async fn a_receiver_probe_defers_when_the_register_phase_is_held_past_the_wait()
 
     let probe = probe_one(info, channel, pass).await;
 
-    assert_eq!(probe.verdict, ProbeVerdict::Deferred);
-    assert!(probe.inventory.is_none());
+    assert!(matches!(probe.result, ProbeResult::Deferred));
+    assert!(probe.result.inventory().is_none());
     assert!(probe.outcomes.is_empty());
     assert!(
         handle.written_reports().is_empty(),
@@ -347,8 +325,8 @@ async fn a_receiver_probe_whose_io_outruns_the_budget_is_failed() {
 
     let probe = probe_one(info, channel, pass).await;
 
-    assert_eq!(probe.verdict, ProbeVerdict::Failed);
-    assert!(probe.inventory.is_none());
+    assert!(matches!(probe.result, ProbeResult::Failed));
+    assert!(probe.result.inventory().is_none());
 }
 
 fn bolt_receiver_with_an_unanswered_uid(request: &[u8]) -> Option<Vec<u8>> {
@@ -379,12 +357,14 @@ async fn a_bolt_receiver_with_an_unanswered_uid_keeps_its_slots() {
 
     let probe = probe_one(info, channel, pass).await;
 
-    assert_eq!(
-        probe.verdict,
-        ProbeVerdict::Healthy { complete: true },
+    assert!(
+        matches!(probe.result, ProbeResult::Healthy(_)),
         "an unanswered UID must not make readable slots disappear"
     );
-    let inventory = probe.inventory.expect("the pairing table answered");
+    let inventory = probe
+        .result
+        .inventory()
+        .expect("the pairing table answered");
     assert!(inventory.receiver.unique_id.is_none());
     assert_eq!(inventory.paired.len(), 1);
     let device = &inventory.paired[0];
@@ -431,8 +411,8 @@ async fn a_bolt_receiver_with_an_unanswered_pairing_count_stops_before_metadata(
     let started = Instant::now();
     let probe = probe_one(info, channel, pass).await;
 
-    assert_eq!(probe.verdict, ProbeVerdict::Failed);
-    assert!(probe.inventory.is_none());
+    assert!(matches!(probe.result, ProbeResult::Failed));
+    assert!(probe.result.inventory().is_none());
     assert!(probe.outcomes.is_empty());
     assert_eq!(
         handle.written_reports(),
@@ -495,7 +475,7 @@ async fn a_bolt_slot_without_a_marketing_name_reads_both_codename_chunks() {
 
     let probe = probe_one(info, channel, pass).await;
 
-    let inventory = probe.inventory.expect("the receiver answered");
+    let inventory = probe.result.inventory().expect("the receiver answered");
     assert_eq!(
         inventory.paired[0].codename.as_deref(),
         Some("MX Anywhere 3S")
@@ -530,7 +510,7 @@ async fn a_bolt_slot_is_named_by_its_marketing_name_over_the_truncated_register(
 
     let probe = probe_one(info, channel, pass).await;
 
-    let inventory = probe.inventory.expect("the receiver answered");
+    let inventory = probe.result.inventory().expect("the receiver answered");
     assert_eq!(
         inventory.paired[0].codename.as_deref(),
         Some("MX Anywhere 3S")
@@ -567,7 +547,7 @@ async fn a_lost_second_codename_chunk_keeps_the_probe_inside_its_budget() {
 
     let probe = probe_one(info, channel, pass).await;
 
-    let inventory = probe.inventory.expect("the receiver answered");
+    let inventory = probe.result.inventory().expect("the receiver answered");
     assert_eq!(
         inventory.paired[0].codename.as_deref(),
         Some("MX Anywhere 3")
@@ -612,7 +592,7 @@ async fn a_slot_without_an_arrival_event_reports_the_pairing_registers_wpid() {
 
     let probe = probe_one(info, channel, pass).await;
 
-    let inventory = probe.inventory.expect("the receiver answered");
+    let inventory = probe.result.inventory().expect("the receiver answered");
     let device = inventory.paired.first().expect("slot 1 is paired");
     assert_eq!(device.wpid, Some(0xc09d));
 }

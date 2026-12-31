@@ -13,16 +13,18 @@ use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
 use hidpp::feature::root::RootFeature;
+use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
 use hidpp::protocol::v20::Hidpp20Error;
 use thiserror::Error;
 
+use super::capture::ReportingChangeStream;
 use super::gesture::HostRestore;
 use super::gesture::main_wheel;
 use super::restore::{PendingRestore, RestoreOutcome, RestorePlan, SessionFailure};
 use crate::backend::BackendError;
 use crate::channel::registry::PublicationState;
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::thumbwheel::{self, Thumbwheel, ThumbwheelStatus};
+use crate::thumbwheel::{self, ThumbwheelReporting};
 use crate::{ChannelRegistry, DeviceRoute, IoSuspended, SharedChannel};
 
 /// Why a capture manager is stopping an active session.
@@ -73,12 +75,9 @@ impl From<IoSuspended> for CaptureError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArmedReporting {
-    pub(crate) cid: u16,
+    pub(crate) cid: reprog_controls::ControlId,
     pub(crate) original: reprog_controls::CidReporting,
     policy: ReprogRestorePolicy,
-    /// The host kernel diverted this control and listens to it, see
-    /// [`ArmedReporting::kernel_diversion_on`].
-    restore_as_found: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +96,7 @@ enum ReprogRestorePolicy {
 
 impl ArmedReporting {
     pub(crate) fn pointer(
-        cid: u16,
+        cid: reprog_controls::ControlId,
         original: reprog_controls::CidReporting,
         divert: PointerDivert,
     ) -> Self {
@@ -105,16 +104,17 @@ impl ArmedReporting {
             cid,
             original,
             policy: ReprogRestorePolicy::Pointer(divert),
-            restore_as_found: false,
         }
     }
 
-    pub(crate) fn keyboard(cid: u16, original: reprog_controls::CidReporting) -> Self {
+    pub(crate) fn keyboard(
+        cid: reprog_controls::ControlId,
+        original: reprog_controls::CidReporting,
+    ) -> Self {
         Self {
             cid,
             original,
             policy: ReprogRestorePolicy::Keyboard,
-            restore_as_found: false,
         }
     }
 
@@ -135,17 +135,14 @@ impl ArmedReporting {
     /// `route` is the route the restore writes through, not the one capture
     /// armed on: a handoff restores through the device's new route, where the
     /// kernel may not listen. Keyboard keys are never the kernel's.
-    pub(crate) fn kernel_diversion_on(self, route: &DeviceRoute) -> Self {
-        Self {
-            restore_as_found: self.original.diverted
-                && matches!(self.policy, ReprogRestorePolicy::Pointer(_))
-                && kernel_diverts(route, self.cid),
-            ..self
-        }
-    }
-
-    pub(crate) fn undivert_change(self) -> reprog_controls::CidReportingChange {
-        if self.restore_as_found {
+    pub(crate) fn undivert_change(
+        self,
+        route: &DeviceRoute,
+    ) -> reprog_controls::CidReportingChange {
+        if self.original.diverted
+            && matches!(self.policy, ReprogRestorePolicy::Pointer(_))
+            && kernel_diverts(route, self.cid)
+        {
             return reprog_controls::CidReportingChange {
                 diverted: Some(true),
                 raw_xy: Some(self.original.raw_xy),
@@ -185,7 +182,7 @@ impl ArmedReporting {
 
 /// The Bluetooth Signature M650's Back/Forward under
 /// `HIDPP_QUIRK_HIDPP_REPROG_CONTROLS_BTNS` (Linux 7.3+).
-fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
+fn kernel_diverts(route: &DeviceRoute, cid: reprog_controls::ControlId) -> bool {
     cfg!(target_os = "linux")
         && *route
             == (DeviceRoute::Direct {
@@ -193,7 +190,7 @@ fn kernel_diverts(route: &DeviceRoute, cid: u16) -> bool {
                 product_id: 0xb02a,
             })
         // The classic Back/Forward CIDs, the first of each family.
-        && [reprog_controls::BACK_CIDS[0], reprog_controls::FORWARD_CIDS[0]].contains(&cid)
+        && [reprog_controls::BACK_CIDS[0], reprog_controls::FORWARD_CIDS[0]].contains(&cid.0)
 }
 
 /// The remap is not compared: [`ArmedReporting::redivert_change`] does not
@@ -225,13 +222,90 @@ impl ReprogRestore {
     }
 }
 
+/// Owns every `0x1b04` write a capture session may need to undo.
+pub(crate) struct DivertedControls {
+    controls: ReprogControlsV4,
+    reporting: Vec<ArmedReporting>,
+    changes: Option<ReportingChangeStream>,
+}
+
+impl DivertedControls {
+    /// Subscribe before the first write so changes during arming are not lost.
+    pub(crate) fn new(controls: ReprogControlsV4) -> Self {
+        let changes = Some(Box::pin(controls.reporting_changes()) as ReportingChangeStream);
+        Self {
+            controls,
+            reporting: Vec::new(),
+            changes,
+        }
+    }
+
+    pub(crate) fn feature(&self) -> &ReprogControlsV4 {
+        &self.controls
+    }
+
+    pub(crate) fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
+        (!self.reporting.is_empty()).then_some((&self.controls, &self.reporting))
+    }
+
+    pub(crate) fn take_changes(&mut self) -> Option<ReportingChangeStream> {
+        self.changes.take()
+    }
+
+    /// A lost reply cannot prove a write failed, so record ownership first.
+    pub(crate) async fn divert(
+        &mut self,
+        reporting: ArmedReporting,
+        change: reprog_controls::CidReportingChange,
+    ) -> Result<(), Hidpp20Error> {
+        self.reporting.push(reporting);
+        self.controls
+            .set_cid_reporting(reporting.cid, change)
+            .await?;
+        Ok(())
+    }
+
+    /// Keep ownership until the firmware confirms the handback.
+    pub(crate) async fn hand_back(
+        &mut self,
+        cid: reprog_controls::ControlId,
+        route: &DeviceRoute,
+    ) -> Result<(), Hidpp20Error> {
+        if let Some(position) = self
+            .reporting
+            .iter()
+            .position(|reporting| reporting.cid == cid)
+        {
+            let reporting = self.reporting[position];
+            self.controls
+                .set_cid_reporting(cid, reporting.undivert_change(route))
+                .await?;
+            self.reporting.remove(position);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn rearm(&self) -> Result<(), Hidpp20Error> {
+        for reporting in &self.reporting {
+            self.controls
+                .set_cid_reporting(reporting.cid, reporting.divert_change())
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_restore(self) -> Option<ReprogRestore> {
+        ReprogRestore::new(self.controls.feature_index(), self.reporting)
+    }
+}
+
 /// The `0x2150` wheel's mode and rotation sign, or the diversion bit of
 /// Gestures2 gesture 46 on devices without `0x2150`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ThumbwheelRestore {
     Thumbwheel {
         feature_index: u8,
-        status: ThumbwheelStatus,
+        status: ThumbwheelReporting,
     },
     /// Teardown selects native reporting, like the main wheel. A diversion bit
     /// found set at arming belongs to a session that never tore down, so
@@ -311,12 +385,13 @@ pub(crate) enum CaptureStop {
 /// What a capture session writes to hand its controls back.
 ///
 /// One untimed attempt per control; a failed one leaves the whole plan owed.
+#[derive(Default)]
 pub struct CaptureRestorePlan {
-    reprog: Option<ReprogRestore>,
-    thumb: Option<ThumbwheelRestore>,
-    main_wheel: Option<HiResWheelRestore>,
-    host: Option<HostRestore>,
-    g_keys: Option<GKeysRestore>,
+    pub(crate) reprog: Option<ReprogRestore>,
+    pub(crate) thumb: Option<ThumbwheelRestore>,
+    pub(crate) main_wheel: Option<HiResWheelRestore>,
+    pub(crate) host: Option<HostRestore>,
+    pub(crate) g_keys: Option<GKeysRestore>,
 }
 
 impl fmt::Debug for CaptureRestorePlan {
@@ -346,8 +421,9 @@ impl RestorePlan for CaptureRestorePlan {
             let controls =
                 ReprogControlsV4::new(channel.clone(), device_index, reprog.feature_index);
             for &reporting in &reprog.controls {
-                let reporting = reporting.kernel_diversion_on(current.route());
-                restored &= restore_reporting(&controls, reporting, "captured control").await;
+                restored &=
+                    restore_reporting(&controls, reporting, current.route(), "captured control")
+                        .await;
             }
         }
         if let Some(wheel) = self.main_wheel {
@@ -364,8 +440,8 @@ impl RestorePlan for CaptureRestorePlan {
                     feature_index,
                     status,
                 } => {
-                    Thumbwheel::new(channel.clone(), device_index, feature_index)
-                        .restore(status)
+                    ThumbwheelFeature::new(channel.clone(), device_index, feature_index)
+                        .set_thumbwheel_reporting(status.mode, status.invert_direction)
                         .await
                 }
                 ThumbwheelRestore::Gesture46 => {
@@ -410,32 +486,16 @@ impl PendingCaptureRestore {
         )
     }
 
-    pub(crate) fn new(
-        retired: &SharedChannel,
-        reprog: Option<ReprogRestore>,
-        thumb: Option<ThumbwheelRestore>,
-        main_wheel: Option<HiResWheelRestore>,
-        host: Option<HostRestore>,
-        g_keys: Option<GKeysRestore>,
-    ) -> Option<Self> {
-        if reprog.is_none()
-            && thumb.is_none()
-            && main_wheel.is_none()
-            && host.is_none()
-            && g_keys.is_none()
+    pub(crate) fn new(retired: &SharedChannel, plan: CaptureRestorePlan) -> Option<Self> {
+        if plan.reprog.is_none()
+            && plan.thumb.is_none()
+            && plan.main_wheel.is_none()
+            && plan.host.is_none()
+            && plan.g_keys.is_none()
         {
             return None;
         }
-        Some(Self::owing(
-            retired,
-            CaptureRestorePlan {
-                reprog,
-                thumb,
-                main_wheel,
-                host,
-                g_keys,
-            },
-        ))
+        Some(Self::owing(retired, plan))
     }
 }
 
@@ -522,11 +582,12 @@ pub(crate) async fn drop_listener_after<T, R>(listener: T, teardown: impl Future
 /// client sets between that read and this write.
 pub(crate) fn release_change(
     route: &DeviceRoute,
-    info: reprog_controls::CtrlIdInfo,
+    cid: reprog_controls::ControlId,
+    flags: reprog_controls::CidFlags,
     current: reprog_controls::CidReporting,
 ) -> Option<reprog_controls::CidReportingChange> {
-    let kernels = kernel_diverts(route, info.cid);
-    let clear_force_raw_xy = current.force_raw_xy && info.supports_force_raw_xy();
+    let kernels = kernel_diverts(route, cid);
+    let clear_force_raw_xy = current.force_raw_xy && flags.supports_force_raw_xy();
     let leaked = (current.diverted && !kernels) || current.raw_xy || clear_force_raw_xy;
     leaked.then(|| reprog_controls::CidReportingChange {
         diverted: (!kernels).then_some(false),
@@ -566,10 +627,11 @@ pub(crate) fn divert_keyboard_key(
 pub(crate) async fn restore_reporting(
     controls: &ReprogControlsV4,
     reporting: ArmedReporting,
+    route: &DeviceRoute,
     what: &str,
 ) -> bool {
     let result = controls
-        .set_cid_reporting_full(reporting.cid, reporting.undivert_change())
+        .set_cid_reporting(reporting.cid, reporting.undivert_change(route))
         .await
         .map(|_| ());
     restore_result(result, what)

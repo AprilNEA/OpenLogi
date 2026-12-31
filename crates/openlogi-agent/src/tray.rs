@@ -47,8 +47,10 @@
 
 #![expect(
     unsafe_code,
-    reason = "objc2 calls: super-init, action targets, and selector-based workspace notifications"
+    reason = "objc2 calls: super-init, action targets, delayed selectors and notifications"
 )]
+
+mod recovery;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -62,12 +64,14 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventModifierFlags, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSRunningApplication,
-    NSStatusItem, NSWorkspace, NSWorkspaceSessionDidBecomeActiveNotification,
-    NSWorkspaceSessionDidResignActiveNotification,
+    NSApplicationTerminateReply, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSEventModifierFlags, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSNormalWindowLevel,
+    NSRunningApplication, NSStatusItem, NSWindowDidChangeScreenNotification, NSWorkspace,
+    NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObjectNSDelayedPerforming, NSObjectProtocol, NSString,
+};
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{SettingError, SharedHandles};
 use openlogi_core::brand::{self, DeeplinkCommand};
@@ -86,7 +90,7 @@ use crate::status_item::{self, Trailing, TrailingTitles};
 use crate::tray_model::{
     AppRow, BatteryFill, CameraRow, Change, Detail, DeviceMemory, DeviceRow, Entry, Failure,
     FlowRow, Issue, Permission, Read, Reading, Reads, RoutedDevice, SeenCamera, TrayMenu,
-    battery_text, is_charging, needs_attention,
+    battery_text, needs_attention,
 };
 
 #[derive(Clone)]
@@ -252,6 +256,8 @@ impl SessionTarget {
 
 struct MenuTargetIvars {
     backend: Backend,
+    /// One recovery offer per installation, independent of menu rebuilds.
+    host_check: RefCell<recovery::HostCheck>,
     /// Indexed by the row's tag. Refilled with the menu.
     actions: RefCell<Vec<Action>>,
     /// Refilled with the menu.
@@ -276,24 +282,23 @@ define_class!(
     struct MenuTarget;
 
     impl MenuTarget {
-        #[unsafe(method(openOpenLogi:))]
-        fn open_openlogi(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::Show);
+        #[unsafe(method(statusItemScreenChanged:))]
+        fn screen_changed(&self, _notification: &NSNotification) {
+            self.watch_host();
         }
 
-        #[unsafe(method(openSettings:))]
-        fn open_settings(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::OpenSettings);
+        #[unsafe(method(checkStatusItemHost:))]
+        fn check_host(&self, _sender: Option<&AnyObject>) {
+            self.check_status_item();
         }
 
-        #[unsafe(method(openAbout:))]
-        fn open_about(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::OpenAbout);
-        }
-
-        #[unsafe(method(checkForUpdates:))]
-        fn check_for_updates(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::CheckForUpdates);
+        #[unsafe(method(openMenuBarSettings:))]
+        fn open_menu_bar_settings(&self, sender: &NSButton) {
+            // A modal panel otherwise floats above the System Settings controls.
+            if let Some(window) = sender.window() {
+                window.setLevel(NSNormalWindowLevel);
+            }
+            open_url("x-apple.systempreferences:com.apple.ControlCenter-Settings.extension");
         }
 
         #[unsafe(method(performAction:))]
@@ -348,12 +353,28 @@ impl MenuTarget {
     fn new(mtm: MainThreadMarker, backend: Backend) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(MenuTargetIvars {
             backend,
+            host_check: RefCell::default(),
             actions: RefCell::default(),
             submenus: RefCell::default(),
         });
         // SAFETY: `init` initializes our freshly-allocated NSObject subclass and
         // returns it (the two-phase construction objc2's `define_class!` uses).
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn check_after_layout(&self) {
+        // Run in the default run-loop mode, outside menu tracking and the
+        // main dispatch queue. A modal alert must not hold that queue.
+        const LAYOUT_DELAY_SECONDS: f64 = 2.0;
+        // SAFETY: `checkStatusItemHost:` accepts a nil sender. The run loop
+        // retains the target until delivery on this same main thread.
+        unsafe {
+            self.performSelector_withObject_afterDelay(
+                sel!(checkStatusItemHost:),
+                None,
+                LAYOUT_DELAY_SECONDS,
+            );
+        }
     }
 
     fn action_item(&self, title: &str, action: Action) -> Retained<NSMenuItem> {
@@ -397,7 +418,7 @@ impl MenuTarget {
 
     fn read(&self, row: &DeviceRow) {
         let reads = row.reads();
-        let Some(device) = row.routed().filter(|_| reads.any()) else {
+        let Some(device) = row.routed().filter(|_| !reads.is_empty()) else {
             return;
         };
         let started = MEMORY
@@ -443,16 +464,22 @@ async fn read_device(shared: &SharedHandles, route: &DeviceRoute, reads: Reads) 
         }
     }
     let (dpi, wheel, fn_lock, backlight, disabled_keys, sidetone) = tokio::join!(
-        when(reads.dpi, async {
+        when(reads.contains(Reads::DPI), async {
             shared.read_dpi(route).await.map(|info| info.current)
         }),
-        when(reads.wheel, shared.read_smartshift(route)),
-        when(reads.fn_lock, async {
+        when(reads.contains(Reads::WHEEL), shared.read_smartshift(route)),
+        when(reads.contains(Reads::FN_LOCK), async {
             shared.read_fn_lock(route).await.map(|state| state.fn_lock)
         }),
-        when(reads.backlight, shared.read_backlight(route)),
-        when(reads.disabled_keys, shared.read_disable_keys(route)),
-        when(reads.sidetone, shared.read_sidetone(route)),
+        when(
+            reads.contains(Reads::BACKLIGHT),
+            shared.read_backlight(route)
+        ),
+        when(
+            reads.contains(Reads::DISABLED_KEYS),
+            shared.read_disable_keys(route)
+        ),
+        when(reads.contains(Reads::SIDETONE), shared.read_sidetone(route)),
     );
     Reading {
         dpi,
@@ -783,12 +810,26 @@ fn install_session_observer(gate: Arc<ActivityGate>) -> Retained<SessionTarget> 
 fn install_status_item(mtm: MainThreadMarker, app_icon: AppIcon, backend: Backend) {
     scan_cameras(&backend.runtime);
     let target = MenuTarget::new(mtm, backend);
-    let status_item = status_item::create_status_item();
     let menu = status_item::new_menu(mtm);
     menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-    status_item.setMenu(Some(&menu));
+    let item = status_item::create_status_item(&menu);
+    if let Some(window) = item.button(mtm).and_then(|button| button.window()) {
+        // SAFETY: AppKit exports this name as an immutable process-lifetime constant.
+        let changed = unsafe { NSWindowDidChangeScreenNotification };
+        // SAFETY: The selector takes one notification. AppKit posts on the
+        // main thread and the center holds the selector observer weakly.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &target,
+                sel!(statusItemScreenChanged:),
+                Some(changed),
+                Some(&window),
+            );
+        }
+    }
+    target.watch_host();
     let state = TrayState {
-        item: status_item,
+        item,
         icon: app_icon,
         menu,
         target,
@@ -875,11 +916,9 @@ fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
 
 fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     let mtm = target.mtm();
-    let show = status_item::new_action_item(
-        mtm,
+    let show = target.keyed_action_item(
         &rust_i18n::t!("app.show_main_window"),
-        sel!(openOpenLogi:),
-        target,
+        Action::Open(DeeplinkCommand::Show),
         "m",
     );
     menu.addItem(&show);
@@ -891,20 +930,15 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     menu.addItem(&logs);
     status_item::add_separator(menu, mtm);
 
-    let settings = status_item::new_action_item(
-        mtm,
+    let settings = target.keyed_action_item(
         &rust_i18n::t!("app.settings_dialog"),
-        sel!(openSettings:),
-        target,
+        Action::Open(DeeplinkCommand::OpenSettings),
         ",",
     );
     menu.addItem(&settings);
-    let about = status_item::new_action_item(
-        mtm,
+    let about = target.action_item(
         &rust_i18n::t!("about.about_openlogi"),
-        sel!(openAbout:),
-        target,
-        "",
+        Action::Open(DeeplinkCommand::OpenAbout),
     );
     menu.addItem(&about);
     let version = status_item::info_item(
@@ -913,11 +947,9 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     );
     alternate(&version, NSEventModifierFlags::Option);
     menu.addItem(&version);
-    let updates = status_item::new_action_item(
-        mtm,
+    let updates = target.keyed_action_item(
         &rust_i18n::t!("updates.check_for_updates_dialog"),
-        sel!(checkForUpdates:),
-        target,
+        Action::Open(DeeplinkCommand::CheckForUpdates),
         "u",
     );
     menu.addItem(&updates);
@@ -930,11 +962,9 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
         target,
         "q",
     );
-    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str("xmark.square"),
-        Some(&NSString::from_str(&rust_i18n::t!("app.quit_openlogi"))),
-    ) {
-        image.setTemplate(true);
+    if let Some(image) =
+        status_item::symbol("xmark.square", Some(&rust_i18n::t!("app.quit_openlogi")))
+    {
         quit.setImage(Some(&image));
     }
     menu.addItem(&quit);
@@ -1076,7 +1106,7 @@ fn trailing(detail: Detail) -> Trailing {
 }
 
 fn battery_glyph(battery: &BatteryInfo) -> Option<Retained<NSImage>> {
-    let name = if is_charging(battery) {
+    let name = if battery.status.is_charging() {
         "battery.100.bolt"
     } else {
         match BatteryFill::of(battery) {

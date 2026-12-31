@@ -6,7 +6,10 @@ fn existing_release_tag_skips_publishing() {
     let (_directory, sh) = repository("0.7.5");
     cmd!(sh, "git tag v0.7.5").run().unwrap();
 
-    assert_eq!(resolve(&sh, "0.7.5").unwrap(), Resolution::AlreadyTagged);
+    assert_eq!(
+        resolve(&sh, &"0.7.5".parse().unwrap()).unwrap(),
+        Resolution::AlreadyTagged
+    );
 }
 
 #[test]
@@ -18,7 +21,7 @@ fn release_commit_subject_wins_over_manifest_history() {
     let release_sha = commit(&sh, "chore: release v0.7.5 (#750)");
 
     assert_eq!(
-        resolve(&sh, "0.7.5").unwrap(),
+        resolve(&sh, &"0.7.5".parse().unwrap()).unwrap(),
         Resolution::Commit(release_sha)
     );
 }
@@ -31,14 +34,17 @@ fn manifest_history_finds_a_nonstandard_version_bump() {
     write_manifest(directory.path(), "0.7.5", "# unrelated manifest edit\n");
     commit(&sh, "chore: edit manifest metadata");
 
-    assert_eq!(resolve(&sh, "0.7.5").unwrap(), Resolution::Commit(bump_sha));
+    assert_eq!(
+        resolve(&sh, &"0.7.5".parse().unwrap()).unwrap(),
+        Resolution::Commit(bump_sha)
+    );
 }
 
 #[test]
 fn a_missing_version_bump_is_an_error() {
     let (_directory, sh) = repository("0.7.4");
 
-    let error = resolve(&sh, "0.7.5").unwrap_err();
+    let error = resolve(&sh, &"0.7.5".parse().unwrap()).unwrap_err();
 
     assert_eq!(
         error.to_string(),

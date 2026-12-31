@@ -4,10 +4,10 @@ use super::*;
 
 #[test]
 fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_per_app_binding(
         KNOWN_MOUSE_KEY,
-        "com.apple.Safari",
+        &"com.apple.Safari".into(),
         ButtonId::Back,
         Some(Action::Undo),
     );
@@ -38,11 +38,14 @@ fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
         let _ = command(
             &mut state,
             &DeviceKey::from(KNOWN_MOUSE_KEY),
-            "com.apple.Safari",
+            &"com.apple.Safari".into(),
         );
-        assert_eq!(state.editing_app(), Some("com.apple.Safari"));
+        assert_eq!(state.editing_app(), Some(&"com.apple.Safari".into()));
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
-        assert_eq!(state.editing_action_ring_app(), Some("com.apple.Safari"));
+        assert_eq!(
+            state.editing_action_ring_app(),
+            Some(&"com.apple.Safari".into())
+        );
         assert_eq!(state.current_action_ring_layout(), layout);
         assert!(
             state
@@ -68,7 +71,7 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
         let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
         for key in [KNOWN_MOUSE_KEY, "other-device"] {
             for app in ["Safari", "Chrome"] {
-                config.set_per_app_binding(key, app, ButtonId::Back, Some(Action::Undo));
+                config.set_per_app_binding(key, &app.into(), ButtonId::Back, Some(Action::Undo));
                 let device = config.devices.get_mut(key).unwrap();
                 let mut layout = device.action_ring.default.clone();
                 layout.set_action(
@@ -100,7 +103,8 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
         let _ = state.set_editing_action_ring_app(Some("Safari".into()));
         let inherited = state.config.action_ring(KNOWN_MOUSE_KEY).default;
 
-        let events = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), "Safari");
+        let events =
+            state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), &"Safari".into());
         assert_eq!(
             events,
             [StateEvent::BindingsChanged(DeviceKey::from(
@@ -112,7 +116,11 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
         assert_eq!(state.current_action_ring_layout(), inherited);
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::MouseBack);
         let saved = Config::load_from_path(&path).unwrap();
-        assert!(saved.per_app_overrides(KNOWN_MOUSE_KEY, "Safari").is_none());
+        assert!(
+            saved
+                .per_app_overrides(KNOWN_MOUSE_KEY, &"Safari".into())
+                .is_none()
+        );
         assert!(
             !saved
                 .action_ring(KNOWN_MOUSE_KEY)
@@ -124,8 +132,8 @@ fn removing_all_app_profiles_saves_both_sections_once_and_preserves_other_settin
             before.devices["other-device"]
         );
         assert_eq!(
-            saved.per_app_overrides(KNOWN_MOUSE_KEY, "Chrome"),
-            before.per_app_overrides(KNOWN_MOUSE_KEY, "Chrome")
+            saved.per_app_overrides(KNOWN_MOUSE_KEY, &"Chrome".into()),
+            before.per_app_overrides(KNOWN_MOUSE_KEY, &"Chrome".into())
         );
         assert_eq!(
             saved.action_ring(KNOWN_MOUSE_KEY).per_app["Chrome"],
@@ -168,21 +176,21 @@ fn resetting_profiles_restores_inheritance_without_closing_the_editors() {
     let _ = state.set_editing_action_ring_app(Some(safari.into()));
     let safari_ring = state.current_action_ring_layout();
 
-    let _ = state.reset_app_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
-    assert_eq!(state.editing_app(), Some(safari));
+    let _ = state.reset_app_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), &safari.into());
+    assert_eq!(state.editing_app(), Some(&safari.into()));
     assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Copy);
     assert!(state.editing_app_overrides().is_none());
     assert_eq!(state.current_action_ring_layout(), safari_ring);
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, chrome)
+            .per_app_overrides(KNOWN_MOUSE_KEY, &chrome.into())
             .unwrap()[&ButtonId::Back],
         Action::Paste
     );
 
-    let _ = state.reset_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
-    assert_eq!(state.editing_action_ring_app(), Some(safari));
+    let _ = state.reset_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), &safari.into());
+    assert_eq!(state.editing_action_ring_app(), Some(&safari.into()));
     assert_eq!(state.current_action_ring_layout(), default_ring);
     assert_eq!(state.current_action_ring().per_app[chrome], chrome_ring);
     // A reset must remove the snapshot, not save a copy of today's default.
@@ -197,8 +205,8 @@ fn resetting_profiles_restores_inheritance_without_closing_the_editors() {
         &Action::Redo
     );
 
-    let _ = state.remove_app_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
-    let _ = state.remove_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), safari);
+    let _ = state.remove_app_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), &safari.into());
+    let _ = state.remove_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), &safari.into());
     assert_eq!(state.editing_app(), None);
     assert_eq!(state.editing_action_ring_app(), None);
 }
@@ -223,8 +231,8 @@ fn a_reset_ring_profile_shows_the_default_its_next_edit_starts_from() {
             .commit_action_ring_slot(ActionRingSlot::Top, Some(RingAction::new(action).unwrap()));
     }
 
-    let _ = state.reset_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), editor);
-    assert_eq!(state.editing_action_ring_app(), Some(editor));
+    let _ = state.reset_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), &editor.into());
+    assert_eq!(state.editing_action_ring_app(), Some(&editor.into()));
     assert_eq!(state.current_action_ring_layout(), default_ring);
 
     let _ = state.commit_action_ring_slot(
@@ -256,17 +264,24 @@ fn removing_all_app_profiles_only_closes_editors_showing_that_app() {
         let _ = state.set_editing_app(Some(buttons_app.into()));
         let _ = state.set_editing_action_ring_app(Some(ring_app.into()));
 
-        let _ = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), "Safari");
+        let _ = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), &"Safari".into());
 
         assert_eq!(
-            state.editing_app(),
+            state
+                .editing_app()
+                .map(openlogi_core::app::AppProfileKey::as_str),
             (buttons_app == "Chrome").then_some("Chrome")
         );
         assert_eq!(
-            state.editing_action_ring_app(),
+            state
+                .editing_action_ring_app()
+                .map(openlogi_core::app::AppProfileKey::as_str),
             (ring_app == "Chrome").then_some("Chrome")
         );
-        assert_eq!(state.app_profiles().collect::<Vec<_>>(), [("Chrome", 1)]);
+        assert_eq!(
+            state.app_profiles().collect::<Vec<_>>(),
+            [(&"Chrome".into(), 1)]
+        );
         let ring = state.current_action_ring();
         assert!(!ring.per_app.contains_key("Safari"));
         assert_eq!(
@@ -287,7 +302,7 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
             direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
             second_mouse_inventory(),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let known = state
         .devices()
@@ -318,16 +333,16 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
     );
     let other_ring = state.current_action_ring();
 
-    let events = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), "Safari");
+    let events = state.remove_all_app_profiles(&DeviceKey::from(KNOWN_MOUSE_KEY), &"Safari".into());
     assert_eq!(
         events,
         [StateEvent::BindingsChanged(DeviceKey::from(
             KNOWN_MOUSE_KEY
         ))]
     );
-    assert_eq!(state.editing_app(), Some("Chrome"));
+    assert_eq!(state.editing_app(), Some(&"Chrome".into()));
     assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Paste);
-    assert_eq!(state.editing_action_ring_app(), Some("Chrome"));
+    assert_eq!(state.editing_action_ring_app(), Some(&"Chrome".into()));
     assert_eq!(state.current_action_ring(), other_ring);
     let _ = state.select_device(known);
     assert!(state.app_profiles().next().is_none());
@@ -354,7 +369,7 @@ fn a_profile_belongs_to_the_device_it_was_opened_on() {
             direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
             second_mouse_inventory(),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let other = state
         .devices()
@@ -380,7 +395,7 @@ fn a_profile_belongs_to_the_device_it_was_opened_on() {
     let _ = state.select_device(known);
     assert_eq!(
         state.editing_app(),
-        Some("com.apple.Safari"),
+        Some(&"com.apple.Safari".into()),
         "and returning restores the profile that was open here"
     );
 }
@@ -413,7 +428,7 @@ fn the_active_profile_is_the_default_until_the_app_in_front_is_overridden() {
     state.config.edit(|config| {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
-            "com.apple.Safari",
+            &"com.apple.Safari".into(),
             ButtonId::Back,
             Some(Action::Undo),
         );
@@ -430,7 +445,7 @@ fn the_profile_shown_is_the_apps_even_while_this_window_has_focus() {
     state.config.edit(|config| {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
-            "com.apple.Safari",
+            &"com.apple.Safari".into(),
             ButtonId::Back,
             Some(Action::Undo),
         );
@@ -449,7 +464,7 @@ fn a_host_with_no_readable_foreground_app_reports_the_default_profile() {
     state.config.edit(|config| {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
-            "com.apple.Safari",
+            &"com.apple.Safari".into(),
             ButtonId::Back,
             Some(Action::Undo),
         );

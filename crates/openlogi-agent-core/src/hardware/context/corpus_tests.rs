@@ -21,7 +21,7 @@ async fn contributed_corpus_reads_obey_agent_channel_and_suspend_boundaries() {
             let (signal, gate) = device_io_channel();
             let hardware = HardwareContext::injected(backend.clone(), gate);
             let orchestrator = Orchestrator::with_hardware(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 Arc::new(ObservableState::new("corpus-test".into())),
                 hardware,
             );

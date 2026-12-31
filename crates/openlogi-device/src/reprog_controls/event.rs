@@ -8,7 +8,7 @@ pub enum RawControlEvent {
     /// `divertedButtonsEvent`: the (up to four) CIDs currently held down. A
     /// slot is `0` when fewer than four are pressed; an all-zero array means
     /// every diverted control was released.
-    DivertedButtons([u16; 4]),
+    DivertedButtons([ControlId; 4]),
     /// `rawXYEvent`, sent while a raw-XY control is held.
     RawXy {
         /// Horizontal delta (`+` = right, in the device's raw units).
@@ -18,22 +18,12 @@ pub enum RawControlEvent {
     },
 }
 
-impl RawControlEvent {
-    /// Whether `cid` is among the controls reported as currently pressed.
-    #[must_use]
-    pub fn is_pressed(&self, cid: u16) -> bool {
-        matches!(self, Self::DivertedButtons(cids) if cids.contains(&cid))
-    }
-}
-
 impl TryFrom<ReprogControlsEvent> for RawControlEvent {
     type Error = ReprogControlsEvent;
 
     fn try_from(event: ReprogControlsEvent) -> Result<Self, Self::Error> {
         match event {
-            ReprogControlsEvent::DivertedButtons(cids) => {
-                Ok(Self::DivertedButtons(cids.map(ControlId::into)))
-            }
+            ReprogControlsEvent::DivertedButtons(cids) => Ok(Self::DivertedButtons(cids)),
             ReprogControlsEvent::DivertedRawMouseXy { dx, dy } => Ok(Self::RawXy { dx, dy }),
             ReprogControlsEvent::AnalyticsKeyEvents(_)
             | ReprogControlsEvent::DivertedRawWheel { .. }
@@ -113,14 +103,10 @@ mod tests {
         let decoded = decode_event(&event(0, 0, p), 2, 7);
         assert_eq!(
             decoded,
-            Some(RawControlEvent::DivertedButtons([
-                GESTURE_BUTTON_CID,
-                0,
-                0,
-                0,
-            ]))
+            Some(RawControlEvent::DivertedButtons(
+                [GESTURE_BUTTON_CID, 0, 0, 0,].map(ControlId)
+            ))
         );
-        assert!(decoded.is_some_and(|e| e.is_pressed(GESTURE_BUTTON_CID)));
     }
 
     #[test]

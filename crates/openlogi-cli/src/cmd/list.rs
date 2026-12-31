@@ -264,17 +264,17 @@ fn print_cameras(cameras: &[Camera]) {
 }
 
 struct CameraCapabilitiesDisplay {
-    resolution: Option<(u32, u32)>,
+    resolution: Option<openlogi_camera::VideoSize>,
     fps: Option<u32>,
 }
 
 impl fmt::Display for CameraCapabilitiesDisplay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.resolution, self.fps) {
-            (Some((width, height)), Some(fps)) => {
-                write!(f, ", up to {width}x{height}@{fps}")
+            (Some(size), Some(fps)) => {
+                write!(f, ", up to {size}@{fps}")
             }
-            (Some((width, height)), None) => write!(f, ", up to {width}x{height}"),
+            (Some(size), None) => write!(f, ", up to {size}"),
             _ => Ok(()),
         }
     }
@@ -543,7 +543,7 @@ mod format_tests {
     fn camera_capabilities_include_resolution_and_optional_fps() {
         assert_eq!(
             CameraCapabilitiesDisplay {
-                resolution: Some((1920, 1080)),
+                resolution: Some(openlogi_camera::VideoSize::new(1920, 1080)),
                 fps: Some(60),
             }
             .to_string(),
@@ -551,7 +551,7 @@ mod format_tests {
         );
         assert_eq!(
             CameraCapabilitiesDisplay {
-                resolution: Some((1920, 1080)),
+                resolution: Some(openlogi_camera::VideoSize::new(1920, 1080)),
                 fps: None,
             }
             .to_string(),

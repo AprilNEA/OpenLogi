@@ -7,6 +7,7 @@ use openlogi_ipc::{Notice, NoticeKind};
 use super::direct_inventory;
 use crate::observable::ObservableState;
 use crate::orchestrator::Orchestrator;
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 
 /// The key `direct_inventory(Some("ABC123"), ..)` resolves to.
 const KEY: &str = "serial:abc123";
@@ -25,7 +26,14 @@ fn refresh(orch: &mut Orchestrator, battery: BatteryInfo, online: bool, codename
     paired.battery = Some(battery);
     paired.online = online;
     paired.codename = Some(codename.to_owned());
-    orch.refresh_inventory(&[inventory], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
 }
 
 fn wired(config: Config) -> (Orchestrator, Arc<ObservableState>) {

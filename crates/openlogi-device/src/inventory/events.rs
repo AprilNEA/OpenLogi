@@ -43,12 +43,12 @@ use hidpp::feature::fn_inversion::{
 };
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
-use hidpp::feature::multi_platform::PlatformChange;
 use hidpp::feature::unified_battery::BatteryEvent;
 use hidpp::feature::wireless_device_status::WirelessDeviceStatusEvent;
 use hidpp::protocol::{v10, v20};
 use hidpp::receiver::{bolt, unifying};
 use openlogi_core::device::LockKey;
+use openlogi_core::hid::BacklightLevel;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -121,7 +121,7 @@ pub struct BacklightUpdate {
     /// HID++ device index that emitted the event.
     pub device_index: u8,
     /// Current backlight level.
-    pub current_level: u8,
+    pub current_level: BacklightLevel,
     /// Number of selectable backlight levels, including zero.
     pub levels: u8,
     /// Whether the backlight is lit, so the indicator should show.
@@ -132,7 +132,7 @@ impl BacklightUpdate {
     fn from_info(device_index: u8, info: BacklightInfoUpdate) -> Self {
         Self {
             device_index,
-            current_level: info.current_level,
+            current_level: BacklightLevel::new(info.current_level),
             levels: info.nb_levels,
             visible: !matches!(
                 info.status,
@@ -432,9 +432,7 @@ impl EventFeatureIndices {
         }
         // Logi Options+ takes every unsolicited `0x4531` report for a platform
         // change, whatever its function.
-        if self.multi_platform == Some(header.feature_index)
-            && PlatformChange::decode(&payload).is_some()
-        {
+        if self.multi_platform == Some(header.feature_index) {
             return Some(HidppEventSource::MultiPlatform);
         }
         // Only the report's function is trusted. Options+ reads byte 0 as the
@@ -778,6 +776,20 @@ mod tests {
 
     use super::*;
 
+    fn event_header(
+        device_index: u8,
+        feature_index: u8,
+        function_id: u8,
+        software_id: u8,
+    ) -> v20::MessageHeader {
+        v20::MessageHeader {
+            device_index,
+            feature_index,
+            function_id: U4::from_lo(function_id),
+            software_id: U4::from_lo(software_id),
+        }
+    }
+
     fn state(protocol: Option<ReceiverProtocol>) -> Arc<SubscriptionState> {
         let (notifier, _receiver) = event_channel();
         Arc::new(SubscriptionState {
@@ -795,18 +807,7 @@ mod tests {
             EventFeatureIndices {
                 wireless_status: Some(2),
                 unified_battery: Some(3),
-                battery_status: None,
-                battery_voltage: None,
-                adc_measurement: None,
-                fn_inversion: None,
-                fn_inversion_multi_host: None,
-                extended_dpi: None,
-                multi_platform: None,
-                disable_keys: None,
-                extended_report_rate: None,
-                backlight: None,
-                lock_key_state: None,
-                hires_wheel: None,
+                ..EventFeatureIndices::default()
             }
         );
     }
@@ -840,32 +841,11 @@ mod tests {
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
                 wireless_status: Some(5),
-                unified_battery: None,
-                battery_status: None,
-                battery_voltage: None,
-                adc_measurement: None,
-                fn_inversion: None,
-                fn_inversion_multi_host: None,
-                extended_dpi: None,
-                multi_platform: None,
-                disable_keys: None,
-                extended_report_rate: None,
-                backlight: None,
-                lock_key_state: None,
-                hires_wheel: None,
+                ..EventFeatureIndices::default()
             },
         });
         state.receiver_snapshot_depth.store(1, Ordering::Release);
-        let wireless = v20::Message::Long(
-            v20::MessageHeader {
-                device_index: 2,
-                feature_index: 5,
-                function_id: U4::from_lo(0),
-                software_id: U4::from_lo(0),
-            },
-            [0; 16],
-        )
-        .into();
+        let wireless = v20::Message::Long(event_header(2, 5, 0, 0), [0; 16]).into();
 
         assert_eq!(
             state.decode(wireless, false),
@@ -883,31 +863,11 @@ mod tests {
             features: EventFeatureIndices {
                 wireless_status: Some(5),
                 unified_battery: Some(7),
-                battery_status: None,
-                battery_voltage: None,
-                adc_measurement: None,
-                fn_inversion: None,
-                fn_inversion_multi_host: None,
-                extended_dpi: None,
-                multi_platform: None,
-                disable_keys: None,
-                extended_report_rate: None,
-                backlight: None,
-                lock_key_state: None,
-                hires_wheel: None,
+                ..EventFeatureIndices::default()
             },
         });
 
-        let wireless = v20::Message::Long(
-            v20::MessageHeader {
-                device_index: 3,
-                feature_index: 5,
-                function_id: U4::from_lo(0),
-                software_id: U4::from_lo(0),
-            },
-            [0; 16],
-        )
-        .into();
+        let wireless = v20::Message::Long(event_header(3, 5, 0, 0), [0; 16]).into();
         assert_eq!(
             state.decode(wireless, false),
             Some(HidppEventSource::WirelessDeviceStatus)
@@ -916,16 +876,7 @@ mod tests {
         let mut payload = [0; 16];
         payload[0] = 80;
         payload[1] = 4;
-        let battery = v20::Message::Long(
-            v20::MessageHeader {
-                device_index: 3,
-                feature_index: 7,
-                function_id: U4::from_lo(0),
-                software_id: U4::from_lo(0),
-            },
-            payload,
-        )
-        .into();
+        let battery = v20::Message::Long(event_header(3, 7, 0, 0), payload).into();
         assert_eq!(
             state.decode(battery, false),
             Some(HidppEventSource::UnifiedBattery)
@@ -952,35 +903,14 @@ mod tests {
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
-                wireless_status: None,
-                unified_battery: None,
-                battery_status: None,
-                battery_voltage: None,
                 adc_measurement: Some(8),
-                fn_inversion: None,
-                fn_inversion_multi_host: None,
-                extended_dpi: None,
-                multi_platform: None,
-                disable_keys: None,
-                extended_report_rate: None,
-                backlight: None,
-                lock_key_state: None,
-                hires_wheel: None,
+                ..EventFeatureIndices::default()
             },
         });
         let event = |function_id: u8, software_id: u8, bytes: [u8; 3]| {
             let mut payload = [0; 16];
             payload[..3].copy_from_slice(&bytes);
-            v20::Message::Long(
-                v20::MessageHeader {
-                    device_index: 0xff,
-                    feature_index: 8,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
-                payload,
-            )
-            .into()
+            v20::Message::Long(event_header(0xff, 8, function_id, software_id), payload).into()
         };
 
         // Both broadcasts captured from a G733 dongle: `11 ff 08 00 00 00 00`
@@ -1036,12 +966,7 @@ mod tests {
             let mut payload = [0; 16];
             payload[..3].copy_from_slice(&bytes);
             v20::Message::Long(
-                v20::MessageHeader {
-                    device_index: 1,
-                    feature_index,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
+                event_header(1, feature_index, function_id, software_id),
                 payload,
             )
             .into()
@@ -1115,12 +1040,7 @@ mod tests {
         handle.register_device(2, features);
         let long = |device_index: u8, feature_index: u8, function_id: u8, software_id: u8| {
             v20::Message::Long(
-                v20::MessageHeader {
-                    device_index,
-                    feature_index,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
+                event_header(device_index, feature_index, function_id, software_id),
                 [0; 16],
             )
             .into()
@@ -1139,16 +1059,7 @@ mod tests {
             state.decode(long(1, 5, 0, 0), false),
             Some(HidppEventSource::FnInversion)
         );
-        let short = v20::Message::Short(
-            v20::MessageHeader {
-                device_index: 1,
-                feature_index: 5,
-                function_id: U4::from_lo(0),
-                software_id: U4::from_lo(0),
-            },
-            [1, 1, 0],
-        )
-        .into();
+        let short = v20::Message::Short(event_header(1, 5, 0, 0), [1, 1, 0]).into();
         assert_eq!(state.decode(short, false), None);
         assert_eq!(handle.settings_revision(1), 2);
         // 0x2202: the parameters broadcast and the calibration result, no
@@ -1195,12 +1106,8 @@ mod tests {
             state: Arc::clone(&state),
         };
         handle.register_device(1, mouse);
-        let header = |function_id: u8, software_id: u8| v20::MessageHeader {
-            device_index: 1,
-            feature_index: 3,
-            function_id: U4::from_lo(function_id),
-            software_id: U4::from_lo(software_id),
-        };
+        let header =
+            |function_id: u8, software_id: u8| event_header(1, 3, function_id, software_id);
         let mut payload = [0; 16];
         payload[0] = 1;
         let ratchet = v20::Message::Long(header(1, 0), payload).into();
@@ -1243,16 +1150,7 @@ mod tests {
         };
         handle.register_device(1, keyboard);
         let report = |function_id: u8, software_id: u8| {
-            v20::Message::Short(
-                v20::MessageHeader {
-                    device_index: 1,
-                    feature_index: 4,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
-                [1, 2, 2],
-            )
-            .into()
+            v20::Message::Short(event_header(1, 4, function_id, software_id), [1, 2, 2]).into()
         };
 
         // Options+ takes any unsolicited 0x4531 report for a platform change.
@@ -1281,16 +1179,7 @@ mod tests {
         };
         handle.register_device(1, keyboard);
         let report = |function_id: u8, software_id: u8, payload: [u8; 3]| {
-            v20::Message::Short(
-                v20::MessageHeader {
-                    device_index: 1,
-                    feature_index: 4,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
-                payload,
-            )
-            .into()
+            v20::Message::Short(event_header(1, 4, function_id, software_id), payload).into()
         };
 
         // Options+ takes an unsolicited function-2 report as a change. Its
@@ -1308,16 +1197,7 @@ mod tests {
             );
             assert_eq!(handle.settings_revision(1), revision);
         }
-        let long = v20::Message::Long(
-            v20::MessageHeader {
-                device_index: 1,
-                feature_index: 4,
-                function_id: U4::from_lo(2),
-                software_id: U4::from_lo(0),
-            },
-            [0x01; 16],
-        )
-        .into();
+        let long = v20::Message::Long(event_header(1, 4, 2, 0), [0x01; 16]).into();
         assert_eq!(
             state.decode(long, false),
             Some(HidppEventSource::DisableKeys)
@@ -1337,16 +1217,7 @@ mod tests {
         // to its request, and it carries our software id.
         assert_eq!(state.decode(report(2, 0, [0x01, 0, 0]), true), None);
         assert_eq!(state.decode(report(2, 0xd, [0x01, 0, 0]), false), None);
-        let unknown_index = v20::Message::Short(
-            v20::MessageHeader {
-                device_index: 1,
-                feature_index: 5,
-                function_id: U4::from_lo(2),
-                software_id: U4::from_lo(0),
-            },
-            [0x01, 0, 0],
-        )
-        .into();
+        let unknown_index = v20::Message::Short(event_header(1, 5, 2, 0), [0x01, 0, 0]).into();
         assert_eq!(state.decode(unknown_index, false), None);
         assert_eq!(handle.settings_revision(1), 4);
     }
@@ -1365,12 +1236,7 @@ mod tests {
         handle.register_device(1, keyboard);
         let report = |function_id: u8, software_id: u8| {
             v20::Message::Long(
-                v20::MessageHeader {
-                    device_index: 1,
-                    feature_index: 4,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
+                event_header(1, 4, function_id, software_id),
                 [8, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             )
             .into()
@@ -1408,12 +1274,7 @@ mod tests {
         // nb_levels, current_level, status, effect.
         let report = |current_level: u8, status: u8| {
             v20::Message::Long(
-                v20::MessageHeader {
-                    device_index: 1,
-                    feature_index: 4,
-                    function_id: U4::from_lo(0),
-                    software_id: U4::from_lo(0),
-                },
+                event_header(1, 4, 0, 0),
                 [
                     8,
                     current_level,
@@ -1448,7 +1309,7 @@ mod tests {
             *backlights.borrow(),
             Some(BacklightUpdate {
                 device_index: 1,
-                current_level: 4,
+                current_level: 4.into(),
                 levels: 8,
                 visible: true,
             })
@@ -1488,16 +1349,7 @@ mod tests {
     fn lock_report(software_id: u8, keys: u8) -> HidppMessage {
         let mut payload = [0; 16];
         payload[0] = keys;
-        v20::Message::Long(
-            v20::MessageHeader {
-                device_index: 1,
-                feature_index: 3,
-                function_id: U4::from_lo(0),
-                software_id: U4::from_lo(software_id),
-            },
-            payload,
-        )
-        .into()
+        v20::Message::Long(event_header(1, 3, 0, software_id), payload).into()
     }
 
     fn drain(updates: &mut mpsc::Receiver<LockKeyUpdate>) -> Vec<(LockKey, bool)> {
@@ -1546,16 +1398,7 @@ mod tests {
         let elsewhere = |device_index: u8, feature_index: u8, keys: u8| {
             let mut payload = [0; 16];
             payload[0] = keys;
-            v20::Message::Long(
-                v20::MessageHeader {
-                    device_index,
-                    feature_index,
-                    function_id: U4::from_lo(0),
-                    software_id: U4::from_lo(0),
-                },
-                payload,
-            )
-            .into()
+            v20::Message::Long(event_header(device_index, feature_index, 0, 0), payload).into()
         };
         let _ = state.decode(lock_report(0, 0x00), false);
 
@@ -1625,16 +1468,7 @@ mod tests {
 
     /// `0x1d4b` is `WirelessDeviceStatus`.
     fn reconnection(device_index: u8, feature_index: u8) -> HidppMessage {
-        v20::Message::Long(
-            v20::MessageHeader {
-                device_index,
-                feature_index,
-                function_id: U4::from_lo(0),
-                software_id: U4::from_lo(0),
-            },
-            [0; 16],
-        )
-        .into()
+        v20::Message::Long(event_header(device_index, feature_index, 0, 0), [0; 16]).into()
     }
 
     /// A keyboard can drop and come back between two scans, which then never see it
@@ -1719,7 +1553,7 @@ mod tests {
         let mut backlights = receiver.backlights();
         let update = |current_level| BacklightUpdate {
             device_index: 2,
-            current_level,
+            current_level: BacklightLevel::new(current_level),
             levels: 8,
             visible: true,
         };
@@ -1751,12 +1585,7 @@ mod tests {
         handle.register_device(1, mouse);
         let report = |feature_index: u8, function_id: u8, software_id: u8| {
             v20::Message::Short(
-                v20::MessageHeader {
-                    device_index: 1,
-                    feature_index,
-                    function_id: U4::from_lo(function_id),
-                    software_id: U4::from_lo(software_id),
-                },
+                event_header(1, feature_index, function_id, software_id),
                 [3, 0, 0],
             )
             .into()

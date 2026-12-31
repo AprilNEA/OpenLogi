@@ -238,12 +238,6 @@ impl ReplayWriteBarrier {
         }
     }
 
-    /// Whether the matching report has reached the raw transport.
-    #[must_use]
-    pub fn is_write_accepted(&self) -> bool {
-        self.state.is_accepted()
-    }
-
     /// Complete the held raw write.
     pub fn release(&self) {
         self.state.release();

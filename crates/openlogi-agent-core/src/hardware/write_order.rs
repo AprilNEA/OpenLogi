@@ -16,7 +16,7 @@ use openlogi_hid::DeviceRoute;
 
 /// Independent instances isolate settings; routes isolate keyboards.
 #[derive(Clone, Default)]
-pub(crate) struct WriteOrder<T = ()>(Arc<Mutex<HashMap<String, Arc<Queue<T>>>>>);
+pub(crate) struct WriteOrder<T = ()>(Arc<Mutex<HashMap<DeviceRoute, Arc<Queue<T>>>>>);
 
 #[derive(Default)]
 struct Queue<T> {
@@ -149,7 +149,7 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
             self.0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(route.to_string())
+                .entry(route.clone())
                 .or_default(),
         )
     }
@@ -773,6 +773,14 @@ mod sequence_tests {
         let first = queues.request(&route(1));
         let _other = queues.request(&route(2));
 
+        assert!(first.turn().await.is_some());
+
+        let same_label = DeviceRoute::Unifying {
+            receiver_uid: "receiver".into(),
+            slot: 1,
+        };
+        assert_eq!(route(1).to_string(), same_label.to_string());
+        let _other_protocol = queues.request(&same_label);
         assert!(first.turn().await.is_some());
     }
 

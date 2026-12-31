@@ -25,10 +25,11 @@ pub use types::{
     IlluminationState, LevelConfig, SetLevels,
 };
 
-use self::types::{be16, illumination_state};
+use self::types::illumination_state;
 use crate::{
     feature::{EventSource, FeatureEndpoint},
-    protocol::v20::{self, ErrorType, Hidpp20Error},
+    nibble::U4,
+    protocol::v20::{self, ErrorType, Hidpp20Error, be16},
 };
 
 // Color-temperature functions mirror the brightness ones offset by five, but
@@ -204,13 +205,12 @@ impl IlluminationFeature {
         function: u8,
         start_index: u8,
     ) -> Result<LevelConfig, Hidpp20Error> {
-        if start_index > 0x0f {
-            return Err(Hidpp20Error::Feature(ErrorType::InvalidArgument));
-        }
+        let start_index =
+            U4::new(start_index).ok_or(Hidpp20Error::Feature(ErrorType::InvalidArgument))?;
         // The request carries the start index in the high nibble of byte 0.
         let v20::Message::Long(_, payload) = self
             .endpoint
-            .call(function, [start_index << 4, 0, 0])
+            .call(function, [start_index.to_hi(), 0, 0])
             .await?
         else {
             return Err(Hidpp20Error::UnsupportedResponse);

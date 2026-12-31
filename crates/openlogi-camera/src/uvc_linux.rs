@@ -16,32 +16,26 @@
 
 use v4l::Device;
 use v4l::control::{Control, Description, Flags, Value};
+use v4l::v4l_sys::{
+    V4L2_CID_AUTO_WHITE_BALANCE as CID_AUTO_WHITE_BALANCE,
+    V4L2_CID_BACKLIGHT_COMPENSATION as CID_BACKLIGHT_COMPENSATION,
+    V4L2_CID_BRIGHTNESS as CID_BRIGHTNESS, V4L2_CID_CONTRAST as CID_CONTRAST,
+    V4L2_CID_EXPOSURE_ABSOLUTE as CID_EXPOSURE_ABSOLUTE,
+    V4L2_CID_EXPOSURE_AUTO as CID_EXPOSURE_AUTO,
+    V4L2_CID_EXPOSURE_AUTO_PRIORITY as CID_EXPOSURE_AUTO_PRIORITY,
+    V4L2_CID_FOCUS_ABSOLUTE as CID_FOCUS_ABSOLUTE, V4L2_CID_FOCUS_AUTO as CID_FOCUS_AUTO,
+    V4L2_CID_GAIN as CID_GAIN, V4L2_CID_HUE as CID_HUE, V4L2_CID_PAN_ABSOLUTE as CID_PAN_ABSOLUTE,
+    V4L2_CID_POWER_LINE_FREQUENCY as CID_POWER_LINE_FREQUENCY,
+    V4L2_CID_SATURATION as CID_SATURATION, V4L2_CID_SHARPNESS as CID_SHARPNESS,
+    V4L2_CID_TILT_ABSOLUTE as CID_TILT_ABSOLUTE,
+    V4L2_CID_WHITE_BALANCE_TEMPERATURE as CID_WHITE_BALANCE_TEMPERATURE,
+    V4L2_CID_ZOOM_ABSOLUTE as CID_ZOOM_ABSOLUTE,
+};
 
 use crate::controls::{
     AutoState, AutoToggle, CameraControl, CameraState, ControlError, ControlRange,
 };
 use crate::linux;
-
-/// `V4L2_CID_BRIGHTNESS` — the User control class base.
-const CID_BRIGHTNESS: u32 = 0x0098_0900;
-const CID_CONTRAST: u32 = 0x0098_0901;
-const CID_SATURATION: u32 = 0x0098_0902;
-const CID_AUTO_WHITE_BALANCE: u32 = 0x0098_090c;
-const CID_GAIN: u32 = 0x0098_0913;
-const CID_POWER_LINE_FREQUENCY: u32 = 0x0098_0918;
-const CID_WHITE_BALANCE_TEMPERATURE: u32 = 0x0098_091a;
-const CID_SHARPNESS: u32 = 0x0098_091b;
-const CID_BACKLIGHT_COMPENSATION: u32 = 0x0098_091c;
-
-/// `V4L2_CID_EXPOSURE_AUTO` — the Camera control class base.
-const CID_EXPOSURE_AUTO: u32 = 0x009a_0901;
-const CID_EXPOSURE_ABSOLUTE: u32 = 0x009a_0902;
-const CID_EXPOSURE_AUTO_PRIORITY: u32 = 0x009a_0903;
-const CID_PAN_ABSOLUTE: u32 = 0x009a_0908;
-const CID_TILT_ABSOLUTE: u32 = 0x009a_0909;
-const CID_FOCUS_ABSOLUTE: u32 = 0x009a_090a;
-const CID_FOCUS_AUTO: u32 = 0x009a_090c;
-const CID_ZOOM_ABSOLUTE: u32 = 0x009a_090d;
 
 /// `V4L2_CID_EXPOSURE_AUTO` menu values, in the kernel's order.
 const EXPOSURE_AUTO: i64 = 0;
@@ -49,12 +43,8 @@ const EXPOSURE_MANUAL: i64 = 1;
 const EXPOSURE_SHUTTER_PRIORITY: i64 = 2;
 const EXPOSURE_APERTURE_PRIORITY: i64 = 3;
 
-/// [`CameraControl::Tint`] has no V4L2 equivalent — UVC exposes white balance
-/// as a single colour temperature, and the component (blue/red balance) form
-/// the macOS backend uses for tint isn't a standard V4L2 control — so it
-/// reports [`ControlError::Unsupported`].
-fn control_id(control: CameraControl) -> Option<u32> {
-    Some(match control {
+fn control_id(control: CameraControl) -> u32 {
+    match control {
         CameraControl::Zoom => CID_ZOOM_ABSOLUTE,
         CameraControl::Pan => CID_PAN_ABSOLUTE,
         CameraControl::Tilt => CID_TILT_ABSOLUTE,
@@ -69,8 +59,10 @@ fn control_id(control: CameraControl) -> Option<u32> {
         CameraControl::Gain => CID_GAIN,
         CameraControl::BacklightCompensation => CID_BACKLIGHT_COMPENSATION,
         CameraControl::WhiteBalance => CID_WHITE_BALANCE_TEMPERATURE,
-        CameraControl::Tint => return None,
-    })
+        // `uvcvideo` maps the UVC hue control here, the one the macOS and
+        // Windows backends use for tint.
+        CameraControl::Tint => CID_HUE,
+    }
 }
 
 fn auto_id(toggle: AutoToggle) -> u32 {
@@ -81,49 +73,21 @@ fn auto_id(toggle: AutoToggle) -> u32 {
     }
 }
 
-fn open(unique_id: &str) -> Result<Device, ControlError> {
+fn open(unique_id: &crate::CameraId) -> Result<Device, ControlError> {
     let path = linux::node_for_unique_id(unique_id).ok_or(ControlError::NotFound)?;
     Device::with_path(&path).map_err(|error| ControlError::Io(error.to_string()))
 }
 
 /// # Errors
-/// [`ControlError::Unsupported`] when the camera doesn't expose the control.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let device = open(unique_id)?;
-    let id = control_id(control).ok_or(ControlError::Unsupported)?;
-    let description = describe(&device, id).ok_or(ControlError::Unsupported)?;
-    range_of(&device, &description).ok_or(ControlError::Unsupported)
-}
-
-/// # Errors
 /// [`ControlError::NotFound`] when no node matches `unique_id`.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    let device = open(unique_id)?;
-    let descriptions = query(&device)?;
-
-    Ok(CameraControl::ALL
-        .into_iter()
-        .filter_map(|control| {
-            let id = control_id(control)?;
-            let description = descriptions.iter().find(|d| d.id == id)?;
-            Some((control, range_of(&device, description)?))
-        })
-        .collect())
-}
-
-/// # Errors
-/// [`ControlError::NotFound`] when no node matches `unique_id`.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let device = open(unique_id)?;
     let descriptions = query(&device)?;
 
     let controls = CameraControl::ALL
         .into_iter()
         .filter_map(|control| {
-            let id = control_id(control)?;
+            let id = control_id(control);
             let description = descriptions.iter().find(|d| d.id == id)?;
             Some((control, range_of(&device, description)?))
         })
@@ -151,18 +115,21 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// [`ControlError::Unsupported`] when the camera doesn't expose the control, or
 /// rejects the write because an auto mode currently owns it.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
     let device = open(unique_id)?;
-    let id = control_id(control).ok_or(ControlError::Unsupported)?;
-    write_value(&device, id, i64::from(value))
+    write_value(&device, control_id(control), i64::from(value))
 }
 
 /// # Errors
 /// [`ControlError::Unsupported`] when the camera has no such toggle.
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let device = open(unique_id)?;
     write_auto(&device, toggle, on)
 }
@@ -179,7 +146,7 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 /// [`ControlError::NotFound`] when no node matches `unique_id`; the first I/O
 /// error otherwise.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
@@ -189,7 +156,10 @@ pub fn apply_settings(
 
     for &(toggle, on) in autos {
         if has(auto_id(toggle)) {
-            write_auto(&device, toggle, on)?;
+            match write_auto(&device, toggle, on) {
+                Ok(()) | Err(ControlError::Unsupported) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -197,7 +167,7 @@ pub fn apply_settings(
         .iter()
         .filter(|(control, _)| !control.handed_to_auto(autos))
         .filter_map(|&(control, value)| {
-            let id = control_id(control)?;
+            let id = control_id(control);
             has(id).then_some((id, i64::from(value)))
         })
         .collect();
@@ -262,17 +232,16 @@ fn range_of(device: &Device, description: &Description) -> Option<ControlRange> 
         return None;
     }
     let current = read_int(device, description.id).unwrap_or(description.default);
-    Some(ControlRange {
-        min: clamp_i32(description.minimum),
-        max: clamp_i32(description.maximum),
-        default: clamp_i32(description.default),
-        current: clamp_i32(current),
-        value_mask: description.items.as_ref().and_then(|items| {
+    Some(ControlRange::new(
+        clamp_i32(description.minimum)..=clamp_i32(description.maximum),
+        clamp_i32(description.default),
+        clamp_i32(current),
+        description.items.as_ref().and_then(|items| {
             items.iter().try_fold(0u32, |mask, (value, _)| {
                 (*value < u32::BITS).then_some(mask | (1u32 << *value))
             })
         }),
-    })
+    ))
 }
 
 fn read_int(device: &Device, id: u32) -> Option<i64> {
@@ -303,13 +272,7 @@ fn write_auto(device: &Device, toggle: AutoToggle, on: bool) -> Result<(), Contr
         let mode = exposure_mode(device, on).ok_or(ControlError::Unsupported)?;
         return write_value(device, CID_EXPOSURE_AUTO, mode);
     }
-    let control = Control {
-        id: auto_id(toggle),
-        value: Value::Boolean(on),
-    };
-    device
-        .set_control(control)
-        .map_err(|error| ControlError::Io(error.to_string()))
+    write_value(device, auto_id(toggle), i64::from(on))
 }
 
 /// Cameras implement different subsets — the MX Brio offers only
@@ -387,14 +350,16 @@ mod tests {
     }
 
     #[test]
-    fn every_supported_control_has_a_known_class() {
+    fn tint_is_the_kernels_hue_control() {
+        assert_eq!(control_id(CameraControl::Tint), v4l::v4l_sys::V4L2_CID_HUE);
+    }
+
+    #[test]
+    fn every_control_has_a_known_class() {
         // apply_settings batches per class; a control outside both would be
         // silently dropped from every batch.
         for control in CameraControl::ALL {
-            let Some(id) = control_id(control) else {
-                continue; // Tint has no V4L2 equivalent.
-            };
-            let class = id & CLASS_MASK;
+            let class = control_id(control) & CLASS_MASK;
             assert!(
                 class == CLASS_USER || class == CLASS_CAMERA,
                 "{} has class {class:#x}",

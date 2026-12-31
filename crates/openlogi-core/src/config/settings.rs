@@ -10,10 +10,13 @@ use az::SaturatingAs;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
+use super::{default_true, is_false};
 use crate::binding::ButtonId;
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
-use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
+use crate::hid::{
+    LightCommand, Percent, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque,
+};
 use crate::update_feed::UpdateChannel;
 
 /// Platform-free so the core crate stays GUI-agnostic — the GUI maps this onto
@@ -28,6 +31,76 @@ pub enum Appearance {
     Light,
     /// Always use the dark variant of the selected theme.
     Dark,
+}
+
+/// Placement of the microphone mute indicator within each display's visible area.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneIndicatorPosition {
+    /// Upper-left corner.
+    TopLeft,
+    /// Center of the top edge.
+    TopCenter,
+    /// Upper-right corner.
+    #[default]
+    TopRight,
+    /// Middle of the left edge.
+    MiddleLeft,
+    /// Middle of the right edge.
+    MiddleRight,
+    /// Lower-left corner.
+    BottomLeft,
+    /// Center of the bottom edge.
+    BottomCenter,
+    /// Lower-right corner.
+    BottomRight,
+}
+
+impl MicrophoneIndicatorPosition {
+    /// Positions in the order shown in settings.
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::MiddleLeft,
+        Self::MiddleRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+
+    /// Catalog key for this position.
+    #[must_use]
+    pub const fn translation_key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "app.indicator_top_left",
+            Self::TopCenter => "app.indicator_top_center",
+            Self::TopRight => "app.indicator_top_right",
+            Self::MiddleLeft => "app.indicator_middle_left",
+            Self::MiddleRight => "app.indicator_middle_right",
+            Self::BottomLeft => "app.indicator_bottom_left",
+            Self::BottomCenter => "app.indicator_bottom_center",
+            Self::BottomRight => "app.indicator_bottom_right",
+        }
+    }
+}
+
+/// Presentation of the microphone indicator, shared with the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrophoneIndicatorAppearance {
+    /// Include the translated mute label alongside the icon.
+    pub show_text: bool,
+    /// Placement on each display.
+    pub position: MicrophoneIndicatorPosition,
+}
+
+impl Default for MicrophoneIndicatorAppearance {
+    fn default() -> Self {
+        Self {
+            show_text: true,
+            position: MicrophoneIndicatorPosition::TopRight,
+        }
+    }
 }
 
 /// The core stores a semantic choice rather than GPUI pixels. Keeping the
@@ -261,6 +334,15 @@ pub struct AppSettings {
     /// as in Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Show a persistent badge while the default microphone is muted (macOS).
+    #[serde(default)]
+    pub microphone_mute_indicator: bool,
+    /// Show the mute label alongside the microphone icon.
+    #[serde(default = "default_true")]
+    pub microphone_indicator_show_text: bool,
+    /// Placement of the microphone badge on each display.
+    #[serde(default)]
+    pub microphone_indicator_position: MicrophoneIndicatorPosition,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -429,6 +511,15 @@ fn rounded_sensitivity(value: f32) -> u8 {
 }
 
 impl AppSettings {
+    /// Presentation to send to the microphone indicator.
+    #[must_use]
+    pub const fn microphone_indicator_appearance(&self) -> MicrophoneIndicatorAppearance {
+        MicrophoneIndicatorAppearance {
+            show_text: self.microphone_indicator_show_text,
+            position: self.microphone_indicator_position,
+        }
+    }
+
     /// True when nothing diverges from the default, so `config.toml` can omit it.
     #[must_use]
     pub fn is_default(&self) -> bool {
@@ -464,6 +555,9 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            microphone_mute_indicator: false,
+            microphone_indicator_show_text: true,
+            microphone_indicator_position: MicrophoneIndicatorPosition::default(),
         }
     }
 }
@@ -630,11 +724,6 @@ impl Default for MomentumScrolling {
     }
 }
 
-/// Configs predating a field keep the out-of-the-box behavior.
-fn default_true() -> bool {
-    true
-}
-
 /// Deliberately basic — per-key effects are a later addition.
 ///
 /// Crosses the agent↔GUI IPC (`set_lighting`), so field order is wire format —
@@ -658,7 +747,7 @@ pub struct Lighting {
         default = "default_lighting_brightness",
         deserialize_with = "deserialize_brightness"
     )]
-    pub brightness: u8,
+    pub brightness: Percent,
 }
 
 /// Brightness is stored as a normalized percentage so the same config shape
@@ -679,7 +768,7 @@ pub struct LightSettings {
         default = "default_light_brightness",
         deserialize_with = "deserialize_brightness"
     )]
-    pub brightness_percent: u8,
+    pub brightness_percent: Percent,
     /// Desired colour temperature, when the device supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_kelvin: Option<u16>,
@@ -688,8 +777,8 @@ pub struct LightSettings {
     pub color: Option<Rgb>,
 }
 
-const fn default_light_brightness() -> u8 {
-    100
+const fn default_light_brightness() -> Percent {
+    Percent::MAX
 }
 
 impl Default for LightSettings {
@@ -705,13 +794,13 @@ impl Default for LightSettings {
 }
 
 impl LightSettings {
-    /// Create settings with a normalized brightness percentage.
+    /// Create settings by clamping a raw brightness percentage to the supported range.
     #[must_use]
     pub fn new(enabled: bool, brightness_percent: u8, temperature_kelvin: Option<u16>) -> Self {
         Self {
             enabled,
             auto_camera: false,
-            brightness_percent: brightness_percent.min(100),
+            brightness_percent: Percent::clamped(brightness_percent),
             temperature_kelvin,
             color: None,
         }
@@ -723,7 +812,7 @@ impl LightSettings {
     pub fn apply(&mut self, command: LightCommand) {
         match command {
             LightCommand::Power(enabled) => self.enabled = enabled,
-            LightCommand::BrightnessPercent(percent) => self.brightness_percent = percent.min(100),
+            LightCommand::BrightnessPercent(percent) => self.brightness_percent = percent,
             LightCommand::TemperatureKelvin(kelvin) => self.temperature_kelvin = Some(kelvin),
             LightCommand::BrightnessNative(_) => {}
         }
@@ -741,14 +830,6 @@ impl LightSettings {
             self.temperature_kelvin = Some(kelvin);
         }
     }
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
-)]
-const fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 impl Default for Lighting {
@@ -769,22 +850,20 @@ fn default_lighting_color() -> Rgb {
     Rgb::WHITE
 }
 
-fn default_lighting_brightness() -> u8 {
-    100
+fn default_lighting_brightness() -> Percent {
+    Percent::MAX
 }
 
-fn deserialize_brightness<'de, D>(deserializer: D) -> Result<u8, D::Error>
+fn deserialize_brightness<'de, D>(deserializer: D) -> Result<Percent, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = u8::deserialize(deserializer)?;
-    if value <= 100 {
-        Ok(value)
-    } else {
-        Err(serde::de::Error::custom(format_args!(
+    Percent::try_new(value).map_err(|_| {
+        serde::de::Error::custom(format_args!(
             "brightness must be between 0 and 100, got {value}"
-        )))
-    }
+        ))
+    })
 }
 
 /// Older releases supported an optional `#` prefix.

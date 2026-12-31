@@ -174,7 +174,6 @@ pub struct SessionManager {
     accept_task: Option<JoinHandle<()>>,
     peer_tasks: Vec<JoinHandle<()>>,
     peers: BTreeMap<PublicKey, PeerSessionHandle>,
-    _provider: Arc<dyn TrustedStateProvider>,
 }
 
 impl fmt::Debug for SessionManager {
@@ -242,13 +241,13 @@ impl SessionManager {
                 shutdown_rx.clone(),
             )));
         }
+        drop(provider);
         let accept_task = runtime.spawn(accept_connections(endpoint, routes, shutdown_rx));
         Ok(Self {
             shutdown,
             accept_task: Some(accept_task),
             peer_tasks,
             peers: handles,
-            _provider: provider,
         })
     }
 
@@ -256,11 +255,6 @@ impl SessionManager {
     #[must_use]
     pub fn peer(&self, public_key: PublicKey) -> Option<&PeerSessionHandle> {
         self.peers.get(&public_key)
-    }
-
-    /// Iterates all configured peer handles in public-key order.
-    pub fn peers(&self) -> impl ExactSizeIterator<Item = &PeerSessionHandle> {
-        self.peers.values()
     }
 
     /// Does not close the shared endpoint.

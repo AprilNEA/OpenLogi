@@ -1,9 +1,8 @@
 use super::*;
-use crate::hardware::{DeviceAccess, TransportTurns, WriteOrder};
-use crate::receiver_access::ReceiverAccess;
+use crate::hardware::{DeviceAccess, WriteOrder};
 use openlogi_device::test_support::publish_scripted_channel;
 use openlogi_hid::{ChannelRegistry, DeviceRoute, device_io_channel};
-use std::sync::atomic::AtomicU8;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 struct Fixture {
@@ -45,11 +44,9 @@ impl Fixture {
         .await;
         let (_, device_io) = device_io_channel();
         let access = DeviceAccess {
-            channel: Arc::default(),
             registry,
-            receiver_access: ReceiverAccess::default(),
             device_io,
-            transport_turns: TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let order = WriteOrder::default();
         order.sync_policy(&route, Some(DisableKeysMask::EMPTY));
@@ -102,28 +99,6 @@ async fn cancel_before_io(job: DisableKeysJob) {
             operation: HidppOperation::WriteDisableKeys,
         }
     ));
-}
-
-#[tokio::test]
-async fn cancellation_wakes_before_and_after_wait_registration() {
-    for already_cancelled in [false, true] {
-        let cancellation = Cancellation::default();
-        if already_cancelled {
-            cancellation.request();
-        }
-        let mut waiting = Box::pin(cancellation.wait());
-        if !already_cancelled {
-            assert!(
-                futures_lite::future::poll_once(&mut waiting)
-                    .await
-                    .is_none()
-            );
-            cancellation.request();
-        }
-        tokio::time::timeout(Duration::from_secs(2), waiting)
-            .await
-            .expect("cancellation cannot lose a wake-up");
-    }
 }
 
 #[tokio::test]

@@ -270,7 +270,11 @@ async fn a_node_that_will_not_open_makes_the_tick_unhealthy() {
         ScriptedBackend::new(vec![(scripted_node_info("wont-open"), ScriptedOpen::Fails)]);
     let mut enumerator = Enumerator::with_backend(backend);
 
-    let (inventories, complete, healthy) = enumerator
+    let ScanPass {
+        inventories,
+        complete,
+        healthy,
+    } = enumerator
         .enumerate_reporting_completeness()
         .await
         .expect("enumeration itself must succeed — one node failing to open is not a fatal error");
@@ -297,7 +301,11 @@ async fn a_non_hidpp_node_leaves_the_tick_healthy() {
     )]);
     let mut enumerator = Enumerator::with_backend(backend);
 
-    let (inventories, complete, healthy) = enumerator
+    let ScanPass {
+        inventories,
+        complete,
+        healthy,
+    } = enumerator
         .enumerate_reporting_completeness()
         .await
         .expect("enumeration must succeed");

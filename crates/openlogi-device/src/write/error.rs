@@ -1,4 +1,7 @@
-use hidpp::protocol::v20::{ErrorType, Hidpp20Error};
+use hidpp::{
+    channel::ChannelError,
+    protocol::v20::{ErrorType, Hidpp20Error},
+};
 
 // WriteError, HidppOperation, and HidppFeatureErrorKind are pure IPC wire
 // data with no HID++/backend I/O, so they live in
@@ -37,6 +40,7 @@ pub(crate) fn classify_hidpp_error(
             operation,
             feature_hex,
         },
+        Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut { operation },
         Hidpp20Error::Channel(error) => WriteError::Hidpp(format!("{error:?}")),
         _ => WriteError::Hidpp(format!("{error:?}")),
     }

@@ -14,7 +14,6 @@ use gpui_kit::component::{
     h_flex,
     scroll::ScrollableElement as _,
     slider::Slider,
-    tag::Tag,
     v_flex,
 };
 use openlogi_core::brand::APP_ID;
@@ -374,28 +373,32 @@ impl ComponentGallery {
             v_flex()
                 .gap_1()
                 .child(
-                    MenuRow::new("gallery-menu-primary")
-                        .role(Role::MenuItem)
-                        .aria_label("Primary action")
-                        .selected(self.menu_selected == 0)
-                        .child("Primary action")
-                        .child(Icon::new(IconName::ChevronRight).size_3())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu_selected = 0;
-                            cx.notify();
-                        })),
+                    MenuRow::choice(
+                        "gallery-menu-primary",
+                        Icon::empty().path("action-icons/mouse.svg"),
+                        "Primary action",
+                    )
+                    .role(Role::MenuItem)
+                    .aria_label("Primary action")
+                    .selected(self.menu_selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_selected = 0;
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    MenuRow::new("gallery-menu-secondary")
-                        .role(Role::MenuItem)
-                        .aria_label("Secondary action")
-                        .selected(self.menu_selected == 1)
-                        .child("Secondary action")
-                        .child(Icon::new(IconName::ChevronRight).size_3())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu_selected = 1;
-                            cx.notify();
-                        })),
+                    MenuRow::choice(
+                        "gallery-menu-secondary",
+                        Icon::empty().path("action-icons/keyboard.svg"),
+                        "Secondary action",
+                    )
+                    .role(Role::MenuItem)
+                    .aria_label("Secondary action")
+                    .selected(self.menu_selected == 1)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_selected = 1;
+                        cx.notify();
+                    })),
                 ),
             pal,
         )
@@ -417,6 +420,7 @@ impl ComponentGallery {
                 )
                 .child(
                     ProfileTab::new("gallery-profile-custom", "Custom")
+                        .leading(Icon::new(IconName::File).size_3())
                         .selected(self.profile_selected == 1)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_selected = 1;
@@ -556,7 +560,7 @@ impl ComponentGallery {
     fn entry_row(&self, pal: Palette, cx: &mut Context<Self>) -> SliderRow {
         let auto = self.entry_auto;
         SliderRow::new(
-            "Value entry",
+            "Value readout",
             div()
                 .w_full()
                 .when(auto, |track| track.opacity(0.55))
@@ -588,8 +592,7 @@ impl ComponentGallery {
                     cx.notify();
                 })),
         )
-        .value_entry("gallery-row-entry", "Set value", |_, _, _| {})
-        .description("The value opens an exact entry; Auto mutes it until the thumb moves.")
+        .description("The readout holds its width; Auto mutes it until the thumb moves.")
         .hint(format!("0–255 · {}", if auto { "auto" } else { "manual" }))
         .disabled(auto)
     }
@@ -653,54 +656,51 @@ impl ComponentGallery {
     fn carousel(&self, pal: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.carousel_selected;
         let view = cx.entity();
-        div().w_full().child(
-            PanelCard::new(
-                "Carousel",
-                Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
-                // Enough cards to overflow, so the faded edge shows on the panel.
-                div().w_full().child(
-                    Carousel::new("gallery-carousel", rems(12.))
-                        .len(6)
+        div().w_full().child(PanelCard::new(
+            "Carousel",
+            Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
+            // Enough cards to overflow, so the faded edge shows on the panel.
+            div().w_full().child(
+                Carousel::new("gallery-carousel", rems(12.))
+                    .len(6)
+                    .selected(selected)
+                    .surface(pal.panel)
+                    .render_item(move |index, selected, _, cx| {
+                        let pal = theme::palette(cx);
+                        let view = view.clone();
+                        ChoiceCard::new(
+                            ("gallery-carousel-card", index),
+                            format!("Card {}", index + 1),
+                        )
                         .selected(selected)
-                        .surface(pal.panel)
-                        .render_item(move |index, selected, _, cx| {
-                            let pal = theme::palette(cx);
-                            let view = view.clone();
-                            ChoiceCard::new(
-                                ("gallery-carousel-card", index),
-                                format!("Card {}", index + 1),
-                            )
-                            .selected(selected)
-                            .size_full()
-                            .p_3()
-                            .rounded(pal.card_radius)
-                            .border_1()
-                            .border_color(if selected {
-                                theme::accent()
-                            } else {
-                                pal.border
-                            })
-                            .bg(pal.control)
-                            .items_center()
-                            .justify_center()
-                            .text_body()
-                            .child(format!("Card {}", index + 1))
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.carousel_selected = index;
-                                    cx.notify();
-                                });
-                            })
-                            .into_any_element()
+                        .size_full()
+                        .p_3()
+                        .rounded(pal.card_radius)
+                        .border_1()
+                        .border_color(if selected {
+                            theme::accent()
+                        } else {
+                            pal.border
                         })
-                        .on_select(cx.listener(|this, index: &usize, _, cx| {
-                            this.carousel_selected = *index;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .title_suffix(Tag::secondary().small().child("Tag")),
-        )
+                        .bg(pal.control)
+                        .items_center()
+                        .justify_center()
+                        .text_body()
+                        .child(format!("Card {}", index + 1))
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.carousel_selected = index;
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                    })
+                    .on_select(cx.listener(|this, index: &usize, _, cx| {
+                        this.carousel_selected = *index;
+                        cx.notify();
+                    })),
+            ),
+        ))
     }
 }
 

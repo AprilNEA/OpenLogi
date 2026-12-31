@@ -206,7 +206,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::register_builtin_themes(cx);
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             let state = cx.new(|_| {
                 AppState::new(Sources {

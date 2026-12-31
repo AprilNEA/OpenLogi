@@ -45,7 +45,9 @@ use gpui::{
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::v_flex;
 use image::{Frame as ImageFrame, RgbaImage};
-use openlogi_camera::{CameraAuthorization, CaptureError, Frame, StreamMode, StreamModes, UsbLink};
+use openlogi_camera::{
+    CameraAuthorization, CameraId, CaptureError, Frame, StreamMode, StreamModes, UsbLink,
+};
 
 use crate::state::{AppState, StateEvent};
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -89,14 +91,14 @@ enum PreviewLifecycle {
     /// Same-target renders stay idempotent rather than retrying the open in a
     /// hot loop.
     StartFailed {
-        target: String,
+        target: CameraId,
         error: CaptureError,
         /// Leaving this state cancels its pending retry.
         _retry_task: Task<()>,
     },
-    AwaitingAccess(String),
+    AwaitingAccess(CameraId),
     Streaming {
-        target: String,
+        target: CameraId,
         stream: Box<dyn PreviewStream>,
         /// `None` where no modes are listed. It is compared with the *resolved*
         /// saved choice, never the raw one, so choosing the mode the camera
@@ -109,13 +111,13 @@ enum PreviewLifecycle {
     /// The camera is being given [`openlogi_camera::RELEASE_DELAY`] to let go
     /// before it reopens. Leaving this state cancels the reopen.
     Restarting {
-        target: String,
+        target: CameraId,
         _reopen_task: Task<()>,
     },
 }
 
 impl PreviewLifecycle {
-    fn target(&self) -> Option<&str> {
+    fn target(&self) -> Option<&CameraId> {
         match self {
             Self::Stopped => None,
             Self::StartFailed { target, .. }
@@ -129,11 +131,14 @@ impl PreviewLifecycle {
 /// `None` when `target` is not the selected camera — the preview then falls
 /// back to the backend's default and shows no mode dropdowns, rather than
 /// guessing whose settings to use.
-fn saved_mode(target: &str, cx: &App) -> Option<(String, Option<StreamMode>)> {
+fn saved_mode(target: &CameraId, cx: &App) -> Option<(String, Option<StreamMode>)> {
     let state = AppState::try_read(cx)?;
-    let record = state
-        .current_record()
-        .filter(|record| record.capture_id.as_deref() == Some(target))?;
+    let record = state.current_record().filter(|record| {
+        record
+            .camera
+            .as_ref()
+            .is_some_and(|camera| &camera.capture_id == target)
+    })?;
     Some((
         record.config_key.clone(),
         state.camera_stream_mode(&record.config_key),
@@ -177,8 +182,8 @@ impl CameraPreview {
 
     /// Idempotent when the target is unchanged, except that a stream deferred
     /// on missing Camera permission starts as soon as access is granted.
-    pub fn set_target(&mut self, target: Option<String>, cx: &mut Context<Self>) {
-        if target.as_deref() == self.lifecycle.target() {
+    pub fn set_target(&mut self, target: Option<CameraId>, cx: &mut Context<Self>) {
+        if target.as_ref() == self.lifecycle.target() {
             if self.capture.access_granted() && self.start_deferred_stream(cx) {
                 cx.notify();
             }
@@ -215,7 +220,7 @@ impl CameraPreview {
     /// only until it is clear that no new stream is coming: if access is gone
     /// or the open fails, the frame goes, because the placeholder says why and
     /// a frozen frame would pass for a live one.
-    fn open_when_granted(&mut self, target: String, cx: &mut Context<Self>) {
+    fn open_when_granted(&mut self, target: CameraId, cx: &mut Context<Self>) {
         if self.capture.access_granted() {
             self.start_stream(target, cx);
         } else {
@@ -248,7 +253,7 @@ impl CameraPreview {
     /// `start_stream` stall the UI thread on the driver's teardown
     /// ([`openlogi_camera::RELEASE_DELAY`]). The saved mode is read when the
     /// timer fires, so a second pick during the wait lands too.
-    fn restart(&mut self, target: String, cx: &mut Context<Self>) {
+    fn restart(&mut self, target: CameraId, cx: &mut Context<Self>) {
         let reopen_target = target.clone();
         let delay = self.capture.release_delay();
         let reopen_task = cx.spawn(async move |this, cx| {
@@ -284,7 +289,7 @@ impl CameraPreview {
         true
     }
 
-    fn start_stream(&mut self, target: String, cx: &mut Context<Self>) {
+    fn start_stream(&mut self, target: CameraId, cx: &mut Context<Self>) {
         // Ask for the saved choice as it is. The backend opens at it when the
         // camera offers it and at the camera's default when it does not, so the
         // preview never settles that against a list of its own.

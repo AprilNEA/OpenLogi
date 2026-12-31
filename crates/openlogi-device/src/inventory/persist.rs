@@ -29,14 +29,15 @@ use thiserror::Error;
 
 use super::cache::{CacheKey, Cached};
 use super::events::EventFeatureIndices;
-use super::features::{BatteryProbe, ProbedFeatures};
+use super::features::{BatteryProbe, BatteryRead, ProbedFeatures};
 
 /// Bumped when the persisted shape changes; a mismatched snapshot is discarded
 /// (the cache is a warm-start optimization, not data anyone must keep). The
 /// note below covers the current version only; git history has the earlier ones.
 ///
-/// v20 adds the `Capabilities::change_host` flag (`0x1814` host switching).
-const SCHEMA_VERSION: u32 = 20;
+/// v21 adds the `Capabilities::drag_hold` flag (Back/Forward raw-XY
+/// reporting).
+const SCHEMA_VERSION: u32 = 21;
 
 impl ProbeCacheError {
     /// Report why a store could not keep a snapshot.
@@ -139,7 +140,7 @@ impl ProbeCacheSnapshot {
                     // value after a restart. The battery *feature index*
                     // (`PersistedEntry::battery`) is immutable and kept.
                     let mut probe = cached.probe.clone();
-                    probe.battery = None;
+                    probe.battery = BatteryRead::Unavailable;
                     PersistedEntry {
                         key,
                         probe,
@@ -198,7 +199,7 @@ mod tests {
 
     use super::super::cache::{CacheKey, Cached};
     use super::super::events::EventFeatureIndices;
-    use super::super::features::{BatteryProbe, ProbedFeatures};
+    use super::super::features::{BatteryProbe, BatteryRead, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
 
     #[test]
@@ -235,7 +236,7 @@ mod tests {
             Cached {
                 probe: ProbedFeatures {
                     model_info: Some(model.clone()),
-                    battery: Some(BatteryInfo {
+                    battery: BatteryRead::Reading(BatteryInfo {
                         percentage: Some(55),
                         level: BatteryLevel::Good,
                         status: BatteryStatus::Discharging,
@@ -287,8 +288,9 @@ mod tests {
             bolt.events, events,
             "event feature indexes are immutable and kept"
         );
-        assert!(
-            bolt.probe.battery.is_none(),
+        assert_eq!(
+            bolt.probe.battery,
+            BatteryRead::Unavailable,
             "the battery *reading* is volatile — restoring it would resurrect a stale value"
         );
         assert!(
@@ -303,6 +305,47 @@ mod tests {
             "unifying entries are slot-keyed, so a re-pair while the agent is \
              down could hand them to a different device — never persisted"
         );
+    }
+
+    #[test]
+    fn legacy_battery_cache_shape_still_reads_and_writes() {
+        for battery in [
+            serde_json::Value::Null,
+            serde_json::json!({
+                "percentage": 37,
+                "level": "good",
+                "status": "discharging",
+            }),
+        ] {
+            let legacy = serde_json::json!({
+                "version": 21,
+                "entries": [{
+                    "key": {"Bolt": {"unit_id": [17, 34, 51, 68]}},
+                    "probe": {
+                        "battery": battery,
+                        "model_info": null,
+                        "kind": null,
+                        "marketing_name": null,
+                        "protocol": "Unanswered",
+                        "identity_incomplete": false,
+                    },
+                    "battery": null,
+                    "events": {},
+                }],
+            });
+            let snapshot: ProbeCacheSnapshot = serde_json::from_value(legacy.clone()).unwrap();
+            let encoded = serde_json::to_value(&snapshot).unwrap();
+            assert_eq!(encoded["version"], 21);
+            assert_eq!(
+                encoded["entries"][0]["probe"],
+                legacy["entries"][0]["probe"]
+            );
+            let restored = snapshot.into_entries();
+            assert_eq!(restored.len(), 1);
+            let persisted = ProbeCacheSnapshot::of(&restored);
+            let encoded = serde_json::to_value(persisted).unwrap();
+            assert!(encoded["entries"][0]["probe"]["battery"].is_null());
+        }
     }
 
     #[test]

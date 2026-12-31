@@ -9,12 +9,12 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
 use openlogi_core::config::{Config, canonical_device_key};
 use openlogi_core::device::{
-    BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceKind,
-    LightCapabilities, StandaloneDevice, prettify_codename,
+    BatteryAttention, BatteryInfo, BatteryLevel, Capabilities, DeviceKind, LightCapabilities,
+    StandaloneDevice, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_core::diagnostics::ConnectionKind;
@@ -194,7 +194,7 @@ pub struct LightReading {
     /// Whether it is on.
     pub on: bool,
     /// In percent of its range.
-    pub brightness_percent: Option<u8>,
+    pub brightness_percent: Option<openlogi_core::hid::Percent>,
     /// Its colour temperature in Kelvin.
     pub temperature_kelvin: Option<u16>,
 }
@@ -345,37 +345,24 @@ impl BatteryFill {
     }
 }
 
-/// Whether `battery` is taking a charge, which its glyph shows with a bolt.
-#[must_use]
-pub const fn is_charging(battery: &BatteryInfo) -> bool {
-    matches!(
-        battery.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    )
-}
-
 /// A battery reading in a few characters: "62%", or the coarse level when the
 /// device reports no percentage.
 #[must_use]
 pub fn battery_text(battery: &BatteryInfo) -> String {
-    match (battery.percentage, battery.level) {
+    match (battery.percentage, battery.level.label_key()) {
         (Some(percent), _) => t!("tray.percent", percent => percent).into_owned(),
-        (None, BatteryLevel::Full) => t!("device.full").into_owned(),
-        (None, BatteryLevel::Good) => t!("device.battery_good").into_owned(),
-        (None, BatteryLevel::Low | BatteryLevel::Critical) => t!("device.low_battery").into_owned(),
-        (None, BatteryLevel::Unknown) if is_charging(battery) => t!("device.charging").into_owned(),
-        (None, BatteryLevel::Unknown) => "—".to_owned(),
+        (None, Some(key)) => t!(key).into_owned(),
+        (None, None) if battery.status.is_charging() => t!("device.charging").into_owned(),
+        (None, None) => "—".to_owned(),
     }
 }
 
 fn battery_line(battery: &BatteryInfo) -> String {
     let level = battery_text(battery);
-    let status = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => t!("device.charging"),
-        BatteryStatus::Full => t!("device.full"),
-        BatteryStatus::Error => t!("device.battery_error"),
-        BatteryStatus::Discharging | BatteryStatus::Unknown => return level,
+    let Some(key) = battery.status.label_key() else {
+        return level;
     };
+    let status = t!(key);
     if status == level {
         level
     } else {
@@ -630,7 +617,7 @@ impl AppButtons {
     /// exact key, `exe:` key, or `app:` alias.
     ///
     /// [`ForegroundApp::id`]: openlogi_core::app::ForegroundApp::id
-    fn of(config: &Config, app: &str) -> Self {
+    fn of(config: &Config, app: &AppId) -> Self {
         let buttons: usize = config
             .devices
             .keys()

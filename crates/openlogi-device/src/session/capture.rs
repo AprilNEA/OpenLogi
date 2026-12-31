@@ -125,14 +125,6 @@ pub(super) enum Liveness {
 pub(super) type ReportingChangeStream =
     Pin<Box<dyn Stream<Item = CidReportingChangeEcho> + Send + Sync>>;
 
-/// The event stream does not replay a change made before the subscription.
-/// Arming therefore subscribes before its first diversion write: a change to
-/// an armed control while arming continues then waits in the stream until
-/// [`run_capture`] answers it.
-pub(super) fn subscribe_reporting_changes(controls: &ReprogControlsV4) -> ReportingChangeStream {
-    Box::pin(controls.reporting_changes())
-}
-
 pub(super) trait ArmedCapture {
     const NAME: &'static str;
     const LIVENESS: Liveness;
@@ -161,10 +153,9 @@ pub(super) trait ArmedCapture {
     /// Forget input state that a device power-cycle invalidated.
     fn reset_input_state(&self) {}
 
-    /// A failure the next reconnection broadcast can retry is logged. `false`
-    /// ends the session: its controls are restored and capture arms again from
-    /// scratch.
-    async fn rearm(&self) -> bool;
+    /// Return an error when any control cannot be rearmed. The session restores
+    /// its controls and capture arms again from scratch.
+    async fn rearm(&self) -> Result<(), CaptureError>;
 
     /// Waiting does not consume the request: it stays pending until
     /// [`Self::retarget`] applies it, so a request that arrives while device
@@ -381,15 +372,16 @@ async fn rearm_after_wake<A: ArmedCapture>(
     if !device_io.allows_io() {
         return Ok(());
     }
-    let active = tokio::select! {
+    let result = tokio::select! {
         biased;
         stop = wait_for_channel_change(context.registry, context.shared) => return Err(stop),
         active = context.armed.rearm() => active,
     };
-    if active {
+    let Err(error) = result else {
         return Ok(());
-    }
+    };
     warn!(
+        %error,
         index = context.device_index,
         capture = A::NAME,
         "re-arm after wake failed — restarting session and requesting settings replay"

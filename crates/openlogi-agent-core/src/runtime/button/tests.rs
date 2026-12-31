@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use openlogi_core::binding::{LongPressBinding, WheelHoldBinding};
+use openlogi_core::binding::{DragHoldBinding, HeldDrag, LongPressBinding, WheelHoldBinding};
 
 use super::*;
 use crate::runtime::PointerPress;
@@ -19,6 +19,10 @@ fn long_press(short: Action, long: Action) -> Binding {
 
 fn wheel_hold(click: Action) -> Binding {
     Binding::WheelHold(WheelHoldBinding::horizontal_scroll(click))
+}
+
+fn drag_hold(click: Action) -> Binding {
+    Binding::DragHold(DragHoldBinding::new(click, HeldDrag::ThreeFingerSwipe))
 }
 
 fn hook_press_bound(id: u64, binding: &Binding) -> ActivePress {
@@ -51,7 +55,7 @@ fn up(press: &ActivePress) -> ButtonInput {
 }
 
 fn wheel(press: &ActivePress) -> ButtonInput {
-    ButtonInput::WheelWhilePressed {
+    ButtonInput::HoldUsedWhilePressed {
         token: press.token.clone(),
     }
 }
@@ -135,6 +139,23 @@ fn wheel_movement_for_a_replaced_press_cannot_suppress_the_live_click() {
 }
 
 #[test]
+fn a_drag_hold_press_without_a_drag_clicks_on_release() {
+    let events = events_after_press(&drag_hold(Action::Paste), |press| vec![up(press)]);
+    assert_eq!(triggered(&events), [&Action::Paste]);
+}
+
+#[test]
+fn a_dragged_drag_hold_press_ends_without_its_click() {
+    let events = events_after_press(&drag_hold(Action::Paste), |press| {
+        vec![wheel(press), up(press)]
+    });
+    assert!(
+        triggered(&events).is_empty(),
+        "a press that dragged must not click"
+    );
+}
+
+#[test]
 fn wheel_movement_leaves_a_long_press_alone() {
     let events = events_after_press(&long_press(Action::Copy, Action::Paste), |press| {
         vec![wheel(press), up(press)]
@@ -165,7 +186,7 @@ fn a_scrolled_hidpp_wheel_hold_press_ends_without_its_click() {
         recv_event(&received),
         ButtonRuntimeEvent::Started(_)
     ));
-    assert!(input.try_wheel_while_pressed(&press));
+    assert!(input.try_hold_used_while_pressed(&press));
     assert!(input.try_hidpp_up(&session, ButtonId::Back));
     assert!(matches!(
         recv_event(&received),
@@ -322,7 +343,8 @@ fn hook_actions_retain_the_press_time_target_across_focus_changes() {
     })
     .expect("button worker should start");
     let input = owner.input();
-    let target = ActionDispatchTarget::SafariProcess(417);
+    let target =
+        ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
     let token = input
         .try_hook_down_with_target(None, ButtonId::Back, None, target)
         .expect("Safari down should be queued");
@@ -372,7 +394,8 @@ fn hidpp_edges_and_pulses_retain_their_press_time_targets() {
         .expect("button worker should start");
         let input = owner.input();
         let session = HidppSessionId::with_epoch("mouse-a", 7);
-        let safari = ActionDispatchTarget::for_pointer(pointer, || Some(417));
+        let safari =
+            ActionDispatchTarget::for_pointer(pointer, || openlogi_core::app::ProcessId::new(417));
         let keyboard = ActionDispatchTarget::for_pointer(pointer, || None);
 
         input
@@ -409,7 +432,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
     let bound = Binding::Single(Action::Copy);
     for old in [
         PointerTarget::Window {
-            process_id: 41,
+            process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
             window_id: 7,
         },
         PointerTarget::Unavailable,
@@ -424,7 +447,9 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
                 None,
                 ButtonId::Back,
                 Some(&bound),
-                ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || Some(417)),
+                ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || {
+                    openlogi_core::app::ProcessId::new(417)
+                }),
             )
             .expect("old down");
         let new_press = input
@@ -438,7 +463,11 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             )
             .expect("new down");
         let keyboard = input
-            .try_hook_key_down(42, &Action::Copy, ActionDispatchTarget::Keyboard)
+            .try_hook_key_down(
+                FunctionKey::F2,
+                &Action::Copy,
+                ActionDispatchTarget::Keyboard,
+            )
             .expect("key down");
         for _ in 0..3 {
             assert!(matches!(
@@ -457,7 +486,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             panic!("new target must survive");
         };
         assert_eq!(press.token(), &new_press);
-        assert!(input.try_hook_key_up(42));
+        assert!(input.try_hook_key_up(FunctionKey::F2));
         let ButtonRuntimeEvent::Ended { press, .. } = recv_event(&received) else {
             panic!("keyboard must survive");
         };
@@ -474,7 +503,7 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
         .expect("worker");
     let input = owner.input();
     let old = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     let current = PointerTarget::Desktop;
@@ -498,6 +527,40 @@ fn pointer_change_retargets_a_gesture_hold_instead_of_canceling_it() {
     };
     assert_eq!(press.token(), &hold);
     assert!(owner.shutdown());
+}
+
+#[test]
+fn pointer_change_keeps_a_used_hold_and_cancels_one_still_owing_its_click() {
+    use openlogi_hook::PointerTarget;
+    let old = PointerTarget::Window {
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
+        window_id: 7,
+    };
+    let current = PointerTarget::Desktop;
+    let pointer_press = |id, button| ActivePress {
+        token: PressToken::hook_for_test(id, button),
+        behavior: PressBehavior::new(Some(&drag_hold(Action::Paste)), Instant::now()),
+        target: ActionDispatchTarget::for_pointer(Some(PointerPress::distinct(old)), || None),
+    };
+    let mut state = ButtonState::default();
+    let dragging = pointer_press(1, ButtonId::Back);
+    let pending = pointer_press(2, ButtonId::Forward);
+    state.press(dragging.clone());
+    state.press(pending.clone());
+    // The drag switched Spaces, changing the hovered window.
+    state.hold_used(&dragging.token);
+
+    let canceled = state.cancel_pointer_except(current);
+
+    assert_eq!(canceled.len(), 1);
+    assert_eq!(
+        canceled[0].token, pending.token,
+        "an unused hold still owes its click"
+    );
+    assert!(
+        state.active(&dragging.token).is_some(),
+        "the drag survives the pointer change"
+    );
 }
 
 #[test]
@@ -590,7 +653,7 @@ fn invalidation_rejects_old_tokens_and_cancels_active_presses() {
     input.invalidate_all();
     assert!(!input.try_trigger_while_pressed(&token, &Action::Copy));
     // The dispatcher posts a held-wheel scroll only for an accepted token.
-    assert!(!input.try_wheel_while_pressed(&token));
+    assert!(!input.try_hold_used_while_pressed(&token));
     assert!(matches!(
         recv_event(&received),
         ButtonRuntimeEvent::Ended {
@@ -1393,15 +1456,15 @@ fn function_key_hold_has_one_balanced_lifecycle() {
     let input = owner.input();
     let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
     let token = input
-        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .try_hook_key_down(FunctionKey::F1, &action, ActionDispatchTarget::Keyboard)
         .expect("key down should be queued");
 
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("function key must start its lifecycle");
     };
     assert_eq!(started.token, token);
-    assert_eq!(started.control(), &PressControl::Key(0x7a));
-    assert!(input.try_hook_key_up(0x7a));
+    assert_eq!(started.control(), &PressControl::Key(FunctionKey::F1));
+    assert!(input.try_hook_key_up(FunctionKey::F1));
     let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
         panic!("function key must end its lifecycle");
     };
@@ -1424,7 +1487,7 @@ fn capture_stop_releases_function_key_hold() {
     let input = owner.input();
     let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
     let token = input
-        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .try_hook_key_down(FunctionKey::F1, &action, ActionDispatchTarget::Keyboard)
         .expect("key down should be queued");
     assert!(matches!(
         recv_event(&received),
@@ -1438,7 +1501,7 @@ fn capture_stop_releases_function_key_hold() {
     assert_eq!(press.token, token);
     assert!(matches!(reason, EndReason::Canceled(_)), "{reason:?}");
     // The physical key-up still arrives later; it has no press left to end.
-    assert!(input.try_hook_key_up(0x7a));
+    assert!(input.try_hook_key_up(FunctionKey::F1));
     assert!(owner.shutdown());
     assert!(
         received

@@ -15,6 +15,7 @@ use openlogi_core::device::DeviceKind;
 
 use super::{FlowModel, FlowView, PeerModel, channel_segment, edge_label, link_dot, link_label};
 use crate::state::{AppState, FlowDeviceRow, FlowHost};
+use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
 
 const EDGES: [openlogi_core::config::FlowEdge; 4] = [
@@ -62,6 +63,20 @@ fn this_section(model: &FlowModel, pal: Palette, cx: &App) -> gpui::AnyElement {
                 .child(device_rows(model, &FlowHost::This, pal, cx))
                 .child(caption(tr!("flow.self_channels_hint"), pal)),
         )
+        .when(model.syncs_clipboard, |section| {
+            section.child(toggle_row(
+                "flow-clipboard",
+                pal,
+                tr!("flow.clipboard"),
+                tr!("flow.clipboard_description"),
+                Toggle::new("flow-clipboard")
+                    .selected(model.config.clipboard)
+                    .on_change(|synced, _, cx| {
+                        let synced = *synced;
+                        AppState::apply(cx, |state| state.commit_flow_clipboard(synced));
+                    }),
+            ))
+        })
         .into_any_element()
 }
 

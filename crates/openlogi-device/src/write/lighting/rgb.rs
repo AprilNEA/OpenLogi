@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::{ChannelError, HidppChannel};
-use hidpp::device::Device;
 use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
     RgbPersistence, SwControlFlags,
@@ -15,8 +13,10 @@ use openlogi_core::color::Rgb;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error, open_feature,
+    EffectTarget, FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error,
+    open_feature,
 };
+use crate::SharedChannel;
 use crate::write::unit_id::unit_id;
 
 const FEATURE: u16 = 0x8071;
@@ -57,7 +57,7 @@ impl RgbControlLease {
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
     unit: Option<[u8; 4]>,
-    statics: Vec<(u8, u8)>,
+    statics: Vec<EffectTarget>,
     complete: bool,
 }
 
@@ -67,23 +67,18 @@ pub(super) struct RgbEngine {
 /// must name it. The read is part of the read-only preflight, so a failure
 /// leaves nothing to roll back.
 pub(super) async fn probe(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<Option<RgbEngine>, WriteError> {
     let opened = scope
         .read(async {
-            let mut device = device(channel, index).await?;
-            let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
+            let mut device = shared.open().await?;
+            let feature = crate::write::find_feature::<RgbEffectsFeature>(&mut device).await?;
             Ok((device, feature))
         })
-        .await;
-    let (mut device, feature) = match opened {
-        Ok(opened) => opened,
-        Err(WriteError::FeatureUnsupported {
-            feature_hex: FEATURE,
-        }) => return Ok(None),
-        Err(error) => return Err(error),
+        .await?;
+    let (mut device, Some(feature)) = opened else {
+        return Ok(None);
     };
     let unit = scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
@@ -167,12 +162,12 @@ impl RgbEngine {
         let (r, g, b) = color.components();
         let mut params = [0; CLUSTER_EFFECT_PARAM_COUNT];
         params[..3].copy_from_slice(&[r, g, b]);
-        for &(cluster, effect) in &self.statics {
+        for target in &self.statics {
             scope.check()?;
             self.feature
                 .set_rgb_cluster_effect(
-                    cluster,
-                    effect,
+                    target.area,
+                    target.effect,
                     params,
                     RgbPersistence::VOLATILE,
                     PowerModeTarget::FullPower,
@@ -257,12 +252,12 @@ impl RgbEngine {
 /// [`WriteError::DeviceNotFound`]. A lease from a device without `0x0003`
 /// goes to a device that still has none.
 pub(super) async fn release(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     lease: RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
-    let mut device = scope.read(device(channel, index)).await?;
+    let index = shared.device_index();
+    let mut device = scope.read(shared.open()).await?;
     if scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
         .await?
@@ -290,18 +285,12 @@ pub(super) async fn release(
     Ok(())
 }
 
-async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
-    Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })
-}
-
-/// `(cluster, effect index)` pairs, and whether every cluster has one. A device
+/// Static effect targets, and whether every cluster has one. A device
 /// that reports no clusters is never complete.
 async fn discover(
     feature: &RgbEffectsFeature,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
-) -> Result<(Vec<(u8, u8)>, bool), WriteError> {
+) -> Result<(Vec<EffectTarget>, bool), WriteError> {
     let info = scope
         .read(async { feature.get_device_info().await.map_err(classify) })
         .await?;
@@ -327,7 +316,10 @@ async fn discover(
             }
         }
         match found {
-            Some(effect) => statics.push((cluster, effect)),
+            Some(effect) => statics.push(EffectTarget {
+                area: cluster,
+                effect,
+            }),
             None => complete = false,
         }
     }
@@ -335,10 +327,5 @@ async fn discover(
 }
 
 fn classify(error: Hidpp20Error) -> WriteError {
-    match error {
-        Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut {
-            operation: HidppOperation::Lighting,
-        },
-        other => classify_hidpp_error(other, HidppOperation::Lighting, FEATURE),
-    }
+    classify_hidpp_error(error, HidppOperation::Lighting, FEATURE)
 }

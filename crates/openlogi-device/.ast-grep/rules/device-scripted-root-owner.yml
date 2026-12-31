@@ -1,0 +1,16 @@
+id: device-scripted-root-owner
+language: Rust
+severity: error
+message: Use channel::scripted::feature_reply for a single-feature test device's root replies.
+files:
+  - crates/openlogi-device/src/write/**/*.rs
+rule:
+  all:
+    - kind: match_arm
+    - regex: '^\(0x00, 0x01\) =>'
+    - inside:
+        kind: function_item
+        has:
+          field: name
+          regex: '^respond$'
+        stopBy: end

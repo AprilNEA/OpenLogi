@@ -28,11 +28,11 @@ use crate::backend::NodeId;
 use crate::channel::route::DeviceRoute;
 
 use super::illumination::{Illumination, RESOLVE_TIMEOUT};
-use super::{LightCommand, device_lock};
+use super::{DEVICE_LOCKS, LightCommand};
 
 /// A link is kept per route and OS node: a light that comes back as another
 /// node gets a new link.
-pub(super) type LinkKey = (String, NodeId);
+pub(super) type LinkKey = (DeviceRoute, NodeId);
 
 pub(super) struct LiveLink {
     pub(super) light: Illumination,
@@ -242,7 +242,7 @@ impl LightWatch {
                     }
                 }
             }
-            let _guard = device_lock(&self.route).await;
+            let _guard = DEVICE_LOCKS.lock(&self.route).await;
             // Each write read the light back and noted it under this lock, so
             // the read below is newer than every state a write noted so far.
             self.written.mark_unchanged();

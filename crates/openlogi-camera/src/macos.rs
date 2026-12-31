@@ -25,16 +25,16 @@ use objc2_av_foundation::{AVCaptureDevice, AVCaptureDeviceFormat, AVMediaType, A
 use objc2_core_media::CMVideoFormatDescriptionGetDimensions;
 use objc2_foundation::{NSArray, NSString};
 
+use crate::VideoSize;
+
 pub(crate) mod formats;
 use formats::{DeviceFormat, RateRange, round_fps};
 
 pub(crate) struct RawCamera {
     pub name: String,
-    pub unique_id: String,
+    pub unique_id: crate::CameraId,
     pub model_id: String,
-    /// `(0, 0)` if none was reported.
-    pub max_width: u32,
-    pub max_height: u32,
+    pub max_resolution: Option<VideoSize>,
     /// `0` if none was reported.
     pub max_fps: u32,
 }
@@ -61,7 +61,7 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
             .iter()
             .flat_map(|devices| devices.iter())
             .filter_map(|device| {
-                let (max_width, max_height, max_fps) = best_format(&device);
+                let (max_resolution, max_fps) = summarize(&device_formats(&device));
                 // The typed `modelID` panics on nil, and this one comes from
                 // the camera's driver or a third-party virtual camera.
                 // SAFETY: `modelID` takes no arguments and returns an
@@ -71,10 +71,9 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
                     // SAFETY: an immutable property of a live device.
                     name: unsafe { device.localizedName() }.to_string(),
                     // SAFETY: as above.
-                    unique_id: unsafe { device.uniqueID() }.to_string(),
+                    unique_id: unsafe { device.uniqueID() }.to_string().parse().ok()?,
                     model_id: model_id?.to_string(),
-                    max_width,
-                    max_height,
+                    max_resolution,
                     max_fps,
                 })
             })
@@ -82,7 +81,7 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
     })
 }
 
-pub(crate) fn in_use() -> Vec<String> {
+pub(crate) fn in_use() -> Vec<crate::CameraId> {
     autoreleasepool(|_| {
         video_devices()
             .iter()
@@ -90,27 +89,25 @@ pub(crate) fn in_use() -> Vec<String> {
             // SAFETY: a property read on a live device.
             .filter(|device| unsafe { device.isInUseByAnotherApplication() })
             // SAFETY: as above.
-            .map(|device| unsafe { device.uniqueID() }.to_string())
+            .filter_map(|device| unsafe { device.uniqueID() }.to_string().parse().ok())
             .collect()
     })
 }
 
-/// `(width, height, max_fps)`, or `(0, 0, 0)` when no formats are reported.
-fn best_format(device: &AVCaptureDevice) -> (u32, u32, u32) {
-    let mut best = (0u32, 0u32, 0u32);
-    for format in device_formats(device) {
+/// Largest nonempty size and fastest rate across all formats.
+fn summarize(formats: &[DeviceFormat]) -> (Option<VideoSize>, u32) {
+    let mut best: (Option<VideoSize>, u32) = (None, 0);
+    for format in formats {
         let fps = format
             .rates
             .iter()
             .map(|range| round_fps(range.max))
             .max()
             .unwrap_or(0);
-        let (w, h) = (format.width, format.height);
-        let area = u64::from(w) * u64::from(h);
-        let best_area = u64::from(best.0) * u64::from(best.1);
-        if area > best_area || (w == best.0 && h == best.1 && fps > best.2) {
-            best = (w, h, fps);
+        if !format.size.is_empty() && best.0.is_none_or(|size| format.size.area() > size.area()) {
+            best.0 = Some(format.size);
         }
+        best.1 = best.1.max(fps);
     }
     best
 }
@@ -135,8 +132,10 @@ fn read_format(format: &AVCaptureDeviceFormat) -> DeviceFormat {
     // SAFETY: an immutable property of a live format.
     let ranges = unsafe { format.videoSupportedFrameRateRanges() };
     DeviceFormat {
-        width: u32::try_from(dimensions.width).unwrap_or(0),
-        height: u32::try_from(dimensions.height).unwrap_or(0),
+        size: VideoSize::new(
+            u32::try_from(dimensions.width).unwrap_or(0),
+            u32::try_from(dimensions.height).unwrap_or(0),
+        ),
         rates: ranges
             .iter()
             .map(|range| RateRange {
@@ -146,5 +145,32 @@ fn read_format(format: &AVCaptureDeviceFormat) -> DeviceFormat {
                 max: unsafe { range.maxFrameRate() },
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumeration_reports_the_fastest_rate_independently_of_size() {
+        let formats = [
+            DeviceFormat {
+                size: VideoSize::new(1920, 1080),
+                rates: vec![RateRange {
+                    min: 15.0,
+                    max: 30.0,
+                }],
+            },
+            DeviceFormat {
+                size: VideoSize::new(1280, 720),
+                rates: vec![RateRange {
+                    min: 30.0,
+                    max: 60.0,
+                }],
+            },
+        ];
+        assert_eq!(summarize(&formats), (Some(VideoSize::new(1920, 1080)), 60));
+        assert_eq!(summarize(&[]), (None, 0));
     }
 }

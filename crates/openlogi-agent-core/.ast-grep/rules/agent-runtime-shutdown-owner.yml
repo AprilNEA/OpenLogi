@@ -1,0 +1,11 @@
+id: agent-runtime-shutdown-owner
+language: rust
+severity: error
+message: Use runtime::stop_worker for the publish-wake-acknowledge-join shutdown handshake.
+files:
+  - crates/openlogi-agent-core/src/runtime/**/*.rs
+rule:
+  pattern: $WAIT.recv_timeout($TIMEOUT)
+  inside:
+    pattern: fn shutdown_with_timeout($$$PARAMS) -> bool { $$$BODY }
+    stopBy: end

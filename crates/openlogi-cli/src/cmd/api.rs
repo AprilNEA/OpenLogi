@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
+use openlogi_core::config::DeviceSetting;
 use openlogi_core::hid::{
     DeviceRoute, Dpi, EasySwitchSlot, HostConnection, ReportRate, SmartShiftMode, WriteError,
 };
@@ -18,7 +19,10 @@ use crate::agent;
 
 mod output;
 mod persistence;
-use output::{ApiError, devices, envelope, inventory_health, select_device, virtual_keyboard};
+use output::{
+    ApiError, Code, Persistence, devices, envelope, inventory_health, select_device,
+    virtual_keyboard,
+};
 use persistence::Save;
 
 /// Options shared by the JSON automation commands.
@@ -154,7 +158,7 @@ pub async fn run(args: ApiArgs) -> Result<ExitCode> {
                 .transpose();
             match path {
                 Ok(path) => execute(&client, args.command, path.as_deref()).await,
-                Err(error) => Err(ApiError::new("config_error", error.to_string())),
+                Err(error) => Err(ApiError::new(Code::ConfigError, error.to_string())),
             }
         }
         Err(error) => Err(ApiError::from(error)),
@@ -172,12 +176,10 @@ pub async fn run(args: ApiArgs) -> Result<ExitCode> {
 
 /// Unmeasured capabilities are not a refusal.
 fn measured_without_os_layout(snapshot: &AgentSnapshot, route: &DeviceRoute) -> bool {
-    snapshot.inventory.iter().any(|inventory| {
-        inventory.paired.iter().any(|paired| {
-            DeviceRoute::for_slot(inventory, paired.slot).as_ref() == Some(route)
-                && paired.capabilities.is_some_and(|caps| !caps.os_layout)
-        })
-    })
+    route
+        .find_in(&snapshot.inventory)
+        .and_then(|paired| paired.capabilities)
+        .is_some_and(|caps| !caps.os_layout)
 }
 
 async fn execute(
@@ -226,21 +228,21 @@ async fn execute(
             // layout when it reloads the saved configuration.
             let Some(save) = save.as_mut() else {
                 return Err(ApiError::new(
-                    "invalid_value",
+                    Code::InvalidValue,
                     "os-layout changes an agent setting; add --save",
                 ));
             };
             if measured_without_os_layout(&snapshot, &route) {
                 return Err(ApiError::new(
-                    "unsupported_feature",
+                    Code::UnsupportedFeature,
                     "the keyboard does not let software set its key layout",
                 ));
             }
             let keep = set.is_on();
-            save.keep_os_layout(keep)?;
+            save.stage(DeviceSetting::KeepOsLayout(keep))?;
             Ok(json!({
                 "device": device,
-                "persistence": "not_saved",
+                "persistence": Persistence::NotSaved,
                 "keep_os_layout": keep,
             }))
         }
@@ -268,7 +270,7 @@ async fn execute(
     }?;
     if let Some(save) = save {
         save.commit(client).await?;
-        result["persistence"] = json!("saved");
+        result["persistence"] = json!(Persistence::Saved);
     }
     Ok(result)
 }
@@ -277,11 +279,11 @@ async fn reload(client: &AgentClient) -> Result<Value, ApiError> {
     match agent::call(client.reload_config(context::current())).await {
         Ok(Ok(())) => Ok(json!({ "reloaded": true })),
         Ok(Err(error)) => Err(ApiError::new(
-            "config_reload_failed",
+            Code::ConfigReloadFailed,
             format!("agent rejected reload: {}", error.message),
         )),
         Err(error) => Err(ApiError::new(
-            "config_reload_unknown",
+            Code::ConfigReloadUnknown,
             format!("reload acknowledgement was lost: {error:?}"),
         )),
     }
@@ -298,7 +300,7 @@ async fn fn_lock(
         Some(set) => {
             let requested = set.is_on();
             if let Some(save) = save {
-                save.fn_lock(requested)?;
+                save.stage(DeviceSetting::FnLock(requested))?;
             }
             let observed =
                 agent::call(client.set_fn_lock(context::current(), route, requested)).await??;
@@ -306,7 +308,7 @@ async fn fn_lock(
             // that answers with another state did not take the requested one.
             if observed.fn_lock != requested {
                 return Err(ApiError::new(
-                    "readback_mismatch",
+                    Code::ReadbackMismatch,
                     "device Fn lock differs from the requested state after the write",
                 ));
             }
@@ -316,7 +318,7 @@ async fn fn_lock(
     };
     Ok(json!({
         "device": device,
-        "persistence": "not_saved",
+        "persistence": Persistence::NotSaved,
         "fn_lock": state.fn_lock,
         "default_fn_lock": state.default_fn_lock,
     }))
@@ -334,7 +336,7 @@ async fn dpi(
         let requested = Dpi::from(value);
         if !info.capabilities.contains(requested) {
             return Err(ApiError::new(
-                "invalid_value",
+                Code::InvalidValue,
                 "DPI is not in the device-reported supported values",
             ));
         }
@@ -342,14 +344,14 @@ async fn dpi(
         info = agent::call(client.read_dpi(context::current(), route)).await??;
         if info.current != requested {
             return Err(ApiError::new(
-                "readback_mismatch",
+                Code::ReadbackMismatch,
                 "device DPI differs from the requested value after the write",
             ));
         }
     }
     Ok(json!({
         "device": device,
-        "persistence": "not_saved",
+        "persistence": Persistence::NotSaved,
         "current": info.current,
         "supported": info.capabilities.values(),
     }))
@@ -368,26 +370,26 @@ async fn report_rate(
         let requested = ReportRate::new(value);
         if !info.supports(requested) {
             return Err(ApiError::new(
-                "invalid_value",
+                Code::InvalidValue,
                 "report rate is not one the device lists for its current connection",
             ));
         }
         if let Some(save) = save {
-            save.report_rate(requested)?;
+            save.stage(DeviceSetting::ReportRate(requested))?;
         }
         info = agent::call(client.set_report_rate(context::current(), route, requested)).await??;
         // A superseded agent request reads instead of writing; Ok alone does
         // not guarantee that our requested rate won.
         if info.current != requested {
             return Err(ApiError::new(
-                "readback_mismatch",
+                Code::ReadbackMismatch,
                 "device report rate differs from the requested value after the write",
             ));
         }
     }
     Ok(json!({
         "device": device,
-        "persistence": "not_saved",
+        "persistence": Persistence::NotSaved,
         "current": info.current,
         "supported": info.supported,
     }))
@@ -414,7 +416,7 @@ async fn easy_switch(
             // replaced ours; Ok alone does not guarantee that our name won.
             if hosts.slot(slot).and_then(|slot| slot.name.as_deref()) != Some(name.trim()) {
                 return Err(ApiError::new(
-                    "readback_mismatch",
+                    Code::ReadbackMismatch,
                     "device host name differs from the requested name after the write",
                 ));
             }
@@ -424,7 +426,7 @@ async fn easy_switch(
     };
     Ok(json!({
         "device": device,
-        "persistence": "not_saved",
+        "persistence": Persistence::NotSaved,
         "current_channel": hosts.current.map(|slot| u16::from(slot) + 1),
         "can_rename": hosts.can_rename,
         "channels": hosts.slots.iter().map(channel_json).collect::<Vec<_>>(),
@@ -465,13 +467,13 @@ async fn smartshift(
             state.auto_disengage = auto_disengage.into();
         }
         if let Some(save) = save {
-            save.smartshift(state)?;
+            save.stage(DeviceSetting::SmartShift(state.into()))?;
         }
         agent::call(client.set_smartshift(context::current(), route.clone(), state)).await??;
         let observed = agent::call(client.read_smartshift(context::current(), route)).await??;
         if observed != state {
             return Err(ApiError::new(
-                "readback_mismatch",
+                Code::ReadbackMismatch,
                 "device SmartShift differs from the requested state after the write",
             ));
         }
@@ -479,7 +481,7 @@ async fn smartshift(
     }
     Ok(json!({
         "device": args.device,
-        "persistence": "not_saved",
+        "persistence": Persistence::NotSaved,
         "mode": match state.mode {
             SmartShiftMode::Free => "free",
             SmartShiftMode::Ratchet => "ratchet",
@@ -496,23 +498,23 @@ impl From<WriteError> for ApiError {
             | WriteError::LightUnsupported { .. }
             | WriteError::HapticWaveformUnsupported { .. }
             | WriteError::HostRenameUnsupported
-            | WriteError::ForceSensingUnchangeable => "unsupported_feature",
-            WriteError::DeviceNotFound => "device_not_found",
-            WriteError::DeviceUnreachable { .. } => "device_offline",
-            WriteError::AgentUnavailable => "agent_unavailable",
-            WriteError::RequestTimedOut { .. } => "timeout",
-            WriteError::AmbiguousRawDevice => "ambiguous_device",
+            | WriteError::ForceSensingUnchangeable => Code::UnsupportedFeature,
+            WriteError::DeviceNotFound => Code::DeviceNotFound,
+            WriteError::DeviceUnreachable { .. } => Code::DeviceOffline,
+            WriteError::AgentUnavailable => Code::AgentUnavailable,
+            WriteError::RequestTimedOut { .. } => Code::Timeout,
+            WriteError::AmbiguousRawDevice => Code::AmbiguousDevice,
             // The agent's own checks report what `dpi` checks for itself, so
             // a caller sees one code whichever side caught it.
             WriteError::DpiUnsupported { .. }
             | WriteError::ReportRateUnsupported { .. }
             | WriteError::HostSlotEmpty { .. }
-            | WriteError::HostNameRejected { .. } => "invalid_value",
+            | WriteError::HostNameRejected { .. } => Code::InvalidValue,
             WriteError::DpiNotApplied { .. }
             | WriteError::ReportRateNotApplied { .. }
             | WriteError::HostNameNotApplied { .. }
-            | WriteError::ForceSensingNotApplied { .. } => "readback_mismatch",
-            _ => "device_error",
+            | WriteError::ForceSensingNotApplied { .. } => Code::ReadbackMismatch,
+            _ => Code::DeviceError,
         };
         Self::new(code, error.to_string())
     }

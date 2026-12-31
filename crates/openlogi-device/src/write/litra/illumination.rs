@@ -27,7 +27,7 @@ use openlogi_core::device::{LightCapabilities, LightState, LightValueRange, Ligh
 use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::write::{HidppOperation, WriteError, classify_hidpp_error, open_feature_with_version};
 
-use super::{LightCommand, percent_to_native, unsupported};
+use super::{LightCommand, NativeCommand};
 
 /// A light that answers HID++ does the root ping, the `0x1990` lookup and the
 /// first state read in milliseconds; one that does not would otherwise hold the
@@ -192,8 +192,8 @@ impl Illumination {
         mut state: LightState,
         command: LightCommand,
     ) -> Result<LightState, WriteError> {
-        match command {
-            LightCommand::Power(on) => {
+        match NativeCommand::resolve(command, state.capabilities)? {
+            NativeCommand::Power(on) => {
                 if state.on != on {
                     self.feature
                         .set_illumination(IlluminationState::from(on))
@@ -202,38 +202,10 @@ impl Illumination {
                     state.on = self.is_on().await?;
                 }
             }
-            LightCommand::BrightnessPercent(percent) => {
-                let range = state
-                    .capabilities
-                    .brightness
-                    .ok_or_else(|| unsupported("brightness"))?;
-                let lumens = percent_to_native(percent, range)?;
-                self.set_brightness(&mut state, lumens).await?;
-            }
-            LightCommand::BrightnessNative(value) => {
-                let range = state
-                    .capabilities
-                    .brightness
-                    .ok_or_else(|| unsupported("brightness"))?;
-                if !range.contains(value) {
-                    return Err(WriteError::InvalidLightValue {
-                        control: "brightness_native".into(),
-                        value,
-                    });
-                }
+            NativeCommand::Brightness(value) => {
                 self.set_brightness(&mut state, value).await?;
             }
-            LightCommand::TemperatureKelvin(kelvin) => {
-                let range = state
-                    .capabilities
-                    .temperature
-                    .ok_or_else(|| unsupported("temperature"))?;
-                if !range.contains(kelvin) {
-                    return Err(WriteError::InvalidLightValue {
-                        control: "temperature_kelvin".into(),
-                        value: kelvin,
-                    });
-                }
+            NativeCommand::Temperature(kelvin) => {
                 if state.temperature_kelvin != Some(kelvin) {
                     self.feature
                         .set_color_temperature(kelvin)

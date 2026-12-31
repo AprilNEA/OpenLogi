@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use openlogi_agent_core::watchers::shutdown::StopOutcome;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -20,7 +21,7 @@ pub(super) enum WatcherFleet {
     Running(HidppWatcherHandles),
     Replacing {
         request: Replacement,
-        teardown: BoxFuture<'static, bool>,
+        teardown: BoxFuture<'static, StopOutcome>,
     },
 }
 
@@ -46,7 +47,7 @@ impl WatcherFleet {
 
     /// Losing a select race drops only this borrow, not the managers' completion
     /// receivers.
-    pub(super) async fn replacement_ready(&mut self) -> (Replacement, bool) {
+    pub(super) async fn replacement_ready(&mut self) -> (Replacement, StopOutcome) {
         let Self::Replacing { teardown, .. } = self else {
             return std::future::pending().await;
         };
@@ -76,7 +77,11 @@ mod tests {
     use super::*;
     use crate::shutdown::{ShutdownRequest, request_channel};
 
-    fn replacing() -> (WatcherFleet, oneshot::Sender<bool>, oneshot::Receiver<()>) {
+    fn replacing() -> (
+        WatcherFleet,
+        oneshot::Sender<StopOutcome>,
+        oneshot::Receiver<()>,
+    ) {
         let (completed, completion) = oneshot::channel();
         let (retry, retried) = oneshot::channel();
         let fleet = WatcherFleet::Replacing {
@@ -129,7 +134,11 @@ mod tests {
 
     #[tokio::test]
     async fn losing_select_polls_retains_completion_and_its_failure_status() {
-        for stopped in [false, true] {
+        for stopped in [
+            StopOutcome::Unclean,
+            StopOutcome::CompletionLost,
+            StopOutcome::Stopped,
+        ] {
             let (mut fleet, completed, mut retried) = replacing();
             for _ in 0..3 {
                 assert!(fleet.replacement_ready().now_or_never().is_none());
@@ -154,7 +163,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         let completion = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1200)).await;
-            completed.send(true).unwrap();
+            completed.send(StopOutcome::Stopped).unwrap();
         });
         fleet.stop_for_exit().await;
         completion.await.unwrap();

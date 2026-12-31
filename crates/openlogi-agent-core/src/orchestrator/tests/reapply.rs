@@ -22,13 +22,31 @@ fn direct_identity_enrichment_carries_the_spent_followup_budget() {
         let next_id = stable_id(&next[0]);
         assert_ne!(old_id, next_id);
         let followup = BTreeMap::from([(old_id, 2)]);
-        let (targets, retained) = plan_reapply(previous, next, &followup, None, false);
+        let (targets, retained) = plan_reapply(
+            previous,
+            next,
+            &followup,
+            None,
+            InventoryRefreshKind::Observed,
+        );
         assert!(targets.is_empty(), "identity enrichment is not an arrival");
         assert_eq!(retained, BTreeMap::from([(next_id.clone(), 2)]));
-        let (targets, retained) = plan_reapply(previous, next, &followup, None, true);
+        let (targets, retained) = plan_reapply(
+            previous,
+            next,
+            &followup,
+            None,
+            InventoryRefreshKind::SettingsConfirmation,
+        );
         assert_eq!(targets, [0]);
         assert_eq!(retained, BTreeMap::from([(next_id, 1)]));
-        let (targets, retained) = plan_reapply(previous, next, &followup, Some(1), true);
+        let (targets, retained) = plan_reapply(
+            previous,
+            next,
+            &followup,
+            Some(1),
+            InventoryRefreshKind::SettingsConfirmation,
+        );
         assert_eq!(targets, [0]);
         assert_eq!(retained.get(&stable_id(&next[0])), Some(&1));
     }
@@ -84,10 +102,28 @@ fn regression_reapply_budget_does_not_transfer_to_replacement_in_same_slot() {
         unit_id: [5, 6, 7, 8],
         ..dev("legacy-slot", 1, true)
     }];
-    let (_, mut followup) = plan_reapply(&[], &previous, &BTreeMap::new(), None, false);
-    (_, followup) = plan_reapply(&previous, &previous, &followup, None, true);
+    let (_, mut followup) = plan_reapply(
+        &[],
+        &previous,
+        &BTreeMap::new(),
+        None,
+        InventoryRefreshKind::Observed,
+    );
+    (_, followup) = plan_reapply(
+        &previous,
+        &previous,
+        &followup,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(followup.get(&stable_id(&previous[0])), Some(&3));
-    let (targets, followup) = plan_reapply(&previous, &replacement, &followup, None, false);
+    let (targets, followup) = plan_reapply(
+        &previous,
+        &replacement,
+        &followup,
+        None,
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(
         targets,
         [0],
@@ -120,7 +156,13 @@ fn reapply_budget_survives_receiver_identity_enrichment() {
         let previous = &pair[..1];
         let next = &pair[1..];
         let followup = BTreeMap::from([(stable_id(&previous[0]), 2)]);
-        let (targets, retained) = plan_reapply(previous, next, &followup, None, false);
+        let (targets, retained) = plan_reapply(
+            previous,
+            next,
+            &followup,
+            None,
+            InventoryRefreshKind::Observed,
+        );
         assert!(
             targets.is_empty(),
             "identity enrichment is not a new arrival"
@@ -129,7 +171,13 @@ fn reapply_budget_survives_receiver_identity_enrichment() {
             retained, followup,
             "ordinary snapshots preserve the spent budget"
         );
-        let (targets, retained) = plan_reapply(previous, next, &followup, None, true);
+        let (targets, retained) = plan_reapply(
+            previous,
+            next,
+            &followup,
+            None,
+            InventoryRefreshKind::SettingsConfirmation,
+        );
         assert_eq!(targets, [0]);
         assert_eq!(retained.get(&stable_id(&next[0])), Some(&1));
     }
@@ -146,7 +194,13 @@ fn reapply_budget_restarts_when_a_serial_only_receiver_device_is_replaced() {
         ..dev("legacy-slot", 1, true)
     }];
     let followup = BTreeMap::from([(stable_id(&previous[0]), 1)]);
-    let (targets, followup) = plan_reapply(&previous, &next, &followup, None, true);
+    let (targets, followup) = plan_reapply(
+        &previous,
+        &next,
+        &followup,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, [0]);
     assert_eq!(
         followup.get(&stable_id(&next[0])),
@@ -170,7 +224,14 @@ fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
     for replacement in [None, Some(receiver_inventory([5, 6, 7, 8]))] {
         let mut orchestrator = orchestrator(Config::default());
         let previous = [receiver_inventory([1, 2, 3, 4])];
-        orchestrator.refresh_inventory(&previous, &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: previous.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let shared = orchestrator.shared();
         let route = orchestrator.devices[0]
             .route
@@ -182,7 +243,14 @@ fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
                 .disabled_keys
                 .begin(&route, Some(DisableKeysMask::EMPTY)),
         );
-        orchestrator.refresh_inventory(&previous, &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: previous.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert_eq!(orchestrator.reapply.disabled_keys_recovery.len(), 1);
         let pending = shared
             .write_orders
@@ -190,21 +258,42 @@ fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
             .begin(&route, Some(DisableKeysMask::CAPS_LOCK));
         let ticket = pending.ticket();
         let next: Vec<_> = replacement.into_iter().collect();
-        orchestrator.refresh_inventory(&next, &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: next.clone(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert!(
             !ticket.is_current(),
             "old request cannot write to the replacement"
         );
         assert!(orchestrator.reapply.disabled_keys_recovery.is_empty());
         drop(pending);
-        orchestrator.refresh_inventory(&next, &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: next.clone(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert!(
             orchestrator.reapply.disabled_keys_recovery.is_empty(),
             "late cancellation cannot revive retired recovery"
         );
         if next.is_empty() {
             assert!(orchestrator.reapply.followup.is_empty());
-            orchestrator.refresh_inventory(&previous, &[], false);
+            orchestrator.refresh_inventory(
+                InventorySnapshot {
+                    inventories: previous.to_vec(),
+                    standalone: Vec::new(),
+                    hid_open_failures: false,
+                },
+                InventoryRefreshKind::Observed,
+            );
         }
         assert_eq!(
             orchestrator
@@ -222,7 +311,14 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
 
     let mut orchestrator = orchestrator(Config::default());
     let mut inventory = receiver_inventory([0; 4]);
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let shared = orchestrator.shared();
     let route = orchestrator.devices[0]
         .route
@@ -238,16 +334,26 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         .as_mut()
         .expect("model")
         .unit_id = [1, 2, 3, 4];
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(
         ticket.is_current(),
         "learning the unit ID must not retire a request"
     );
     drop(pending);
-    orchestrator.refresh_inventory_for_settings_confirmation(
-        std::slice::from_ref(&inventory),
-        &[],
-        false,
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
     );
     let recovery = orchestrator.reapply.disabled_keys_recovery.clone();
     assert_eq!(
@@ -259,7 +365,14 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         .as_mut()
         .expect("model")
         .serial_number = Some("keyboard".into());
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(
         orchestrator.reapply.disabled_keys_recovery, recovery,
         "learning a serial keeps the remaining scoped budget"
@@ -336,7 +449,13 @@ fn steady_inventory_does_not_cycle_capture() {
 fn plan_reapply_retries_a_first_sighting_for_a_bounded_run() {
     // A cold restart can leave the device still booting, so the initial write and a
     // single confirm need a retry run, not a one-shot confirm.
-    let (targets, followup) = plan_reapply(&[], &[dev("a", 1, true)], &BTreeMap::new(), None, true);
+    let (targets, followup) = plan_reapply(
+        &[],
+        &[dev("a", 1, true)],
+        &BTreeMap::new(),
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, vec![0]);
     assert_eq!(
         followup,
@@ -350,7 +469,13 @@ fn plan_reapply_retries_a_first_sighting_for_a_bounded_run() {
         stable_id(&dev("a", 1, true)),
         VOLATILE_REAPPLY_CONFIRM_RETRIES,
     )]);
-    let (targets, followup) = plan_reapply(&prev, &prev, &followup_in, None, true);
+    let (targets, followup) = plan_reapply(
+        &prev,
+        &prev,
+        &followup_in,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, vec![0]);
     assert_eq!(
         followup,
@@ -360,10 +485,22 @@ fn plan_reapply_retries_a_first_sighting_for_a_bounded_run() {
         )])
     );
     let followup_in = BTreeMap::from([(stable_id(&dev("a", 1, true)), 1)]);
-    let (targets, followup) = plan_reapply(&prev, &prev, &followup_in, None, true);
+    let (targets, followup) = plan_reapply(
+        &prev,
+        &prev,
+        &followup_in,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, vec![0]);
     assert!(followup.is_empty());
-    let (targets, _) = plan_reapply(&prev, &prev, &BTreeMap::new(), None, true);
+    let (targets, _) = plan_reapply(
+        &prev,
+        &prev,
+        &BTreeMap::new(),
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert!(targets.is_empty());
 }
 
@@ -377,7 +514,7 @@ fn plan_reapply_transitions_queue_one_link_race_confirm() {
         &[dev("a", 1, true)],
         &BTreeMap::new(),
         None,
-        true,
+        InventoryRefreshKind::SettingsConfirmation,
     );
     assert_eq!(targets, vec![0]);
     assert_eq!(
@@ -388,7 +525,13 @@ fn plan_reapply_transitions_queue_one_link_race_confirm() {
         )])
     );
     let steady = [dev("a", 1, true)];
-    let (targets, followup) = plan_reapply(&steady, &steady, &followup, None, true);
+    let (targets, followup) = plan_reapply(
+        &steady,
+        &steady,
+        &followup,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, vec![0]);
     assert!(followup.is_empty());
 }
@@ -406,7 +549,7 @@ fn plan_reapply_reconnect_mid_boot_run_keeps_the_larger_budget() {
         &[dev("a", 1, true)],
         &followup_in,
         None,
-        true,
+        InventoryRefreshKind::SettingsConfirmation,
     );
     assert_eq!(targets, vec![0]);
     assert_eq!(
@@ -429,7 +572,7 @@ fn plan_reapply_wake_targets_get_a_confirm_retry_run() {
         &prev,
         &BTreeMap::new(),
         Some(VOLATILE_REAPPLY_CONFIRM_RETRIES),
-        false,
+        InventoryRefreshKind::Observed,
     );
     assert_eq!(targets, vec![0]);
     assert_eq!(
@@ -439,7 +582,13 @@ fn plan_reapply_wake_targets_get_a_confirm_retry_run() {
             VOLATILE_REAPPLY_CONFIRM_RETRIES
         )])
     );
-    let (targets, followup) = plan_reapply(&prev, &prev, &followup, None, true);
+    let (targets, followup) = plan_reapply(
+        &prev,
+        &prev,
+        &followup,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, vec![0]);
     assert_eq!(
         followup,
@@ -462,7 +611,7 @@ fn plan_reapply_device_wake_forces_the_link_race_budget() {
         &prev,
         &BTreeMap::new(),
         Some(RECONNECT_REAPPLY_CONFIRM_RETRIES),
-        false,
+        InventoryRefreshKind::Observed,
     );
     assert_eq!(targets, vec![0]);
     assert_eq!(
@@ -472,7 +621,13 @@ fn plan_reapply_device_wake_forces_the_link_race_budget() {
             RECONNECT_REAPPLY_CONFIRM_RETRIES,
         )])
     );
-    let (targets, followup) = plan_reapply(&prev, &prev, &followup, None, true);
+    let (targets, followup) = plan_reapply(
+        &prev,
+        &prev,
+        &followup,
+        None,
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert_eq!(targets, vec![0]);
     assert!(followup.is_empty());
 }
@@ -488,7 +643,7 @@ fn plan_reapply_skips_a_followup_that_went_offline() {
             VOLATILE_REAPPLY_CONFIRM_RETRIES,
         )]),
         None,
-        true,
+        InventoryRefreshKind::SettingsConfirmation,
     );
     assert!(targets.is_empty());
     assert!(followup.is_empty());
@@ -507,17 +662,27 @@ fn confirmation_budget_survives_config_key_adoption() {
     inventory.paired[0].slot = 1;
     let mut orchestrator = orchestrator(config.clone());
 
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(orchestrator.devices[0].config_key, legacy);
     assert!(orchestrator.needs_reapply_confirmation());
 
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
     assert!(config.adopt_route(&canonical, legacy, None));
     orchestrator.reload_config(config);
-    orchestrator.refresh_inventory_for_settings_confirmation(
-        std::slice::from_ref(&inventory),
-        &[],
-        false,
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
     );
 
     assert_eq!(orchestrator.devices[0].config_key, canonical.as_str());
@@ -536,11 +701,25 @@ fn orchestrator_exposes_only_the_bounded_confirmation_run() {
     let mut orchestrator = orchestrator(Config::default());
     let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
 
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orchestrator.needs_reapply_confirmation());
 
     for _ in 0..(VOLATILE_REAPPLY_CONFIRM_RETRIES + 2) {
-        orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert!(
             orchestrator.needs_reapply_confirmation(),
             "ordinary lifecycle snapshots must preserve the confirmation budget"
@@ -548,10 +727,13 @@ fn orchestrator_exposes_only_the_bounded_confirmation_run() {
     }
 
     for confirmations_left in (0..VOLATILE_REAPPLY_CONFIRM_RETRIES).rev() {
-        orchestrator.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
         assert_eq!(
             orchestrator.needs_reapply_confirmation(),
@@ -564,22 +746,42 @@ fn orchestrator_exposes_only_the_bounded_confirmation_run() {
 fn reconnect_broadcast_forces_one_confirming_reapply() {
     let mut orchestrator = orchestrator(Config::default());
     let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-        orchestrator.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
     }
     assert!(!orchestrator.needs_reapply_confirmation());
     orchestrator.reapply_reconnected_on_next_refresh();
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orchestrator.needs_reapply_confirmation());
-    orchestrator.refresh_inventory_for_settings_confirmation(
-        std::slice::from_ref(&inventory),
-        &[],
-        false,
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
     );
     assert!(!orchestrator.needs_reapply_confirmation());
 }
@@ -588,25 +790,45 @@ fn reconnect_broadcast_forces_one_confirming_reapply() {
 fn forced_reapply_requests_coalesce_to_the_larger_budget() {
     let mut orchestrator = orchestrator(Config::default());
     let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-        orchestrator.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
     }
     // A reconnect broadcast landing after a system wake (before its snapshot)
     // must not shrink the wake's boot-race ladder.
-    orchestrator.reapply_volatile_on_next_refresh();
+    orchestrator.reapply_after_system_resume();
     orchestrator.reapply_reconnected_on_next_refresh();
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for confirmations_left in (0..VOLATILE_REAPPLY_CONFIRM_RETRIES).rev() {
         assert!(orchestrator.needs_reapply_confirmation());
-        orchestrator.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
         assert_eq!(
             orchestrator.needs_reapply_confirmation(),
@@ -618,13 +840,7 @@ fn forced_reapply_requests_coalesce_to_the_larger_budget() {
 #[test]
 fn forced_reapply_holds_coalesced_requests_until_a_refresh_drains_them() {
     type Request = fn(ForcedReapply) -> ForcedReapply;
-    let requests: [(&str, Request, u8, bool); 3] = [
-        (
-            "settings reset",
-            ForcedReapply::settings_reset,
-            VOLATILE_REAPPLY_CONFIRM_RETRIES,
-            false,
-        ),
+    let requests: [(&str, Request, u8, bool); 2] = [
         (
             "device reconnect",
             ForcedReapply::device_reconnected,
@@ -638,9 +854,9 @@ fn forced_reapply_holds_coalesced_requests_until_a_refresh_drains_them() {
             true,
         ),
     ];
-    // Each base-4 digit of `code` is one request slot; 0 leaves it empty.
-    for code in 0..4_usize.pow(3) {
-        let sequence: Vec<_> = [code % 4, code / 4 % 4, code / 16]
+    // Each base-3 digit of `code` is one request slot; 0 leaves it empty.
+    for code in 0..3_usize.pow(3) {
+        let sequence: Vec<_> = [code % 3, code / 3 % 3, code / 9]
             .into_iter()
             .filter_map(|digit| digit.checked_sub(1))
             .map(|i| requests[i])

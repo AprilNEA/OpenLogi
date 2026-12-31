@@ -49,6 +49,8 @@ env:
 # - sccache stores compiler outputs individually, so jobs fetch only objects
 #   they need and can share unchanged dependencies across Cargo commands.
 # - only master/main writes CI caches; PR-scoped entries cannot warm other PRs.
+# - lean proofs caches nothing: Mathlib's prebuilt files come from its own cache
+#   server and unpack to about 8 GB.
 jobs:
   fmt:
     name: rustfmt
@@ -57,6 +59,7 @@ jobs:
       contents: read
     outputs:
       tests: ${{ steps.changes.outputs.tests }}
+      proofs: ${{ steps.changes.outputs.proofs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Reuse this runner to select test jobs without another build or runner.
@@ -83,6 +86,7 @@ jobs:
               - '.cargo/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/cargo-volume/**'
+              - '.github/actions/linux-build-deps/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.rustfmt.toml'
@@ -92,6 +96,9 @@ jobs:
               - 'devenv.*'
               - '.envrc'
               - 'flake.*'
+              - '!**/*.md'
+            proofs:
+              - 'proofs/**'
               - '!**/*.md'
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
@@ -161,6 +168,8 @@ jobs:
         run: xargs shellcheck < "${RUNNER_TEMP}/shell-scripts"
       - name: shfmt
         run: xargs shfmt -d < "${RUNNER_TEMP}/shell-scripts"
+      - name: Linux installer smoke tests
+        run: sh packaging/linux/tests/install-smoke.sh
 
   clippy:
     name: clippy
@@ -179,13 +188,7 @@ jobs:
         with:
           version: "v0.23.0"
       - uses: ./.github/actions/cargo-volume
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The floor tracks current stable (see `rust-version` in the root Cargo.toml),
@@ -229,13 +232,7 @@ jobs:
         with:
           version: "v0.23.0"
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+        uses: ./.github/actions/linux-build-deps
       - uses: ./.github/actions/cargo-volume
       - run: cargo check --workspace --all-targets
 
@@ -273,8 +270,7 @@ jobs:
           cargo doc --workspace --no-deps --document-private-items \
             --exclude openlogi-ui \
             --exclude openlogi-desktop \
-            --exclude openlogi-overlay \
-            --exclude openlogi-agent
+            --exclude openlogi-overlay
 
   test-linux:
     needs: fmt
@@ -294,13 +290,7 @@ jobs:
         with:
           version: "v0.23.0"
       - uses: ./.github/actions/cargo-volume
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo test --workspace --exclude openlogi-desktop
 
   test-macos:
@@ -474,6 +464,44 @@ jobs:
       # the config file, and a config file needs a filesystem.
       - run: cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown
 
+  # The Lean models and proofs in `proofs/`, which Cargo does not build. A proof
+  # covers a model, not the Rust code, so nothing here notices a change to the
+  # Rust code that a model describes.
+  lean:
+    needs: fmt
+    # A formatting failure must not suppress the proofs after successful path detection.
+    if: ${{ !cancelled() && needs.fmt.outputs.proofs == 'true' }}
+    name: lean proofs
+    # `lake check` builds inside bwrap, which needs a privileged runner
+    # container for pivot_root. The job peaks at about 9 GB.
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-8x16-with-features
+      - namespace-features:container.privileged=true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: proofs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Only elan and Mathlib's prebuilt files. The checks are commands of their
+      # own, so that `cargo xtask ci lean` runs the same ones.
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
+        with:
+          lake-package-directory: proofs
+          auto-config: false
+          use-github-cache: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+      # `lake lint` reads only what `OpenLogi.lean` imports.
+      - run: lake exe mk_all --check
+      - run: lake build --wfail
+      - run: lake lint
+      # Replays every proof in the kernel and rejects added axioms. The kernel
+      # runs on one core for about 13 minutes.
+      - run: lake check
+
   # The one status check the master ruleset requires. Requiring this job
   # instead of each job above keeps the ruleset valid across job renames and
   # matrix changes here; a job missing from `needs` is a job that cannot block
@@ -500,6 +528,7 @@ jobs:
       - clippy-windows
       - clippy-macos
       - wasm
+      - lean
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     permissions: {}
     steps:

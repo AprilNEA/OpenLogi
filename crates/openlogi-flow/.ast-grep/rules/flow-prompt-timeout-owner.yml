@@ -1,0 +1,34 @@
+id: flow-prompt-timeout-owner
+language: rust
+severity: error
+message: Use openlogi_flow::pairing::prompt_timeout to interpret a peer's zero timeout.
+files:
+  - crates/openlogi-flow/src/**/*.rs
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+rule:
+  all:
+    - pattern: $PROMPT.timeout_ms == 0
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^prompt_timeout$'
+---
+id: flow-protocol-range-owner
+language: rust
+severity: error
+message: Validate and intersect protocol versions through negotiation::ProtocolRange.
+files:
+  - crates/openlogi-flow/src/**/*.rs
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+ignores:
+  - crates/openlogi-flow/src/negotiation.rs
+rule:
+  all:
+    - kind: binary_expression
+    - any:
+        - pattern: $HELLO.proto_min == 0
+        - pattern: $HELLO.proto_min > $HELLO.proto_max
+        - pattern: $MIN == 0 || $MIN > $MAX
