@@ -6794,7 +6794,6 @@ name = "openlogi-permissions"
 version = "0.9.1"
 dependencies = [
  "objc2 0.6.4",
- "objc2-io-kit",
  "opener",
  "openlogi-camera",
  "openlogi-core",
