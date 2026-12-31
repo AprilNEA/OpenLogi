@@ -18,7 +18,8 @@ use openlogi_core::binding::{
 
 use super::action_icons::action_icon_path;
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, action_rows_with, add_field_editor, application_editor, editor_section,
+    ActionOffer, PickFn, WorkflowScope, action_rows_with, add_field_editor, application_editor,
+    editor_section, workflow_button,
 };
 use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
@@ -31,8 +32,7 @@ const LIBRARY_FADE_H: f32 = 24.;
 
 type ValidationFn = Rc<dyn Fn(Option<PowerUserKind>, &mut gpui::App)>;
 
-/// [`PowerUserKind::Workflow`] needs a multi-step list editor this panel
-/// doesn't have yet, so it stays keyboard-only for now.
+/// Retained inputs and callbacks for the slot's parameterized actions.
 pub(super) struct PowerUserInputs {
     pub(super) type_text: Entity<InputState>,
     pub(super) applescript: Entity<InputState>,
@@ -127,28 +127,20 @@ pub(super) fn action_library(
                     &power_user.on_pick(slot),
                     pal,
                 ))
-                .child(text_action_editor(
-                    slot,
-                    TextEditorKind::TypeText,
-                    &power_user.type_text,
-                    power_user,
-                    pal,
-                ))
-                .when(PowerUserKind::RunAppleScript.is_available(), |library| {
-                    library.child(text_action_editor(
-                        slot,
-                        TextEditorKind::RunAppleScript,
-                        &power_user.applescript,
-                        power_user,
-                        pal,
-                    ))
-                })
-                .child(text_action_editor(
-                    slot,
-                    TextEditorKind::RunShellCommand,
-                    &power_user.shell_command,
-                    power_user,
-                    pal,
+                .children(
+                    [
+                        (TextEditorKind::TypeText, &power_user.type_text),
+                        (TextEditorKind::RunAppleScript, &power_user.applescript),
+                        (TextEditorKind::RunShellCommand, &power_user.shell_command),
+                    ]
+                    .into_iter()
+                    .filter(|(kind, _)| kind.power_user_kind().is_available())
+                    .map(|(kind, input)| text_action_editor(slot, kind, input, power_user, pal)),
+                )
+                .child(workflow_button(
+                    current_action.as_ref(),
+                    &power_user.on_pick(slot),
+                    WorkflowScope::Ring,
                 ))
                 .children(action_sections(slot, current_action.as_ref(), pal)),
             library_scroll,

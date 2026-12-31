@@ -117,6 +117,8 @@ Things OpenLogi does that Options+ won't:
     </tr>
 </table>
 
+Build and edit [workflows](docs/CONFIGURATION.md#workflows) from a keyboard key, mouse button, or Actions Ring slot. Add text, shortcuts, delays, and script steps, then reorder them before saving.
+
 Per-application profiles switch with the focused app. An `[apps]` alias lets one profile follow an application across platforms.
 
 ### Pointer and scrolling

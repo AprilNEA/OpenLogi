@@ -15,6 +15,7 @@ use openlogi_core::binding::{
 };
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
+pub(crate) use self::workflow::{WorkflowEditor, WorkflowScope, workflow_button};
 use crate::features::keyboard::editors::TextEditorKind;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
@@ -22,6 +23,7 @@ use crate::ui::section::section_label;
 use crate::ui::theme::{Palette, Typography as _};
 
 mod shortcut_recorder;
+mod workflow;
 
 pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 

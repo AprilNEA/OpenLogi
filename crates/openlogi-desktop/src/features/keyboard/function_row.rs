@@ -35,18 +35,14 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _, v_flex,
 };
-use openlogi_core::binding::{
-    Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage, WorkflowStep,
-};
+use openlogi_core::binding::{Action, ActionRingIcon, ButtonId, GKeyProfile, KeypadPage};
 use openlogi_core::config::GamingKeyMode;
 
-use super::editors::{
-    PowerUserKind, TextEditorKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
-};
+use super::editors::{PowerUserKind, TextEditorKind, text_editor_placeholder, text_editor_seed};
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
-    ActionOffer, PickFn, action_icon_path, action_rows_with, compact_panel, divider,
-    editor_scroll_list, editor_section,
+    ActionOffer, PickFn, WorkflowEditor, action_icon_path, action_rows_with, compact_panel,
+    divider, editor_scroll_list, editor_section,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
@@ -174,15 +170,13 @@ pub(crate) enum EditorState {
     },
     Workflow {
         target: EditorTarget,
-        steps: Vec<WorkflowStep>,
+        editor: Entity<WorkflowEditor>,
     },
 }
 
 pub(crate) enum EditorTransition<'a> {
     Close,
     MarkInvalid,
-    PushWorkflowStep(WorkflowStep),
-    RemoveWorkflowStep(usize),
     CommitText {
         expected_target: &'a KeyTarget,
         raw_text: String,
@@ -193,6 +187,7 @@ pub(crate) enum EditorTransition<'a> {
     },
     CommitWorkflow {
         expected_target: &'a KeyTarget,
+        picked: Action,
     },
 }
 
@@ -474,23 +469,6 @@ impl FunctionRowView {
                     EditorOutcome::Refused
                 }
             },
-            EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
-                EditorState::Workflow { steps, .. } => {
-                    steps.push(step);
-                    EditorOutcome::Applied
-                }
-                EditorState::Closed
-                | EditorState::CustomShortcut { .. }
-                | EditorState::Text { .. }
-                | EditorState::Application { .. } => EditorOutcome::Refused,
-            },
-            EditorTransition::RemoveWorkflowStep(idx) => match &mut self.editor {
-                EditorState::Workflow { steps, .. } if idx < steps.len() => {
-                    steps.remove(idx);
-                    EditorOutcome::Applied
-                }
-                _ => EditorOutcome::Refused,
-            },
             EditorTransition::CommitText {
                 expected_target,
                 raw_text,
@@ -505,12 +483,15 @@ impl FunctionRowView {
                 let target = target.clone();
                 self.finish_target_commit(&target, expected_target, picked)
             }
-            EditorTransition::CommitWorkflow { expected_target } => {
-                let EditorState::Workflow { target, steps, .. } = &self.editor else {
+            EditorTransition::CommitWorkflow {
+                expected_target,
+                picked,
+            } => {
+                let EditorState::Workflow { target, .. } = &self.editor else {
                     return EditorOutcome::Refused;
                 };
-                let (target, steps) = (target.clone(), steps.clone());
-                self.finish_target_commit(&target, expected_target, Action::Workflow(steps))
+                let target = target.clone();
+                self.finish_target_commit(&target, expected_target, picked)
             }
         }
     }
@@ -568,10 +549,38 @@ impl FunctionRowView {
                 input: input(),
                 invalid: false,
             },
-            PowerUserKind::Workflow => EditorState::Workflow {
-                target,
-                steps: workflow_editor_seed(current_action.as_ref()),
-            },
+            PowerUserKind::Workflow => {
+                let view = cx.weak_entity();
+                let cancel = view.clone();
+                let expected = target.key_target.clone();
+                let editor = cx.new(|cx| {
+                    WorkflowEditor::new(
+                        current_action.as_ref(),
+                        Rc::new(move |action, _, cx| {
+                            let outcome = view.update(cx, |view, cx| {
+                                let outcome =
+                                    view.transition_editor(EditorTransition::CommitWorkflow {
+                                        expected_target: &expected,
+                                        picked: action,
+                                    });
+                                cx.notify();
+                                outcome
+                            });
+                            if let Ok(EditorOutcome::Commit { target, action }) = outcome {
+                                AppState::apply(cx, |state| {
+                                    commit_key_action(state, &target, Some(action))
+                                });
+                            }
+                        }),
+                        Rc::new(move |_, cx| {
+                            let _ = cancel.update(cx, FunctionRowView::close_editor);
+                        }),
+                        window,
+                        cx,
+                    )
+                });
+                EditorState::Workflow { target, editor }
+            }
         };
         cx.notify();
     }
@@ -669,33 +678,6 @@ impl FunctionRowView {
             | EditorState::Text { input, .. }
             | EditorState::Application { input, .. } => Some(input.clone()),
             EditorState::Closed | EditorState::Workflow { .. } => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn workflow_draft(&self) -> &[WorkflowStep] {
-        match &self.editor {
-            EditorState::Workflow { steps, .. } => steps,
-            EditorState::Closed
-            | EditorState::CustomShortcut { .. }
-            | EditorState::Text { .. }
-            | EditorState::Application { .. } => &[],
-        }
-    }
-
-    pub(crate) fn push_workflow_step(&mut self, step: WorkflowStep, cx: &mut Context<Self>) {
-        if self.transition_editor(EditorTransition::PushWorkflowStep(step))
-            == EditorOutcome::Applied
-        {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn remove_workflow_step(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.transition_editor(EditorTransition::RemoveWorkflowStep(idx))
-            == EditorOutcome::Applied
-        {
-            cx.notify();
         }
     }
 }
