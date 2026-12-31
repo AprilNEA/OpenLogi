@@ -340,8 +340,10 @@ mod tests {
     use openlogi_core::microphone::MicrophoneChange;
     use openlogi_ipc::testing::in_memory_agent;
     use openlogi_ipc::{AgentRequest, AgentResponse};
+    use tokio::sync::oneshot;
 
     use super::super::request::{LinkLost, SetFnLock, SetLight, SetMicrophone};
+    use super::super::tests::snapshot;
     use super::*;
     use crate::state::tests::host_microphone::{BLUE_YETI_ID, yeti};
     use crate::state::{ConfigKey, WriteId};
@@ -663,50 +665,197 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn losing_connection_settles_a_microphone_answer_without_its_snapshot() {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (client, _reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+
+        let write = answer_microphone_write(&mut owner, &update_tx).await;
+        let before_the_loss = delivered(&mut updates);
+        owner.lose(Instant::now(), &update_tx).await;
+
+        assert!(
+            before_the_loss.is_empty(),
+            "no snapshot reported the write yet: {before_the_loss:?}"
+        );
+        assert_eq!(delivered(&mut updates), [Delivered::Unavailable(write)]);
+    }
+
+    /// Writes can be answered faster than the state is read. Each answer needs
+    /// a read begun after it, and must not cancel the one that an earlier
+    /// answer waits for.
+    #[tokio::test(start_paused = true)]
+    async fn a_microphone_answer_settles_on_its_own_read_while_later_answers_wait() {
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (client, mut reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+        let _before_the_writes = begun_read(&mut owner, &mut reads).await;
+        let first = answer_microphone_write(&mut owner, &update_tx).await;
+        let after_the_first = begun_read(&mut owner, &mut reads).await;
+        let second = answer_microphone_write(&mut owner, &update_tx).await;
+        let third = answer_microphone_write(&mut owner, &update_tx).await;
+
+        let _ = after_the_first.send(());
+        publish_next_state(&mut owner, &update_tx).await;
+        let on_the_first_read = delivered(&mut updates);
+        let after_the_others = begun_read(&mut owner, &mut reads).await;
+        let _ = after_the_others.send(());
+        publish_next_state(&mut owner, &update_tx).await;
+        let on_the_second_read = delivered(&mut updates);
+
+        assert_eq!(
+            on_the_first_read,
+            [Delivered::State, Delivered::Answered(first)]
+        );
+        assert_eq!(
+            on_the_second_read,
+            [
+                Delivered::State,
+                Delivered::Answered(second),
+                Delivered::Answered(third)
+            ]
+        );
+    }
+
+    /// The deadline of the read bounds the wait of the first answer, however
+    /// many answers follow it.
+    #[tokio::test(start_paused = true)]
+    async fn later_microphone_answers_do_not_extend_the_wait_for_a_read_that_hangs() {
+        let alone = wait_on_a_hanging_read(None).await;
+
+        let followed = wait_on_a_hanging_read(Some(alone / 2)).await;
+
+        assert!(
+            followed < alone + alone / 4,
+            "{followed:?} instead of {alone:?}"
+        );
+    }
+
+    /// How long a microphone answer waits when the agent never answers the read
+    /// begun after it. A second write is answered `second_answer_after` that.
+    async fn wait_on_a_hanging_read(second_answer_after: Option<Duration>) -> Duration {
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (client, mut reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+        let first = answer_microphone_write(&mut owner, &update_tx).await;
+        let answered = tokio::time::Instant::now();
+        let _hanging = begun_read(&mut owner, &mut reads).await;
+        let mut settled = vec![Delivered::Unavailable(first)];
+        if let Some(delay) = second_answer_after {
+            let early = tokio::time::timeout(delay, owner.next_event()).await;
+            assert!(early.is_err(), "the read is still in time");
+            let second = answer_microphone_write(&mut owner, &update_tx).await;
+            settled.push(Delivered::Unavailable(second));
+        }
+
+        let ended = owner.next_event().await;
+        assert!(matches!(ended, ConnectionEvent::Observed(Err(_))));
+        owner.lose(Instant::now(), &update_tx).await;
+        assert_eq!(delivered(&mut updates), settled);
+        answered.elapsed()
+    }
+
+    /// An agent that applies every microphone write at once, and answers a read
+    /// of its state only when the test releases that read.
+    fn agent_with_held_reads() -> (AgentClient, mpsc::UnboundedReceiver<oneshot::Sender<()>>) {
+        let (begun, reads) = mpsc::unbounded_channel();
         let client = in_memory_agent(
-            |request| {
+            move |request| {
+                let begun = begun.clone();
                 Box::pin(async move {
                     match request {
                         AgentRequest::SetMicrophone { .. } => {
                             Ok(AgentResponse::SetMicrophone(Ok(yeti(true))))
                         }
-                        _ => std::future::pending().await,
+                        AgentRequest::Observe { .. } => {
+                            let (release, released) = oneshot::channel();
+                            let _ = begun.send(release);
+                            if released.await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                            Ok(AgentResponse::Observe(Observation {
+                                generation: 1,
+                                snapshot: snapshot(false),
+                            }))
+                        }
+                        other => panic!("unexpected request: {other:?}"),
                     }
                 })
             },
             std::future::pending(),
         );
-        let now = Instant::now();
-        let mut owner = ConnectionOwner::cold(now);
-        owner.connect_client(client);
-        let sent = WriteId::next();
+        (client, reads)
+    }
+
+    /// The next read of the state to reach the agent. Sending releases it.
+    async fn begun_read(
+        owner: &mut ConnectionOwner,
+        reads: &mut mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    ) -> oneshot::Sender<()> {
+        let begun = async {
+            tokio::select! {
+                _ = owner.next_event() => panic!("nothing was answered yet"),
+                read = reads.recv() => read.expect("the agent runs"),
+            }
+        };
+        bounded("the next read of the state", begun).await
+    }
+
+    async fn answer_microphone_write(
+        owner: &mut ConnectionOwner,
+        updates: &UpdateSender,
+    ) -> WriteId {
+        let write = WriteId::next();
         let mute = SetMicrophone {
             id: BLUE_YETI_ID.to_owned(),
             change: MicrophoneChange::Muted(true),
-            write: sent,
+            write,
         };
-        assert!(owner.spawn_command(mute.into(), &update_tx).is_ok());
+        assert!(owner.spawn_command(mute.into(), updates).is_ok());
         let answered = bounded("the microphone's answer", owner.next_event()).await;
         let ConnectionEvent::CommandFinished(Ok((generation, delivery))) = answered else {
-            panic!("no snapshot was sent");
+            panic!("only the write is answered");
         };
-
         let _ = owner
-            .accept_reply(generation, delivery, &update_tx, now)
+            .accept_reply(generation, delivery, updates, Instant::now())
             .await;
-        let before_the_loss = updates.try_recv().is_ok();
-        owner.lose(now, &update_tx).await;
+        write
+    }
 
-        assert!(!before_the_loss, "no snapshot reported the write yet");
-        assert!(matches!(
-            updates.try_recv(),
-            Ok(GuiUpdate::MicrophoneWritten {
-                write,
-                result: None,
-                ..
-            }) if write == sent
-        ));
-        assert!(updates.try_recv().is_err(), "a write is answered once");
+    async fn publish_next_state(owner: &mut ConnectionOwner, updates: &UpdateSender) {
+        let read = bounded("the released read of the state", owner.next_event()).await;
+        let ConnectionEvent::Observed(Ok(Some(snapshot))) = read else {
+            panic!("only the state is read");
+        };
+        owner.publish_state(snapshot, updates);
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Delivered {
+        State,
+        Answered(WriteId),
+        Unavailable(WriteId),
+    }
+
+    /// What the GUI received since the last call, in order.
+    fn delivered(updates: &mut mpsc::UnboundedReceiver<GuiUpdate>) -> Vec<Delivered> {
+        std::iter::from_fn(|| updates.try_recv().ok())
+            .map(|update| match update {
+                GuiUpdate::Snapshot(_) => Delivered::State,
+                GuiUpdate::MicrophoneWritten {
+                    write,
+                    result: Some(Ok(_)),
+                    ..
+                } => Delivered::Answered(write),
+                GuiUpdate::MicrophoneWritten {
+                    write,
+                    result: None,
+                    ..
+                } => Delivered::Unavailable(write),
+                _ => panic!("only states and microphone answers were expected"),
+            })
+            .collect()
     }
 
     #[tokio::test(start_paused = true)]

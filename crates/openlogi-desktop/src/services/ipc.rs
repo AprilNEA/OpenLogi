@@ -1541,7 +1541,7 @@ mod tests {
     }
 
     /// The tests tell snapshots apart by the camera flag.
-    fn snapshot(camera_active: bool) -> AgentSnapshot {
+    pub(super) fn snapshot(camera_active: bool) -> AgentSnapshot {
         AgentSnapshot {
             status: AgentStatus {
                 accessibility_granted: true,
