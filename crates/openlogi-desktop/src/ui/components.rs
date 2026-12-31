@@ -367,6 +367,8 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) struct MenuRow {
     base: BaseButton,
     selected: bool,
+    choice: bool,
+    selector: Option<String>,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
 }
@@ -376,9 +378,33 @@ impl MenuRow {
         Self {
             base: BaseButton::new(id),
             selected: false,
+            choice: false,
+            selector: None,
             children: Vec::new(),
             on_click: None,
         }
+    }
+
+    pub(crate) fn choice(id: impl Into<ElementId>, icon: Icon, label: impl IntoElement) -> Self {
+        Self {
+            choice: true,
+            ..Self::new(id)
+        }
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(icon.size_4().flex_none())
+                .child(label),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
+        let selector = selector();
+        self.base = self.base.debug_selector(|| selector.clone());
+        self.selector = Some(selector);
+        self
     }
 
     #[must_use]
@@ -443,6 +469,21 @@ impl RenderOnce for MenuRow {
             .pressable_fill(selected, pal)
             .focus_visible(move |style| style.focus_ring(pal))
             .children(self.children)
+            .when(self.choice && selected, |row| {
+                row.child(
+                    div()
+                        .when_some(self.selector, |check, selector| {
+                            check.debug_selector(|| format!("{selector}-check"))
+                        })
+                        .size_3()
+                        .flex_none()
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size_3()
+                                .text_color(theme::accent()),
+                        ),
+                )
+            })
             .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })

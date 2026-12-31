@@ -1766,45 +1766,23 @@ impl FunctionRowView {
         };
         rows.push(
             v_flex().child(
-                MenuRow::new("panel-native")
-                    .debug_selector(|| "key-panel-native".into())
-                    .selected(uses_default)
-                    .role(Role::MenuItem)
-                    .aria_label(resting.clone())
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(resting_icon)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(div().child(resting)),
-                    )
-                    .when(uses_default, |row| {
-                        row.child(
-                            div()
-                                .debug_selector(|| "key-panel-native-check".into())
-                                .flex_none()
-                                .size_3()
-                                .child(
-                                    gpui_kit::component::Icon::new(
-                                        gpui_kit::component::IconName::Check,
-                                    )
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                                ),
-                        )
-                    })
-                    .on_click(move |_ev, _window, cx| {
-                        AppState::apply(cx, |state| {
-                            commit_key_action(state, &target_for_native, None)
-                        });
-                        view_for_native.update(cx, |_, vcx| vcx.notify());
-                    }),
+                MenuRow::choice(
+                    "panel-native",
+                    gpui_kit::component::Icon::empty()
+                        .path(resting_icon)
+                        .text_color(pal.text_muted),
+                    resting.clone(),
+                )
+                .debug_selector(|| "key-panel-native".into())
+                .selected(uses_default)
+                .role(Role::MenuItem)
+                .aria_label(resting.clone())
+                .on_click(move |_ev, _window, cx| {
+                    AppState::apply(cx, |state| {
+                        commit_key_action(state, &target_for_native, None)
+                    });
+                    view_for_native.update(cx, |_, vcx| vcx.notify());
+                }),
             ),
         );
         rows.extend(panel_action_rows(
@@ -1961,39 +1939,23 @@ fn panel_action_rows(
                         let view = view.clone();
                         let row_target = target.clone();
                         let selected = power_user_selected(current, kind);
-                        MenuRow::new(format!("panel-power-{idx}"))
-                            .debug_selector(move || format!("panel-power-{idx}"))
-                            .selected(selected)
-                            .role(Role::MenuItem)
-                            .aria_label(label.clone())
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        svg()
-                                            .path(*icon_path)
-                                            .size_4()
-                                            .flex_none()
-                                            .text_color(pal.text_muted),
-                                    )
-                                    .child(div().child(label.clone())),
-                            )
-                            .when(selected, |s| {
-                                s.child(
-                                    gpui_kit::component::Icon::new(
-                                        gpui_kit::component::IconName::Check,
-                                    )
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                                )
-                            })
-                            .on_click(move |_ev, _window, cx| {
-                                let row_target = row_target.clone();
-                                view.update(cx, |v, vcx| {
-                                    v.open_editor_for_target(kind, row_target, vcx);
-                                });
-                            })
+                        MenuRow::choice(
+                            format!("panel-power-{idx}"),
+                            gpui_kit::component::Icon::empty()
+                                .path(*icon_path)
+                                .text_color(pal.text_muted),
+                            label.clone(),
+                        )
+                        .debug_selector(move || format!("panel-power-{idx}"))
+                        .selected(selected)
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .on_click(move |_ev, _window, cx| {
+                            let row_target = row_target.clone();
+                            view.update(cx, |v, vcx| {
+                                v.open_editor_for_target(kind, row_target, vcx);
+                            });
+                        })
                     }),
             ),
     );

@@ -3,28 +3,27 @@
 use std::rc::Rc;
 
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle,
+    Entity, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
     StatefulInteractiveElement as _, Styled, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, rgb, svg,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::base::ScrollBounce;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
+    Icon, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, Category, KeyCombo, RingAction,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, KeyCombo, RingAction,
 };
 
 use super::action_icons::action_icon_path;
 use crate::features::binding_editor::{
-    PickFn, add_field_editor, application_editor, editor_section,
+    ActionOffer, PickFn, action_rows_with, add_field_editor, application_editor, editor_section,
 };
 use crate::features::keyboard::editors::{PowerUserKind, TextEditorKind};
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
-use crate::ui::components::MenuRow;
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
 /// The library ends with as much padding, so its last row can scroll clear of
 /// the fade.
@@ -327,73 +326,24 @@ fn text_action_editor(
     )
 }
 
-fn action_sections(
-    slot: ActionRingSlot,
-    current: Option<&Action>,
-    pal: Palette,
-) -> impl Iterator<Item = impl IntoElement> {
-    let mut index = 0usize;
-    ring_catalog().into_iter().map(move |(category, actions)| {
-        v_flex()
-            .child(editor_section(
-                rust_i18n::t!(category.translation_key()),
-                pal,
-            ))
-            .children(actions.into_iter().map(|action| {
-                let selected = current == Some(&action);
-                let action_to_commit = action.clone();
-                let label = localized_action_label(&action);
-                let icon_path = action_icon_path(&action);
-                let row_index = index;
-                index += 1;
-                MenuRow::new(("ring-action", row_index))
-                    .role(Role::MenuItem)
-                    .aria_label(label.clone())
-                    .selected(selected)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(icon_path)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(label),
-                    )
-                    .when(selected, |row| {
-                        row.child(
-                            Icon::new(IconName::Check)
-                                .size_3()
-                                .text_color(rgb(theme::ACCENT_BLUE)),
-                        )
-                    })
-                    .on_click(move |_, _, cx| {
-                        commit_action(slot, action_to_commit.clone(), cx);
-                    })
-            }))
-    })
-}
-
-fn ring_catalog() -> Vec<(Category, Vec<Action>)> {
-    let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
-    for action in Action::catalog() {
-        if RingAction::new(action.clone()).is_err() {
-            continue;
-        }
-        let category = action.category();
-        if let Some((_, actions)) = sections
-            .iter_mut()
-            .find(|(candidate, _)| *candidate == category)
-        {
-            actions.push(action);
-        } else {
-            sections.push((category, vec![action]));
-        }
-    }
-    sections
+fn action_sections(slot: ActionRingSlot, current: Option<&Action>, pal: Palette) -> Vec<gpui::Div> {
+    let hidden = Action::catalog()
+        .into_iter()
+        .filter(|action| RingAction::new(action.clone()).is_err())
+        .collect::<Vec<_>>();
+    let on_pick: PickFn = Rc::new(move |action, _, cx| commit_action(slot, action, cx));
+    action_rows_with(
+        "ring-action",
+        current,
+        "",
+        ActionOffer {
+            hidden: &hidden,
+            icon: Some(action_icon_path),
+            ..ActionOffer::default()
+        },
+        &on_pick,
+        pal,
+    )
 }
 
 fn commit_action(slot: ActionRingSlot, action: Action, cx: &mut gpui::App) {
@@ -413,6 +363,8 @@ fn commit_icon(slot: ActionRingSlot, icon: Option<ActionRingIcon>, cx: &mut gpui
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::theme;
+
     use gpui::{
         AppContext as _, Context, Render, ScrollDelta, ScrollEvent, ScrollHandle, TestAppContext,
         Window, point, px,
@@ -624,6 +576,10 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
+        assert!(cx.debug_bounds("ring-action-MissionControl").is_some());
+        assert!(cx.debug_bounds("ring-action-None").is_none());
+        assert!(cx.debug_bounds("ring-action-ShowActionsRing").is_none());
+
         let card = cx
             .debug_bounds("ring-slot-editor")
             .expect("the slot editor renders");
@@ -643,23 +599,6 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(library_scroll.offset().y < px(0.0), "the library scrolls");
         assert_eq!(cx.debug_bounds("ring-custom-shortcut"), Some(shortcut));
-    }
-
-    #[test]
-    fn ring_catalog_is_categorized_and_excludes_invalid_actions() {
-        let sections = ring_catalog();
-        assert!(
-            sections
-                .iter()
-                .any(|(category, _)| *category == Category::Navigation)
-        );
-        let actions = sections
-            .into_iter()
-            .flat_map(|(_, actions)| actions)
-            .collect::<Vec<_>>();
-        assert!(actions.contains(&Action::MissionControl));
-        assert!(!actions.contains(&Action::None));
-        assert!(!actions.contains(&Action::ShowActionsRing));
     }
 
     #[test]

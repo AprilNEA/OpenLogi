@@ -374,28 +374,32 @@ impl ComponentGallery {
             v_flex()
                 .gap_1()
                 .child(
-                    MenuRow::new("gallery-menu-primary")
-                        .role(Role::MenuItem)
-                        .aria_label("Primary action")
-                        .selected(self.menu_selected == 0)
-                        .child("Primary action")
-                        .child(Icon::new(IconName::ChevronRight).size_3())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu_selected = 0;
-                            cx.notify();
-                        })),
+                    MenuRow::choice(
+                        "gallery-menu-primary",
+                        Icon::empty().path("action-icons/mouse.svg"),
+                        "Primary action",
+                    )
+                    .role(Role::MenuItem)
+                    .aria_label("Primary action")
+                    .selected(self.menu_selected == 0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_selected = 0;
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    MenuRow::new("gallery-menu-secondary")
-                        .role(Role::MenuItem)
-                        .aria_label("Secondary action")
-                        .selected(self.menu_selected == 1)
-                        .child("Secondary action")
-                        .child(Icon::new(IconName::ChevronRight).size_3())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu_selected = 1;
-                            cx.notify();
-                        })),
+                    MenuRow::choice(
+                        "gallery-menu-secondary",
+                        Icon::empty().path("action-icons/keyboard.svg"),
+                        "Secondary action",
+                    )
+                    .role(Role::MenuItem)
+                    .aria_label("Secondary action")
+                    .selected(self.menu_selected == 1)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_selected = 1;
+                        cx.notify();
+                    })),
                 ),
             pal,
         )
