@@ -18,7 +18,7 @@ Public entry points include:
 - `list_pairing_receivers`, `run_pairing`, and `unpair` for receiver pairing.
 - `get_dpi`, `set_dpi`, SmartShift, high-resolution wheel, thumbwheel, and
   reprogrammable-control helpers for supported HID++ features.
-- `set_keyboard_color_with` for solid keyboard RGB over a selected feature,
+- `set_keyboard_color_with` for a solid `openlogi_core::color::Rgb` over a selected feature,
   with the lighting worker retaining ownership through cleanup.
 - `dump_features` and `dump_reprog_reporting` for diagnostics.
 - `run_keyboard_capture_session` with a `KeyboardWanted` set of HID++

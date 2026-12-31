@@ -56,7 +56,7 @@ pub async fn run(args: LightingArgs) -> Result<()> {
 
     let method: LightingMethod = args.method.into();
     println!("setting {name} ({route}) to #{r:02x}{g:02x}{b:02x} via {method:?}");
-    openlogi_hid::set_keyboard_color_with(&route, method, r, g, b).await?;
+    openlogi_hid::set_keyboard_color_with(&route, method, args.color).await?;
     println!("done — {name} should now be solid #{r:02x}{g:02x}{b:02x}");
     Ok(())
 }

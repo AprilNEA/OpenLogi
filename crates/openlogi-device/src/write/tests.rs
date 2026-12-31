@@ -307,7 +307,7 @@ fn status_match_preserves_absent_torque() {
 
 #[test]
 fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
-    let frames = per_key_frames(0x03, 0x27, 0x11, 0x22, 0x33);
+    let frames = per_key_frames(0x03, 0x27, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33));
 
     assert_eq!(frames.len(), 17);
     assert!(frames.iter().all(|report| report.len() == 64));
@@ -396,7 +396,7 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
 
     // The scripted device reports no 0x8070 effect engine, so Auto must fall
     // back to 0x8080 without opening a second transport.
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let written = handle.written_reports();
     let very_long: Vec<_> = written
@@ -652,7 +652,7 @@ async fn a_keyboard_with_only_per_key_v2_can_be_coloured() -> Result<(), WriteEr
         },
     );
 
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let written = handle.written_reports();
     let long_on = |function: u8| {
@@ -706,7 +706,7 @@ async fn a_per_key_v2_request_answered_busy_is_resent() -> Result<(), WriteError
         },
     );
 
-    set_keyboard_color_on(&shared, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33)).await?;
 
     let commits = handle
         .written_reports()
@@ -734,7 +734,7 @@ async fn a_per_key_v2_request_that_stays_busy_fails_after_the_backoff() {
         },
     );
 
-    let error = set_keyboard_color_on(&shared, 0x11, 0x22, 0x33)
+    let error = set_keyboard_color_on(&shared, openlogi_core::color::Rgb::new(0x11, 0x22, 0x33))
         .await
         .expect_err("a commit that stays Busy must fail");
 
@@ -1715,7 +1715,12 @@ async fn a_fixed_colour_targets_each_zones_own_fixed_effect() -> Result<(), Writ
     ];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     assert_eq!(zone_effect_writes(&handle), [(0, 2), (1, 2)]);
     Ok(())
@@ -1737,7 +1742,12 @@ async fn a_fixed_colour_reaches_every_reported_zone() -> Result<(), WriteError> 
     ];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     assert_eq!(
         zone_effect_writes(&handle),
@@ -1751,8 +1761,12 @@ async fn a_keyboard_whose_zones_offer_no_fixed_colour_is_not_written() {
     const ZONES: ScriptedZones = &[(0x0001, &[0x0003, 0x0004]), (0x0002, &[0x0000])];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1769,8 +1783,12 @@ async fn a_keyboard_reporting_no_zones_is_not_written() {
     // The writer used to guess effect index 1 on zones 0..4 here.
     let (shared, handle) = color_led_effects_shared(&[]).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1790,8 +1808,12 @@ async fn a_zone_whose_info_is_rejected_is_not_written_with_a_guessed_index() {
     const ZONES: ScriptedZones = &[(0x0042, &[0x0003, 0x0004])];
     let (shared, handle) = color_led_effects_shared(ZONES).await;
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::Effects, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::Effects,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1836,8 +1858,12 @@ async fn a_rejected_per_key_frame_fails_the_write_before_the_commit() {
         },
     );
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1868,8 +1894,12 @@ async fn a_rejected_per_key_commit_fails_the_write() {
         },
     );
 
-    let result =
-        set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await;
+    let result = set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await;
 
     assert_eq!(
         result,
@@ -1895,7 +1925,12 @@ async fn per_key_frames_are_fenced_before_their_one_commit() -> Result<(), Write
         },
     );
 
-    set_keyboard_color_with_on(&shared, LightingMethod::PerKey, 0x11, 0x22, 0x33).await?;
+    set_keyboard_color_with_on(
+        &shared,
+        LightingMethod::PerKey,
+        openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
+    )
+    .await?;
 
     let written = handle.written_reports();
     let last_frame = written

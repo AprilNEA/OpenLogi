@@ -152,25 +152,20 @@ pub async fn watch_button_spy(route: &DeviceRoute) -> Result<ButtonSpyWatch, But
 pub async fn set_keyboard_color_with(
     route: &DeviceRoute,
     method: LightingMethod,
-    r: u8,
-    g: u8,
-    b: u8,
+    color: openlogi_core::color::Rgb,
 ) -> Result<(), WriteError> {
     let target = route.clone();
     let gate = device_io_gate();
     crate::lighting::LightingJob::spawn(route, move |cancel| async move {
-        device::LightingWrite {
-            method,
-            color: openlogi_core::color::Rgb::new(r, g, b),
-        }
-        .apply(
-            &*native_backend(),
-            &target,
-            || cancel.is_cancelled(),
-            || gate.allows_io(),
-        )
-        .await
-        .map(drop)
+        device::LightingWrite { method, color }
+            .apply(
+                &*native_backend(),
+                &target,
+                || cancel.is_cancelled(),
+                || gate.allows_io(),
+            )
+            .await
+            .map(drop)
     })?
     .finish()
     .await

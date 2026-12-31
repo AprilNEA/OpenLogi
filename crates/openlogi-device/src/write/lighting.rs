@@ -31,6 +31,11 @@ mod rgb;
 
 pub use rgb::RgbControlLease;
 
+struct EffectTarget {
+    area: u8,
+    effect: u8,
+}
+
 /// Its feature *index* varies per device, so it's resolved at runtime.
 const PER_KEY_LIGHTING_FEATURE: u16 = 0x8080;
 /// Writing a *fixed* effect here replaces a running onboard profile, which a
@@ -134,11 +139,10 @@ impl LightingWrite {
             available,
         };
         let index = shared.device_index();
-        let (r, g, b) = self.color.components();
         match self.method {
             LightingMethod::PerKey => {
                 return scope
-                    .read(set_color_per_key(shared, r, g, b))
+                    .read(set_color_per_key(shared, self.color))
                     .await
                     .map(|()| None);
             }
@@ -148,13 +152,13 @@ impl LightingWrite {
             }
             LightingMethod::Effects => {
                 return scope
-                    .read(set_color_effects(shared, r, g, b))
+                    .read(set_color_effects(shared, self.color))
                     .await
                     .map(|()| None);
             }
             LightingMethod::Auto => {}
         }
-        match scope.read(set_color_effects(shared, r, g, b)).await {
+        match scope.read(set_color_effects(shared, self.color)).await {
             Err(WriteError::FeatureUnsupported { feature_hex })
                 if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
             {
@@ -174,7 +178,7 @@ impl LightingWrite {
                 if feature_hex == PerKeyLightingFeature::ID =>
             {
                 scope
-                    .read(set_color_per_key(shared, r, g, b))
+                    .read(set_color_per_key(shared, self.color))
                     .await
                     .map(|()| None)
             }
@@ -372,7 +376,10 @@ async fn resolve_feature_index(
 /// and Solaar do; the caller's write deadline, not a zone cap, bounds a malformed
 /// count. Every target is located before the first write, so a keyboard without a
 /// fixed colour is left untouched for the next path.
-async fn set_color_effects(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Result<(), WriteError> {
+async fn set_color_effects(
+    shared: &SharedChannel,
+    color: openlogi_core::color::Rgb,
+) -> Result<(), WriteError> {
     let index = shared.device_index();
     let feature = shared.open_feature::<ColorLedEffectsFeature>().await?;
     let zone_count = feature
@@ -382,9 +389,8 @@ async fn set_color_effects(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Resul
         .zone_count;
 
     let mut params = [0u8; ZONE_EFFECT_PARAM_COUNT];
-    params[0] = r;
-    params[1] = g;
-    params[2] = b;
+    let (r, g, b) = color.components();
+    params[..3].copy_from_slice(&[r, g, b]);
     let targets = fixed_color_targets(&feature, index, zone_count).await?;
     if targets.is_empty() {
         debug!(index, zone_count, "no 0x8070 zone offers a fixed colour");
@@ -392,9 +398,9 @@ async fn set_color_effects(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Resul
             feature_hex: COLOR_LED_EFFECTS_FEATURE,
         });
     }
-    for &(zone, effect) in &targets {
+    for target in &targets {
         feature
-            .set_zone_effect(zone, effect, params, Persistence::Volatile)
+            .set_zone_effect(target.area, target.effect, params, Persistence::Volatile)
             .await
             .map_err(classify_lighting_error)?;
         tokio::time::sleep(FRAME_GAP).await;
@@ -411,7 +417,7 @@ async fn set_color_effects(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Resul
     Ok(())
 }
 
-/// `(zone, effect index)` pairs, read from the device's own effect lists as Logi
+/// Targets read from the device's own effect lists as Logi
 /// Options+ does. A zone without a fixed colour is skipped: a guessed index would
 /// drive whatever effect sits there with RGB bytes as its parameters.
 ///
@@ -422,7 +428,7 @@ async fn fixed_color_targets(
     feature: &ColorLedEffectsFeature,
     index: u8,
     zone_count: u8,
-) -> Result<Vec<(u8, u8)>, WriteError> {
+) -> Result<Vec<EffectTarget>, WriteError> {
     let mut targets = Vec::new();
     for zone in 0..zone_count {
         let effects_number = match feature.get_zone_info(zone).await {
@@ -439,7 +445,7 @@ async fn fixed_color_targets(
         for effect in 0..effects_number {
             match feature.get_zone_effect_info(zone, effect).await {
                 Ok(info) if info.effect_id == EffectId::FixedColor => {
-                    targets.push((zone, effect));
+                    targets.push(EffectTarget { area: zone, effect });
                     break;
                 }
                 Ok(_) | Err(Hidpp20Error::UnsupportedResponse) => {}
@@ -660,7 +666,10 @@ fn classify_per_key_v2_error(error: hidpp::protocol::v20::Hidpp20Error) -> Write
 /// read. A rejected frame fails the write before the commit. The commit is a
 /// 20-byte request that awaits its own reply, as Logi Options+'s `FlushLEDS`
 /// does.
-async fn set_color_per_key(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Result<(), WriteError> {
+async fn set_color_per_key(
+    shared: &SharedChannel,
+    color: openlogi_core::color::Rgb,
+) -> Result<(), WriteError> {
     let channel = shared.channel();
     let device_index = shared.device_index();
     let feature_index = resolve_feature_index(shared, PER_KEY_LIGHTING_FEATURE)
@@ -683,7 +692,7 @@ async fn set_color_per_key(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Resul
         })
     };
 
-    for report in per_key_frames(device_index, feature_index, r, g, b) {
+    for report in per_key_frames(device_index, feature_index, color) {
         write_whole_raw_report(channel, &report, HidppOperation::Lighting).await?;
     }
 
@@ -711,7 +720,9 @@ async fn set_color_per_key(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Resul
         .map_err(classify_per_key_error)?;
     debug!(
         device_index,
-        feature_index, r, g, b, "set keyboard colour via 0x8080"
+        feature_index,
+        ?color,
+        "set keyboard colour via 0x8080"
     );
     Ok(())
 }
@@ -719,10 +730,9 @@ async fn set_color_per_key(shared: &SharedChannel, r: u8, g: u8, b: u8) -> Resul
 pub(super) fn per_key_frames(
     device_index: u8,
     feature_index: u8,
-    r: u8,
-    g: u8,
-    b: u8,
+    color: openlogi_core::color::Rgb,
 ) -> Vec<Vec<u8>> {
+    let (r, g, b) = color.components();
     let mut reports = Vec::new();
     // Each 64-byte `0x12` "set group keys" packet carries up to 14
     // `(keyID, R, G, B)` entries; keyIDs are HID usage codes. Cover the whole
@@ -775,11 +785,9 @@ fn classify_per_key_error(error: Hidpp20Error) -> WriteError {
 /// job in `openlogi-hid` so cancellation cannot discard RGB rollback.
 pub async fn set_keyboard_color_on(
     shared: &SharedChannel,
-    r: u8,
-    g: u8,
-    b: u8,
+    color: openlogi_core::color::Rgb,
 ) -> Result<(), WriteError> {
-    set_keyboard_color_with_on(shared, LightingMethod::Auto, r, g, b).await
+    set_keyboard_color_with_on(shared, LightingMethod::Auto, color).await
 }
 
 /// Unsupported discovery permits fallback; failures after RGB ownership is
@@ -787,15 +795,10 @@ pub async fn set_keyboard_color_on(
 pub async fn set_keyboard_color_with_on(
     shared: &SharedChannel,
     method: LightingMethod,
-    r: u8,
-    g: u8,
-    b: u8,
+    color: openlogi_core::color::Rgb,
 ) -> Result<(), WriteError> {
-    LightingWrite {
-        method,
-        color: openlogi_core::color::Rgb::new(r, g, b),
-    }
-    .apply_on(shared, || false, || shared.channel().is_connected())
-    .await
-    .map(drop)
+    LightingWrite { method, color }
+        .apply_on(shared, || false, || shared.channel().is_connected())
+        .await
+        .map(drop)
 }
