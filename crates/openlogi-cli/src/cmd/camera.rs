@@ -3,7 +3,7 @@
 
 use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};
-use openlogi_camera::{AutoToggle, CameraControl};
+use openlogi_camera::{AutoToggle, CameraControl, CameraId};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Control {
@@ -35,7 +35,7 @@ pub struct CameraArgs {
     pub cmd: Option<CameraCmd>,
     /// Operate on the camera with this unique id (default: first Logitech).
     #[arg(long, global = true)]
-    pub camera: Option<String>,
+    pub camera: Option<CameraId>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -96,7 +96,7 @@ pub fn run(args: CameraArgs) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn camera_or_first(camera: Option<String>) -> Result<String> {
+pub(super) fn camera_or_first(camera: Option<CameraId>) -> Result<CameraId> {
     camera.map_or_else(
         || {
             openlogi_camera::enumerate_cameras()

@@ -216,7 +216,7 @@ fn quiesce() -> std::sync::MutexGuard<'static, ()> {
 
 /// # Errors
 /// [`ControlError::NotFound`] when no USB device matches.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
     let mut state = CameraState::default();
@@ -240,7 +240,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
 /// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the request.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
@@ -251,7 +251,11 @@ pub fn set_control(
 
 /// # Errors
 /// As [`set_control`].
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
     dev.set_auto(toggle, on)
@@ -269,7 +273,7 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 /// [`ControlError::NotFound`] when no USB device matches; otherwise the first
 /// per-write error after attempting the whole batch.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
@@ -289,7 +293,8 @@ pub fn apply_settings(
 // the trailing 8 vid+pid digits; taking a fixed leading 8 would swallow a
 // nibble of the vid and shift the location. Only used to pick between two
 // identical cameras; matching is primarily by vendor id.
-pub(crate) fn location_hint(unique_id: &str) -> Option<u32> {
+pub(crate) fn location_hint(unique_id: &crate::CameraId) -> Option<u32> {
+    let unique_id = unique_id.as_ref();
     let hex = unique_id.strip_prefix("0x").unwrap_or(unique_id);
     let location = hex.get(..hex.len().checked_sub(8)?)?;
     if location.is_empty() {
@@ -351,7 +356,7 @@ struct UsbDevice {
 }
 
 impl UsbDevice {
-    fn open_for(unique_id: &str) -> Result<Self, ControlError> {
+    fn open_for(unique_id: &crate::CameraId) -> Result<Self, ControlError> {
         let want_vid = crate::LOGITECH_VID;
         // The location identifies the device before any interface is seized.
         let want_location = location_hint(unique_id);
@@ -751,19 +756,24 @@ mod tests {
     /// `NotFound` (the bug the exact-match requirement exposed).
     #[test]
     fn unpadded_location_parses() {
-        assert_eq!(location_hint("0x1123000046d0893"), Some(0x0112_3000));
+        assert_eq!(
+            location_hint(&"0x1123000046d0893".parse().unwrap()),
+            Some(0x0112_3000)
+        );
     }
 
     #[test]
     fn padded_location_parses() {
-        assert_eq!(location_hint("0x14110000046d082d"), Some(0x1411_0000));
+        assert_eq!(
+            location_hint(&"0x14110000046d082d".parse().unwrap()),
+            Some(0x1411_0000)
+        );
     }
 
     #[test]
     fn too_short_ids_yield_no_hint() {
-        assert_eq!(location_hint("0x46d0893"), None);
-        assert_eq!(location_hint("46d0893"), None);
-        assert_eq!(location_hint(""), None);
+        assert_eq!(location_hint(&"0x46d0893".parse().unwrap()), None);
+        assert_eq!(location_hint(&"46d0893".parse().unwrap()), None);
     }
 
     fn interface(number: u8, class: u8, subclass: u8) -> Vec<u8> {

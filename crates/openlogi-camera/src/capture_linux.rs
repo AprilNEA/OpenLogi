@@ -106,7 +106,7 @@ struct Opened {
 /// chooses from is always the list of the format that will then be streamed —
 /// a camera's MJPEG and YUYV modes differ (many top out lower, or at a slower
 /// rate, in YUYV).
-fn open_device(unique_id: &str) -> Result<Opened, CaptureError> {
+fn open_device(unique_id: &crate::CameraId) -> Result<Opened, CaptureError> {
     let path = linux::node_for_unique_id(unique_id).ok_or(CaptureError::NotFound)?;
     let device = Device::with_path(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::PermissionDenied {
@@ -145,7 +145,7 @@ fn open_device(unique_id: &str) -> Result<Opened, CaptureError> {
     })
 }
 
-fn open_session(unique_id: &str, quality: Quality) -> Result<Session, CaptureError> {
+fn open_session(unique_id: &crate::CameraId, quality: Quality) -> Result<Session, CaptureError> {
     let Opened {
         device,
         encoding,
@@ -285,7 +285,10 @@ fn with_busy_retry<T>(mut step: impl FnMut() -> std::io::Result<T>) -> std::io::
 /// [`CaptureError::NotFound`] when no camera matches, [`CaptureError::AccessDenied`]
 /// without permission on the node, [`CaptureError::Timeout`] when no frame
 /// decodes in time.
-pub fn capture_frame(unique_id: &str, timeout: Duration) -> Result<Frame, CaptureError> {
+pub fn capture_frame(
+    unique_id: &crate::CameraId,
+    timeout: Duration,
+) -> Result<Frame, CaptureError> {
     let session = open_session(unique_id, Quality::Native)?;
     let mut stream = build_stream(&session, timeout)?;
     let deadline = Instant::now() + timeout;
@@ -364,7 +367,7 @@ impl Drop for CameraStream {
 /// [`CaptureError::NotFound`] when no camera matches, [`CaptureError::AccessDenied`]
 /// without permission on the node, [`CaptureError::Setup`] when the camera
 /// offers neither MJPEG nor YUYV.
-pub fn stream_modes(unique_id: &str) -> Result<StreamModes, CaptureError> {
+pub fn stream_modes(unique_id: &crate::CameraId) -> Result<StreamModes, CaptureError> {
     let Opened { device, fourcc, .. } = open_device(unique_id)?;
     Ok(linux::stream_modes(&device, fourcc))
 }
@@ -376,7 +379,7 @@ pub fn stream_modes(unique_id: &str) -> Result<StreamModes, CaptureError> {
 /// # Errors
 /// Same as [`capture_frame`], minus `Timeout` (frames are polled, not awaited).
 pub fn start_stream(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     mode: Option<StreamMode>,
 ) -> Result<CameraStream, CaptureError> {
     let session = open_session(unique_id, Quality::Preview(mode))?;

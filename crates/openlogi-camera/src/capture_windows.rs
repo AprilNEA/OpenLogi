@@ -133,7 +133,7 @@ impl Drop for CameraStream {
 /// [`CaptureError::Timeout`] when setup and the first frame exceed five seconds,
 /// or [`CaptureError::Setup`] on other Media Foundation errors.
 pub fn start_stream(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     mode: Option<StreamMode>,
 ) -> Result<CameraStream, CaptureError> {
     let shared = Arc::new(Shared {
@@ -143,7 +143,7 @@ pub fn start_stream(
     });
     let (setup_tx, setup_rx) = mpsc::channel();
     let thread_shared = Arc::clone(&shared);
-    let id = unique_id.to_string();
+    let id = unique_id.clone();
     let reader = std::thread::Builder::new()
         .name("openlogi-camera-reader".into())
         .spawn(move || reader_thread(&id, mode, &thread_shared, &setup_tx))
@@ -167,7 +167,10 @@ pub fn start_stream(
 
 /// # Errors
 /// As [`start_stream`], plus [`CaptureError::Timeout`] when no frame arrives.
-pub fn capture_frame(unique_id: &str, _timeout: Duration) -> Result<Frame, CaptureError> {
+pub fn capture_frame(
+    unique_id: &crate::CameraId,
+    _timeout: Duration,
+) -> Result<Frame, CaptureError> {
     let stream = start_stream(unique_id, None)?;
     stream
         .take_frame()
@@ -199,10 +202,11 @@ pub fn request_camera_access() {}
 /// read, which leaves an entry only for a camera whose latest open got that
 /// far, and never one a camera that came back on a slower port would be read
 /// from.
-static MODES: LazyLock<Mutex<HashMap<String, StreamModes>>> = LazyLock::new(Mutex::default);
+static MODES: LazyLock<Mutex<HashMap<crate::CameraId, StreamModes>>> =
+    LazyLock::new(Mutex::default);
 
 /// Held only to read or swap one entry, never across Media Foundation calls.
-fn known_modes() -> MutexGuard<'static, HashMap<String, StreamModes>> {
+fn known_modes() -> MutexGuard<'static, HashMap<crate::CameraId, StreamModes>> {
     MODES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -212,7 +216,7 @@ fn known_modes() -> MutexGuard<'static, HashMap<String, StreamModes>> {
 ///
 /// # Errors
 /// Never fails on this platform; the signature matches the other backends'.
-pub fn stream_modes(unique_id: &str) -> Result<StreamModes, CaptureError> {
+pub fn stream_modes(unique_id: &crate::CameraId) -> Result<StreamModes, CaptureError> {
     Ok(known_modes().get(unique_id).cloned().unwrap_or_default())
 }
 
@@ -220,7 +224,7 @@ pub fn stream_modes(unique_id: &str) -> Result<StreamModes, CaptureError> {
 /// one of Media Foundation's work queues — the one thread kind on which the
 /// platform calls, and so the guards below, would be illegal.
 fn reader_thread(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     mode: Option<StreamMode>,
     shared: &Shared,
     setup: &mpsc::Sender<Result<(), CaptureError>>,
@@ -375,7 +379,7 @@ struct StrideHint {
 /// Media Foundation inserts the decoder/converter for the RGB32 output.
 fn open_reader(
     platform: &MediaFoundation<'_>,
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     mode: Option<StreamMode>,
     cancellation: &SetupCancellation<'_>,
 ) -> Result<(IMFSourceReader, StrideHint), CaptureError> {
@@ -452,7 +456,7 @@ fn open_reader(
 /// what the camera sends to RGB32.
 fn create_reader(
     platform: &MediaFoundation<'_>,
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     cancellation: &SetupCancellation<'_>,
 ) -> Result<IMFSourceReader, CaptureError> {
     // SAFETY: the `platform` borrow is the precondition every call below needs
@@ -545,7 +549,7 @@ fn native_formats(
 /// `unique_id` is the stored DirectShow device path (see [`device_instance`]).
 fn activate_source(
     _platform: &MediaFoundation<'_>,
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     cancellation: &SetupCancellation<'_>,
 ) -> Result<IMFMediaSource, CaptureError> {
     // SAFETY: the `_platform` borrow proves Media Foundation is started inside
@@ -601,7 +605,8 @@ fn activate_source(
             }
             let link_str = link.to_string().unwrap_or_default();
             CoTaskMemFree(Some(link.as_ptr().cast()));
-            if device_instance(&link_str).eq_ignore_ascii_case(device_instance(unique_id)) {
+            if device_instance(&link_str).eq_ignore_ascii_case(device_instance(unique_id.as_ref()))
+            {
                 chosen = Some(activate);
             }
         }

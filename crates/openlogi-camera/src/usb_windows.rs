@@ -133,8 +133,8 @@ mod hub {
         remember_links(found);
     }
 
-    fn link_of(interface_path: &str) -> Option<UsbLink> {
-        let id = instance_id(interface_path)?;
+    fn link_of(interface_path: &crate::CameraId) -> Option<UsbLink> {
+        let id = instance_id(interface_path.as_ref())?;
         let node = dev_node(&id)?;
         let device = if is_function(&id) {
             parent(node)?

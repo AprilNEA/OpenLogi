@@ -130,7 +130,7 @@ pub fn enumerate() -> Vec<Camera> {
 
 /// # Errors
 /// [`ControlError::NotFound`] when no camera matches `unique_id`.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
     let mut state = CameraState::default();
@@ -164,7 +164,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// [`ControlError::NotFound`] when no camera matches `unique_id`,
 /// [`ControlError::Unsupported`] when the camera lacks the control.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
@@ -175,7 +175,11 @@ pub fn set_control(
 
 /// # Errors
 /// As [`set_control`].
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let com = ComApartment::enter();
     let dev = Device::open(&com, unique_id)?;
     dev.set_auto(toggle.prop(), on)
@@ -188,7 +192,7 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 /// [`ControlError::NotFound`] when no camera matches `unique_id`; otherwise the
 /// first per-write error after attempting the whole batch.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
@@ -245,10 +249,10 @@ struct Device<'a> {
 
 impl<'a> Device<'a> {
     /// Exact match only — guessing another camera could adjust the wrong hardware.
-    fn open(com: &'a ComApartment, unique_id: &str) -> Result<Self, ControlError> {
+    fn open(com: &'a ComApartment, unique_id: &crate::CameraId) -> Result<Self, ControlError> {
         let monikers = monikers(com).map_err(|e| ControlError::Io(e.to_string()))?;
         for moniker in monikers {
-            if read_property(&moniker, w!("DevicePath")).as_deref() != Some(unique_id) {
+            if read_property(&moniker, w!("DevicePath")).as_deref() != Some(unique_id.as_ref()) {
                 continue;
             }
             // SAFETY: documented moniker → filter bind; the returned interface
@@ -425,7 +429,7 @@ fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     let serial_number = usb_serial_from_device_path(&unique_id);
     Some(Camera {
         name,
-        unique_id,
+        unique_id: unique_id.parse().ok()?,
         serial_number,
         vendor_id,
         product_id,

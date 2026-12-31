@@ -30,7 +30,7 @@ use formats::{DeviceFormat, RateRange, round_fps};
 
 pub(crate) struct RawCamera {
     pub name: String,
-    pub unique_id: String,
+    pub unique_id: crate::CameraId,
     pub model_id: String,
     /// `(0, 0)` if none was reported.
     pub max_width: u32,
@@ -71,7 +71,7 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
                     // SAFETY: an immutable property of a live device.
                     name: unsafe { device.localizedName() }.to_string(),
                     // SAFETY: as above.
-                    unique_id: unsafe { device.uniqueID() }.to_string(),
+                    unique_id: unsafe { device.uniqueID() }.to_string().parse().ok()?,
                     model_id: model_id?.to_string(),
                     max_width,
                     max_height,
@@ -82,7 +82,7 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
     })
 }
 
-pub(crate) fn in_use() -> Vec<String> {
+pub(crate) fn in_use() -> Vec<crate::CameraId> {
     autoreleasepool(|_| {
         video_devices()
             .iter()
@@ -90,7 +90,7 @@ pub(crate) fn in_use() -> Vec<String> {
             // SAFETY: a property read on a live device.
             .filter(|device| unsafe { device.isInUseByAnotherApplication() })
             // SAFETY: as above.
-            .map(|device| unsafe { device.uniqueID() }.to_string())
+            .filter_map(|device| unsafe { device.uniqueID() }.to_string().parse().ok())
             .collect()
     })
 }

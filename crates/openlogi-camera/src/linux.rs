@@ -72,8 +72,8 @@ pub(crate) fn nodes() -> Vec<Node> {
 /// Ids are `by-id` symlinks when udev provides one, so this canonicalizes
 /// before comparing — a `by-id` path and its `/dev/videoN` target must resolve
 /// to the same node.
-pub(crate) fn node_for_unique_id(unique_id: &str) -> Option<PathBuf> {
-    let target = fs::canonicalize(unique_id).ok()?;
+pub(crate) fn node_for_unique_id(unique_id: &crate::CameraId) -> Option<PathBuf> {
+    let target = fs::canonicalize(unique_id.as_ref()).ok()?;
     nodes()
         .into_iter()
         .find(|node| fs::canonicalize(&node.path).is_ok_and(|p| p == target))
@@ -82,19 +82,19 @@ pub(crate) fn node_for_unique_id(unique_id: &str) -> Option<PathBuf> {
 
 /// Format probing is metadata-only — `VIDIOC_ENUM_*` never starts a stream, so
 /// this costs no LED and needs no permission beyond opening the node.
-pub(crate) fn describe(node: &Node) -> Camera {
+fn describe(node: &Node) -> Option<Camera> {
     let (max_resolution, max_fps) =
         Device::with_path(&node.path).map_or((None, None), |device| max_format(&device));
 
-    Camera {
+    Some(Camera {
         name: node.name.clone(),
-        unique_id: unique_id_for(&node.path),
+        unique_id: unique_id_for(&node.path)?,
         serial_number: node.serial_number.clone(),
         vendor_id: node.vendor_id,
         product_id: node.product_id,
         max_resolution,
         max_fps,
-    }
+    })
 }
 
 /// A UVC camera can expose more than one *streaming* interface — e.g. the
@@ -106,11 +106,11 @@ pub(crate) fn describe(node: &Node) -> Camera {
 /// still resolves every node individually, so a secondary node stays
 /// controllable if some other path ever needs it.
 pub(crate) fn cameras() -> Vec<Camera> {
-    let described = nodes().into_iter().map(|node| {
+    let described = nodes().into_iter().filter_map(|node| {
         let color = Device::with_path(&node.path)
             .ok()
             .map_or(ColorCapability::Unknown, |device| color_capability(&device));
-        (node.usb_device.clone(), describe(&node), color)
+        Some((node.usb_device.clone(), describe(&node)?, color))
     });
     merge_by_usb_device(described)
 }
@@ -198,7 +198,7 @@ fn resolution_area(resolution: (u32, u32)) -> u64 {
 
 /// The `by-id` symlink embeds the USB serial, so it survives replugging into
 /// another port. Either form round-trips through [`node_for_unique_id`].
-fn unique_id_for(path: &Path) -> String {
+fn unique_id_for(path: &Path) -> Option<crate::CameraId> {
     let canonical = fs::canonicalize(path).ok();
     let by_id = fs::read_dir(BY_ID_DIR).ok().and_then(|entries| {
         entries
@@ -210,6 +210,8 @@ fn unique_id_for(path: &Path) -> String {
         .unwrap_or_else(|| path.to_path_buf())
         .display()
         .to_string()
+        .parse()
+        .ok()
 }
 
 fn usb_ids(usb: &Path) -> Option<(u16, u16)> {
@@ -344,7 +346,7 @@ mod tests {
     fn camera(name: &str, max_resolution: Option<(u32, u32)>) -> Camera {
         Camera {
             name: name.to_string(),
-            unique_id: name.to_string(),
+            unique_id: name.parse().unwrap(),
             serial_number: Some("5091F273".to_string()),
             vendor_id: 0x046d,
             product_id: 0x085e,
