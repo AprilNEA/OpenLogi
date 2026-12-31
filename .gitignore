@@ -84,3 +84,6 @@ node_modules/
 /.flatpak-builder/
 /build/
 /repo/
+
+# Lake build output and the Mathlib checkout.
+/proofs/.lake/

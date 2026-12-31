@@ -1476,15 +1476,15 @@ fn binding_line(
 /// The pane includes any band of cards beside the board, so the inspector
 /// column always fits beside it in the Keys tab. Below
 /// [`KEYBOARD_MIN_BESIDE_W`] the inspector wraps under the board instead, which
-/// then keeps [`KEYBOARD_W`].
+/// then takes the window's width up to [`KEYBOARD_W`].
 fn keyboard_max_width(viewport_w: f32, side_bands_w: f32, column_w: f32) -> f32 {
     let inspector_w = column_w + INSPECTOR_GAP;
-    let beside =
-        (viewport_w - KEYS_HORIZONTAL_RESERVE - inspector_w).min(KEYS_CONTENT_W - inspector_w);
+    let room = viewport_w - KEYS_HORIZONTAL_RESERVE;
+    let beside = room.min(KEYS_CONTENT_W) - inspector_w;
     let pane_w = if beside >= KEYBOARD_MIN_BESIDE_W {
         beside
     } else {
-        KEYBOARD_W
+        room.min(KEYBOARD_W)
     };
     pane_w - side_bands_w
 }
@@ -1532,7 +1532,9 @@ fn inspector_height(overview_h: Option<f32>, room: f32) -> f32 {
 /// same width.
 fn keyboard_render_size(asset: Option<&ResolvedAsset>, viewport_h: f32, max_w: f32) -> (f32, f32) {
     let Some(asset) = asset.filter(|a| a.png_height > 0) else {
-        return FALLBACK_KEYBOARD_SIZE;
+        let (w, h) = FALLBACK_KEYBOARD_SIZE;
+        let scale = (max_w / w).min(1.);
+        return (w * scale, h * scale);
     };
     let target_h = (viewport_h - KEYS_VERTICAL_RESERVE - CALLOUT_BAND_H).max(KEYBOARD_MIN_IMG_H);
     asset_dimensions_for_png(asset, target_h, max_w)
@@ -1970,7 +1972,7 @@ impl RenderOnce for KeyboardPane {
         div()
             .relative()
             .w(px(layout.pane_w))
-            .h(px(CALLOUT_BAND_H + img_h))
+            .h(px(layout.pane_h))
             .child(
                 div()
                     .absolute()
@@ -1985,7 +1987,7 @@ impl RenderOnce for KeyboardPane {
                     })
                     .child(image_or_fallback(img_path, img_w, img_h, &pal)),
             )
-            .child(keyboard_leader_canvas(&layout, selected, hovered, img_h))
+            .child(keyboard_leader_canvas(&layout, selected, hovered))
             .children({
                 let view_for_callouts = view_clone.clone();
                 let cards = layout.cards.clone();
@@ -2170,7 +2172,6 @@ fn keyboard_leader_canvas(
     layout: &CalloutLayout,
     selected: Option<usize>,
     hovered: Option<usize>,
-    img_h: f32,
 ) -> impl IntoElement {
     let leaders = layout.leaders.clone();
     canvas(
@@ -2183,7 +2184,7 @@ fn keyboard_leader_canvas(
     .absolute()
     .inset_0()
     .w(px(layout.pane_w))
-    .h(px(CALLOUT_BAND_H + img_h))
+    .h(px(layout.pane_h))
 }
 
 fn paint_keyboard_leaders(

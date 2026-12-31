@@ -76,6 +76,7 @@ use crate::{
     backend::BackendError,
     channel::registry::PublicationState,
     reprog_controls::{self, ReprogControlsV4},
+    write::HOSTS_INFO_BUDGET,
 };
 
 /// Why an armed host-switch session is being stopped externally.
@@ -104,10 +105,6 @@ const HOST_TASK_IDS: [(reprog_controls::TaskId, u8); 3] = [
     (reprog_controls::task_ids::HOST_SWITCH_CHANNEL_3, 2),
 ];
 const HIDPP_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
-/// The two reads of the advisory `HostsInfo` check are optional, so they must
-/// not use up the budget of the switch they guard: the agent gives a whole
-/// `switch_host` 5 s, and Flow 1 s to prepare each device.
-const HOSTS_INFO_BUDGET: Duration = Duration::from_millis(500);
 /// How long a [`HostSwitchStopReason::Handoff`] waits for a held host key to
 /// come up before it hands the keys back anyway. A key held down this long is
 /// not a tap that a software request raced.
