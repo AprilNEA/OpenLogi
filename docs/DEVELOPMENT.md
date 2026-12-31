@@ -292,6 +292,7 @@ crates/
                     the GPUI asset source, locale negotiation — gpui, no gpui-component
   openlogi-desktop/     the `openlogi-desktop` binary — GPUI + gpui-component IPC client
   openlogi-overlay/ the `openlogi-overlay` binary — the cursor-centred Actions Ring
+proofs/            Lean 4 models and proofs of selected algorithms; see proofs/README.md
 ```
 
 ## Agent guidance
