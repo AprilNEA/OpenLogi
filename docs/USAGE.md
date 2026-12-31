@@ -41,6 +41,8 @@ openlogi diag host-switch --device "MX Master 3S" --host 1   # move a device to 
 Running `openlogi` with no subcommand defaults to `list`. Set
 `OPENLOGI_LOG=debug` for verbose tracing in the CLI, GUI, or agent.
 
+Fixture recording and contribution commands reject empty or whitespace-only `--id`, `--name`, and `--channel` values during argument parsing, before checking output paths or contacting the agent or hardware. For capture, privacy review, and replay verification, see [mock-device testing](MOCK_DEVICE_TESTING.md).
+
 `openlogi diag dpi` and `openlogi diag smartshift` attempt to restore the original setting before judging the test result, including when readback fails. SmartShift restores the full original status instead of toggling a second time. `--leave-flipped` explicitly skips SmartShift restoration. If both the test and restoration fail, the diagnostic reports both errors.
 
 `openlogi camera get` reads UVC controls from the first Logitech camera, or the unique ID selected by `--camera`. A camera lookup or control-read failure exits nonzero. A successful read with no adjustable controls prints an empty-controls message. `openlogi camera set CONTROL VALUE` writes the camera's registers; macOS rejects values that do not fit the control's wire representation instead of truncating them.

@@ -14,7 +14,7 @@ use openlogi_device::write::{
 use openlogi_device::{BacklightState, DeviceRoute, DpiInfo, HidBackend, SmartShiftStatus};
 use openlogi_fixture::HidCassette;
 use openlogi_hid::recording::{
-    HidCassetteAudit, HidCassetteIdentityPlan, NativeRecorder, NativeRecording,
+    HidCassetteAudit, HidCassetteIdentityPlan, HidCassetteMetadata, NativeRecorder, NativeRecording,
 };
 use openlogi_ipc::client::{self, ConnectError};
 
@@ -35,10 +35,10 @@ pub struct RecordCaseArgs {
     #[arg(long, value_enum)]
     pub operation: FixtureOperation,
     /// Human-readable cassette name.
-    #[arg(long)]
+    #[arg(long, value_parser = super::nonblank)]
     pub name: String,
     /// Logical channel identifier used by replay topology.
-    #[arg(long)]
+    #[arg(long, value_parser = super::nonblank)]
     pub channel: String,
     /// Final JSON cassette path.
     #[arg(long)]
@@ -226,14 +226,15 @@ struct SanitizedCandidate {
 }
 
 pub async fn run(args: RecordCaseArgs) -> Result<()> {
-    validate_metadata(&args)?;
     super::output::ensure_output_available(&args.output, args.force)?;
     let target = prepare_contribution_target(args.device.as_deref()).await?;
     let cassette = capture_for_contribution(
         args.operation,
         &target,
-        &args.name,
-        &args.channel,
+        HidCassetteMetadata {
+            name: args.name,
+            channel: args.channel,
+        },
         args.capacity,
         &HidCassetteIdentityPlan::default(),
     )
@@ -242,7 +243,7 @@ pub async fn run(args: RecordCaseArgs) -> Result<()> {
 
     println!(
         "Recorded `{}` for {:?} to {}.",
-        args.name,
+        cassette.name,
         args.operation,
         args.output.display()
     );
@@ -284,24 +285,13 @@ pub(super) async fn prepare_contribution_target(selector: Option<&str>) -> Resul
 pub(super) async fn capture_for_contribution(
     operation: FixtureOperation,
     target: &CaptureTarget,
-    name: &str,
-    channel: &str,
+    metadata: HidCassetteMetadata,
     capacity: usize,
     identity_plan: &HidCassetteIdentityPlan,
 ) -> Result<HidCassette> {
     let (recording, observation) = capture(operation, target.route(), capacity).await?;
-    let candidates = audit::sanitize_recording_with_plan(recording, name, channel, identity_plan)?;
+    let candidates = audit::sanitize_recording_with_plan(recording, &metadata, identity_plan)?;
     replay::select_self_replaying(operation, &target.target, &observation, candidates).await
-}
-
-fn validate_metadata(args: &RecordCaseArgs) -> Result<()> {
-    if args.name.trim().is_empty() {
-        bail!("--name must not be empty");
-    }
-    if args.channel.trim().is_empty() {
-        bail!("--channel must not be empty");
-    }
-    Ok(())
 }
 
 async fn acquire_capture_ownership() -> Result<InstanceGuard> {

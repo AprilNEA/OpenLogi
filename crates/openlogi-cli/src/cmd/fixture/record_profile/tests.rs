@@ -624,17 +624,36 @@ fn target_selection_is_exact_unambiguous_and_privacy_safe() {
 }
 
 #[test]
-fn profile_metadata_must_be_nonempty_before_agent_access() {
-    let output = PathBuf::from("unused.json");
-    for (id, name) in [("", "name"), ("   ", "name"), ("id", ""), ("id", "\t")] {
-        validate_metadata(&RecordProfileArgs {
-            id: id.to_string(),
-            name: name.to_string(),
-            output: output.clone(),
-            device: None,
-            force: false,
-        })
-        .expect_err("blank synthetic metadata must fail");
+fn fixture_metadata_must_be_nonblank_before_io() {
+    use clap::Parser as _;
+
+    for (command, fields) in [
+        (vec!["fixture", "record", "profile"], ["--id", "--name"]),
+        (
+            vec!["fixture", "record", "case", "--operation", "dpi-info"],
+            ["--name", "--channel"],
+        ),
+        (vec!["fixture", "contribute"], ["--id", "--name"]),
+    ] {
+        for field in fields {
+            for blank in ["", "   ", "\t"] {
+                let mut args = vec!["openlogi"];
+                args.extend_from_slice(&command);
+                args.extend_from_slice(&[
+                    "--output",
+                    "unused",
+                    fields[0],
+                    "synthetic",
+                    fields[1],
+                    "target",
+                ]);
+                let value = args.iter().position(|arg| *arg == field).unwrap() + 1;
+                args[value] = blank;
+                let error = crate::Cli::try_parse_from(args)
+                    .expect_err("blank metadata must fail before I/O");
+                assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+            }
+        }
     }
 }
 
