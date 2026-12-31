@@ -68,8 +68,8 @@ pub struct PairingSessionEvent {
     pub event: PairingEvent,
 }
 
-/// Dropping the control sender cancels the current session and stops the
-/// watcher.
+/// Dropping the control sender stops the watcher and abandons the current
+/// session. Only a cancelled session restores its receiver, so cancel it first.
 #[must_use]
 pub fn spawn() -> (
     mpsc::UnboundedSender<PairingControl>,
@@ -178,7 +178,6 @@ async fn run_with<F, Fut>(
                         }
                     }
                     Some(PairingControl::Pair { .. } | PairingControl::Cancel { .. }) => {}
-                    // App shutting down: dropping `session` cancels it.
                     None => return,
                 },
             }

@@ -2157,15 +2157,6 @@ fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
     }
 }
 
-fn resting_row(target: &KeyTarget) -> (SharedString, &'static str) {
-    match target {
-        KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => unbound_binding(target),
-        KeyTarget::Control(_) | KeyTarget::Grid(_) | KeyTarget::FunctionKey(_) => {
-            (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
-        }
-    }
-}
-
 fn keyboard_leader_canvas(
     layout: &CalloutLayout,
     selected: Option<usize>,
@@ -2470,10 +2461,9 @@ impl FunctionRowView {
     }
 }
 
-/// The panel's first row: back to the key's own function. Unbound is not a
-/// catalog action. A control rests on its firmware function (#1172); a
-/// function key rests on the key itself. The row clears the assignment,
-/// inheriting the device default in an app profile.
+/// The panel's first row: back to what the key does unbound, which is not a
+/// catalog action (#1172). The row clears the assignment, inheriting the device
+/// default in an app profile.
 fn native_row(
     target: &KeyTarget,
     uses_default: bool,
@@ -2483,12 +2473,18 @@ fn native_row(
 ) -> gpui::Div {
     let view_for_native = view.clone();
     let target_for_native = target.clone();
-    let (resting, resting_icon) = resting_row(target);
+    let (resting, resting_icon) = unbound_binding(target);
+    let resting = if in_app_profile {
+        tr!("profiles.use_the_default_profile")
+    } else {
+        resting
+    };
     v_flex().child(
         MenuRow::new("panel-native")
             .debug_selector(|| "key-panel-native".into())
             .selected(uses_default)
             .role(Role::MenuItem)
+            .aria_label(resting.clone())
             .child(
                 h_flex()
                     .items_center()
@@ -2500,11 +2496,7 @@ fn native_row(
                             .flex_none()
                             .text_color(pal.text_muted),
                     )
-                    .child(div().child(if in_app_profile {
-                        tr!("profiles.use_the_default_profile")
-                    } else {
-                        resting
-                    })),
+                    .child(div().child(resting)),
             )
             .when(uses_default, |row| {
                 row.child(

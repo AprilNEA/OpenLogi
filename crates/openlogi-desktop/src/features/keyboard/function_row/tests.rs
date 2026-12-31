@@ -934,6 +934,33 @@ fn selecting_a_key_leaves_the_board_where_it_was(cx: &mut gpui::TestAppContext) 
     assert_eq!(cx.debug_bounds("key-target-1"), Some(f1));
 }
 
+/// The panel called a grid key's resting state "Native function" while its
+/// callout said "Off".
+#[gpui::test]
+fn the_panel_of_an_unbound_grid_key_rests_on_off(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(820.)));
+    settle(cx);
+
+    view.update(cx, |view, cx| view.select_key(Some(0), cx));
+    redraw(cx);
+
+    cx.update(|window, _| {
+        assert_eq!(window.find("panel-native").label(), Some("Off"));
+    });
+}
+
 #[gpui::test]
 fn an_overview_row_points_at_its_key_and_opens_it(cx: &mut gpui::TestAppContext) {
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();

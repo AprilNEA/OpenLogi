@@ -50,6 +50,7 @@ use openlogi_ipc::ClientKind;
 
 use self::transition::{Replacement, WatcherFleet};
 use crate::live_keys::LiveKeyWatcher;
+use crate::pairing::PairingManager;
 use crate::shutdown::{self, ShutdownRequest, ShutdownRequests, ShutdownSignals};
 use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
@@ -238,6 +239,7 @@ impl Wanted {
             live_keys,
             backlight_overlay,
             ring_haptics,
+            pairing,
             #[cfg(target_os = "macos")]
                 server: _,
             demand,
@@ -257,6 +259,7 @@ impl Wanted {
                 live_keys,
                 backlight_overlay,
                 ring_haptics,
+                pairing,
                 signals,
                 shutdown_requests,
                 hidpp_watchers: WatcherFleet::Inactive,
@@ -285,6 +288,7 @@ struct Running {
     live_keys: LiveKeyWatcher,
     backlight_overlay: BacklightOverlayManager,
     ring_haptics: server::RingHapticPlayer,
+    pairing: Arc<PairingManager>,
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
     hidpp_watchers: WatcherFleet,
@@ -752,11 +756,12 @@ impl Running {
                 self.shut_down("the app was uninstalled", None).await;
             }
             ShutdownRequest::Restart { path, retry } => {
-                // A replacement ends the ring session as an exit does, and
-                // the successor knows nothing of an enable this agent owes:
+                // A replacement ends pairing and the ring session as an exit
+                // does, and the successor knows nothing of an enable this agent owes:
                 // hand it back while inventory still publishes the channels.
                 // No session arms until the agent stays, see
                 // `restart_hidpp_watchers`.
+                self.pairing.finish().await;
                 self.ring_haptics.finish().await;
                 self.hidpp_watchers
                     .begin_replacement(Replacement { path, retry });
@@ -777,7 +782,8 @@ impl Running {
 
     fn restart_hidpp_watchers(&mut self) {
         // The agent stays — at startup, or after a replacement that did not
-        // happen — so ring sessions arm the haptic engine again.
+        // happen — so pairing and ring sessions may start again.
+        self.pairing.resume();
         self.ring_haptics.resume();
         self.hidpp_watchers =
             WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
@@ -822,6 +828,9 @@ impl Running {
     ) -> ! {
         #[cfg(target_os = "macos")]
         armed_session::clear();
+        // A pairing session holds every receiver, so it ends before anything
+        // else needs a device.
+        self.pairing.finish().await;
         self.shared.release_rgb_control().await;
         self.leave(reason, tray_guard).await
     }
@@ -830,6 +839,7 @@ impl Running {
     /// the armed-session record stays for it to find.
     #[cfg(target_os = "macos")]
     async fn hand_over(&mut self, reason: &str) -> ! {
+        self.pairing.finish().await;
         self.leave(reason, None).await
     }
 
@@ -853,7 +863,7 @@ impl Running {
 
     /// End after [`Self::complete_replacement`] resolved firmware
     /// ownership, so a successor starts from native device state. A handover
-    /// like [`Self::hand_over`]: the successor finds the armed session.
+    /// like `hand_over`: the successor finds the armed session.
     #[cfg(any(target_os = "macos", not(unix)))]
     fn exit_after_replacement_teardown(&mut self, reason: &str) -> ! {
         self.release_and_exit(reason, None)

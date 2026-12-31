@@ -454,6 +454,22 @@ impl BacklightWrites {
     }
 }
 
+/// Expands `$body` once per setting, with `$setting` naming it.
+macro_rules! for_each_setting {
+    ($setting:ident => $body:expr) => {
+        for_each_setting!(@ $setting $body;
+            DpiInfo SmartShiftStatus FnLockState ReportRateInfo PointerSpeed
+            SidetoneLevel ForceSensingInfo KeyDisplayBrightness BacklightState
+            EasySwitchHosts OnboardState)
+    };
+    (@ $setting:ident $body:expr; $($read:ident)*) => {
+        $({
+            type $setting = $read;
+            $body;
+        })*
+    };
+}
+
 impl DeviceReads {
     /// Called after the GPUI app exists.
     pub(crate) fn connect(&mut self, client: SwrClient, runtime: Arc<dyn Runtime>) {
@@ -587,6 +603,16 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
+    /// SmartShift's failure may also be a write's, which
+    /// [`AppState::retry_smartshift`] settles, so call that first.
+    pub(crate) fn retry_failed(&mut self, key: &DeviceKey) {
+        for_each_setting!(Setting => {
+            if matches!(self.load::<Setting>(key), Some(Load::Failed(_))) {
+                self.retry::<Setting>(key);
+            }
+        });
+    }
+
     fn update<T: DeviceSetting>(
         &mut self,
         key: &DeviceKey,
@@ -624,37 +650,13 @@ impl DeviceReads {
     }
 
     pub(crate) fn remove(&mut self, key: &DeviceKey) {
-        self.forget::<DpiInfo>(key);
-        self.forget::<SmartShiftStatus>(key);
-        self.forget::<FnLockState>(key);
-        self.forget::<ReportRateInfo>(key);
-        self.forget::<PointerSpeed>(key);
-        self.forget::<SidetoneLevel>(key);
-        self.forget::<ForceSensingInfo>(key);
-        self.forget::<KeyDisplayBrightness>(key);
-        self.forget::<BacklightState>(key);
-        self.forget::<EasySwitchHosts>(key);
-        self.forget::<OnboardState>(key);
+        for_each_setting!(Setting => self.forget::<Setting>(key));
     }
 
     pub(crate) fn retain_present(&mut self, present: impl Fn(&str) -> bool) {
-        let removed: BTreeSet<_> = self
-            .dpi
-            .keys()
-            .chain(self.smartshift.keys())
-            .chain(self.fn_lock.keys())
-            .chain(self.report_rate.keys())
-            .chain(self.pointer_speed.keys())
-            .chain(self.sidetone.keys())
-            .chain(self.force_sensing.keys())
-            .chain(self.key_brightness.keys())
-            .chain(self.backlight.keys())
-            .chain(self.easy_switch.keys())
-            .chain(self.onboard.keys())
-            .filter(|key| !present(key.as_str()))
-            .cloned()
-            .collect();
-        for key in removed {
+        let mut keys = BTreeSet::new();
+        for_each_setting!(Setting => keys.extend(Setting::reads(self).keys().cloned()));
+        for key in keys.into_iter().filter(|key| !present(key.as_str())) {
             self.remove(&key);
         }
     }

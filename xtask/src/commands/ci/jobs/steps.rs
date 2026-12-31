@@ -63,12 +63,7 @@ pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
 /// Documenting the GPUI crates drags the whole graphics toolchain into the job.
 /// Excluding by name rather than listing the covered crates keeps a new crate
 /// documented by default.
-const RUSTDOC_EXCLUDES: [&str; 4] = [
-    "openlogi-ui",
-    "openlogi-desktop",
-    "openlogi-overlay",
-    "openlogi-agent",
-];
+const RUSTDOC_EXCLUDES: [&str; 3] = ["openlogi-ui", "openlogi-desktop", "openlogi-overlay"];
 
 const CLIPPY_ARGS: [&str; 6] = [
     "clippy",

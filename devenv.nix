@@ -131,8 +131,7 @@ in
         # whole graphics toolchain.
         RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
           --document-private-items --exclude openlogi-ui \
-          --exclude openlogi-desktop --exclude openlogi-overlay \
-          --exclude openlogi-agent
+          --exclude openlogi-desktop --exclude openlogi-overlay
       '';
     };
     "openlogi:ci" = {
