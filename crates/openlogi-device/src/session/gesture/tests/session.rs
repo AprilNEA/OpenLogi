@@ -236,8 +236,8 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     for event in [
-        RawControlEvent::DivertedButtons([cid, 0, 0, 0]),
-        RawControlEvent::DivertedButtons([0; 4]),
+        RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId)),
+        RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4]),
     ] {
         handle_reprog(
             &mut acc,

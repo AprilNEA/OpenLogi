@@ -210,10 +210,10 @@ struct DivertedKeys {
 
 impl DivertedKeys {
     /// Unchanged snapshots are deliberately silent.
-    fn report(&mut self, cids: &[u16], sink: &mpsc::UnboundedSender<CapturedInput>) {
+    fn report(&mut self, cids: &[ControlId], sink: &mpsc::UnboundedSender<CapturedInput>) {
         for &cid in &self.controls {
             let button = ButtonId::control(cid.0);
-            let now = cids.contains(&cid.0);
+            let now = cids.contains(&cid);
             let was = self.held.contains(&cid);
             if now && !was {
                 let _ = sink.send(CapturedInput::ButtonDown(button));
@@ -1057,10 +1057,10 @@ mod tests {
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
 
-        keys.report(&[0x00d4], &sink);
-        keys.report(&[0x00d4], &sink);
-        keys.report(&[0x00d4, 0x0103], &sink);
-        keys.report(&[0x0103], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
+        keys.report(&[ControlId(0x00d4), ControlId(0x0103)], &sink);
+        keys.report(&[ControlId(0x0103)], &sink);
         keys.report(&[], &sink);
 
         assert_eq!(
@@ -1081,11 +1081,11 @@ mod tests {
             held: BTreeSet::new(),
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
-        keys.report(&[0x00d4], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
         keys.remove(ControlId(0x00d4));
         keys.report(&[], &sink);
         keys.controls.insert(ControlId(0x00d4));
-        keys.report(&[0x00d4], &sink);
+        keys.report(&[ControlId(0x00d4)], &sink);
 
         assert_eq!(
             std::iter::from_fn(|| inputs.try_recv().ok()).collect::<Vec<_>>(),

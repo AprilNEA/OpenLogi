@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, trace};
 
 use super::{CapturedInput, GESTURE_SOURCE_BUTTONS};
-use crate::reprog_controls::{RawControlEvent, RawWheelEvent, RawWheelResolution};
+use crate::reprog_controls::{ControlId, RawControlEvent, RawWheelEvent, RawWheelResolution};
 
 /// Raw-XY reports carry no source attribution, so the first held source owns
 /// the accumulated motion until it is released (first hold wins); the per-hold
@@ -103,13 +103,13 @@ impl CaptureAccum {
                 // through the `button_cids` loop only — not also emit a click.
                 let held: Vec<(u16, ButtonId)> = gesture_cids
                     .iter()
-                    .filter(|cid| cids.contains(cid))
+                    .filter(|&&cid| cids.contains(&ControlId(cid)))
                     .filter_map(|&cid| gesture_source_button(cid).map(|b| (cid, b)))
                     .chain(
                         gesture_button_cids
                             .iter()
                             .copied()
-                            .filter(|(cid, _)| cids.contains(cid)),
+                            .filter(|&(cid, _)| cids.contains(&ControlId(cid))),
                     )
                     .collect();
                 self.hold = match std::mem::take(&mut self.hold) {
@@ -119,7 +119,7 @@ impl CaptureAccum {
                         swipe,
                         skip_first_raw_xy,
                         ..
-                    } if cids.contains(&cid) => HoldState::Holding {
+                    } if cids.contains(&ControlId(cid)) => HoldState::Holding {
                         cid,
                         button,
                         swipe,
@@ -168,7 +168,7 @@ impl CaptureAccum {
                 }
                 self.gestures_down = held.into_iter().map(|(cid, _)| cid).collect();
 
-                let dpi_down = dpi_cids.iter().any(|cid| cids.contains(cid));
+                let dpi_down = dpi_cids.iter().any(|&cid| cids.contains(&ControlId(cid)));
                 if dpi_down && !self.dpi_down {
                     let _ = sink.send(CapturedInput::ButtonDown(ButtonId::DpiToggle));
                 } else if !dpi_down && self.dpi_down {
@@ -177,7 +177,7 @@ impl CaptureAccum {
                 self.dpi_down = dpi_down;
 
                 for &(cid, button) in button_cids {
-                    let down = cids.contains(&cid);
+                    let down = cids.contains(&ControlId(cid));
                     let was_down = self.buttons_down.contains(&cid);
                     if down && !was_down {
                         let _ = sink.send(CapturedInput::ButtonDown(button));

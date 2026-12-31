@@ -12,7 +12,7 @@ fn alternate_gesture_control_delivers_click_and_swipe() {
         let sources = &[0x00d0];
         handle_reprog(
             &mut acc,
-            RawControlEvent::DivertedButtons([0x00d0, 0, 0, 0]),
+            RawControlEvent::DivertedButtons([0x00d0, 0, 0, 0].map(reprog_controls::ControlId)),
             sources,
             &[],
             &[],
@@ -67,24 +67,31 @@ fn stale_report(acc: &mut CaptureAccum, tx: &mpsc::UnboundedSender<CapturedInput
 }
 
 fn press() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([reprog_controls::GESTURE_BUTTON_CID, 0, 0, 0])
+    RawControlEvent::DivertedButtons(
+        [reprog_controls::GESTURE_BUTTON_CID, 0, 0, 0].map(reprog_controls::ControlId),
+    )
 }
 
 fn panel_press() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([reprog_controls::HAPTIC_PANEL_CID, 0, 0, 0])
+    RawControlEvent::DivertedButtons(
+        [reprog_controls::HAPTIC_PANEL_CID, 0, 0, 0].map(reprog_controls::ControlId),
+    )
 }
 
 fn both_press() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([
-        reprog_controls::GESTURE_BUTTON_CID,
-        reprog_controls::HAPTIC_PANEL_CID,
-        0,
-        0,
-    ])
+    RawControlEvent::DivertedButtons(
+        [
+            reprog_controls::GESTURE_BUTTON_CID,
+            reprog_controls::HAPTIC_PANEL_CID,
+            0,
+            0,
+        ]
+        .map(reprog_controls::ControlId),
+    )
 }
 
 fn release() -> RawControlEvent {
-    RawControlEvent::DivertedButtons([0, 0, 0, 0])
+    RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4])
 }
 
 /// Lifecycle assertions are left to the dedicated edge tests below.
@@ -510,7 +517,7 @@ fn a_plain_diverted_gesture_button_presses_without_gesturing() {
         let buttons = [(cid, ButtonId::GestureButton)];
         handle_reprog(
             &mut acc,
-            RawControlEvent::DivertedButtons([cid, 0, 0, 0]),
+            RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId)),
             &[],
             &[],
             &buttons,
@@ -571,9 +578,11 @@ fn plain_button_snapshots_emit_each_edge_once_and_keep_buttons_independent() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let buttons = [(0x0053, ButtonId::Back), (0x0056, ButtonId::Forward)];
-    let back = RawControlEvent::DivertedButtons([0x0053, 0, 0, 0]);
-    let both = RawControlEvent::DivertedButtons([0x0053, 0x0056, 0, 0]);
-    let forward = RawControlEvent::DivertedButtons([0x0056, 0, 0, 0]);
+    let back = RawControlEvent::DivertedButtons([0x0053, 0, 0, 0].map(reprog_controls::ControlId));
+    let both =
+        RawControlEvent::DivertedButtons([0x0053, 0x0056, 0, 0].map(reprog_controls::ControlId));
+    let forward =
+        RawControlEvent::DivertedButtons([0x0056, 0, 0, 0].map(reprog_controls::ControlId));
 
     handle_reprog(&mut acc, back, &[], &[], &buttons, &tx);
     handle_reprog(&mut acc, back, &[], &[], &buttons, &tx);
@@ -600,7 +609,7 @@ fn a_side_gesture_button_uses_its_hidpp_raw_xy() {
     let mut acc = CaptureAccum::default();
     let cid = 0x0056;
     let buttons = [(cid, ButtonId::Forward)];
-    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId));
 
     acc.on_event(down, &[], &[], &buttons, &[], &tx);
     stale_report(&mut acc, &tx);
@@ -652,7 +661,7 @@ fn a_side_gesture_button_tap_is_a_click() {
     let mut acc = CaptureAccum::default();
     let cid = 0x0056;
     let buttons = [(cid, ButtonId::Forward)];
-    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId));
 
     acc.on_event(down, &[], &[], &buttons, &[], &tx);
     acc.on_event(release(), &[], &[], &buttons, &[], &tx);
@@ -681,7 +690,7 @@ fn a_dpi_gesture_button_uses_the_shared_raw_xy_path() {
     let mut acc = CaptureAccum::default();
     let cid = reprog_controls::DPI_MODE_SHIFT_CIDS[0];
     let buttons = [(cid, ButtonId::DpiToggle)];
-    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId));
 
     acc.on_event(down, &[], &[], &buttons, &[], &tx);
     stale_report(&mut acc, &tx);
@@ -729,7 +738,7 @@ fn a_held_dpi_button_presses_once_on_the_rising_edge() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let dpi = reprog_controls::DPI_MODE_SHIFT_CIDS[0];
-    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0].map(reprog_controls::ControlId));
 
     handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
     handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
@@ -748,8 +757,8 @@ fn a_dpi_button_re_presses_after_a_release() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     let dpi = reprog_controls::DPI_MODE_SHIFT_CIDS[0];
-    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0]);
-    let up = RawControlEvent::DivertedButtons([0, 0, 0, 0]);
+    let down = RawControlEvent::DivertedButtons([dpi, 0, 0, 0].map(reprog_controls::ControlId));
+    let up = RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4]);
 
     handle_reprog(&mut acc, down, GESTURE, &[dpi], &[], &tx);
     handle_reprog(&mut acc, up, GESTURE, &[dpi], &[], &tx);
@@ -782,7 +791,7 @@ const WHEEL_BUTTONS: &[(u16, ButtonId)] = &[(BACK, ButtonId::Back), (FORWARD, Bu
 fn hold(acc: &mut CaptureAccum, cids: [u16; 4], tx: &mpsc::UnboundedSender<CapturedInput>) {
     handle_reprog(
         acc,
-        RawControlEvent::DivertedButtons(cids),
+        RawControlEvent::DivertedButtons(cids.map(reprog_controls::ControlId)),
         &[],
         &[],
         WHEEL_BUTTONS,
@@ -881,7 +890,7 @@ fn raw_wheel_that_cannot_be_attributed_or_scaled_is_dropped() {
     // Held, but a plain-diverted button is not a wheel-hold button.
     handle_reprog(
         &mut acc,
-        RawControlEvent::DivertedButtons([0x0052, 0, 0, 0]),
+        RawControlEvent::DivertedButtons([0x0052, 0, 0, 0].map(reprog_controls::ControlId)),
         &[],
         &[],
         &[(0x0052, ButtonId::MiddleClick)],
