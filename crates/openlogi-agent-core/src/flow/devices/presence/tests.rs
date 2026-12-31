@@ -226,3 +226,21 @@ fn two_hosts_that_both_list_a_device_stop_exchanging_reports() {
 
     assert!(settled);
 }
+
+/// Nobody watches a keyboard that is not part of Flow. Where it was before says
+/// nothing once it is back.
+#[test]
+fn a_device_taken_out_of_flow_is_not_known_to_be_anywhere_after() {
+    let mut presence = presence(true, true);
+    let place = |presence: &Presence, device| presence.place(&key(device), Instant::now());
+    assert_eq!(place(&presence, KEYBOARD), Some(Place::Here));
+
+    let both = Arc::clone(&presence.config);
+    let mouse_only = config(vec![configured(MOUSE, Some(1))]);
+    for edited in [Arc::new(mouse_only), both] {
+        presence.set_config(edited);
+        presence.inventory_changed(&inventory(false, false));
+    }
+    assert_eq!(place(&presence, KEYBOARD), None);
+    assert_eq!(place(&presence, MOUSE), Some(Place::Here));
+}

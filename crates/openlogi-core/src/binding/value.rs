@@ -83,6 +83,51 @@ impl WheelHoldBinding {
     }
 }
 
+/// The trackpad gesture a [`DragHoldBinding`] button plays while it is held
+/// and the mouse moves.
+///
+/// Variant identifiers are TOML-stable: renames are migration events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HeldDrag {
+    /// Content scrolls with the hand, and a sideways drag swipes between pages
+    /// where the app supports it.
+    TwoFingerSwipe,
+    /// Sideways moves between Spaces, up opens Mission Control, down opens App
+    /// Exposé, each following the hand.
+    ThreeFingerSwipe,
+}
+
+/// A button that plays a trackpad gesture while it is held and the mouse
+/// moves, and runs `click` on release when the mouse did not drag. It needs the
+/// button diverted with HID++ `0x1b04` raw-XY reporting, so the pointer stays
+/// put while the hand moves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DragHoldBinding {
+    click: Action,
+    drag: HeldDrag,
+}
+
+impl DragHoldBinding {
+    /// Play `drag` while held, and run `click` on a plain click.
+    #[must_use]
+    pub const fn new(click: Action, drag: HeldDrag) -> Self {
+        Self { click, drag }
+    }
+
+    /// Action fired by a release when the mouse did not drag during the press.
+    #[must_use]
+    pub const fn click(&self) -> &Action {
+        &self.click
+    }
+
+    /// The gesture the drag plays.
+    #[must_use]
+    pub const fn drag(&self) -> HeldDrag {
+        self.drag
+    }
+}
+
 /// What a single rebindable [`ButtonId`](crate::binding::ButtonId) does.
 ///
 /// # Serialization
@@ -93,13 +138,15 @@ impl WheelHoldBinding {
 /// table keyed by [`GestureDirection`] names (`Up`/`Down`/`Left`/`Right`/
 /// `Click`), [`LongPress`](Binding::LongPress) as the structurally distinct
 /// `{ short = ..., long = ... }` table, and [`WheelHold`](Binding::WheelHold)
-/// as `{ click = ..., wheel = "HorizontalScroll" }`.
+/// as `{ click = ..., wheel = "HorizontalScroll" }`, and
+/// [`DragHold`](Binding::DragHold) as `{ click = ..., drag = "TwoFingerSwipe" }`.
 ///
 /// The arms are disambiguated structurally: action variant names and gesture
 /// direction names have zero overlap, while a long press requires both
 /// lowercase `short` and `long` fields, a wheel hold both lowercase `click`
-/// and `wheel` fields, and each rejects unknown fields. The `binding_*` tests
-/// guard these routing invariants.
+/// and `wheel` fields, a drag hold both lowercase `click` and `drag` fields,
+/// and each rejects unknown fields. The `binding_*` tests guard these routing
+/// invariants.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Binding {
@@ -111,6 +158,9 @@ pub enum Binding {
     LongPress(LongPressBinding),
     /// The main wheel scrolls horizontally while the button is held.
     WheelHold(WheelHoldBinding),
+    /// A trackpad gesture plays while the button is held and the mouse
+    /// moves; a click without movement runs the click action.
+    DragHold(DragHoldBinding),
 }
 
 impl Binding {
@@ -126,6 +176,7 @@ impl Binding {
                 .unwrap_or(Action::None),
             Binding::LongPress(binding) => binding.short().clone(),
             Binding::WheelHold(binding) => binding.click().clone(),
+            Binding::DragHold(binding) => binding.click().clone(),
         }
     }
 
@@ -149,7 +200,10 @@ impl Binding {
     #[must_use]
     pub fn direction_action(&self, direction: GestureDirection) -> Option<&Action> {
         match self {
-            Binding::Single(_) | Binding::LongPress(_) | Binding::WheelHold(_) => None,
+            Binding::Single(_)
+            | Binding::LongPress(_)
+            | Binding::WheelHold(_)
+            | Binding::DragHold(_) => None,
             Binding::Gesture(map) => map.get(&direction),
         }
     }
@@ -164,6 +218,23 @@ impl Binding {
     #[must_use]
     pub fn is_wheel_hold(&self) -> bool {
         matches!(self, Binding::WheelHold(_))
+    }
+
+    /// Whether this binding needs the button diverted with raw-XY reporting to
+    /// stream its drag.
+    #[must_use]
+    pub fn is_drag_hold(&self) -> bool {
+        matches!(self, Binding::DragHold(_))
+    }
+
+    /// Whether the press decides on release whether its click runs, which only
+    /// the shared button runtime can do.
+    #[must_use]
+    pub fn decides_on_release(&self) -> bool {
+        matches!(
+            self,
+            Binding::LongPress(_) | Binding::WheelHold(_) | Binding::DragHold(_)
+        )
     }
 
     /// Only a plain binding holds the G-Shift layer: the other shapes decide what
@@ -181,6 +252,7 @@ impl Binding {
             Binding::Single(action) => action.clone(),
             Binding::LongPress(binding) => binding.short().clone(),
             Binding::WheelHold(binding) => binding.click().clone(),
+            Binding::DragHold(binding) => binding.click().clone(),
             Binding::Gesture(_) => return,
         };
         *self = Binding::Gesture(BTreeMap::from([(GestureDirection::Click, click)]));

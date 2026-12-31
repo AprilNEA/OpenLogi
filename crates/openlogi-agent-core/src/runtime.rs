@@ -855,6 +855,12 @@ impl ActionDispatcher {
         }
     }
 
+    /// The DPI config or an action last set. Precision mode and a held DPI
+    /// shift lower it without a change here.
+    pub(crate) fn known_dpi(&self, device_key: &str) -> Option<Dpi> {
+        self.executor.dpi_cycle.read().ok()?.current(device_key)
+    }
+
     /// Does not block the input callback.
     pub fn dispatch(&self, action: &Action, device_key: Option<&str>) {
         self.executor.dispatch(action, device_key);
@@ -911,9 +917,13 @@ impl ActionDispatcher {
         self.buttons.try_trigger_while_pressed(press, action)
     }
 
-    /// Keeps a wheel-hold button's release from also firing its click.
-    pub(crate) fn try_wheel_while_pressed(&self, press: &PressToken) -> bool {
-        self.buttons.try_wheel_while_pressed(press)
+    pub(crate) fn press_is_current(&self, press: &PressToken) -> bool {
+        self.buttons.is_current(press)
+    }
+
+    /// Keeps a hold button's release from also firing its click.
+    pub(crate) fn try_hold_used_while_pressed(&self, press: &PressToken) -> bool {
+        self.buttons.try_hold_used_while_pressed(press)
     }
 
     /// End a gesture hold whose release was lost before another button takes

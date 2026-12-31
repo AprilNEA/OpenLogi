@@ -22,12 +22,13 @@ use crate::support::manifest::workspace_package;
 /// ring-free agent/leaf subset; CI covers the rest natively.
 ///
 /// A crate missing here is a crate whose Windows paths nothing checks until CI.
-const WINDOWS_LINT_CRATES: [&str; 8] = [
+const WINDOWS_LINT_CRATES: [&str; 9] = [
     "openlogi-core",
     "openlogi-hidpp",
     "openlogi-hid",
     "openlogi-hook",
     "openlogi-inject",
+    "openlogi-clipboard",
     "openlogi-camera",
     "openlogi-agent",
     "openlogi-agent-core",
@@ -49,6 +50,9 @@ const WASM_PORTABLE_CRATES: [&str; 3] = [
 
 const WASM_PORTABLE_NO_DEFAULT_CRATES: [&str; 1] = ["openlogi-core"];
 
+/// What CI runs in `proofs/` once Lean and Mathlib are there.
+pub(super) const LAKE_CHECKS: [&[&str]; 3] = [&["build", "--wfail"], &["lint"], &["check"]];
+
 #[cfg(test)]
 pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
     WASM_PORTABLE_CRATES
@@ -59,12 +63,7 @@ pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
 /// Documenting the GPUI crates drags the whole graphics toolchain into the job.
 /// Excluding by name rather than listing the covered crates keeps a new crate
 /// documented by default.
-const RUSTDOC_EXCLUDES: [&str; 4] = [
-    "openlogi-ui",
-    "openlogi-desktop",
-    "openlogi-overlay",
-    "openlogi-agent",
-];
+const RUSTDOC_EXCLUDES: [&str; 3] = ["openlogi-ui", "openlogi-desktop", "openlogi-overlay"];
 
 const CLIPPY_ARGS: [&str; 6] = [
     "clippy",
@@ -149,6 +148,7 @@ pub(super) fn plan(job: Job, sh: &Shell, host: Host) -> Result<Plan> {
         Job::ClippyWindows => clippy_windows(job, sh, host),
         Job::ClippyMacos => Ok(Plan::run(job, [Step::new("cargo").args(CLIPPY_ARGS)])),
         Job::Wasm => wasm(job, sh),
+        Job::Lean => Ok(lean(job)),
         Job::I18n => Ok(Plan::run(
             job,
             [
@@ -377,6 +377,23 @@ fn wasm(job: Job, sh: &Shell) -> Result<Plan> {
             ]),
         ],
     ))
+}
+
+/// CI fetches Mathlib's prebuilt files through lean-action, so that step is not
+/// a command in the workflow.
+fn lean(job: Job) -> Plan {
+    if !command_exists("lake") || !command_exists("bwrap") {
+        return Plan::skip(
+            job,
+            "needs elan (https://github.com/leanprover/elan) and bubblewrap",
+        );
+    }
+    let lake = |args: &[&str]| Step::new("lake").args(args).dir("proofs");
+    Plan::run(
+        job,
+        std::iter::once(lake(&["exe", "cache", "get"]))
+            .chain(LAKE_CHECKS.iter().map(|args| lake(args))),
+    )
 }
 
 fn clippy_windows(job: Job, sh: &Shell, host: Host) -> Result<Plan> {

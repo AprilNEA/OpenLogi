@@ -873,7 +873,8 @@ impl IncomingRpc {
         Ok(())
     }
 
-    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`.
+    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`. Returns
+    /// once the peer has received all of it.
     pub async fn respond_bulk(
         mut self,
         head: Envelope,
@@ -892,7 +893,11 @@ impl IncomingRpc {
         validate_sequence_frame(&end, FrameKind::ChunkEnd)?;
         end.write_to(&mut self.send).await?;
         self.send.finish()?;
-        Ok(())
+        // Until here it may all be in the send buffer.
+        match self.send.stopped().await.map_err(quinn::WriteError::from)? {
+            None => Ok(()),
+            Some(code) => Err(quinn::WriteError::Stopped(code).into()),
+        }
     }
 }
 
@@ -951,6 +956,9 @@ pub enum TransportError {
     /// Reading a QUIC stream failed.
     #[error("QUIC stream read failed: {0}")]
     Read(#[from] quinn::ReadError),
+    /// The peer did not receive all of a QUIC stream.
+    #[error("QUIC stream write failed: {0}")]
+    Write(#[from] quinn::WriteError),
     /// Sending a QUIC datagram failed.
     #[error("QUIC datagram send failed: {0}")]
     SendDatagram(#[from] quinn::SendDatagramError),

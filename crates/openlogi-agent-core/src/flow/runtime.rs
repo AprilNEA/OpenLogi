@@ -4,8 +4,9 @@
 //! and the pointer thread, and hands every piece of mutable Flow state to one
 //! actor task. Nothing else holds Flow state, so there is no lock to wait on:
 //! peer tasks and the pointer thread send the actor events, and the actor only
-//! queues frames for the peer writers. A configuration change ends the
-//! generation and starts a new one.
+//! queues frames for the peer writers. A change to the connections ends the
+//! generation and starts a new one; [`FlowRuntime::reconfigure`] takes every
+//! other configuration change.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -39,12 +40,14 @@ use super::pointer::{PointerThread, PointerWaker};
 use crate::observable::ObservableState;
 
 mod actor;
+mod clipboard;
 mod link;
 mod sender;
 #[cfg(test)]
 mod tests;
 
 use actor::{Actor, ActorInputs, ActorPeer};
+use clipboard::{Clipboard, ClipboardSync};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
@@ -114,6 +117,7 @@ impl TrustedStateProvider for WholeState {
 /// Dropping it instead of calling [`Self::stop`] aborts the tasks without
 /// closing the endpoint cleanly.
 pub(crate) struct FlowRuntime {
+    config: watch::Sender<Arc<FlowConfig>>,
     stop: watch::Sender<bool>,
     actor: JoinHandle<()>,
     tasks: Vec<JoinHandle<()>>,
@@ -131,6 +135,7 @@ fn spawn_links(
     sessions: &SessionManager,
     writers: Vec<(PublicKey, mpsc::Receiver<Envelope>)>,
     events: &mpsc::Sender<Event>,
+    clipboard: &ClipboardSync,
     state: &watch::Receiver<TrustedInitialState>,
     stop: &watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
@@ -147,6 +152,7 @@ fn spawn_links(
         tasks.push(tokio::spawn(link::read_peer(
             handle.clone(),
             events.clone(),
+            clipboard.clone(),
             stop.clone(),
         )));
         tasks.push(tokio::spawn(link::write_peer(
@@ -159,14 +165,16 @@ fn spawn_links(
     tasks
 }
 
-struct Binding {
-    identity: MachineIdentity,
-    address: SocketAddr,
+pub(super) struct Binding {
+    pub(super) identity: MachineIdentity,
+    pub(super) address: SocketAddr,
     /// Tests use manual addresses only.
-    mdns: bool,
+    pub(super) mdns: bool,
     /// Without the pointer probe, as on Wayland or with no display, the
     /// generation still receives handoffs.
-    probe: bool,
+    pub(super) probe: bool,
+    /// The clipboard to sync, unless this machine does not.
+    pub(super) clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 impl FlowRuntime {
@@ -174,6 +182,7 @@ impl FlowRuntime {
         let identity = tokio::task::spawn_blocking(identity::load)
             .await
             .map_err(|_| FlowRuntimeError::IdentityTask)??;
+        let clipboard = start.config.clipboard.then(clipboard::system).flatten();
         Self::start_on(
             start,
             Binding {
@@ -181,11 +190,12 @@ impl FlowRuntime {
                 address: SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
                 mdns: true,
                 probe: true,
+                clipboard,
             },
         )
     }
 
-    fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
+    pub(super) fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
         let FlowStart {
             config,
             inventory,
@@ -197,6 +207,7 @@ impl FlowRuntime {
             address,
             mdns,
             probe,
+            clipboard,
         } = binding;
         let local_key = identity.public_key();
         let peer_keys: Vec<PublicKey> = config
@@ -204,11 +215,12 @@ impl FlowRuntime {
             .iter()
             .map(|peer| PublicKey::new(*peer.public_key.as_bytes()))
             .collect();
+        let clipboard = clipboard.map_or_default(ClipboardSync::new);
         let endpoint = Arc::new(bind(
             address,
             identity,
             PeerTrust::pinned(peer_keys.iter().copied()),
-            hello(local_key),
+            hello(local_key, clipboard.capabilities()),
         )?);
         let (advertiser, browser) = if mdns {
             (advertise(&endpoint)?, browse())
@@ -216,6 +228,7 @@ impl FlowRuntime {
             (None, None)
         };
 
+        let (config_tx, config_rx) = watch::channel(Arc::clone(&config));
         let (stop, stop_rx) = watch::channel(false);
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
         let (crossings_tx, crossings_rx) = mpsc::channel(CROSSING_QUEUE);
@@ -241,13 +254,14 @@ impl FlowRuntime {
         // The actor publishes the initial state before any session can
         // become trusted and read it.
         let mut actor = Actor::new(
-            Arc::clone(&config),
+            config_rx,
             peers,
             inventory,
             state_tx,
             pointer,
             observable,
             hardware,
+            clipboard.clone(),
             ActorInputs {
                 events: events_rx,
                 events_tx: events_tx.clone(),
@@ -269,9 +283,13 @@ impl FlowRuntime {
         )?;
 
         actor.attach(&sessions);
-        let tasks = spawn_links(&sessions, writers, &events_tx, &state_rx, &stop_rx);
+        let mut tasks = spawn_links(
+            &sessions, writers, &events_tx, &clipboard, &state_rx, &stop_rx,
+        );
+        tasks.extend(clipboard.spawn_worker());
         info!(peers = peer_keys.len(), "Flow runtime started");
         Ok(Self {
+            config: config_tx,
             stop,
             actor: tokio::spawn(actor.run()),
             tasks,
@@ -291,6 +309,11 @@ impl FlowRuntime {
         self.endpoint
             .local_addr()
             .expect("a bound endpoint has an address")
+    }
+
+    /// `config` must have the connections this generation started with.
+    pub(crate) fn reconfigure(&self, config: Arc<FlowConfig>) {
+        self.config.send_replace(config);
     }
 
     pub(crate) fn pointer_waker(&self) -> PointerWaker {
@@ -373,7 +396,7 @@ pub(super) fn bind(
     }
 }
 
-pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
+pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) -> proto::Hello {
     proto::Hello {
         proto_min: PROTOCOL_MIN,
         proto_max: PROTOCOL_MAX,
@@ -381,6 +404,7 @@ pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
         machine_name: machine_name(),
         platform: platform().into(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        capabilities: capabilities.iter().copied().map(Into::into).collect(),
         ..Default::default()
     }
 }

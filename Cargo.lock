@@ -2302,11 +2302,10 @@ dependencies = [
 
 [[package]]
 name = "event-listener"
-version = "5.4.1"
+version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13b66accf52311f30a0db42147dadea9850cb48cd070028831ae5f5d4b856ab"
+checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
- "concurrent-queue",
  "parking",
  "pin-project-lite",
 ]
@@ -3952,9 +3951,9 @@ dependencies = [
 
 [[package]]
 name = "h2"
-version = "0.4.14"
+version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "171fefbc92fe4a4de27e0698d6a5b392d6a0e333506bc49133760b3bcf948733"
+checksum = "a9f37a958b41b3b19ee2707c06439c0e9e547e847223eb791ecb0cb821c65e27"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -5343,9 +5342,9 @@ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
 name = "memmap2"
-version = "0.9.10"
+version = "0.9.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "714098028fe011992e1c3962653c96b2d578c4b4bce9036e15ff220319b1e0e3"
+checksum = "d1219ed1b7f229ee7104d281dd01d6802fe28bb6e95d292942c4daacdeb798c0"
 dependencies = [
  "libc",
 ]
@@ -6394,6 +6393,7 @@ dependencies = [
  "gethostname",
  "image",
  "objc2-core-media-io",
+ "openlogi-clipboard",
  "openlogi-core",
  "openlogi-device",
  "openlogi-device-registry",
@@ -6495,6 +6495,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openlogi-clipboard"
+version = "0.9.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "openlogi-core"
 version = "0.9.1"
 dependencies = [
@@ -6544,6 +6552,7 @@ dependencies = [
  "opener",
  "openlogi-assets",
  "openlogi-camera",
+ "openlogi-clipboard",
  "openlogi-core",
  "openlogi-device",
  "openlogi-fixture",
@@ -6717,6 +6726,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-application-services",
+ "objc2-core-audio",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
@@ -6725,8 +6735,10 @@ dependencies = [
  "openlogi-core",
  "serde",
  "shellexpand",
+ "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus 5.19.1",
 ]

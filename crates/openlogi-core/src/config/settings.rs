@@ -30,6 +30,76 @@ pub enum Appearance {
     Dark,
 }
 
+/// Placement of the microphone mute indicator within each display's visible area.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneIndicatorPosition {
+    /// Upper-left corner.
+    TopLeft,
+    /// Center of the top edge.
+    TopCenter,
+    /// Upper-right corner.
+    #[default]
+    TopRight,
+    /// Middle of the left edge.
+    MiddleLeft,
+    /// Middle of the right edge.
+    MiddleRight,
+    /// Lower-left corner.
+    BottomLeft,
+    /// Center of the bottom edge.
+    BottomCenter,
+    /// Lower-right corner.
+    BottomRight,
+}
+
+impl MicrophoneIndicatorPosition {
+    /// Positions in the order shown in settings.
+    pub const ALL: [Self; 8] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::MiddleLeft,
+        Self::MiddleRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+
+    /// Catalog key for this position.
+    #[must_use]
+    pub const fn translation_key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "app.indicator_top_left",
+            Self::TopCenter => "app.indicator_top_center",
+            Self::TopRight => "app.indicator_top_right",
+            Self::MiddleLeft => "app.indicator_middle_left",
+            Self::MiddleRight => "app.indicator_middle_right",
+            Self::BottomLeft => "app.indicator_bottom_left",
+            Self::BottomCenter => "app.indicator_bottom_center",
+            Self::BottomRight => "app.indicator_bottom_right",
+        }
+    }
+}
+
+/// Presentation of the microphone indicator, shared with the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrophoneIndicatorAppearance {
+    /// Include the translated mute label alongside the icon.
+    pub show_text: bool,
+    /// Placement on each display.
+    pub position: MicrophoneIndicatorPosition,
+}
+
+impl Default for MicrophoneIndicatorAppearance {
+    fn default() -> Self {
+        Self {
+            show_text: true,
+            position: MicrophoneIndicatorPosition::TopRight,
+        }
+    }
+}
+
 /// The core stores a semantic choice rather than GPUI pixels. Keeping the
 /// supported range finite lets every layout be verified at every scale.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +331,15 @@ pub struct AppSettings {
     /// as in Logi Options+; off switches instantly. Only macOS reads it.
     #[serde(default = "default_true")]
     pub animate_desktop_switch: bool,
+    /// Show a persistent badge while the default microphone is muted (macOS).
+    #[serde(default)]
+    pub microphone_mute_indicator: bool,
+    /// Show the mute label alongside the microphone icon.
+    #[serde(default = "default_true")]
+    pub microphone_indicator_show_text: bool,
+    /// Placement of the microphone badge on each display.
+    #[serde(default)]
+    pub microphone_indicator_position: MicrophoneIndicatorPosition,
 }
 
 const SENSITIVITY_MIN: u8 = 1;
@@ -429,6 +508,15 @@ fn rounded_sensitivity(value: f32) -> u8 {
 }
 
 impl AppSettings {
+    /// Presentation to send to the microphone indicator.
+    #[must_use]
+    pub const fn microphone_indicator_appearance(&self) -> MicrophoneIndicatorAppearance {
+        MicrophoneIndicatorAppearance {
+            show_text: self.microphone_indicator_show_text,
+            position: self.microphone_indicator_position,
+        }
+    }
+
     /// True when nothing diverges from the default, so `config.toml` can omit it.
     #[must_use]
     pub fn is_default(&self) -> bool {
@@ -464,6 +552,9 @@ impl Default for AppSettings {
             low_battery_notifications: true,
             lock_key_notifications: true,
             animate_desktop_switch: true,
+            microphone_mute_indicator: false,
+            microphone_indicator_show_text: true,
+            microphone_indicator_position: MicrophoneIndicatorPosition::default(),
         }
     }
 }

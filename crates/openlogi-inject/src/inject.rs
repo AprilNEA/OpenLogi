@@ -23,7 +23,11 @@ use openlogi_core::scroll::ScrollDelta;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged_by};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{microphone_changed, microphone_muted};
 
+#[cfg(any(target_os = "macos", test))]
+mod flick;
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
 
@@ -39,6 +43,15 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn serialize_microphone_toggle<T>(toggle: impl FnOnce() -> T) -> T {
+    static TOGGLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TOGGLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    toggle()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyPhase {
@@ -933,6 +946,111 @@ pub fn post_scroll(delta: ScrollDelta) {
     }
 }
 
+/// A trackpad gesture played by a held button's drag (a
+/// [`HeldDrag`](openlogi_core::binding::HeldDrag)): content or the Dock
+/// follows the hand from [`begin`](Self::begin) until it is released or
+/// canceled. Every sample carries the instant its report arrived.
+///
+/// macOS only. Elsewhere [`begin`](Self::begin) returns `None`, and the
+/// button keeps its click.
+pub struct TrackpadDrag {
+    #[cfg(target_os = "macos")]
+    inner: macos::Drag,
+}
+
+impl TrackpadDrag {
+    /// Begin `kind` with its first motion, in raw sensor counts (positive
+    /// right and down), whose report arrived `at`. `None` where the platform
+    /// cannot play it.
+    #[must_use]
+    pub fn begin(
+        kind: openlogi_core::binding::HeldDrag,
+        dx: f64,
+        dy: f64,
+        at: std::time::Instant,
+    ) -> Option<Self> {
+        cfg_select! {
+            target_os = "macos" => {
+                Some(Self { inner: macos::Drag::begin(kind, dx, dy, at) })
+            }
+            _ => {
+                let _ = (kind, dx, dy, at);
+                None
+            }
+        }
+    }
+
+    /// Follow further motion, in raw sensor counts, whose report arrived `at`.
+    pub fn moved(&mut self, dx: f64, dy: f64, at: std::time::Instant) {
+        cfg_select! {
+            target_os = "macos" => {
+                self.inner.moved(dx, dy, at);
+            }
+            _ => {
+                let _ = (dx, dy, at);
+            }
+        }
+    }
+
+    /// The button was released `at`: finish the gesture as a trackpad lift
+    /// does. A two-finger flick hands back the momentum glide it launched,
+    /// which the caller keeps so it can stop it.
+    #[must_use]
+    pub fn release(self, at: std::time::Instant) -> Option<TrackpadGlide> {
+        cfg_select! {
+            target_os = "macos" => {
+                self.inner.release(at).map(|inner| TrackpadGlide { inner })
+            }
+            _ => {
+                let _ = at;
+                None
+            }
+        }
+    }
+
+    /// The press ended without a release: end the gesture with no glide.
+    pub fn cancel(self) {
+        cfg_select! {
+            target_os = "macos" => {
+                self.inner.cancel();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A two-finger drag's momentum glide, running on its own. Dropping it leaves
+/// it running to its natural stop.
+pub struct TrackpadGlide {
+    #[cfg(target_os = "macos")]
+    inner: macos::Glide,
+}
+
+impl TrackpadGlide {
+    /// End the glide. It has posted its last event when this returns.
+    pub fn stop(self) {
+        cfg_select! {
+            target_os = "macos" => {
+                self.inner.stop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the glide is still posting frames.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        cfg_select! {
+            target_os = "macos" => {
+                self.inner.is_running()
+            }
+            _ => {
+                false
+            }
+        }
+    }
+}
+
 /// Smoothed wheel output ([`post_smooth_scroll`]) does not forward the phase:
 /// macOS deliberately posts *phaseless* continuous events there (matching wheel
 /// semantics), because stamping `kCGScrollWheelEventScrollPhase` declares a
@@ -1067,6 +1185,49 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_microphone_toggles_preserve_parity() {
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let value = Arc::new(AtomicBool::new(false));
+        let start = Arc::new(Barrier::new(8));
+        let overlapping = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let value = Arc::clone(&value);
+                let start = Arc::clone(&start);
+                let active = &active;
+                let overlapping = &overlapping;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..200 {
+                        super::serialize_microphone_toggle(|| {
+                            if active.fetch_add(1, Ordering::SeqCst) != 0 {
+                                overlapping.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let before = value.load(Ordering::SeqCst);
+                            std::thread::yield_now();
+                            value.store(!before, Ordering::SeqCst);
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            overlapping.load(Ordering::SeqCst),
+            0,
+            "read/write pairs must not overlap"
+        );
+        assert!(
+            !value.load(Ordering::SeqCst),
+            "an even number of toggles returns to unmuted"
+        );
+    }
+
     use openlogi_core::scroll::ScrollDelta;
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

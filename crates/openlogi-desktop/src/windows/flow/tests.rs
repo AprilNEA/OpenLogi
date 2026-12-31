@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, point, px,
+    AppContext as _, Bounds, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_kit::component::Root;
 use openlogi_core::config::{
-    Config, FlowConfigParts, FlowDevice, FlowHostSlot, FlowLayout, FlowPeer, FlowPublicKey,
+    Config, FlowConfigParts, FlowDevice, FlowHostSlot, FlowLayout, FlowPeer, FlowPublicKey, UiScale,
 };
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_ipc::{
@@ -42,6 +42,7 @@ fn config() -> Config {
     config.flow = FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard: true,
         peers: vec![
             FlowPeer {
                 name: name("Work PC"),
@@ -145,7 +146,11 @@ fn open_window_to_agent(
         });
     });
     let (_, visual) = cx.add_window_view(|window, cx| {
-        let view = cx.new(|cx| FlowView::new(window, cx));
+        let view = cx.new(|cx| FlowView {
+            // As on Windows. These tests run on the other systems.
+            syncs_clipboard: true,
+            ..FlowView::new(window, cx)
+        });
         Root::new(view, window, cx)
     });
     draw(visual);
@@ -283,6 +288,8 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
 
     click(visual, "flow-trigger-modifier");
     assert!(flow(visual).require_modifier);
+    click(visual, "flow-clipboard-control");
+    assert!(!flow(visual).clipboard);
     click(visual, "flow-enabled");
     assert!(!flow(visual).enabled);
     assert_eq!(health(visual), FlowHealth::Off);
@@ -312,6 +319,35 @@ fn the_switch_trigger_and_removal_write_the_flow_table(cx: &mut TestAppContext) 
         visual.debug_bounds("flow-inspector-name").is_none(),
         "the inspector falls back to this computer"
     );
+}
+
+/// The window's size is also its minimum. At 125% the clipboard switch stays in
+/// it, in a long translation too.
+#[gpui::test]
+fn the_clipboard_switch_fits_the_window_at_125_percent(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let visual = open_window(cx);
+    let window = Bounds::new(point(px(0.), px(0.)), size(px(980.), px(640.)));
+    visual.simulate_resize(window.size);
+    visual.update(|_, cx| {
+        AppState::update(cx, |state, cx| {
+            state.commit_ui_scale(UiScale::ExtraLarge).emit(cx);
+        });
+    });
+    for (locale, synced) in [("en", false), ("de", true)] {
+        rust_i18n::set_locale(locale);
+        visual.update(|window, _| window.refresh());
+        draw(visual);
+        let inspector = visual.debug_bounds("flow-inspector").unwrap();
+        let switch = visual.debug_bounds("flow-clipboard-control").unwrap();
+        assert!(
+            window.contains(&switch.bottom_right()) && inspector.contains(&switch.origin),
+            "{locale}: {switch:?} is outside {inspector:?}"
+        );
+        click(visual, "flow-clipboard-control");
+        assert_eq!(flow(visual).clipboard, synced, "{locale}");
+    }
+    rust_i18n::set_locale("en");
 }
 
 fn show_pairing(visual: &mut VisualTestContext, phase: FlowPairingPhase) {

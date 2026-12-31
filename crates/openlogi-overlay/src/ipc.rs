@@ -16,6 +16,8 @@ use std::{
 
 use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::ActionRingSlot;
+#[cfg(target_os = "macos")]
+use openlogi_ipc::MicrophoneIndicatorObservation;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
     ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
@@ -59,6 +61,9 @@ pub(crate) struct Handle {
     pub(crate) notices: mpsc::UnboundedReceiver<NoticeObservation>,
     /// `shown` is `None` for no indicator, which is also how one ends.
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
+    /// Default microphone mute state and configured language.
+    #[cfg(target_os = "macos")]
+    pub(crate) microphone: mpsc::UnboundedReceiver<MicrophoneIndicatorObservation>,
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
 
@@ -68,6 +73,8 @@ pub(crate) fn spawn() -> Handle {
     let (backlight_tx, backlights) = mpsc::unbounded_channel();
     let (notice_tx, notices) = mpsc::unbounded_channel();
     let (lock_key_tx, lock_keys) = mpsc::unbounded_channel();
+    #[cfg(target_os = "macos")]
+    let (microphone_tx, microphone) = mpsc::unbounded_channel();
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
@@ -76,6 +83,8 @@ pub(crate) fn spawn() -> Handle {
             let backlight_link = link.clone();
             let notice_link = link.clone();
             let lock_key_link = link.clone();
+            #[cfg(target_os = "macos")]
+            tokio::spawn(observe_microphone(link.clone(), microphone_tx));
             tokio::join!(
                 drive_connection(connect, link_tx, disconnect_rx, |because| stand_down(
                     because
@@ -104,6 +113,8 @@ pub(crate) fn spawn() -> Handle {
         backlights,
         notices,
         lock_keys,
+        #[cfg(target_os = "macos")]
+        microphone,
         commands,
     }
 }
@@ -620,3 +631,39 @@ fn retry_before(deadline: Option<Instant>) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(target_os = "macos")]
+async fn observe_microphone(
+    mut link: SharedLink,
+    tx: mpsc::UnboundedSender<MicrophoneIndicatorObservation>,
+) {
+    let mut last_connection = None;
+    while let Some(connection) = link.wait_after(last_connection).await {
+        last_connection = Some(connection.id);
+        let mut previous = MicrophoneIndicatorObservation::default();
+        loop {
+            tokio::select! {
+                result = connection.client.microphone_indicator(context::current(), previous.clone()) => {
+                    match result {
+                        Ok(state) => {
+                            previous = state.clone();
+                            if tx.send(state).is_err() { return; }
+                        }
+                        Err(error) => {
+                            debug!(?error, "microphone indicator channel disconnected");
+                            link.report_disconnected(connection.id);
+                            break;
+                        }
+                    }
+                }
+                changed = link.changed() => {
+                    if !changed { return; }
+                    if link.current_id() != Some(connection.id) { break; }
+                }
+            }
+        }
+        if tx.send(MicrophoneIndicatorObservation::default()).is_err() {
+            return;
+        }
+    }
+}

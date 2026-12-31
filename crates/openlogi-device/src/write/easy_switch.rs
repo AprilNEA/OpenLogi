@@ -17,6 +17,7 @@
 //! rename. The name is read back afterwards.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use hidpp::{
     channel::HidppChannel,
@@ -38,6 +39,11 @@ use crate::channel::route::DeviceRoute;
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+
+/// Bounds a `HostsInfo` lookup that another operation makes on its way, which
+/// must not use up that operation's budget: the agent gives a whole
+/// `switch_host` or Fn-lock access 5 s, and Flow 1 s to prepare each device.
+pub(crate) const HOSTS_INFO_BUDGET: Duration = Duration::from_millis(500);
 
 fn connection(bus: HostBusType) -> HostConnection {
     match bus {

@@ -18,6 +18,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
@@ -81,6 +82,7 @@ struct Outgoing {
 
 pub(super) struct Actor {
     config: Arc<FlowConfig>,
+    configs: watch::Receiver<Arc<FlowConfig>>,
     peers: Vec<ActorPeer>,
     inventory: watch::Receiver<Arc<[InventoryDevice]>>,
     presence: Presence,
@@ -91,6 +93,7 @@ pub(super) struct Actor {
     pointer: PointerThread,
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
+    clipboard: ClipboardSync,
     outgoing: Option<Outgoing>,
     /// `None` once none of them is left, the peer goes away, or a peer sends
     /// devices here.
@@ -112,13 +115,14 @@ impl Actor {
         reason = "built once, from the generation's parts"
     )]
     pub(super) fn new(
-        config: Arc<FlowConfig>,
+        mut configs: watch::Receiver<Arc<FlowConfig>>,
         peers: Vec<ActorPeer>,
         mut inventory: watch::Receiver<Arc<[InventoryDevice]>>,
         state: watch::Sender<TrustedInitialState>,
         pointer: PointerThread,
         observable: Arc<ObservableState>,
         hardware: FlowHardware,
+        clipboard: ClipboardSync,
         inputs: ActorInputs,
     ) -> Self {
         let ActorInputs {
@@ -128,9 +132,11 @@ impl Actor {
             pointer_found,
             stop,
         } = inputs;
+        let config = Arc::clone(&configs.borrow_and_update());
         let presence = Presence::new(Arc::clone(&config), &inventory.borrow_and_update());
         let mut actor = Self {
             config,
+            configs,
             peers,
             inventory,
             presence,
@@ -141,6 +147,7 @@ impl Actor {
             pointer,
             observable,
             hardware,
+            clipboard,
             outgoing: None,
             follow_up: None,
             events,
@@ -177,6 +184,15 @@ impl Actor {
                     Some(event) => self.handle(event),
                     None => break,
                 },
+                // A device on its way here was accepted under the old
+                // configuration and has to be found in it. No crossing starts
+                // before it arrived either, so nothing waits for the new one.
+                changed = self.configs.changed(), if !self.ledger.awaits_pointer() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    self.config_changed();
+                }
                 changed = self.inventory.changed() => {
                     if changed.is_err() {
                         break;
@@ -374,6 +390,7 @@ impl Actor {
         );
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
+        let clipboard = self.clipboard.clone();
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -386,6 +403,7 @@ impl Actor {
                         switches,
                         result: result_rx,
                         follows,
+                        clipboard,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -568,6 +586,14 @@ impl Actor {
             }
             kind => debug!(?kind, "Flow notification ignored"),
         }
+    }
+
+    /// Transfers already under way go on.
+    fn config_changed(&mut self) {
+        self.config = Arc::clone(&self.configs.borrow_and_update());
+        self.presence.set_config(Arc::clone(&self.config));
+        self.inventory_changed();
+        self.arm_pointer();
     }
 
     fn inventory_changed(&mut self) {

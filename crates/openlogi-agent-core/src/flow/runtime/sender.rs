@@ -26,6 +26,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
 use crate::flow::devices::OutgoingDevice;
@@ -85,6 +86,8 @@ pub(super) struct Negotiation<S> {
     /// Set when the devices only follow an earlier crossing. No write starts
     /// once that plan no longer stands.
     pub(super) follows: Option<Validity>,
+    /// Goes along when the pointer crosses with the devices.
+    pub(super) clipboard: ClipboardSync,
     pub(super) stop: watch::Receiver<bool>,
     pub(super) device_io: DeviceIoGate,
 }
@@ -197,6 +200,7 @@ pub(super) async fn negotiate<S: Switch>(
         switches,
         result,
         follows,
+        clipboard,
         mut stop,
         device_io,
     } = negotiation;
@@ -237,6 +241,9 @@ pub(super) async fn negotiate<S: Switch>(
         elapsed_ms = requested_at.elapsed().as_millis(),
         "Flow peer accepted transfer"
     );
+    if follows.is_none() {
+        clipboard.offer(&connection);
+    }
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
     let mut unwritten = proto::HandoffCancelReason::SwitchFailed;

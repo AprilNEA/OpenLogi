@@ -31,7 +31,7 @@ impl AppState {
     #[must_use]
     pub fn current_pointer_speed_load(&self) -> PointerSpeedLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.pointer_speed_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -108,9 +108,7 @@ impl AppState {
             return events;
         };
         self.pointer.refused_pointer_speeds.remove(&device_key);
-        self.pointer
-            .reads
-            .set_pointer_speed_ready(&device_key, speed);
+        self.pointer.reads.set_ready(&device_key, speed);
         self.send_ipc(crate::services::ipc::SetPointerSpeed {
             route,
             speed,
@@ -129,19 +127,19 @@ impl AppState {
         match result {
             Ok(speed) => {
                 self.pointer.refused_pointer_speeds.remove(key);
-                self.pointer.reads.set_pointer_speed_ready(key, speed);
+                self.pointer.reads.set_ready(key, speed);
             }
             Err(error) => {
                 warn!(%error, key = %key, "pointer-speed write did not land — re-reading the mouse");
                 self.pointer.refused_pointer_speeds.insert(key.clone());
-                self.pointer.reads.refresh_pointer_speed(key);
+                self.pointer.reads.refresh::<PointerSpeed>(key);
             }
         }
         StateEvent::PointerSpeedChanged(key.clone()).into()
     }
 
     pub(crate) fn retry_pointer_speed_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_pointer_speed(key);
+        self.pointer.reads.retry::<PointerSpeed>(key);
         StateEvent::PointerSpeedChanged(key.clone()).into()
     }
 
@@ -150,7 +148,7 @@ impl AppState {
     /// it.
     pub(super) fn pointer_speed_reconnected(&mut self, key: &DeviceKey) {
         self.pointer.refused_pointer_speeds.remove(key);
-        self.pointer.reads.refresh_pointer_speed(key);
+        self.pointer.reads.refresh::<PointerSpeed>(key);
     }
 
     pub(super) fn load_current_pointer_speed(&mut self, cx: &mut gpui::Context<Self>) {
@@ -164,7 +162,7 @@ impl AppState {
         debug!(key = %key, "reading the mouse's pointer speed");
         self.pointer
             .reads
-            .ensure_pointer_speed(key, route, self.ipc_sender(), cx);
+            .ensure::<PointerSpeed>(key, route, self.ipc_sender(), cx);
     }
 }
 
