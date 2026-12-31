@@ -37,6 +37,28 @@ fn peer_state(revision: u64, units: &[u8]) -> Event {
     }
 }
 
+/// The peer sends the keyboard here.
+fn request() -> proto::HandoffRequest {
+    let mut request = proto::HandoffRequest {
+        transfer_id: 9,
+        devices: vec![unit_identity(0x0b)],
+        ..Default::default()
+    };
+    request.entry.get_or_insert_default().side = proto::Side::Left.into();
+    request
+}
+
+fn outgoing(result: oneshot::Sender<proto::HandoffResult>) -> Outgoing {
+    Outgoing {
+        peer: PEER,
+        transfer_id: TransferId::new(9).unwrap(),
+        result: Some(result),
+        recalled: watch::channel(false).0,
+        task: tokio::spawn(std::future::pending()),
+        _departures: tokio::task::JoinSet::new(),
+    }
+}
+
 fn actor(online: bool) -> Actor {
     let config = Arc::new(config_with_key(
         FlowPublicKey::from_bytes(*PEER.as_bytes()),
@@ -87,13 +109,7 @@ async fn a_cancelled_request_leaves_the_keyboard_with_the_peer() {
 
 fn cancelled_request(crossed_here: bool) {
     let mut actor = actor(false);
-    let mut request = proto::HandoffRequest {
-        transfer_id: 9,
-        devices: vec![unit_identity(0x0b)],
-        ..Default::default()
-    };
-    request.entry.get_or_insert_default().side = proto::Side::Left.into();
-    let answer = actor.handoff_request(PEER, &request).expect("encode");
+    let answer = actor.handoff_request(PEER, &request()).expect("encode");
     assert_eq!(answer.kind, FrameKind::HandoffAccept);
     let resting = |actor: &Actor| actor.presence.resting_here(&peer(), Instant::now()).count();
     assert_eq!(resting(&actor), 1);
@@ -112,6 +128,19 @@ fn cancelled_request(crossed_here: bool) {
     assert_eq!(resting(&actor), 0);
 }
 
+/// A keyboard can still wait for its modifiers when the mouse comes back.
+#[tokio::test]
+async fn devices_on_their_way_here_recall_the_outgoing_transfer() {
+    let mut actor = actor(false);
+    let outgoing = outgoing(oneshot::channel().0);
+    let recalled = outgoing.recalled.subscribe();
+    actor.outgoing = Some(outgoing);
+
+    let answer = actor.handoff_request(PEER, &request()).expect("encode");
+    assert_eq!(answer.kind, FrameKind::HandoffAccept);
+    assert!(*recalled.borrow());
+}
+
 /// The result of a transfer can arrive while its sender still writes, and the
 /// peer can let go of the device before the sender reports back. That report
 /// must not hand the device to the peer again.
@@ -120,13 +149,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     for (state_revision, overtaken) in [(None, false), (Some(2), false), (Some(2), true)] {
         let mut actor = actor(true);
         let (result_tx, _result) = oneshot::channel();
-        actor.outgoing = Some(Outgoing {
-            peer: PEER,
-            transfer_id: TransferId::new(9).unwrap(),
-            result: Some(result_tx),
-            task: tokio::spawn(std::future::pending()),
-            _departures: tokio::task::JoinSet::new(),
-        });
+        actor.outgoing = Some(outgoing(result_tx));
         let mut arrival = proto::DeviceArrival {
             arrived: true,
             state_revision,
@@ -183,13 +206,7 @@ async fn a_request_sampled_after_a_departure_is_released_when_the_sender_finishe
     };
     request.entry.get_or_insert_default().side = proto::Side::Left.into();
     let (result, _result) = oneshot::channel();
-    sender.outgoing = Some(Outgoing {
-        peer: PEER,
-        transfer_id: TransferId::new(request.transfer_id).unwrap(),
-        result: Some(result),
-        task: tokio::spawn(std::future::pending()),
-        _departures: tokio::task::JoinSet::new(),
-    });
+    sender.outgoing = Some(outgoing(result));
 
     receiver.handle(peer_state(revision, &[]));
     receiver

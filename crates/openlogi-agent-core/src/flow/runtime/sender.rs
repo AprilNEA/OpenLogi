@@ -7,6 +7,9 @@
 //! switches while the accept's write window is open and device I/O is
 //! allowed, releases the lease, and then either cancels the transfer (no
 //! write started) or waits for the peer's result. Every step has a deadline.
+//!
+//! A keyboard leaves once its modifiers are up. One that leaves with a modifier
+//! down cannot tell this computer when it comes up, and the key stays down here.
 
 use std::future::Future;
 use std::hash::{BuildHasher as _, RandomState};
@@ -30,11 +33,12 @@ use tracing::{debug, warn};
 use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
-use crate::flow::devices::OutgoingDevice;
+use crate::flow::devices::{OutgoingDevice, names_pointing_device};
 use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
     AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, TransferId, after_switch,
 };
+use crate::flow::pointer::ModifierKeys;
 use crate::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease, ReceiverAccess};
 
 #[cfg(test)]
@@ -92,8 +96,35 @@ pub(super) struct Negotiation<S> {
     /// Goes along when the pointer crosses with the devices.
     pub(super) clipboard: ClipboardSync,
     pub(super) state: watch::Receiver<TrustedInitialState>,
+    pub(super) keyboard: KeyboardHold,
     pub(super) stop: watch::Receiver<bool>,
     pub(super) device_io: DeviceIoGate,
+}
+
+/// Keeps a keyboard here while one of its modifiers is down.
+pub(super) struct KeyboardHold {
+    pub(super) modifiers: ModifierKeys,
+    /// True once a peer sends devices here.
+    pub(super) recalled: watch::Receiver<bool>,
+}
+
+impl KeyboardHold {
+    /// Returns whether the keyboard may leave. It stays when the devices come
+    /// back or Flow stops meanwhile, and leaves with a modifier that is still down
+    /// at `until`.
+    async fn lets_go(&mut self, until: Instant, stop: &mut watch::Receiver<bool>) -> bool {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopping| *stopping) => false,
+            _ = self.recalled.wait_for(|recalled| *recalled) => false,
+            released = tokio::time::timeout_at(until, self.modifiers.released()) => {
+                if released.is_err() {
+                    debug!("a modifier is still held; the keyboard leaves with it");
+                }
+                true
+            }
+        }
+    }
 }
 
 /// The lease is held until the writes are done.
@@ -206,6 +237,7 @@ pub(super) async fn negotiate<S: Switch>(
         follows,
         clipboard,
         state,
+        mut keyboard,
         mut stop,
         device_io,
     } = negotiation;
@@ -253,10 +285,12 @@ pub(super) async fn negotiate<S: Switch>(
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
     let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
-    for (_, switch) in switches {
+    for (identity, switch) in switches {
+        let leaves = names_pointing_device(&identity)
+            || keyboard.lets_go(schedule.wait_until(), &mut stop).await;
         if *stop.borrow_and_update() {
             unwritten = proto::HandoffCancelReason::Shutdown;
-        } else if withdrawn() {
+        } else if !leaves || withdrawn() {
             unwritten = proto::HandoffCancelReason::Superseded;
         }
         // The request's round trip can outlast an open gate. The transport

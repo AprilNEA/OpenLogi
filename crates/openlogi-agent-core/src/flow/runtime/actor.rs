@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
-use super::sender::{self, FlowHardware, Negotiation, SendReport};
+use super::sender::{self, FlowHardware, KeyboardHold, Negotiation, SendReport};
 use super::{Event, unix_millis};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing};
@@ -77,6 +77,7 @@ struct Outgoing {
     transfer_id: TransferId,
     /// Taken when the peer's result arrives.
     result: Option<oneshot::Sender<proto::HandoffResult>>,
+    recalled: watch::Sender<bool>,
     task: JoinHandle<()>,
     _departures: JoinSet<bool>,
 }
@@ -393,6 +394,11 @@ impl Actor {
         let hardware = self.hardware.clone();
         let clipboard = self.clipboard.clone();
         let state = self.state.subscribe();
+        let (recalled, recalled_rx) = watch::channel(false);
+        let keyboard = KeyboardHold {
+            modifiers: self.pointer.modifier_keys(),
+            recalled: recalled_rx,
+        };
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -407,6 +413,7 @@ impl Actor {
                         follows,
                         clipboard,
                         state,
+                        keyboard,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -426,6 +433,7 @@ impl Actor {
             peer: peer.key,
             transfer_id,
             result: Some(result_tx),
+            recalled,
             _departures: departures,
             task,
         }
@@ -520,6 +528,9 @@ impl Actor {
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
+                if let Some(outgoing) = &self.outgoing {
+                    outgoing.recalled.send_replace(true);
+                }
                 if self.presence.peer_sends(peer, request, now) {
                     self.devices_changed();
                 }

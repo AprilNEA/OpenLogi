@@ -1,8 +1,9 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use openlogi_core::config::KeyModifiers;
 use openlogi_core::device::DeviceKind;
 use openlogi_core::hid::HostSlot;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
@@ -13,14 +14,17 @@ use openlogi_flow::transport::{
     message_envelope,
 };
 use openlogi_hid::{DeviceIoSignal, HostSwitchError, PrepareHostSwitchError, device_io_channel};
-use tokio::sync::{oneshot, watch};
+use openlogi_hook::{DesktopPoint, DisplayBounds, PointerProbe, Sighting, WarpError};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::{
-    Negotiation, SendReport, Switch, acquire_and_prepare, negotiate, new_transfer_id, prepare_all,
+    KeyboardHold, Negotiation, SendReport, Switch, acquire_and_prepare, negotiate, new_transfer_id,
+    prepare_all,
 };
 use crate::flow::devices::LocalDevices;
 use crate::flow::follow_up::{FollowUp, Validity};
+use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::hello;
 use crate::flow::test_support::{
@@ -41,6 +45,32 @@ impl Switch for FakeSwitch {
         self.started.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         Ok(true)
+    }
+}
+
+/// A session with no display and one key.
+struct Keyboard {
+    control: Arc<AtomicBool>,
+}
+
+impl PointerProbe for Keyboard {
+    fn displays(&mut self) -> Vec<DisplayBounds> {
+        Vec::new()
+    }
+
+    fn observe(&mut self) -> Option<Sighting> {
+        None
+    }
+
+    fn modifiers(&mut self) -> Option<KeyModifiers> {
+        Some(KeyModifiers {
+            control: self.control.load(Ordering::SeqCst),
+            ..KeyModifiers::default()
+        })
+    }
+
+    fn warp(&mut self, _to: DesktopPoint) -> Result<(), WarpError> {
+        Err(WarpError::Unsupported)
     }
 }
 
@@ -88,6 +118,9 @@ struct Run {
     /// Starts open.
     io: DeviceIoSignal,
     result: oneshot::Sender<proto::HandoffResult>,
+    control: Arc<AtomicBool>,
+    recalled: watch::Sender<bool>,
+    _pointer: PointerThread,
     stop: watch::Sender<bool>,
     report: tokio::task::JoinHandle<SendReport>,
 }
@@ -106,6 +139,17 @@ fn start_following(
     let started = Arc::new(AtomicUsize::new(0));
     let (result, result_rx) = oneshot::channel();
     let (stop, stop_rx) = watch::channel(stopped);
+    let (recalled, recalled_rx) = watch::channel(false);
+    let control = Arc::new(AtomicBool::new(false));
+    let keys = Keyboard {
+        control: Arc::clone(&control),
+    };
+    let pointer = PointerThread::spawn_with(
+        |_| Some(Box::new(keys)),
+        mpsc::channel(1).0,
+        watch::channel(false).0,
+    )
+    .expect("spawn the pointer thread");
     let (io, device_io) = device_io_channel();
     let switch = || FakeSwitch {
         started: Arc::clone(&started),
@@ -121,10 +165,7 @@ fn start_following(
         connection: Arc::clone(&pair.sender),
         transfer_id: crate::flow::handoff::TransferId::new(transfer_id).unwrap(),
         entry,
-        switches: vec![
-            (unit_identity(0x0a), switch()),
-            (unit_identity(0x0b), switch()),
-        ],
+        switches: vec![(mouse(), switch()), (keyboard_identity(), switch())],
         result: result_rx,
         follows,
         clipboard: ClipboardSync::default(),
@@ -136,6 +177,10 @@ fn start_following(
             ..Default::default()
         })
         .1,
+        keyboard: KeyboardHold {
+            modifiers: pointer.modifier_keys(),
+            recalled: recalled_rx,
+        },
         stop: stop_rx,
         device_io,
     };
@@ -143,8 +188,25 @@ fn start_following(
         started,
         io,
         result,
+        control,
+        recalled,
+        _pointer: pointer,
         stop,
         report: tokio::spawn(negotiate(negotiation, ())),
+    }
+}
+
+fn mouse() -> proto::DeviceIdentity {
+    proto::DeviceIdentity {
+        category: proto::DeviceCategory::Mouse.into(),
+        ..unit_identity(0x0a)
+    }
+}
+
+fn keyboard_identity() -> proto::DeviceIdentity {
+    proto::DeviceIdentity {
+        category: proto::DeviceCategory::Keyboard.into(),
+        ..unit_identity(0x0b)
     }
 }
 
@@ -225,10 +287,7 @@ async fn an_accepted_transfer_writes_every_device_and_reports_the_result() {
     let request = answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
     assert_eq!(request.transfer_id, 7);
     assert_eq!(request.state_revision, Some(17));
-    assert_eq!(
-        request.devices,
-        vec![unit_identity(0x0a), unit_identity(0x0b)]
-    );
+    assert_eq!(request.devices, vec![mouse(), keyboard_identity()]);
     let entry = request.entry.as_option().expect("the request has an entry");
     assert_eq!(entry.side, proto::Side::Left);
     assert!(request.sent_at_ms > 0);
@@ -237,6 +296,51 @@ async fn an_accepted_transfer_writes_every_device_and_reports_the_result() {
     let (report, started) = report(run.report, &run.started).await;
     assert_eq!(report, SendReport::Finished(arrived(7)));
     assert_eq!(started, 2);
+}
+
+/// With `require_modifier` on, Control is down at every crossing. A keyboard
+/// that took it along could never tell this computer that it came up.
+#[tokio::test]
+async fn a_keyboard_leaves_once_its_modifiers_are_up_and_the_mouse_at_once() {
+    let pair = pair().await;
+    let run = start(&pair, 17, Duration::ZERO, false);
+    run.control.store(true, Ordering::SeqCst);
+    answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(run.started.load(Ordering::SeqCst), 1, "only the mouse left");
+
+    run.control.store(false, Ordering::SeqCst);
+    run.result.send(arrived(17)).expect("the sender waits");
+    let ended = report(run.report, &run.started).await;
+    assert_eq!(ended, (SendReport::Finished(arrived(17)), 2));
+}
+
+#[tokio::test]
+async fn a_modifier_that_stays_down_does_not_keep_the_keyboard() {
+    let pair = pair().await;
+    // Writes may start for 500 ms after the request.
+    let run = start(&pair, 18, Duration::ZERO, false);
+    run.control.store(true, Ordering::SeqCst);
+    answer(&pair.peer, |request| accept(request.transfer_id, 1_000)).await;
+    run.result.send(arrived(18)).expect("the sender waits");
+
+    let ended = report(run.report, &run.started).await;
+    assert_eq!(ended, (SendReport::Finished(arrived(18)), 2));
+}
+
+#[tokio::test]
+async fn a_waiting_keyboard_stays_when_the_mouse_comes_back() {
+    let pair = pair().await;
+    let run = start(&pair, 19, Duration::ZERO, false);
+    run.control.store(true, Ordering::SeqCst);
+    answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    run.recalled.send_replace(true);
+    run.control.store(false, Ordering::SeqCst);
+    run.result.send(arrived(19)).expect("the sender waits");
+
+    let ended = report(run.report, &run.started).await;
+    assert_eq!(ended, (SendReport::Finished(arrived(19)), 1));
 }
 
 #[tokio::test]

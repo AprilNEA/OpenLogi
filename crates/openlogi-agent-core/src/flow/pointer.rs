@@ -12,7 +12,8 @@
 //! Every [`GEOMETRY_REFRESH`] it reads the display layout again. It replaces the
 //! edges, and tells the session which of them to watch, only when the layout
 //! changed. It also places the cursor when a handoff arrives, so one thread reads
-//! and moves the cursor in one coordinate space.
+//! and moves the cursor in one coordinate space, and tells [`ModifierKeys`] when
+//! the keyboard is free to leave.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
@@ -24,7 +25,7 @@ use openlogi_hook::{
     DesktopPoint, EdgeSegment, ExposedEdges, KeyModifiers, PointerProbe, Sighting, WarpError,
     connect_pointer_probe,
 };
-use tokio::sync::{mpsc as async_mpsc, watch};
+use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tracing::{debug, warn};
 
 use super::edge::{ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams, EntrySpot};
@@ -38,6 +39,8 @@ const MOTION_SETTLE: Duration = Duration::from_millis(50);
 /// Exceeds the detector's 1 px contact tolerance, so an arrival cannot cross
 /// straight back.
 const ENTRY_INSET: f64 = 2.0;
+/// No session announces that a modifier came up to a process without focus.
+const MODIFIER_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PointerSettings {
@@ -50,6 +53,8 @@ pub(crate) struct PointerSettings {
 enum Command {
     Configure(PointerSettings),
     Place(EntrySpot),
+    /// Answered once no modifier is held.
+    AwaitRelease(oneshot::Sender<()>),
     Stop,
 }
 
@@ -67,6 +72,25 @@ impl PointerWaker {
         if !self.moved.swap(true, Ordering::AcqRel) {
             self.thread.unpark();
         }
+    }
+}
+
+/// Asks the pointer thread about the modifier keys.
+#[derive(Clone, Debug)]
+pub(crate) struct ModifierKeys {
+    commands: mpsc::Sender<Command>,
+    thread: Thread,
+}
+
+impl ModifierKeys {
+    /// Returns once no modifier is held, and at once in a session that cannot
+    /// tell. Dropping the future ends the wait.
+    pub(crate) async fn released(&self) {
+        let (released, answer) = oneshot::channel();
+        // A thread that has exited drops the sender, which ends the wait too.
+        let _ = self.commands.send(Command::AwaitRelease(released));
+        self.thread.unpark();
+        let _ = answer.await;
     }
 }
 
@@ -96,7 +120,7 @@ impl PointerThread {
         Self::spawn_with(connect, crossings, sees_edges)
     }
 
-    fn spawn_with(
+    pub(in crate::flow) fn spawn_with(
         connect: impl FnOnce(PointerWaker) -> Option<Box<dyn PointerProbe>> + Send + 'static,
         crossings: async_mpsc::Sender<EdgeCrossing>,
         sees_edges: watch::Sender<bool>,
@@ -131,6 +155,13 @@ impl PointerThread {
 
     pub(crate) fn waker(&self) -> PointerWaker {
         self.waker.clone()
+    }
+
+    pub(crate) fn modifier_keys(&self) -> ModifierKeys {
+        ModifierKeys {
+            commands: self.commands.clone(),
+            thread: self.waker.thread.clone(),
+        }
     }
 
     pub(crate) fn configure(&self, settings: PointerSettings) {
@@ -183,6 +214,7 @@ fn run(
             match commands.try_recv() {
                 Ok(Command::Configure(settings)) => state.configure(settings),
                 Ok(Command::Place(entry)) => state.place(&entry),
+                Ok(Command::AwaitRelease(released)) => state.awaiting_release.push(released),
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return,
                 Err(TryRecvError::Empty) => break,
             }
@@ -206,9 +238,10 @@ fn run(
         {
             debug!("the Flow runtime is busy; dropped an edge crossing");
         }
+        let modifiers_due = state.answer_release().then(|| now + MODIFIER_POLL);
         // A wake that lands between the swap and the park leaves a token, so
         // the park returns at once.
-        let wake_at = [state.dwell_deadline(), settle_at]
+        let wake_at = [state.dwell_deadline(), settle_at, modifiers_due]
             .into_iter()
             .flatten()
             .fold(state.next_refresh(), Duration::min);
@@ -229,6 +262,7 @@ struct PointerLoop {
     detector: EdgeDetector,
     gate_open: bool,
     warned_unreadable_keys: bool,
+    awaiting_release: Vec<oneshot::Sender<()>>,
     next_refresh: Duration,
 }
 
@@ -244,6 +278,7 @@ impl PointerLoop {
             detector: EdgeDetector::new(ExposedEdges::default(), ArmedSides::NONE, params),
             gate_open: true,
             warned_unreadable_keys: false,
+            awaiting_release: Vec::new(),
             next_refresh: now + GEOMETRY_REFRESH,
         };
         state.read_layout();
@@ -327,6 +362,25 @@ impl PointerLoop {
                 self.detector.crossing_at(side, state.position)
             }
         }
+    }
+
+    /// Returns whether somebody still waits for a modifier to come up.
+    fn answer_release(&mut self) -> bool {
+        self.awaiting_release.retain(|waiting| !waiting.is_closed());
+        if self.awaiting_release.is_empty() {
+            return false;
+        }
+        if self
+            .probe
+            .modifiers()
+            .is_some_and(|modifiers| !modifiers.is_empty())
+        {
+            return true;
+        }
+        for waiting in self.awaiting_release.drain(..) {
+            let _ = waiting.send(());
+        }
+        false
     }
 
     /// Whether the held keys allow a crossing.

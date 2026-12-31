@@ -49,6 +49,9 @@ pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const LATE_ARRIVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_ARM_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const NETWORK_SLACK: Duration = Duration::from_secs(2);
+/// What a wait leaves of the write window, so the write it held back can still
+/// start.
+const LAST_WRITE_LEAD: Duration = Duration::from_millis(100);
 /// Finished incoming transfers are remembered for retransmissions.
 const COMPLETED_LIMIT: usize = 64;
 
@@ -454,6 +457,11 @@ impl SwitchSchedule {
 
     pub(crate) fn may_write(&self, now: Instant) -> bool {
         now < self.write_deadline
+    }
+
+    /// How long a device may wait for the user before its write.
+    pub(crate) fn wait_until(&self) -> Instant {
+        self.write_deadline - LAST_WRITE_LEAD
     }
 
     pub(crate) const fn give_up(&self) -> Instant {
