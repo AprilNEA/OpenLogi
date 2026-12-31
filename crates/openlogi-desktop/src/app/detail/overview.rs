@@ -3,8 +3,7 @@
 
 use gpui::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
-    SharedString, Styled as _, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, rems,
+    SharedString, Styled as _, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Selectable as _, h_flex};
 use openlogi_core::device::DeviceKind;
@@ -16,6 +15,7 @@ use crate::state::{AppState, DeviceRecord, StateEvents};
 use crate::ui::battery::glance_hint;
 use crate::ui::components::{Toggle, control_button, divided_rows, toggle_row};
 use crate::ui::section::settings_group;
+use crate::ui::stage::stage;
 use crate::ui::theme::{self, Palette, Typography as _};
 
 const PHOTO_W: Rems = rems(21.25);
@@ -31,12 +31,9 @@ pub(super) fn overview_card(columns: TabColumns, cx: &App) -> Option<AnyElement>
         .debug_selector(|| "device-photo".into())
         .relative()
         .flex_none()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(pal.panel, 0.),
-            linear_color_stop(pal.page, 1.),
-        ))
+        .overflow_hidden()
         .border_color(pal.border)
+        .child(stage(pal))
         .child(
             div()
                 .absolute()

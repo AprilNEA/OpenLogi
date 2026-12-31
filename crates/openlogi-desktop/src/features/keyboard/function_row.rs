@@ -59,8 +59,9 @@ use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_button};
+use crate::ui::stage::stage;
 use crate::ui::theme::{
-    self, ACCENT_BLUE, Palette, PressableStyle as _, SCREEN_PAD, Typography as _,
+    self, ACCENT_BLUE, HotspotStyle as _, Palette, PressableStyle as _, SCREEN_PAD, Typography as _,
 };
 use gpui::{Animation, AnimationExt, ease_out_quint};
 use openlogi_core::hid::KeypadDescriptor;
@@ -1474,6 +1475,7 @@ impl RenderOnce for KeyboardPane {
             .relative()
             .w(px(layout.pane_w))
             .h(px(CALLOUT_BAND_H + img_h))
+            .child(stage(pal))
             .child(
                 div()
                     .absolute()
@@ -1556,7 +1558,7 @@ impl RenderOnce for KeyCallout {
             .flex()
             .justify_center()
             .items_center()
-            .rounded_md()
+            .rounded(pal.control_radius)
             .border_1()
             .border_color(if highlighted {
                 rgb(ACCENT_BLUE).into()
@@ -1633,14 +1635,8 @@ fn key_click_target(
                             .w(px(KEY_HOTSPOT_DOT))
                             .h(px(KEY_HOTSPOT_DOT))
                             .rounded_full()
-                            .border_1()
-                            .border_color(gpui::Hsla::from(rgb(ACCENT_BLUE)))
-                            .bg(gpui::Hsla::from(rgb(ACCENT_BLUE))),
-                    )
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme::accent_tint_hover())
-                    .bg(theme::accent_tint()),
+                            .hotspot_dot(true),
+                    ),
             )
         })
         .on_hover(move |hovered, _window, cx| {

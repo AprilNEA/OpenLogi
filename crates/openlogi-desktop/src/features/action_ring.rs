@@ -3,6 +3,7 @@
 mod action_icons;
 mod editor;
 
+use crate::ui::stage::stage;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -291,6 +292,7 @@ fn ring_preview(
         .relative()
         .flex_none()
         .size(px(PREVIEW_SIZE))
+        .child(stage(pal))
         .child(
             div()
                 .absolute()

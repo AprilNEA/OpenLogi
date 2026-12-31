@@ -589,6 +589,32 @@ pub trait FocusRingStyle: Styled + Sized {
 
 impl<E: Styled> FocusRingStyle for E {}
 
+/// The dot that marks a control on a device render, the same on a mouse and a
+/// keyboard. Renders come in every shade, so it carries its own light core and
+/// dark halo instead of following the theme.
+pub trait HotspotStyle: Styled + Sized {
+    #[must_use]
+    fn hotspot_dot(self, highlighted: bool) -> Self {
+        let (core, halo, reach) = if highlighted {
+            (accent(), accent().opacity(0.35), px(5.))
+        } else {
+            (Hsla::white(), Hsla::black().opacity(0.35), px(3.))
+        };
+        self.bg(core)
+            .border_2()
+            .border_color(Hsla::white())
+            .shadow(vec![BoxShadow {
+                color: halo,
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: reach,
+                inset: false,
+            }])
+    }
+}
+
+impl<E: Styled> HotspotStyle for E {}
+
 /// Sizes, weights, and line heights live here once, instead of each call site
 /// re-picking a `text_*` size and a `font_weight` — an Apple-HIG-inspired
 /// scale, more generous and higher-contrast than the raw Tailwind steps it

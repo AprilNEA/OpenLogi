@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderOnce, SharedString, Size,
     StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div, hsla,
-    prelude::FluentBuilder as _, px, rgb, size,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_kit::base::{Button as BaseButton, ElementExt as _};
 use gpui_kit::component::{
@@ -35,7 +35,8 @@ use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder}
 use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
-use crate::ui::theme::{self, ACCENT_BLUE};
+use crate::ui::stage::stage;
+use crate::ui::theme::{self, HotspotStyle as _};
 
 const SIDE_GAP: f32 = 24.;
 const LABEL_MIN_W: f32 = 156.;
@@ -610,7 +611,14 @@ impl Render for MouseModelView {
             self.action_picker_context(&view),
             cx,
         );
-        workspace_layout(canvas, profile_status, inspector, &self.focus_handle, view)
+        workspace_layout(
+            canvas,
+            profile_status,
+            inspector,
+            &self.focus_handle,
+            view,
+            theme::palette(cx),
+        )
     }
 }
 
@@ -645,6 +653,7 @@ fn workspace_layout(
     inspector: impl IntoElement,
     focus_handle: &FocusHandle,
     view: Entity<MouseModelView>,
+    pal: theme::Palette,
 ) -> impl IntoElement {
     h_flex()
         .flex_1()
@@ -666,7 +675,9 @@ fn workspace_layout(
                         .min_h_0()
                         .w_full()
                         .overflow_hidden()
+                        .relative()
                         .p_4()
+                        .child(stage(pal))
                         .child(
                             div()
                                 .size_full()
@@ -1061,17 +1072,7 @@ impl RenderOnce for HotspotTrigger {
                     .w(px(HOTSPOT_DOT))
                     .h(px(HOTSPOT_DOT))
                     .rounded_full()
-                    .border_1()
-                    .border_color(if highlighted {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
-                    } else {
-                        hsla(0., 0., 0.95, 0.85)
-                    })
-                    .bg(if highlighted {
-                        gpui::Hsla::from(rgb(ACCENT_BLUE))
-                    } else {
-                        hsla(0., 0., 0.18, 0.85)
-                    }),
+                    .hotspot_dot(highlighted),
             )
             .focus_visible(move |style| style.rounded_full().focus_ring(pal))
             .on_click(move |_event, _window, cx| {

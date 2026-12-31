@@ -240,6 +240,7 @@ fn detail_navigation(
                     Icon::empty()
                         .path(detail_tab_icon(tab))
                         .size_4()
+                        .when(selected, |icon| icon.text_color(theme::accent()))
                         .flex_none(),
                 )
                 .child(
