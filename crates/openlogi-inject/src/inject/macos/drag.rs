@@ -16,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use core_graphics::display::CGDisplay;
+use objc2::rc::autoreleasepool;
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGEvent, CGEventField, CGEventTapLocation, CGEventType};
 use openlogi_core::binding::HeldDrag;
@@ -475,7 +476,9 @@ pub(super) fn post(event: &CFRetained<CGEvent>) {
     if recording::capture(event) {
         return;
     }
-    CGEvent::post(CGEventTapLocation::SessionEventTap, Some(event));
+    // `CGEventPost` autoreleases a copy of the event's data, and the threads a
+    // drag posts from have no pool of their own to drain it (#2893).
+    autoreleasepool(|_| CGEvent::post(CGEventTapLocation::SessionEventTap, Some(event)));
 }
 
 /// Records what drags post while a test holds a [`recording::Recording`],
