@@ -26,7 +26,7 @@ fn volume(raw: u8) -> HeadphoneVolume {
 /// A direct device with the headphone volume and polar pattern features of
 /// a Yeti X, or a subset of them, and no gain or mute.
 fn output_inventory(headphone_volume: bool, mic_pattern: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Unknown;
     inventory.paired[0].capabilities = Some(Capabilities {
         headphone_volume,
@@ -44,7 +44,7 @@ pub(crate) fn yeti_x_state(
 }
 
 fn yeti_x_inventory() -> DeviceInventory {
-    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Unknown;
     inventory.paired[0].capabilities = Some(Capabilities {
         mic_gain: true,
@@ -403,7 +403,7 @@ fn a_reconnect_reads_volume_and_pattern_again(cx: &mut gpui::TestAppContext) {
 
 /// A direct device with the Yeti X's capabilities, or a subset of them.
 fn mic_inventory(mic_gain: bool, mic_mute: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Unknown;
     inventory.paired[0].capabilities = Some(Capabilities {
         mic_gain,
@@ -920,7 +920,7 @@ fn select(state: &mut AppState, yeti_x: bool) -> StateEvents {
 }
 
 fn mouse() -> DeviceInventory {
-    direct_inventory([1, 2, 3, 4])
+    direct_inventory([1, 2, 3, 4].into())
 }
 
 type EveryLoad = (

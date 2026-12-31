@@ -637,7 +637,7 @@ fn microphone_record(microphone: &Microphone, resolver: &AssetResolver) -> Devic
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: microphone.registry_model_id.clone(),
         route: None,

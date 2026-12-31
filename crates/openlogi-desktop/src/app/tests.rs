@@ -1821,7 +1821,7 @@ fn a_hidpp_microphone_opens_on_its_hidpp_controls(cx: &mut gpui::TestAppContext)
     use crate::state::tests::direct_inventory;
 
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Microphone;
     inventory.paired[0].capabilities = Some(Capabilities {
         mic_gain: true,

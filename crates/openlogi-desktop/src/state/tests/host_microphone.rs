@@ -197,7 +197,7 @@ fn a_microphone_is_listed_while_the_hid_inventory_is_not_ready() {
 fn a_microphone_listed_without_an_inventory_keeps_the_other_devices() {
     let (mut state, _rx) = microphone_state();
     let mut ready = snapshot(Vec::new());
-    ready.inventory = vec![direct_inventory([1, 2, 3, 4])];
+    ready.inventory = vec![direct_inventory([1, 2, 3, 4].into())];
     let _ = state.apply_agent_snapshot(&ready, &AssetResolver::new(), &[]);
     let mouse = state.current_record().expect("mouse record").clone();
 
@@ -223,7 +223,7 @@ fn a_microphone_listed_without_an_inventory_keeps_the_other_devices() {
 fn a_hidpp_microphone_outlives_a_microphone_list_without_it() {
     let (mut state, _rx) = microphone_state();
     let mut ready = snapshot(vec![yeti(false)]);
-    let mut yeti_x = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
+    let mut yeti_x = direct_inventory([0x0a, 0xaf, 0x00, 0x01].into());
     yeti_x.paired[0].kind = DeviceKind::Microphone;
     ready.inventory = vec![yeti_x];
     let _ = state.apply_agent_snapshot(&ready, &AssetResolver::new(), &[]);

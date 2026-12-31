@@ -44,7 +44,7 @@ fn with_yeti_x(mut snapshot: AgentSnapshot) -> AgentSnapshot {
     let mut profile: DeviceProfile =
         serde_json::from_str(&profile).expect("the Yeti X profile parses");
     let yeti_x = &mut profile.inventories[0].paired[0];
-    yeti_x.model_info.as_mut().unwrap().unit_id = [0x4f, 0x4c, 0x44, 0x07];
+    yeti_x.model_info.as_mut().unwrap().unit_id = [0x4f, 0x4c, 0x44, 0x07].into();
     snapshot.inventory.append(&mut profile.inventories);
     snapshot
 }
