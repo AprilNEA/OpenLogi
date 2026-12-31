@@ -1,0 +1,25 @@
+name: Cargo cache volume
+description: >-
+  Keep Cargo's registry, git sources and target/ on the Namespace cache volume
+  attached to the runner. Run it after checkout and the Rust toolchain.
+
+# Volumes have no per-ref isolation: a job attaches one by naming its tag in
+# `runs-on`, and a fork's PR can edit that label. A build that is signed or
+# published must not use this action.
+runs:
+  using: composite
+  steps:
+    - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+      with:
+        cache: rust
+    # Cargo never deletes a stale artifact, so a cached target/ only grows. The
+    # limit fits the default 20 GB volume, which also holds about 2 GB of
+    # registry and git sources plus up to 6 GB that one cold build adds.
+    #
+    # The trailing slash is load-bearing: macOS and Windows link target/ to the
+    # volume, and without it `du` measures the link and `find` deletes nothing.
+    - name: Bound the cached target directory
+      shell: bash
+      env:
+        TARGET_LIMIT_MB: 10240
+      run: if [ "$(du -sm target/ | cut -f1)" -gt "$TARGET_LIMIT_MB" ]; then find target/ -mindepth 1 -delete; fi

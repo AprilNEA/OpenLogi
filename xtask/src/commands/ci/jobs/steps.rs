@@ -22,12 +22,13 @@ use crate::support::manifest::workspace_package;
 /// ring-free agent/leaf subset; CI covers the rest natively.
 ///
 /// A crate missing here is a crate whose Windows paths nothing checks until CI.
-const WINDOWS_LINT_CRATES: [&str; 8] = [
+const WINDOWS_LINT_CRATES: [&str; 9] = [
     "openlogi-core",
     "openlogi-hidpp",
     "openlogi-hid",
     "openlogi-hook",
     "openlogi-inject",
+    "openlogi-clipboard",
     "openlogi-camera",
     "openlogi-agent",
     "openlogi-agent-core",

@@ -552,6 +552,16 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
         kda_asset.image_path.file_name().expect("filename"),
         "front_kda.png"
     );
+
+    // The registry knows ext 9, the manifest does not, and the depot ships no
+    // `front.png` to fall back to.
+    let unlisted = resolver
+        .load_files(depot, &entry, 9)
+        .expect("a variant the manifest leaves out should draw the base model");
+    assert_eq!(
+        unlisted.image_path.file_name().expect("filename"),
+        "front_mx.png"
+    );
 }
 
 #[test]
@@ -755,7 +765,8 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
         assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
         assert_eq!((asset.png_width, asset.png_height), (300, 100));
-        assert_eq!(asset.metadata.origin().expect("G512 metadata").width, 300);
+        let canvas = asset.metadata.origin().expect("G512 metadata");
+        assert_eq!((canvas.width, canvas.height), (300., 100.));
     }
     assert_eq!(resolver.resolved.borrow().len(), 1, "artwork stays shared");
 }

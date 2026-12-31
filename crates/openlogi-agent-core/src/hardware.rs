@@ -1241,6 +1241,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     op: &DeviceOp,
     settings: VolatileMouseSettings,
     report_rate_order: &WriteOrder,
+    wheel_order: &WriteOrder,
     capture_plans: &SharedCapturePlans,
 ) {
     match op.resolve() {
@@ -1259,6 +1260,9 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     // Numbered only once the reapply will run: a ticket that never writes
     // would still supersede a pick already waiting for its turn.
     let report_rate = report_rate.map(|rate| (rate, report_rate_order.request(&op.route)));
+    // The wheel mode is numbered with every other wheel write to this mouse,
+    // so one queued after this reapply — a receiver's vote moving — wins.
+    let wheel = wheel.map(|change| (change, wheel_order.request(&op.route)));
     let op = DeviceOp {
         access: op.access.clone(),
         route: op.route.clone(),
@@ -1270,12 +1274,18 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     let _ = submit_background_write("volatile reapply", move || {
         tokio::task::spawn_local(async move {
             let reapplied = replay(&op, async |op: &DeviceOp| {
-                if let Some(change) = wheel {
-                    let result = timed_on_current_channel(op, &turn, |shared| {
-                        reapply_native_wheel(change, shared, &capture_plans, &op.access)
-                    })
+                if let Some((change, ticket)) = &wheel {
+                    let result = within_turn(
+                        ticket,
+                        &turn,
+                        || async {
+                            let shared = op.resolve()?;
+                            reapply_native_wheel(*change, shared, &capture_plans, &op.access).await
+                        },
+                        || async { Ok(NativeWheelWrite::Superseded) },
+                    )
                     .await;
-                    log_wheel_result(index, change, result);
+                    log_wheel_result(index, *change, result);
                 }
                 if let Some(dpi) = dpi {
                     let result = timed_on_current_channel(op, &turn, |shared| async move {
@@ -1393,6 +1403,14 @@ fn log_wheel_result(
             index,
             ?change,
             "native wheel mode not written: a capture session owns the wheel"
+        );
+        return;
+    }
+    if let Ok(Ok(NativeWheelWrite::Superseded)) = &result {
+        debug!(
+            index,
+            ?change,
+            "native wheel mode not written: superseded by a newer wheel write"
         );
         return;
     }
@@ -1531,8 +1549,12 @@ pub(crate) fn step_dpi_in_background(
 /// background. Unsupported devices are expected and only logged at debug
 /// level. The write stands down if, by its turn, `capture_plans` hands
 /// the wheel to a capture session (see `write_native_wheel_mode`).
-pub fn write_scroll_wheel_mode_in_background(
+///
+/// `ticket` numbers it among the mouse's wheel writes, so a write requested
+/// later stands it down instead of landing before it.
+pub(crate) fn write_scroll_wheel_mode_in_background(
     op: DeviceOp,
+    ticket: WriteTicket,
     change: WheelModeChange,
     capture_plans: SharedCapturePlans,
 ) {
@@ -1541,9 +1563,15 @@ pub fn write_scroll_wheel_mode_in_background(
     op.spawn_replay(
         "wheel mode write",
         async move |op: &DeviceOp| {
-            timed_on_current_channel(op, &turn, async |shared| {
-                write_native_wheel_mode(change, &shared, &capture_plans, &op.route).await
-            })
+            within_turn(
+                &ticket,
+                &turn,
+                || async {
+                    let shared = op.resolve()?;
+                    write_native_wheel_mode(change, &shared, &capture_plans, &op.route).await
+                },
+                || async { Ok(NativeWheelWrite::Superseded) },
+            )
             .await
         },
         move |result| log_wheel_result(index, change, result),
@@ -1555,6 +1583,8 @@ pub(crate) enum NativeWheelWrite {
     Written,
     /// A capture session now owns the wheel, so nothing was written.
     StoodDown,
+    /// A newer wheel write to the mouse was requested, so this one was not.
+    Superseded,
 }
 
 /// A mouse can accept ordinary wheel input while its first HID++ transaction
@@ -1901,6 +1931,7 @@ mod tests {
                 ..VolatileMouseSettings::default()
             },
             &rates,
+            &WriteOrder::default(),
             &no_capture_plans(),
         );
 
@@ -2199,6 +2230,7 @@ mod tests {
                 ..VolatileMouseSettings::default()
             },
             &WriteOrder::default(),
+            &WriteOrder::default(),
             &no_capture_plans(),
         );
         wait_for_worker_lease(&receiver_access, &published.route, true).await;
@@ -2264,10 +2296,12 @@ mod tests {
         let turn = turns.turn_for(&published.route);
         let held = turn.lock().await;
         let change = WheelModeChange::Resolution(ScrollResolution::Low);
+        let wheel_order = WriteOrder::default();
         match path {
             WheelWritePath::Reload => {
                 write_scroll_wheel_mode_in_background(
                     access.op(&published.route),
+                    wheel_order.request(&published.route),
                     change,
                     plans.clone(),
                 );
@@ -2279,6 +2313,7 @@ mod tests {
                     ..VolatileMouseSettings::default()
                 },
                 &WriteOrder::default(),
+                &wheel_order,
                 &plans,
             ),
         }
@@ -2312,6 +2347,76 @@ mod tests {
                 "{path:?}: a native wheel still gets the configured mode"
             );
         }
+    }
+
+    /// A reconnect reapply's wheel write held behind the transport turn while
+    /// a receiver-vote push queues a newer wheel mode for the same mouse is
+    /// superseded: the mouse gets the newer write alone, never the older one
+    /// landing after it.
+    #[tokio::test]
+    async fn wheel_vote_writes_keep_request_order() {
+        let one_write = reports_from_a_queued_wheel_write(WheelWritePath::Reload, false).await;
+        assert!(one_write > 0, "a lone wheel write reaches the mouse");
+
+        let published = publish_direct_mouse().await;
+        let turns = TransportTurns::default();
+        let receiver_access = ReceiverAccess::default();
+        let access = DeviceAccess {
+            channel: std::sync::Arc::new(RwLock::new(None)),
+            registry: published.registry.clone(),
+            receiver_access: receiver_access.clone(),
+            device_io: published.device_io.clone(),
+            transport_turns: turns.clone(),
+        };
+        let plans = no_capture_plans();
+        let wheel_order = WriteOrder::default();
+        let change = WheelModeChange::Resolution(ScrollResolution::Low);
+        let turn = turns.turn_for(&published.route);
+        let held = turn.lock().await;
+        reapply_mouse_volatile_in_background(
+            &access.op(&published.route),
+            VolatileMouseSettings {
+                wheel: Some(change),
+                ..VolatileMouseSettings::default()
+            },
+            &WriteOrder::default(),
+            &wheel_order,
+            &plans,
+        );
+        wait_for_worker_lease(&receiver_access, &published.route, true).await;
+        write_scroll_wheel_mode_in_background(
+            access.op(&published.route),
+            wheel_order.request(&published.route),
+            change,
+            plans.clone(),
+        );
+        let written = || {
+            published
+                .backend
+                .channel_completion(ORIGINAL_CHANNEL)
+                .expect("known channel")
+                .written_reports
+                .len()
+        };
+        let before = written();
+        drop(held);
+        // Both writes are numbered and queued; whichever runs first lands at
+        // once. A second would follow within the settle time: the reapply's
+        // write waits out its one-second reply timeout on this replay mouse
+        // before it retries.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while written() - before < one_write {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a queued wheel write reaches the mouse");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(
+            written() - before,
+            one_write,
+            "only the newer wheel write reaches the mouse"
+        );
     }
 
     #[tokio::test]

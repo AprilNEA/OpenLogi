@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
-use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
+use openlogi_core::config::{
+    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
+};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
@@ -36,8 +38,8 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v48: `Action::EmojiPicker` and `Action::QuickSettings` appended.
-pub const PROTOCOL_VERSION: u32 = 48;
+/// v49: `Action::EmojiPicker` and `Action::QuickSettings` appended.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -659,6 +661,29 @@ pub struct BacklightObservation {
     pub visible: bool,
 }
 
+/// Observed mute state of the default microphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MicrophoneMuteState {
+    /// The indicator is disabled or the input mute state cannot be read.
+    #[default]
+    Unavailable,
+    /// The default input reports that it is not muted.
+    Unmuted,
+    /// The default input reports that it is muted.
+    Muted,
+}
+
+/// The mute state and presentation the overlay should currently show.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrophoneIndicatorObservation {
+    /// Current input state.
+    pub state: MicrophoneMuteState,
+    /// Configured locale, or the system locale.
+    pub language: Option<String>,
+    /// Display options.
+    pub appearance: MicrophoneIndicatorAppearance,
+}
+
 /// The agent owns how long the indicator shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyObservation {
@@ -999,4 +1024,11 @@ pub trait Agent {
     /// Releasing the held trigger then cancels instead of choosing the slot last
     /// reported by [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+
+    /// Wait for the microphone state or presentation to differ from `previous`.
+    /// Returns the current observation after a bounded reconciliation interval.
+    /// `Unavailable` means disabled or unreadable and must hide the badge.
+    async fn microphone_indicator(
+        previous: MicrophoneIndicatorObservation,
+    ) -> MicrophoneIndicatorObservation;
 }

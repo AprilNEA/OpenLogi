@@ -2,7 +2,8 @@
 //! itself stands in for the saved one until the GUI saves it, and only lights
 //! online on their own route are published and watched.
 use super::*;
-use crate::orchestrator::{ConfigSource, LightWrite, TakenLightChange};
+use crate::orchestrator::lights::LightWrite;
+use crate::orchestrator::{ConfigSource, TakenLightChange};
 use crate::watchers::light::WatchedLight;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{ChangedOnLight, LightState, LightValueRange, LightValueUnit};
@@ -185,7 +186,7 @@ fn a_state_an_openlogi_write_read_back_is_published_and_keeps_the_change() {
 fn a_brightness_outside_the_range_is_not_kept() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), change(state(true, 300, 4000), false, true, false));
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(changed_on_light(&orch), ChangedOnLight::default());
 }
 
@@ -210,7 +211,7 @@ fn saving_the_changed_values_adopts_them_without_a_write() {
         orch.replace_config(config_with(settings(false, 50, 5000))),
         Vec::new()
     );
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(changed_on_light(&orch), ChangedOnLight::default());
 }
 
@@ -247,8 +248,8 @@ fn a_camera_linked_light_keeps_its_power_as_a_manual_choice() {
         &route(),
         change(state(false, 135, 4000), true, false, false),
     );
-    assert_eq!(orch.manual_light_overrides.get(KEY), Some(&false));
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert_eq!(orch.lights.manual_power.get(KEY), Some(&false));
+    assert!(orch.lights.changed_on_light.is_empty());
 }
 
 fn taken(changed: ChangedOnLight) -> TakenLightChange {
@@ -330,11 +331,11 @@ fn a_gui_write_takes_only_the_control_it_sets() {
             ..ChangedOnLight::default()
         }))
     );
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(changed_on_light(&orch), ChangedOnLight::default());
     orch.light_changed(&route(), change(state(true, 135, 4000), false, true, false));
     assert!(writing(&mut orch, &route(), LightCommand::BrightnessPercent(70)).is_some());
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(
         writing(&mut orch, &route(), LightCommand::Power(true)),
         None,
@@ -396,7 +397,7 @@ fn a_failed_gui_write_puts_back_only_what_no_newer_change_replaced() {
     .filter_map(|command| orch.light_writing(&route(), command))
     .collect();
     assert_eq!(taken.len(), 3);
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     for taken in taken {
         orch.light_write_failed(taken);
     }
@@ -414,7 +415,7 @@ fn a_failed_gui_write_puts_the_change_back_after_the_light_went_offline() {
     orch.devices[0].online = false;
     orch.light_write_failed(brightness);
     assert_eq!(
-        orch.lights_changed_on_light.get(KEY),
+        orch.lights.changed_on_light.get(KEY),
         Some(&pressed),
         "the light may still hold the change, so its reconnect writes it back"
     );
@@ -475,7 +476,7 @@ fn a_reload_during_a_gui_write_keeps_what_it_did_not_replace() {
         "the failed write puts the press the edit left alone back"
     );
     assert!(
-        orch.light_writes.is_empty(),
+        orch.lights.writes.is_empty(),
         "the settled write holds nothing"
     );
 }
@@ -504,7 +505,7 @@ async fn a_successful_gui_write_keeps_the_old_change_out() {
         "the light now holds the user's choice"
     );
     assert!(
-        orch.lock().await.light_writes.is_empty(),
+        orch.lock().await.lights.writes.is_empty(),
         "the settled write holds nothing"
     );
 }
@@ -555,7 +556,7 @@ async fn a_failed_gui_write_offers_the_old_change_again() {
     assert_eq!(written, Err(WriteError::DeviceNotFound));
     assert_eq!(changed_on_light(&*orch.lock().await), pressed);
     assert!(
-        orch.lock().await.light_writes.is_empty(),
+        orch.lock().await.lights.writes.is_empty(),
         "the settled write holds nothing"
     );
 }
@@ -605,7 +606,7 @@ fn a_change_back_to_the_saved_value_is_forgotten_at_the_next_save() {
     let mut unrelated = config_with(settings(true, 80, 4000));
     unrelated.app_settings.smooth_scroll = !unrelated.app_settings.smooth_scroll;
     assert_eq!(orch.replace_config(unrelated), Vec::new());
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(changed_on_light(&orch), ChangedOnLight::default());
 }
 
@@ -630,7 +631,7 @@ fn the_watcher_is_given_the_online_lights() {
 fn a_change_on_a_route_no_online_light_has_is_ignored() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&glow_route("serial:other"), pressed_everything());
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(
         orch.effective_light_settings(KEY),
         Some(settings(true, 80, 4000))
@@ -644,7 +645,8 @@ fn pressed_to_50_then_60(orch: &mut Orchestrator) {
 }
 
 fn brightness_changed_on_light(orch: &Orchestrator) -> Option<u8> {
-    orch.lights_changed_on_light
+    orch.lights
+        .changed_on_light
         .get(KEY)
         .and_then(|changed| changed.brightness_percent)
 }
@@ -692,7 +694,7 @@ fn a_gui_save_of_an_earlier_report_keeps_the_newer_change_on_the_light() {
         orch.replace_saved_config(config_with(settings(true, 60, 4000)), &[]),
         Vec::new()
     );
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
 }
 
 #[test]
@@ -812,7 +814,7 @@ fn a_control_chosen_in_a_gui_save_replaces_only_its_own_change() {
         writes(settings(false, 70, 3000))
     );
     assert_eq!(
-        orch.lights_changed_on_light.get(KEY).copied(),
+        orch.lights.changed_on_light.get(KEY).copied(),
         Some(ChangedOnLight {
             enabled: Some(false),
             brightness_percent: None,
@@ -850,7 +852,7 @@ fn a_gui_save_of_an_earlier_power_and_temperature_keeps_the_newer_change() {
         Vec::new()
     );
     assert_eq!(
-        orch.lights_changed_on_light.get(KEY).copied(),
+        orch.lights.changed_on_light.get(KEY).copied(),
         Some(ChangedOnLight {
             enabled: Some(true),
             brightness_percent: None,
@@ -870,7 +872,7 @@ fn a_chosen_power_and_temperature_replace_their_changes() {
         ),
         writes(settings(false, 80, 3000))
     );
-    assert!(orch.lights_changed_on_light.is_empty());
+    assert!(orch.lights.changed_on_light.is_empty());
 }
 
 #[test]
@@ -880,7 +882,7 @@ fn a_gui_save_that_removes_a_control_drops_its_change_on_the_light() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), change(state(false, 135, 3500), true, true, true));
     orch.replace_saved_config(Config::default(), &[]);
-    assert_eq!(orch.lights_changed_on_light.get(KEY), None);
+    assert_eq!(orch.lights.changed_on_light.get(KEY), None);
 }
 
 #[test]
@@ -892,7 +894,7 @@ fn a_save_that_removes_a_control_drops_its_change_on_the_light() {
         temperature_kelvin: None,
         ..settings(true, 80, 4000)
     }));
-    assert_eq!(orch.lights_changed_on_light.get(KEY), None);
+    assert_eq!(orch.lights.changed_on_light.get(KEY), None);
 }
 
 #[test]
@@ -900,8 +902,8 @@ fn a_gui_save_of_other_settings_keeps_the_change_on_a_light_never_saved() {
     // No saved value before or after: nothing was removed.
     let mut orch = with_glow(Config::default());
     orch.light_changed(&route(), change(state(false, 135, 3500), true, true, true));
-    let changed = orch.lights_changed_on_light.get(KEY).copied();
+    let changed = orch.lights.changed_on_light.get(KEY).copied();
     assert!(changed.is_some());
     orch.replace_saved_config(Config::default(), &[]);
-    assert_eq!(orch.lights_changed_on_light.get(KEY).copied(), changed);
+    assert_eq!(orch.lights.changed_on_light.get(KEY).copied(), changed);
 }

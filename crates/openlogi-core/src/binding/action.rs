@@ -223,6 +223,8 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Toggle mute on the default microphone.
+    MuteMicrophone,
     /// Open the system's emoji picker: Win+. on Windows, the Character Viewer
     /// (⌃⌘Space) on macOS, and KDE's emoji selector (Meta+.) on Linux. Other
     /// Linux desktops have no shared shortcut for one, so it is skipped there.
@@ -321,6 +323,7 @@ macro_rules! for_each_unit_action {
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
+            MuteMicrophone "Microphone Mute" "actions.mute_microphone" Media Mute,
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,

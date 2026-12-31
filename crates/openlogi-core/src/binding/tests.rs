@@ -438,6 +438,7 @@ fn persisted_action_variant_names_are_stable() {
         "MissionControl",
         "MouseBack",
         "MouseForward",
+        "MuteMicrophone",
         "MuteVolume",
         "NewTab",
         "NextDesktop",
@@ -1001,4 +1002,18 @@ fn a_key_shows_its_press_action_or_nothing_when_unbound() {
     for (binding, shown) in cases {
         assert_eq!(binding.key_action(), shown, "{binding:?}");
     }
+}
+
+#[test]
+fn microphone_mute_is_pickable_and_dispatches_as_a_media_action() {
+    use super::{Effect, MediaKey};
+    let action = Action::MuteMicrophone;
+    assert!(Action::catalog().contains(&action));
+    assert_eq!(action.effect(), Effect::Media(MediaKey::MicrophoneMute));
+    let encoded =
+        toml::to_string(&std::collections::BTreeMap::from([("action", &action)])).unwrap();
+    assert_eq!(
+        toml::from_str::<std::collections::BTreeMap<String, Action>>(&encoded).unwrap()["action"],
+        action
+    );
 }

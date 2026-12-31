@@ -19,6 +19,8 @@ rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 mod backlight;
 mod ipc;
 mod lock_key;
+#[cfg(target_os = "macos")]
+mod microphone;
 mod notice;
 mod platform;
 mod ring;
@@ -56,6 +58,8 @@ fn main() -> Result<()> {
         mut backlights,
         mut notices,
         mut lock_keys,
+        #[cfg(target_os = "macos")]
+        microphone,
         commands,
     } = ipc::spawn();
 
@@ -116,6 +120,8 @@ fn main() -> Result<()> {
             }
         })
         .detach();
+        #[cfg(target_os = "macos")]
+        microphone::spawn(cx, microphone);
         cx.spawn(async move |cx| {
             #[cfg(target_os = "macos")]
             warm_up::warm_up(cx).await;
