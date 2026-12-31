@@ -1,9 +1,8 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use openlogi_core::config::KeyModifiers;
 use openlogi_core::device::DeviceKind;
 use openlogi_core::hid::HostSlot;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
@@ -14,7 +13,6 @@ use openlogi_flow::transport::{
     message_envelope,
 };
 use openlogi_hid::{DeviceIoSignal, HostSwitchError, PrepareHostSwitchError, device_io_channel};
-use openlogi_hook::{DesktopPoint, DisplayBounds, PointerProbe, Sighting, WarpError};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -28,7 +26,7 @@ use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::hello;
 use crate::flow::test_support::{
-    KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
+    FakeSession, KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
 };
 
 mod busy_receiver;
@@ -45,32 +43,6 @@ impl Switch for FakeSwitch {
         self.started.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(self.delay).await;
         Ok(true)
-    }
-}
-
-/// A session with no display and one key.
-struct Keyboard {
-    control: Arc<AtomicBool>,
-}
-
-impl PointerProbe for Keyboard {
-    fn displays(&mut self) -> Vec<DisplayBounds> {
-        Vec::new()
-    }
-
-    fn observe(&mut self) -> Option<Sighting> {
-        None
-    }
-
-    fn modifiers(&mut self) -> Option<KeyModifiers> {
-        Some(KeyModifiers {
-            control: self.control.load(Ordering::SeqCst),
-            ..KeyModifiers::default()
-        })
-    }
-
-    fn warp(&mut self, _to: DesktopPoint) -> Result<(), WarpError> {
-        Err(WarpError::Unsupported)
     }
 }
 
@@ -118,7 +90,7 @@ struct Run {
     /// Starts open.
     io: DeviceIoSignal,
     result: oneshot::Sender<proto::HandoffResult>,
-    control: Arc<AtomicBool>,
+    session: FakeSession,
     recalled: watch::Sender<bool>,
     _pointer: PointerThread,
     stop: watch::Sender<bool>,
@@ -140,16 +112,11 @@ fn start_following(
     let (result, result_rx) = oneshot::channel();
     let (stop, stop_rx) = watch::channel(stopped);
     let (recalled, recalled_rx) = watch::channel(false);
-    let control = Arc::new(AtomicBool::new(false));
-    let keys = Keyboard {
-        control: Arc::clone(&control),
-    };
-    let pointer = PointerThread::spawn_with(
-        |_| Some(Box::new(keys)),
-        mpsc::channel(1).0,
-        watch::channel(false).0,
-    )
-    .expect("spawn the pointer thread");
+    let session = FakeSession::default();
+    let probe = Box::new(session.clone());
+    let pointer =
+        PointerThread::spawn_with(|_| Some(probe), mpsc::channel(1).0, watch::channel(false).0)
+            .expect("spawn the pointer thread");
     let (io, device_io) = device_io_channel();
     let switch = || FakeSwitch {
         started: Arc::clone(&started),
@@ -188,7 +155,7 @@ fn start_following(
         started,
         io,
         result,
-        control,
+        session,
         recalled,
         _pointer: pointer,
         stop,
@@ -304,12 +271,12 @@ async fn an_accepted_transfer_writes_every_device_and_reports_the_result() {
 async fn a_keyboard_leaves_once_its_modifiers_are_up_and_the_mouse_at_once() {
     let pair = pair().await;
     let run = start(&pair, 17, Duration::ZERO, false);
-    run.control.store(true, Ordering::SeqCst);
+    run.session.update(|desktop| desktop.control = true);
     answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(run.started.load(Ordering::SeqCst), 1, "only the mouse left");
 
-    run.control.store(false, Ordering::SeqCst);
+    run.session.update(|desktop| desktop.control = false);
     run.result.send(arrived(17)).expect("the sender waits");
     let ended = report(run.report, &run.started).await;
     assert_eq!(ended, (SendReport::Finished(arrived(17)), 2));
@@ -320,7 +287,7 @@ async fn a_modifier_that_stays_down_does_not_keep_the_keyboard() {
     let pair = pair().await;
     // Writes may start for 500 ms after the request.
     let run = start(&pair, 18, Duration::ZERO, false);
-    run.control.store(true, Ordering::SeqCst);
+    run.session.update(|desktop| desktop.control = true);
     answer(&pair.peer, |request| accept(request.transfer_id, 1_000)).await;
     run.result.send(arrived(18)).expect("the sender waits");
 
@@ -332,11 +299,11 @@ async fn a_modifier_that_stays_down_does_not_keep_the_keyboard() {
 async fn a_waiting_keyboard_stays_when_the_mouse_comes_back() {
     let pair = pair().await;
     let run = start(&pair, 19, Duration::ZERO, false);
-    run.control.store(true, Ordering::SeqCst);
+    run.session.update(|desktop| desktop.control = true);
     answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     run.recalled.send_replace(true);
-    run.control.store(false, Ordering::SeqCst);
+    run.session.update(|desktop| desktop.control = false);
     run.result.send(arrived(19)).expect("the sender waits");
 
     let ended = report(run.report, &run.started).await;
