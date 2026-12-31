@@ -30,7 +30,8 @@ mod layout;
 
 #[cfg(test)]
 pub(super) use layout::LayoutKey;
-pub(super) use layout::{LayoutLookup, LayoutUnknown, SessionLayout};
+use layout::{InjectorLayout, SessionLayout};
+pub(super) use layout::{LayoutLookup, LayoutUnknown};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -117,7 +118,7 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     if let Some(PhysicalChord {
         modifiers,
         key: Some(key),
-    }) = PhysicalChord::resolve(combo, &SessionLayout)
+    }) = PhysicalChord::resolve(combo, &INJECTOR_LAYOUT)
     {
         press_key(&modifiers, key);
     }
@@ -519,6 +520,14 @@ static VIRTUAL_INPUT: LazyLock<Option<Mutex<VirtualDevice>>> = LazyLock::new(|| 
     std::thread::sleep(UINPUT_SETTLE);
     Some(Mutex::new(device))
 });
+
+/// The layout every chord is resolved with.
+pub(super) const INJECTOR_LAYOUT: InjectorLayout<SessionLayout> = InjectorLayout {
+    create_injector: || {
+        LazyLock::force(&VIRTUAL_INPUT);
+    },
+    session: SessionLayout,
+};
 
 #[rustfmt::skip]
 const KEY_CAPABILITIES: &[KeyCode] = &[
@@ -1648,6 +1657,7 @@ pub(super) fn launch_program(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
     use std::process::Command;
 
@@ -1662,8 +1672,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup, LayoutUnknown,
-        MediaQueue, MprisBus, PhysicalChord, ScrollOutput, Spawn, action_scroll,
+        HELPER_PREFIXES, InjectorLayout, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup,
+        LayoutUnknown, MediaQueue, MprisBus, PhysicalChord, ScrollOutput, Spawn, action_scroll,
         capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
         generic_linux_lock_fallback_chord, held_chord, held_key, hid_usage_to_linux,
         hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
@@ -1918,7 +1928,7 @@ mod tests {
 
     /// A session whose layout changes after every look, starting with US.
     #[derive(Default)]
-    struct SwitchingLayout(std::cell::Cell<usize>);
+    struct SwitchingLayout(Cell<usize>);
 
     impl LayoutLookup for SwitchingLayout {
         fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
@@ -2013,6 +2023,38 @@ mod tests {
             PhysicalChord::resolve(&test_combo("Ctrl+Left"), &Stalled),
             Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_LEFT)),
             "no layout moves an arrow key"
+        );
+    }
+
+    /// X has the French map on its core keyboard and the US one on keyboards
+    /// added later. Read before the injector exists, Undo was `KEY_W`, which the
+    /// new injector then sent as Ctrl+W.
+    #[test]
+    fn first_chord_uses_injector_keymap() {
+        thread_local! {
+            static INJECTOR_EXISTS: Cell<bool> = const { Cell::new(false) };
+        }
+        struct PerDeviceKeymaps;
+        impl LayoutLookup for PerDeviceKeymaps {
+            fn layout_key(&self, _: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+                let code = if INJECTOR_EXISTS.get() {
+                    KeyCode::KEY_Z
+                } else {
+                    KeyCode::KEY_W
+                };
+                Ok(Some(LayoutKey {
+                    code,
+                    modifiers: Vec::new(),
+                }))
+            }
+        }
+        let layout = InjectorLayout {
+            create_injector: || INJECTOR_EXISTS.set(true),
+            session: PerDeviceKeymaps,
+        };
+        assert_eq!(
+            PhysicalChord::resolve(&test_combo("Ctrl+Z"), &layout),
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_Z))
         );
     }
 

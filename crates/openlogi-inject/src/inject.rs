@@ -111,7 +111,7 @@ enum HeldChordKind {
 impl HeldChordKind {
     fn chord(combo: &KeyCombo, keys: HeldKeys) -> Self {
         cfg_select! {
-            target_os = "linux" => { linux::held_chord(combo, keys, &linux::SessionLayout) }
+            target_os = "linux" => { linux::held_chord(combo, keys, &linux::INJECTOR_LAYOUT) }
             _ => { Self::Chord(combo.clone(), keys) }
         }
     }

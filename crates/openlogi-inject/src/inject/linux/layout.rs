@@ -90,6 +90,23 @@ pub(in super::super) struct LayoutUnknown;
 #[derive(Debug, PartialEq, Eq)]
 struct TimedOut;
 
+/// The layout the desktop session applies to the injector's keys.
+///
+/// X keeps a keymap per device ([`x11`]), so the injector has to exist before
+/// its layout is read: until then only the core keyboard's could be, and the
+/// first chord would go out on another one.
+pub(in super::super) struct InjectorLayout<L> {
+    pub(in super::super) create_injector: fn(),
+    pub(in super::super) session: L,
+}
+
+impl<L: LayoutLookup> LayoutLookup for InjectorLayout<L> {
+    fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+        (self.create_injector)();
+        self.session.layout_key(ch)
+    }
+}
+
 /// The layout of the running desktop session.
 pub(in super::super) struct SessionLayout;
 
