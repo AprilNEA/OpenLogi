@@ -315,7 +315,10 @@ impl ArmedCapture for GestureCapture {
         let armed = &self.armed;
         let accum = Arc::clone(&self.accum);
         let thumb_status = Arc::clone(&self.thumb_status);
-        let reprog_index = armed.reprog.as_ref().map(ReprogControlsV4::feature_index);
+        let reprog_index = armed
+            .reprog
+            .as_ref()
+            .map(|controls| controls.feature().feature_index());
         let gesture_cids = armed.gesture_cids.clone();
         let gesture_button_set = armed.gesture_button_cids.clone();
         let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
@@ -431,7 +434,7 @@ impl ArmedCapture for GestureCapture {
             .interrupt();
     }
 
-    async fn rearm(&self) -> bool {
+    async fn rearm(&self) -> Result<(), CaptureError> {
         self.armed.rearm().await
     }
 

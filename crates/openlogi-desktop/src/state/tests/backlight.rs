@@ -44,26 +44,8 @@ fn keyboard_inventory(backlight: bool) -> DeviceInventory {
     inventory
 }
 
-/// The device's key stays, its route does not.
-fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
-    inventory.receiver = ReceiverInfo {
-        name: "Bolt Receiver".to_string(),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
-        unique_id: Some("82839805".to_string()),
-    };
-    inventory.paired[0].slot = 1;
-    inventory
-}
-
 fn keyboard_state(backlight: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[keyboard_inventory(backlight)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(backlight)])
 }
 
 fn answer_backlight_read(
@@ -91,7 +73,7 @@ fn writes(commands: Vec<Command>) -> Vec<Command> {
 
 fn sent(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
-) -> Vec<(BacklightChange, u64)> {
+) -> Vec<(BacklightChange, crate::state::WriteId)> {
     writes(drain(receiver))
         .into_iter()
         .filter_map(|command| match command {
@@ -106,21 +88,6 @@ fn backlight_reads(commands: &[Command]) -> usize {
         .iter()
         .filter(|command| matches!(command, Command::ReadBacklight(_)))
         .count()
-}
-
-fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
 }
 
 fn installed_and_read(
@@ -145,7 +112,7 @@ fn written(
     cx: &mut gpui::TestAppContext,
     key: &DeviceKey,
     route: &DeviceRoute,
-    write: u64,
+    write: crate::state::WriteId,
     result: Result<BacklightState, WriteError>,
 ) -> StateEvents {
     cx.update(|cx| {
@@ -192,8 +159,10 @@ fn a_change_targets_a_reading_that_accepts_it_and_is_altered_by_it() {
     for unread in [
         Load::Unknown,
         Load::Loading,
-        Load::Failed("unreachable".to_string()),
-        Load::Unsupported("no backlight feature".to_string()),
+        Load::Failed(WriteError::AgentUnavailable),
+        Load::Unsupported(WriteError::FeatureUnsupported {
+            feature_hex: 0x1982,
+        }),
     ] {
         assert_eq!(
             change_target(&unread, BacklightChange::Enabled(false)),
@@ -323,12 +292,17 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     assert!(
         state
-            .apply_backlight_written(&key, &route, 1, Ok(lit()))
+            .apply_backlight_written(&key, &route, crate::state::WriteId::next(), Ok(lit()))
             .is_empty()
     );
     assert!(
         state
-            .apply_backlight_written(&key, &route, 1, Err(WriteError::AgentUnavailable))
+            .apply_backlight_written(
+                &key,
+                &route,
+                crate::state::WriteId::next(),
+                Err(WriteError::AgentUnavailable)
+            )
             .is_empty()
     );
 }

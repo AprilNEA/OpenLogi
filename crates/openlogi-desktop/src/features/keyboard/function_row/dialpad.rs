@@ -26,7 +26,7 @@ use openlogi_core::hid::{DialpadDescriptor, DialpadKeyPosition};
 
 use super::key_points::{KEYCAP_H, KEYCAP_W, KeyPoint, KeySlotLayout, KeyTarget};
 use super::{
-    FunctionRowView, KeySlot, KeyState, KeySurfaceStyle as _, accent_alpha, binding_line,
+    FunctionRowView, KeyHighlight, KeySlot, KeyState, KeySurfaceStyle as _, binding_line,
     device_highlight, device_scrim, image_or_fallback,
 };
 use crate::services::assets::ResolvedAsset;
@@ -422,8 +422,7 @@ pub(super) struct DialpadPane {
     dialpad: &'static DialpadDescriptor,
     image: Option<std::path::PathBuf>,
     photo: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -433,6 +432,7 @@ impl DialpadPane {
         dialpad: &'static DialpadDescriptor,
         image: Option<std::path::PathBuf>,
         photo: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
@@ -440,29 +440,16 @@ impl DialpadPane {
             dialpad,
             image,
             photo,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    pub(super) fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    pub(super) fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
 impl RenderOnce for DialpadPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (w, h) = dialpad_canvas();
-        let (selected, hovered) = (self.selected, self.hovered);
+        let highlight = self.highlight;
         let pal = theme::palette(cx);
         let (photo_w, photo_h) = self.photo;
         let dialpad = self.dialpad;
@@ -487,7 +474,7 @@ impl RenderOnce for DialpadPane {
             .children(self.slots.into_iter().filter_map(move |slot| {
                 let part = DialpadPart::of(&slot.target, dialpad)?;
                 Some(PartControl {
-                    state: KeyState::of(slot.idx, selected, hovered),
+                    state: KeyState::of(&slot.target, &highlight),
                     part,
                     slot,
                     view: view.clone(),
@@ -557,8 +544,6 @@ impl RenderOnce for PartControl {
             | DialpadPart::RollerUp
             | DialpadPart::RollerDown => 16.,
         };
-        let view_hover = self.view.clone();
-        let view_click = self.view;
 
         v_flex()
             .id(("dialpad-part", idx))
@@ -595,13 +580,11 @@ impl RenderOnce for PartControl {
                 highlighted,
                 &pal,
             ))
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 
@@ -627,8 +610,7 @@ pub(super) struct DialpadPhotoPane {
     render: &'static DialpadRender,
     image: Option<std::path::PathBuf>,
     render_size: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -638,6 +620,7 @@ impl DialpadPhotoPane {
         (dialpad, render): (&'static DialpadDescriptor, &'static DialpadRender),
         image: Option<std::path::PathBuf>,
         render_size: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
@@ -646,22 +629,9 @@ impl DialpadPhotoPane {
             render,
             image,
             render_size,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    pub(super) fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    pub(super) fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
@@ -669,7 +639,7 @@ impl RenderOnce for DialpadPhotoPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (img_w, img_h) = self.render_size;
         let scale = img_w / self.render.size().0;
-        let (selected, hovered) = (self.selected, self.hovered);
+        let highlight = self.highlight;
         let (dialpad, render, view) = (self.dialpad, self.render, self.view);
         let pal = theme::palette(cx);
         let parts: Vec<(KeySlot, DialpadPart, KeyState)> = self
@@ -677,7 +647,7 @@ impl RenderOnce for DialpadPhotoPane {
             .into_iter()
             .filter_map(|slot| {
                 let part = DialpadPart::of(&slot.target, dialpad)?;
-                let state = KeyState::of(slot.idx, selected, hovered);
+                let state = KeyState::of(&slot.target, &highlight);
                 Some((slot, part, state))
             })
             .collect();
@@ -771,10 +741,10 @@ fn paint_dial_halves(bounds: Bounds<Pixels>, dial: DialHighlight, window: &mut W
             }
             KeyState::Selected => {
                 if let Ok(path) = half(PathBuilder::fill()).build() {
-                    window.paint_path(path, accent_alpha(0.16));
+                    window.paint_path(path, theme::accent().opacity(0.16));
                 }
                 if let Ok(path) = half(PathBuilder::stroke(px(12.))).build() {
-                    window.paint_path(path, accent_alpha(0.25));
+                    window.paint_path(path, theme::accent().opacity(0.25));
                 }
                 if let Ok(path) = half(PathBuilder::stroke(px(3.))).build() {
                     window.paint_path(path, rgb(ACCENT_BLUE));
@@ -848,8 +818,6 @@ impl RenderOnce for PhotoPart {
             rect.w,
         );
         let ringed = !matches!(self.part, DialpadPart::DialLeft | DialpadPart::DialRight);
-        let view_hover = self.view.clone();
-        let view_click = self.view;
 
         div()
             .id(("dialpad-photo-part", idx))
@@ -877,13 +845,11 @@ impl RenderOnce for PhotoPart {
             })
             .cursor_pointer()
             .child(content)
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 

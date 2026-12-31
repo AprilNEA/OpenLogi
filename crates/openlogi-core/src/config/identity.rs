@@ -176,10 +176,7 @@ impl Config {
         let legacy = (route_key != canonical.as_str())
             .then(|| self.devices.remove(route_key))
             .flatten();
-        let device = self
-            .devices
-            .entry(canonical.as_str().to_string())
-            .or_default();
+        let device = self.device_mut(canonical.as_str());
         if !device.links.contains_key(route_key) {
             changed = true;
         }
@@ -226,18 +223,86 @@ impl Config {
 /// before schema 5, so a route-keyed entry on disk cannot carry one — but
 /// [`Config::migrate_transport_scoped_keys`] folds two *renamed* entries that
 /// each already carry the route they were renamed out of.
-pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_key: &str) {
-    for (key, value) in std::mem::take(&mut legacy.links) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive destructuring keeps every persisted field subject to a merge decision"
+)]
+pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &str) {
+    let DeviceConfig {
+        enabled,
+        custom_name,
+        gesture_owner: _,
+        identity,
+        links,
+        bindings,
+        disabled_gestures,
+        per_app_bindings,
+        action_ring,
+        dpi_presets,
+        dpi,
+        lighting,
+        light,
+        smartshift,
+        camera_controls,
+        camera_profiles,
+        camera_profile,
+        camera_stream_mode,
+        key_faces,
+        per_app_key_faces,
+        live_keys,
+        thumbwheel_sensitivity,
+        key_display_brightness,
+        invert_scroll,
+        scroll_resolution,
+        smooth_wheel,
+        momentum_scrolling,
+        host_switch_targets,
+        fn_lock,
+        keep_os_layout,
+        report_rate,
+        pointer_speed,
+        force_sensing,
+        disabled_keys,
+        onboard_memory,
+        gshift_bindings,
+        keypad_pages,
+        g_key_owner,
+        gaming_key_mode,
+        g_key_profile_names,
+    } = legacy;
+    for (key, value) in links {
         device.links.entry(key).or_insert(value);
     }
-    fold_maps(device, &mut legacy, route_key);
+
+    macro_rules! fold_map_field {
+        ($field:ident) => {
+            for (key, value) in $field {
+                if let Some(existing) = device.$field.get(&key) {
+                    if *existing != value {
+                        tracing::warn!(
+                            %route_key,
+                            field = stringify!($field),
+                            key = ?key,
+                            "entry differs between merged entries; keeping the canonical one"
+                        );
+                    }
+                } else {
+                    device.$field.insert(key, value);
+                }
+            }
+        };
+    }
+    fold_map_field!(bindings);
+    fold_map_field!(disabled_gestures);
+    fold_map_field!(per_app_bindings);
+    fold_map_field!(camera_profiles);
+    fold_map_field!(key_faces);
+    fold_map_field!(per_app_key_faces);
+    fold_map_field!(live_keys);
+    fold_map_field!(g_key_profile_names);
 
     let link = device.links.entry(route_key.to_string()).or_default();
-    if let Some(capabilities) = legacy
-        .identity
-        .as_ref()
-        .map(|identity| identity.capabilities)
-    {
+    if let Some(capabilities) = identity.as_ref().map(|identity| identity.capabilities) {
         // Only where the link has no measurement of its own: the legacy
         // entry's copy can be arbitrarily old, and the sighting that
         // triggered this fold just measured the same route.
@@ -246,7 +311,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
 
     macro_rules! fold_field {
         ($field:ident) => {
-            match (&device.$field, legacy.$field) {
+            match (&device.$field, $field) {
                 (None, Some(value)) => device.$field = Some(value),
                 (Some(ours), Some(theirs)) if *ours != theirs => {
                     link.overrides.$field = Some(theirs);
@@ -265,24 +330,26 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // Recording an override for a legacy `false` would fire far more often
     // wrongly (a device that simply never had the setting touched) than
     // rightly.
-    if device.invert_scroll != legacy.invert_scroll && legacy.invert_scroll {
-        link.overrides.invert_scroll = Some(legacy.invert_scroll);
+    if device.invert_scroll != invert_scroll && invert_scroll {
+        link.overrides.invert_scroll = Some(invert_scroll);
     }
     // `smooth_wheel` is a bare opt-in with no per-link slot: for the same
     // reason only a legacy `true` is evidence of a choice, so it carries over.
-    device.smooth_wheel |= legacy.smooth_wheel;
+    device.smooth_wheel |= smooth_wheel;
     // Handing the G-keys to OpenLogi is the same kind of bare opt-in.
-    if legacy.g_key_owner == GKeyOwner::OpenLogi {
+    if g_key_owner == GKeyOwner::OpenLogi {
         device.g_key_owner = GKeyOwner::OpenLogi;
     }
     // Only a mode the user picked is evidence; the default is never-set.
     if device.gaming_key_mode == GamingKeyMode::default() {
-        device.gaming_key_mode = legacy.gaming_key_mode;
+        device.gaming_key_mode = gaming_key_mode;
     }
+    // Both entries' bindings survive, so their pages must remain reachable.
+    device.keypad_pages = device.keypad_pages.max(keypad_pages);
 
     macro_rules! fold_option_field {
         ($field:ident) => {
-            match (&device.$field, legacy.$field) {
+            match (&device.$field, $field) {
                 (None, Some(value)) => device.$field = Some(value),
                 (Some(ours), Some(theirs)) if *ours != theirs => {
                     tracing::warn!(
@@ -315,7 +382,7 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     fold_option_field!(custom_name);
 
     if device.identity.is_none() {
-        device.identity = legacy.identity.take();
+        device.identity = identity;
     }
 
     // Merging two curated lists is not a safe default — a DPI cycle is ordered and
@@ -324,8 +391,8 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     macro_rules! fold_if_empty {
         ($field:ident) => {
             if device.$field.is_empty() {
-                device.$field = legacy.$field;
-            } else if !legacy.$field.is_empty() && device.$field != legacy.$field {
+                device.$field = $field;
+            } else if !$field.is_empty() && device.$field != $field {
                 tracing::warn!(
                     %route_key,
                     field = stringify!($field),
@@ -341,8 +408,8 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // Two configured rings cannot be merged — the slots are positional — so the
     // canonical one wins and the displaced one is logged.
     if device.action_ring.is_default() {
-        device.action_ring = legacy.action_ring.clone();
-    } else if !legacy.action_ring.is_default() && device.action_ring != legacy.action_ring {
+        device.action_ring = action_ring;
+    } else if !action_ring.is_default() && device.action_ring != action_ring {
         tracing::warn!(
             %route_key,
             field = "action_ring",
@@ -353,40 +420,9 @@ pub(super) fn fold(device: &mut DeviceConfig, mut legacy: DeviceConfig, route_ke
     // `enabled` defaults to `true` and is only ever persisted when `false`,
     // so a legacy `false` is a deliberate "leave this device alone" choice
     // that must not be lost under a canonical entry that never opted out.
-    if device.enabled && !legacy.enabled {
+    if device.enabled && !enabled {
         device.enabled = false;
     }
-}
-
-/// Split out of [`fold`] to keep that function inside the workspace's line
-/// budget.
-fn fold_maps(device: &mut DeviceConfig, legacy: &mut DeviceConfig, route_key: &str) {
-    macro_rules! fold_map_field {
-        ($field:ident) => {
-            for (key, value) in std::mem::take(&mut legacy.$field) {
-                if let Some(existing) = device.$field.get(&key) {
-                    if *existing != value {
-                        tracing::warn!(
-                            %route_key,
-                            field = stringify!($field),
-                            key = ?key,
-                            "entry differs between merged entries; keeping the canonical one"
-                        );
-                    }
-                } else {
-                    device.$field.insert(key, value);
-                }
-            }
-        };
-    }
-    fold_map_field!(bindings);
-    fold_map_field!(disabled_gestures);
-    fold_map_field!(per_app_bindings);
-    fold_map_field!(camera_profiles);
-    fold_map_field!(key_faces);
-    fold_map_field!(per_app_key_faces);
-    fold_map_field!(live_keys);
-    fold_map_field!(g_key_profile_names);
 }
 
 #[cfg(test)]
@@ -736,6 +772,30 @@ mod tests {
             !config.devices.contains_key("receiver:82839805:slot:1"),
             "the legacy entry is consumed, not left behind"
         );
+    }
+
+    #[test]
+    fn adopting_a_keypad_keeps_every_binding_page_reachable() {
+        use crate::binding::KeypadPage;
+
+        for canonical_pages in [1, 2, 3] {
+            for legacy_pages in [1, 2, 3] {
+                let mut config = Config::default();
+                let route = "receiver:82839805:slot:1";
+                let canonical = PhysicalDeviceKey::parse("unit:6be9d300").unwrap();
+                config.set_keypad_pages(route, KeypadPage::new(legacy_pages).unwrap());
+                config.set_keypad_pages(
+                    canonical.as_str(),
+                    KeypadPage::new(canonical_pages).unwrap(),
+                );
+
+                assert!(config.adopt_route(&canonical, route, None));
+                assert_eq!(
+                    config.keypad_pages(canonical.as_str()).number(),
+                    canonical_pages.max(legacy_pages),
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! Platform helpers for synthesising OS-level input events on macOS.
 
-use core_graphics::event::{CGEventFlags, CGEventType};
+use core_graphics::event::CGEventType;
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, MediaKey, Modifiers, MouseButton, NativeAction, Shortcut,
 };
 
 #[expect(
@@ -108,7 +108,7 @@ pub(super) fn execute(action: &Action) {
         }
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        Effect::Scroll(direction) => dispatch_scroll(direction),
         // Media/volume controls are NX system-defined keys, not ordinary
         // keyboard virtual-key events. Posting kVK_Volume* through
         // CGEventCreateKeyboardEvent is ignored by macOS' volume handler.
@@ -187,7 +187,7 @@ fn press_menu_shortcut(combo: &KeyCombo) {
     let Some(vk) = chars
         .next()
         .filter(|_| chars.next().is_none())
-        .and_then(|key| layout_key(key, shortcut.modifiers.command))
+        .and_then(|key| layout_key(key, shortcut.modifiers.contains(Modifiers::COMMAND)))
     else {
         tracing::debug!(
             ?shortcut,
@@ -199,22 +199,7 @@ fn press_menu_shortcut(combo: &KeyCombo) {
         ?shortcut,
         "no menu item shows the shortcut — pressing its remapped keys"
     );
-    post_key(vk, modifier_flags(shortcut.modifiers));
-}
-
-fn modifier_flags(modifiers: menu_shortcut::Modifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    for (held, flag) in [
-        (modifiers.command, CGEventFlags::CGEventFlagCommand),
-        (modifiers.shift, CGEventFlags::CGEventFlagShift),
-        (modifiers.option, CGEventFlags::CGEventFlagAlternate),
-        (modifiers.control, CGEventFlags::CGEventFlagControl),
-    ] {
-        if held {
-            flags |= flag;
-        }
-    }
-    flags
+    post_key(vk, keyboard::cg_flags(shortcut.modifiers));
 }
 
 /// Parsed through [`KeyCombo`]'s existing, tested `FromStr` rather than
@@ -350,11 +335,9 @@ fn sleep_system() {
         .arg("sleepnow")
         .spawn()
     {
-        Ok(mut child) => {
+        Ok(child) => {
             tracing::debug!("Sleep via pmset sleepnow");
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+            super::reap_in_background(child);
         }
         Err(e) => tracing::warn!(error = %e, "pmset sleepnow spawn failed"),
     }

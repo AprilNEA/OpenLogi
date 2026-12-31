@@ -21,7 +21,22 @@ Public entry points include:
 - `set_keyboard_color_with` for solid keyboard RGB over a selected feature,
   with the lighting worker retaining ownership through cleanup.
 - `dump_features` and `dump_reprog_reporting` for diagnostics.
+- `run_keyboard_capture_session` with a `KeyboardWanted` set of HID++
+  `ControlId`s and keypad `GridKey`s; captured edges carry the corresponding
+  `ButtonId` without a caller-supplied mapping.
 - The re-exported `_on` operations for callers that already own a shared channel.
+
+Use `RouteLocks` for an independent per-route transaction domain. Its typed
+`DeviceRoute` keys distinguish receiver protocols even when their display text matches.
+
+`lighting::LightingJob::spawn` passes a `CancellationToken` to the transaction.
+Check cancellation between native requests; the worker retains its route lock
+until any in-flight write and cleanup finish. Dropping the job cancels the token;
+`detach` leaves the transaction running.
+
+Control sessions keep the protocol's `CidInfo`, `ControlId`, and `TaskId`
+types through capability checks and reporting writes. `ReprogControlsV4` adds
+the reporting-change subscription policy to the protocol feature.
 
 For scripted or non-native backends, call `openlogi_device::write` with an
 explicit backend. The CLI uses that layer directly for `get_backlight` and

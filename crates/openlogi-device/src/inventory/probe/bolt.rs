@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use super::{
-    MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
+    MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeResult, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, arrival_wait,
 };
 use crate::backend::NodeInfo;
@@ -103,21 +103,21 @@ pub(super) async fn probe_bolt_receiver(
         product_id: info.product_id,
         unique_id,
     };
-    assemble_bolt_probe(receiver, Some(pairing_count), slot_results)
+    assemble_bolt_probe(receiver, pairing_count, slot_results)
 }
 
 /// `slot_results` holds one entry per *occupied* slot in slot order; empty or
 /// unreadable slots never reach here.
 ///
-/// A receiver that didn't answer (e.g. a parked channel) and a shortfall of
-/// readable slots are both "couldn't fully check", so the ledger replays the
-/// last good snapshot instead of presenting the partial walk as the new truth
-/// (#218); `Partial` also tells it the receiver is alive. A slot whose feature
+/// A shortfall of readable slots means the walk couldn't fully check the
+/// receiver, so the ledger replays the last good snapshot instead of presenting
+/// the partial walk as the new truth (#218); `Partial` also tells the ledger
+/// the receiver answered its pairing count. A slot whose feature
 /// walk merely timed out still counts here — it falls back to cached/identity
 /// data in [`walk_bolt_slot`].
 pub(in crate::inventory) fn assemble_bolt_probe(
     receiver: ReceiverInfo,
-    pairing_count: Option<u8>,
+    pairing_count: u8,
     slot_results: Vec<(PairedDevice, CacheOutcome)>,
 ) -> NodeProbe {
     // The pairing table can retain the same physical unit in more than one
@@ -133,26 +133,21 @@ pub(in crate::inventory) fn assemble_bolt_probe(
         outcomes.push(outcome);
     }
 
-    if let Some(count) = pairing_count
-        && readable_slots != usize::from(count)
-    {
+    let complete = readable_slots == usize::from(pairing_count);
+    if !complete {
         warn!(
-            expected = count,
+            expected = pairing_count,
             found = readable_slots,
             "paired-device count mismatch — some slots may be unreadable"
         );
     }
-    let verdict = match pairing_count {
-        Some(count) if readable_slots == usize::from(count) => {
-            ProbeVerdict::Healthy { complete: true }
-        }
-        Some(_) => ProbeVerdict::Partial,
-        None => ProbeVerdict::Failed,
-    };
-
+    let inventory = DeviceInventory { receiver, paired };
     NodeProbe {
-        inventory: Some(DeviceInventory { receiver, paired }),
-        verdict,
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Partial(inventory)
+        },
         outcomes,
     }
 }
@@ -240,10 +235,8 @@ async fn walk_bolt_slot(
                 registers: None,
             },
             id.clone(),
-            cached,
             online,
-            pass.now,
-            pass.subscriptions,
+            pass,
         ),
     )
     .await;

@@ -5,6 +5,9 @@
 )]
 
 mod microphone;
+mod text;
+
+pub(super) use text::type_text;
 
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
@@ -16,16 +19,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    SendInput,
+    SendInput, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_D, VK_DELETE, VK_DIVIDE,
+    VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_L, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SNAPSHOT, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
+    VK_VOLUME_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, ScrollDirection,
+    Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
 
 mod keyboard_layout;
 
@@ -36,47 +44,6 @@ const WHEEL_DELTA_F64: f64 = 120.0;
 
 static SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
-
-const VK_D: u16 = 0x44;
-const VK_L: u16 = 0x4C;
-const VK_S: u16 = 0x53;
-const VK_TAB: u16 = 0x09;
-const VK_LEFT: u16 = 0x25;
-const VK_UP: u16 = 0x26;
-const VK_RIGHT: u16 = 0x27;
-const VK_DOWN: u16 = 0x28;
-/// Generic codes, passed to `GetAsyncKeyState` so either physical side of a
-/// modifier pair counts as held.
-const VK_SHIFT: u16 = 0x10;
-const VK_CONTROL: u16 = 0x11;
-const VK_MENU: u16 = 0x12;
-const VK_LWIN: u16 = 0x5B;
-const VK_RWIN: u16 = 0x5C;
-/// Left-sided modifier virtual keys posted via `SendInput`. Physical keyboards
-/// never emit the generic codes above to `WH_KEYBOARD_LL` hooks; RDP/Windows
-/// 365 clients, VMs, and games check left/right modifier codes, and posting
-/// `VK_LMENU` avoids `AltGr` (`VK_RMENU`) side effects.
-const VK_LSHIFT: u16 = 0xA0;
-const VK_LCONTROL: u16 = 0xA2;
-const VK_LMENU: u16 = 0xA4;
-const VK_SNAPSHOT: u16 = 0x2C;
-const VK_BROWSER_BACK: u16 = 0xA6;
-const VK_BROWSER_FORWARD: u16 = 0xA7;
-const VK_VOLUME_MUTE: u16 = 0xAD;
-const VK_VOLUME_DOWN: u16 = 0xAE;
-const VK_VOLUME_UP: u16 = 0xAF;
-const VK_MEDIA_NEXT_TRACK: u16 = 0xB0;
-const VK_MEDIA_PREV_TRACK: u16 = 0xB1;
-const VK_MEDIA_PLAY_PAUSE: u16 = 0xB3;
-
-/// From WinUser.h.
-const VK_PRIOR: u16 = 0x21;
-const VK_NEXT: u16 = 0x22;
-const VK_END: u16 = 0x23;
-const VK_HOME: u16 = 0x24;
-const VK_INSERT: u16 = 0x2D;
-const VK_DELETE: u16 = 0x2E;
-const VK_DIVIDE: u16 = 0x6F;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -156,6 +123,9 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_INSERT
             | VK_DELETE
             | VK_LWIN
+            | VK_RWIN
+            | windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL
+            | windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RMENU
             | VK_DIVIDE
     )
 }
@@ -192,14 +162,14 @@ fn posts_virtual_key_alone(vk: u16) -> bool {
 pub(super) fn execute(action: &Action) {
     match action.effect() {
         Effect::None => {}
-        Effect::Click(button) => post_click(button),
+        Effect::Click(button) => super::click_mouse(button),
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        Effect::Scroll(direction) => dispatch_scroll(direction),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
-        Effect::Text(text) => type_text(text),
+        Effect::Text(text) => super::text::dispatch(text),
         Effect::AgentSide => {
             tracing::debug!(
                 action = action.label(),
@@ -209,13 +179,17 @@ pub(super) fn execute(action: &Action) {
     }
 }
 
-/// `Err` is a raw virtual key: `BrowserBack`/`BrowserForward` fire a dedicated
-/// one (`VK_BROWSER_BACK`/`_FORWARD`) with no modifier, which isn't a USB HID
-/// keyboard usage and so has no [`KeyCombo`] representation.
-fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
+#[derive(Debug, PartialEq, Eq)]
+enum ShortcutKeys {
+    Chord(KeyCombo),
+    /// Browser navigation has a virtual key but no USB keyboard usage.
+    VirtualKey(u16),
+}
+
+fn combo(shortcut: Shortcut) -> ShortcutKeys {
     let text = match shortcut {
-        Shortcut::BrowserBack => return Err(VK_BROWSER_BACK),
-        Shortcut::BrowserForward => return Err(VK_BROWSER_FORWARD),
+        Shortcut::BrowserBack => return ShortcutKeys::VirtualKey(VK_BROWSER_BACK),
+        Shortcut::BrowserForward => return ShortcutKeys::VirtualKey(VK_BROWSER_FORWARD),
         Shortcut::Copy => "Ctrl+C",
         Shortcut::Paste => "Ctrl+V",
         Shortcut::Cut => "Ctrl+X",
@@ -233,13 +207,13 @@ fn combo(shortcut: Shortcut) -> Result<KeyCombo, u16> {
         Shortcut::PrevTab => "Ctrl+Shift+Tab",
         Shortcut::ReloadPage => "Ctrl+R",
     };
-    Ok(super::parse_shortcut(text))
+    ShortcutKeys::Chord(super::parse_shortcut(text))
 }
 
 fn press_shortcut(shortcut: Shortcut) {
     match combo(shortcut) {
-        Ok(combo) => press_combo(&combo),
-        Err(vk) => post_vk(vk, &[]),
+        ShortcutKeys::Chord(combo) => press_combo(&combo),
+        ShortcutKeys::VirtualKey(vk) => post_vk(vk, &[]),
     }
 }
 
@@ -284,14 +258,6 @@ fn dispatch_media(key: MediaKey) {
         MediaKey::Mute => post_vk(VK_VOLUME_MUTE, &[]),
         MediaKey::MicrophoneMute => microphone::toggle(),
     }
-}
-
-/// Not implemented yet: SendInput's KEYEVENTF_UNICODE path is unwired.
-pub(super) fn type_text(text: &str) {
-    tracing::warn!(
-        chars = text.chars().count(),
-        "TypeText injection is not implemented on Windows yet"
-    );
 }
 
 pub(super) fn run_apple_script(_src: &str) {
@@ -341,10 +307,6 @@ fn mouse_button_flags(button: MouseButton) -> Option<(u32, u32, i32)> {
     })
 }
 
-fn post_click(button: MouseButton) {
-    super::click_mouse(button);
-}
-
 pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
     let Some((down, up, data)) = mouse_button_flags(button) else {
         tracing::debug!(
@@ -383,14 +345,18 @@ fn chord_inputs(
         .map(|&vk| Key::for_vk(vk, layout))
         .collect();
     let mut inputs = Vec::with_capacity(modifiers.len() * 2 + 2);
-    inputs.extend(modifiers.iter().map(|&modifier| key_input(modifier, false)));
-    inputs.push(key_input(key, false));
-    inputs.push(key_input(key, true));
+    inputs.extend(
+        modifiers
+            .iter()
+            .map(|&modifier| key_input(modifier, KeyPhase::Down)),
+    );
+    inputs.push(key_input(key, KeyPhase::Down));
+    inputs.push(key_input(key, KeyPhase::Up));
     inputs.extend(
         modifiers
             .iter()
             .rev()
-            .map(|&modifier| key_input(modifier, true)),
+            .map(|&modifier| key_input(modifier, KeyPhase::Up)),
     );
     inputs
 }
@@ -469,18 +435,9 @@ fn async_key_down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-fn dispatch_scroll(dx: i8, dy: i8) {
-    let mut inputs = Vec::with_capacity(2);
-    if dy != 0 {
-        inputs.push(mouse_input(MOUSEEVENTF_WHEEL, i32::from(dy) * WHEEL_DELTA));
-    }
-    if dx != 0 {
-        inputs.push(mouse_input(MOUSEEVENTF_HWHEEL, i32::from(dx) * WHEEL_DELTA));
-    }
-    if !inputs.is_empty() {
-        send_inputs(&inputs);
-    }
+fn dispatch_scroll(direction: ScrollDirection) {
+    let (x, y) = direction.components(WHEEL_DELTA);
+    send_scroll(QuantizedScroll { x, y });
 }
 
 pub(super) fn post_scroll(delta: ScrollDelta) {
@@ -495,6 +452,10 @@ pub(super) fn post_scroll(delta: ScrollDelta) {
     let delta = quantizer.quantize(delta, WHEEL_DELTA_F64);
     drop(quantizer);
 
+    send_scroll(delta);
+}
+
+fn send_scroll(delta: QuantizedScroll) {
     let mut inputs = Vec::with_capacity(2);
     if delta.y != 0 {
         inputs.push(mouse_input(MOUSEEVENTF_WHEEL, delta.y));
@@ -533,23 +494,12 @@ fn combo_inputs(
 }
 
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
-    let mut modifiers = Vec::new();
-    if combo.has_command() {
-        modifiers.push(VK_LCONTROL);
+    let mut keys = super::held_keys_for_modifiers(combo.modifiers());
+    // Taps without Cmd press Shift before Control; held chords press Control first.
+    if !combo.has_command() && keys.starts_with(&[HeldKey::Control, HeldKey::Shift]) {
+        keys.swap(0, 1);
     }
-    if combo.has_shift() {
-        modifiers.push(VK_LSHIFT);
-    }
-    if combo.has_control() && !modifiers.contains(&VK_LCONTROL) {
-        modifiers.push(VK_LCONTROL);
-    }
-    if combo.has_option() {
-        modifiers.push(VK_LMENU);
-    }
-    if combo.has_super() {
-        modifiers.push(VK_LWIN);
-    }
-    modifiers
+    keys.into_iter().filter_map(modifier_vk).collect()
 }
 
 pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
@@ -558,9 +508,8 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
         .iter()
         .filter_map(|key| held_key(*key, layout))
         .collect();
-    let key_up = phase == KeyPhase::Up;
-    let mut inputs: Vec<_> = keys.iter().map(|key| key_input(*key, key_up)).collect();
-    if key_up {
+    let mut inputs: Vec<_> = keys.iter().map(|key| key_input(*key, phase)).collect();
+    if phase == KeyPhase::Up {
         inputs.reverse();
     }
     send_inputs(&inputs);
@@ -616,9 +565,17 @@ fn send_inputs(inputs: &[INPUT]) {
     }
 }
 
-fn key_input(key: Key, key_up: bool) -> INPUT {
+#[expect(
+    clippy::expect_used,
+    reason = "the shared positive 32-bit marker fits every supported Windows pointer width"
+)]
+fn synthetic_marker() -> usize {
+    usize::try_from(super::SYNTHETIC_EVENT_USER_DATA).expect("synthetic marker fits usize")
+}
+
+fn key_input(key: Key, phase: KeyPhase) -> INPUT {
     let mut flags = 0;
-    if key_up {
+    if phase == KeyPhase::Up {
         flags |= KEYEVENTF_KEYUP;
     }
     if key.extended {
@@ -635,7 +592,7 @@ fn key_input(key: Key, key_up: bool) -> INPUT {
                 wScan: key.scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: synthetic_marker(),
             },
         },
     }
@@ -672,9 +629,9 @@ mod tests {
 
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, ModifiersDown, VK_BROWSER_BACK,
-        VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT,
-        VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, ModifiersDown, ShortcutKeys,
+        VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME,
+        VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
         VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_RWIN,
         VK_S, VK_SHIFT, VK_SNAPSHOT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
         chord_inputs, combo, combo_inputs, combo_modifiers, held_key, is_extended_key, key_input,
@@ -719,13 +676,18 @@ mod tests {
                 );
             }
             let held = held_key(HeldKey::Key(combo.key()), layout).expect("held key");
-            for key_up in [false, true] {
+            for phase in [KeyPhase::Down, KeyPhase::Up] {
                 // SAFETY: key_input constructs a keyboard INPUT.
-                let ki = unsafe { key_input(held, key_up).Anonymous.ki };
+                let ki = unsafe { key_input(held, phase).Anonymous.ki };
                 assert_eq!((ki.wVk, ki.wScan), (vk, scan), "held {label}");
                 assert_eq!(
                     ki.dwFlags,
-                    extended | if key_up { KEYEVENTF_KEYUP } else { 0 },
+                    extended
+                        | if phase == KeyPhase::Up {
+                            KEYEVENTF_KEYUP
+                        } else {
+                            0
+                        },
                     "held {label}"
                 );
             }
@@ -847,7 +809,7 @@ mod tests {
             );
             // SAFETY: `key_input` fully initialises the `INPUT` it returns, so
             // reading the `ki` arm of the union is well-defined.
-            let ki = unsafe { key_input(expected, false).Anonymous.ki };
+            let ki = unsafe { key_input(expected, KeyPhase::Down).Anonymous.ki };
             assert_eq!(ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
         }
     }
@@ -857,7 +819,9 @@ mod tests {
     #[test]
     fn every_edge_of_a_chord_carries_a_scan_code() {
         let layout = ForegroundLayout::current();
-        let copy = combo(Shortcut::Copy).expect("Copy is a chord on Windows");
+        let ShortcutKeys::Chord(copy) = combo(Shortcut::Copy) else {
+            panic!("Copy is a chord on Windows");
+        };
         let chords = ["Ctrl+Shift+R", "Alt+2", "Ctrl+A"]
             .map(|label| label.parse::<KeyCombo>().expect("test chord must be valid"));
         for chord in chords.iter().chain([&copy]) {
@@ -945,7 +909,9 @@ mod tests {
     #[test]
     fn shortcut_with_its_modifier_held_taps_the_key_alone() {
         let layout = ForegroundLayout::current();
-        let copy = combo(Shortcut::Copy).expect("Copy is a chord on Windows");
+        let ShortcutKeys::Chord(copy) = combo(Shortcut::Copy) else {
+            panic!("Copy is a chord on Windows");
+        };
         let c = Key::for_usage(copy.key(), layout)
             .expect("C has a Windows virtual key")
             .vk;
@@ -988,6 +954,14 @@ mod tests {
             combo_modifiers(&all),
             [VK_LSHIFT, VK_LCONTROL, VK_LMENU, VK_LWIN]
         );
+        for chord in ["Cmd+Shift+Alt+Super+A", "Cmd+Ctrl+Shift+Alt+Super+A"] {
+            let combo = chord.parse::<KeyCombo>().expect("valid chord");
+            assert_eq!(
+                combo_modifiers(&combo),
+                [VK_LCONTROL, VK_LSHIFT, VK_LMENU, VK_LWIN],
+                "{chord}"
+            );
+        }
         let cmd = "Cmd+C".parse::<KeyCombo>().expect("valid chord");
         assert_eq!(combo_modifiers(&cmd), [VK_LCONTROL]);
         let rdp = "Ctrl+Alt+Home".parse::<KeyCombo>().expect("valid chord");
@@ -1095,8 +1069,8 @@ mod tests {
         // returns, so reading that arm is well-defined.
         let (down, up) = unsafe {
             (
-                key_input(key, false).Anonymous.ki,
-                key_input(key, true).Anonymous.ki,
+                key_input(key, KeyPhase::Down).Anonymous.ki,
+                key_input(key, KeyPhase::Up).Anonymous.ki,
             )
         };
         assert_eq!((down.wVk, down.wScan, down.dwFlags), (key.vk, key.scan, 0));
@@ -1112,31 +1086,31 @@ mod tests {
     #[test]
     fn combo_table_pins_representative_shortcuts() {
         assert_eq!(
-            combo(Shortcut::Copy)
-                .unwrap_or_else(|vk| panic!("Copy should be a chord, not raw vk {vk:#x}"))
-                .rendered_label(),
-            "Ctrl+C"
+            combo(Shortcut::Copy),
+            ShortcutKeys::Chord("Ctrl+C".parse().unwrap())
         );
         assert_eq!(
-            combo(Shortcut::Redo)
-                .unwrap_or_else(|vk| panic!("Redo should be a chord, not raw vk {vk:#x}"))
-                .rendered_label(),
-            "Ctrl+Y"
+            combo(Shortcut::Redo),
+            ShortcutKeys::Chord("Ctrl+Y".parse().unwrap())
         );
         assert_eq!(
-            combo(Shortcut::NextTab)
-                .unwrap_or_else(|vk| panic!("NextTab should be a chord, not raw vk {vk:#x}"))
-                .rendered_label(),
-            "Ctrl+Tab"
+            combo(Shortcut::NextTab),
+            ShortcutKeys::Chord("Ctrl+Tab".parse().unwrap())
         );
-        assert_eq!(combo(Shortcut::BrowserBack), Err(VK_BROWSER_BACK));
-        assert_eq!(combo(Shortcut::BrowserForward), Err(VK_BROWSER_FORWARD));
+        assert_eq!(
+            combo(Shortcut::BrowserBack),
+            ShortcutKeys::VirtualKey(VK_BROWSER_BACK)
+        );
+        assert_eq!(
+            combo(Shortcut::BrowserForward),
+            ShortcutKeys::VirtualKey(VK_BROWSER_FORWARD)
+        );
         // An unresolved row makes a `Shortcut` silently no-op instead of pressing
         // anything (see `press_combo`'s warn-and-drop path). Iterates `Shortcut::ALL`
         // rather than a hand-copied list, so a newly added variant is checked here
         // automatically. The two raw-vk exceptions are pinned individually above.
         for &shortcut in Shortcut::ALL {
-            let Ok(chord) = combo(shortcut) else {
+            let ShortcutKeys::Chord(chord) = combo(shortcut) else {
                 continue;
             };
             let key = chord.key().code();
@@ -1182,7 +1156,11 @@ mod tests {
             );
             // SAFETY: `key_input` fully initialises the `INPUT` it returns, so
             // reading the `ki` arm of the union is well-defined.
-            let ki = unsafe { key_input(Key::for_vk(vk, layout), false).Anonymous.ki };
+            let ki = unsafe {
+                key_input(Key::for_vk(vk, layout), KeyPhase::Down)
+                    .Anonymous
+                    .ki
+            };
             assert_ne!(
                 ki.dwFlags & KEYEVENTF_EXTENDEDKEY,
                 0,
@@ -1201,8 +1179,8 @@ mod tests {
         // SAFETY: `key_input` fully initialises the `INPUT` it returns, so
         // reading the `ki` arm of the union is well-defined.
         let (down_ki, up_ki) = unsafe {
-            let down = key_input(key, false);
-            let up = key_input(key, true);
+            let down = key_input(key, KeyPhase::Down);
+            let up = key_input(key, KeyPhase::Up);
             (down.Anonymous.ki, up.Anonymous.ki)
         };
         assert_eq!(down_ki.wVk, VK_RIGHT);
@@ -1269,7 +1247,7 @@ mod tests {
             );
             // SAFETY: `key_input` fully initialises the `INPUT` it returns, so
             // reading the `ki` arm of the union is well-defined.
-            let ki = unsafe { key_input(key, false).Anonymous.ki };
+            let ki = unsafe { key_input(key, KeyPhase::Down).Anonymous.ki };
             assert_ne!(
                 ki.dwFlags & KEYEVENTF_EXTENDEDKEY,
                 0,
@@ -1284,7 +1262,11 @@ mod tests {
         let layout = ForegroundLayout::current();
         let vk = u16::from(b'B');
         // SAFETY: `key_input` fully initialises the `INPUT` it returns.
-        let ki = unsafe { key_input(Key::for_vk(vk, layout), false).Anonymous.ki };
+        let ki = unsafe {
+            key_input(Key::for_vk(vk, layout), KeyPhase::Down)
+                .Anonymous
+                .ki
+        };
         assert_eq!(ki.wVk, vk);
         assert_eq!(ki.wScan, layout.scan_code(vk));
         assert_eq!(ki.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
@@ -1329,11 +1311,7 @@ mod tests {
 
     static OBSERVED: Mutex<Vec<Observed>> = Mutex::new(Vec::new());
 
-    const VK_RSHIFT: u16 = 0xA1;
-
-    /// From WinUser.h. The backend never injects it in production; the regression
-    /// test needs it to put the machine in the state the bug needs.
-    const VK_NUMLOCK: u16 = 0x90;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_NUMLOCK, VK_RSHIFT};
 
     /// The low-level keyboard hook is the only way to watch an injected key without
     /// an application window in the way.
@@ -1418,8 +1396,8 @@ mod tests {
             return original;
         }
         send_inputs(&[
-            key_input(Key::plain(VK_NUMLOCK), false),
-            key_input(Key::plain(VK_NUMLOCK), true),
+            key_input(Key::plain(VK_NUMLOCK), KeyPhase::Down),
+            key_input(Key::plain(VK_NUMLOCK), KeyPhase::Up),
         ]);
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(num_lock_on(), on, "could not switch Num Lock");
@@ -1499,7 +1477,12 @@ mod tests {
 
         let layout = ForegroundLayout::current();
         let control = inject_shift_right(pre_fix_input);
-        let fixed = inject_shift_right(|vk, up| key_input(Key::for_vk(vk, layout), up));
+        let fixed = inject_shift_right(|vk, up| {
+            key_input(
+                Key::for_vk(vk, layout),
+                if up { KeyPhase::Up } else { KeyPhase::Down },
+            )
+        });
 
         // SAFETY: `hook` came from `SetWindowsHookExW` and is removed once.
         unsafe { UnhookWindowsHookEx(hook) };

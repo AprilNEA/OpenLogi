@@ -37,10 +37,7 @@ use super::devices::build_device_list;
 use super::devices::presence::INVENTORY_MISS_GRACE;
 use super::dpi::resolve_dpi;
 use super::scroll::set_scroll_resolution_if_supported;
-use super::smartshift::{
-    ConfirmationOutcome, SmartShiftDeviceState, smartshift_read_is_current,
-    smartshift_write_outcome,
-};
+use super::smartshift::{ConfirmationOutcome, smartshift_write_outcome};
 use super::{
     AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
     RemovalOrigin, Sources, StateEvent,
@@ -94,6 +91,33 @@ pub(crate) fn state_with_inventory(
         ..Sources::in_memory(config, &resolver, commands)
     });
     (state, receiver)
+}
+
+pub(crate) fn install(state: AppState, cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
+        let client = swr_core::SwrClient::builder().build(runtime.clone());
+        let state = cx.new(|_| {
+            let mut state = state;
+            state.connect_device_reads(client, runtime);
+            state
+        });
+        AppState::set_global(state, cx);
+        AppState::load_current_device_reads(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Move the fixture onto Bolt without changing its physical identity.
+fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
+    inventory.receiver = ReceiverInfo {
+        name: "Bolt Receiver".to_string(),
+        vendor_id: 0x046d,
+        product_id: 0xc548,
+        unique_id: Some("82839805".to_string()),
+    };
+    inventory.paired[0].slot = 1;
+    inventory
 }
 
 pub(crate) fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {

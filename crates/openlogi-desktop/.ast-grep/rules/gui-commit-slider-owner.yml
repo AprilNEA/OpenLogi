@@ -19,4 +19,13 @@ ignores:
   - "**/tests.rs"
   - "**/tests/**"
 rule:
-  pattern: SliderState::new()
+  any:
+    - pattern: SliderState::new()
+    - all:
+        - pattern: $EXISTING.slider.sync($$$)
+        - inside:
+            kind: function_item
+            stopBy: end
+            has:
+              field: name
+              regex: '^sync$'

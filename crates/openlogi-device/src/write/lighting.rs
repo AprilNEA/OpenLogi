@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use hidpp::{
     feature::{
-        CreatableFeature,
+        CreatableFeature, Rgb,
         color_led_effects::{
             ColorLedEffectsFeature, EffectId, Persistence, ZONE_EFFECT_PARAM_COUNT,
         },
         per_key_lighting::{
-            FramePersistence, MAX_SINGLE_VALUE_ZONES, PerKeyLightingFeature, Rgb,
-            ZONE_PRESENCE_PAGE_LEN, ZonePresencePage,
+            FramePersistence, MAX_SINGLE_VALUE_ZONES, PerKeyLightingFeature,
+            ZONE_PRESENCE_PAGE_LEN, ZoneId, ZonePresencePage,
         },
         root::RootFeature,
     },
@@ -463,7 +463,7 @@ fn classify_lighting_error(error: Hidpp20Error) -> WriteError {
 /// Committed volatilely for the same reason as the `0x8070` path.
 struct PerKeyV2Target {
     feature: Arc<PerKeyLightingFeature>,
-    zones: Vec<u8>,
+    zones: Vec<ZoneId>,
 }
 
 impl PerKeyV2Target {
@@ -537,7 +537,7 @@ impl PerKeyV2Target {
         let feature = &self.feature;
         let total = self.zones.len();
         let mut position = 0;
-        let mut shown: Option<u8> = None;
+        let mut shown: Option<ZoneId> = None;
         while let Some(&zone_id) = self.zones.get(position) {
             // One setRgbZonesSingleValue per colour: a G515 LS TKL answers a
             // two-zone setIndividualRgbZones without echoing the second zone.
@@ -559,7 +559,7 @@ impl PerKeyV2Target {
             .await?;
             shown = Some(zone_id);
             let step = observe(LitZone {
-                zone_id,
+                zone_id: zone_id.get(),
                 position,
                 total,
             })
@@ -574,7 +574,7 @@ impl PerKeyV2Target {
     }
 }
 
-async fn present_zones(feature: &PerKeyLightingFeature) -> Result<Vec<u8>, WriteError> {
+async fn present_zones(feature: &PerKeyLightingFeature) -> Result<Vec<ZoneId>, WriteError> {
     let mut zones = Vec::new();
     for (page, base) in [
         (ZonePresencePage::Zones0To111, 0u16),
@@ -598,7 +598,7 @@ async fn present_zones(feature: &PerKeyLightingFeature) -> Result<Vec<u8>, Write
 pub(super) fn collect_present_zones(
     base: u16,
     bitfield: &[u8; ZONE_PRESENCE_PAGE_LEN],
-    zones: &mut Vec<u8>,
+    zones: &mut Vec<ZoneId>,
 ) {
     for (byte_index, byte) in bitfield.iter().enumerate() {
         for bit in 0..8u16 {
@@ -611,8 +611,8 @@ pub(super) fn collect_present_zones(
             let Ok(zone_id) = u8::try_from(base + offset + bit) else {
                 continue;
             };
-            if !matches!(zone_id, 0 | 0xff) {
-                zones.push(zone_id);
+            if let Some(zone) = ZoneId::new(zone_id) {
+                zones.push(zone);
             }
         }
     }

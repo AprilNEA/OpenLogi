@@ -126,7 +126,9 @@ fn the_key_panel_binds_shows_and_clears_a_chord(cx: &mut gpui::TestAppContext) {
     });
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
-    view.update(cx, |view, cx| view.select_key(Some(0), cx));
+    view.update(cx, |view, cx| {
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
+    });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let key = KeyTarget::grid(GridKey::TopLeft);
     assert!(cx.debug_bounds("key-shortcut-bound").is_none());

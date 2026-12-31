@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use openlogi_core::hid::Dpi;
 use swr_core::{Runtime, SwrClient};
@@ -6,27 +6,18 @@ use swr_core::{Runtime, SwrClient};
 use crate::services::device_reads::DeviceReads;
 
 use super::device_key::DeviceKey;
-use super::key_brightness::KeyBrightnessWrites;
 use super::{AppState, DEFAULT_DPI};
 
 pub(super) struct PointerState {
     pub(super) dpi: Dpi,
     pub(super) reads: DeviceReads,
-    pub(super) next_smartshift_write_id: u64,
-    /// The newest write whose answer has not arrived yet. Only that write's answer
-    /// may change the shown DPI.
-    pub(super) pending_dpi_writes: HashMap<DeviceKey, u64>,
-    pub(super) next_dpi_write: u64,
     /// Also holds a mouse whose write the agent could not deliver.
     pub(super) refused_pointer_speeds: HashSet<DeviceKey>,
     /// Also holds a device whose write the agent could not deliver.
     pub(super) refused_force_sensing: HashSet<DeviceKey>,
-    /// The newest write whose answer has not arrived yet. Only that write's answer
-    /// may change the shown force or save it.
-    pub(super) pending_force_sensing_writes: HashMap<DeviceKey, u64>,
-    pub(super) next_force_sensing_write: u64,
-    /// Where each keypad's display-key brightness writes stand.
-    pub(super) key_brightness_writes: KeyBrightnessWrites,
+    /// Keypads whose newest display-key brightness write did not land: the
+    /// keypad refused it, or the agent could not deliver it.
+    pub(super) refused_key_brightness: HashSet<DeviceKey>,
 }
 
 impl Default for PointerState {
@@ -34,14 +25,9 @@ impl Default for PointerState {
         Self {
             dpi: DEFAULT_DPI,
             reads: DeviceReads::default(),
-            next_smartshift_write_id: 0,
-            pending_dpi_writes: HashMap::new(),
-            next_dpi_write: 0,
             refused_pointer_speeds: HashSet::new(),
             refused_force_sensing: HashSet::new(),
-            pending_force_sensing_writes: HashMap::new(),
-            next_force_sensing_write: 0,
-            key_brightness_writes: KeyBrightnessWrites::default(),
+            refused_key_brightness: HashSet::new(),
         }
     }
 }

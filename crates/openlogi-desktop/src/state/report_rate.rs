@@ -76,10 +76,12 @@ impl AppState {
                 supported,
             },
         );
+        let write = self.begin_device_write::<ReportRateInfo>(&device_key);
         self.send_ipc(crate::services::ipc::SetReportRate {
             route,
             rate,
             key: device_key,
+            write,
         });
         events
     }
@@ -95,8 +97,12 @@ impl AppState {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
+        write: super::WriteId,
         result: Result<ReportRateInfo, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<ReportRateInfo>(key, write) {
+            return StateEvents::none();
+        }
         let landed = match result {
             Ok(info) => self.pointer.reads.set_report_rate_ready(key, route, info),
             Err(error) => {

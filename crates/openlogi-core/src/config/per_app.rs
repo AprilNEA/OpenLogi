@@ -39,9 +39,7 @@ impl Config {
         action: Option<Action>,
     ) {
         let entry = self
-            .devices
-            .entry(device_key.to_string())
-            .or_default()
+            .device_mut(device_key)
             .per_app_bindings
             .entry(bundle_id.to_string())
             .or_default();
@@ -163,7 +161,7 @@ impl Config {
             self.set_key_face_style(device_key, slot, style);
             return;
         };
-        let device = self.devices.entry(device_key.to_owned()).or_default();
+        let device = self.device_mut(device_key);
         match style.filter(|style| !style.is_default()) {
             Some(style) => {
                 device

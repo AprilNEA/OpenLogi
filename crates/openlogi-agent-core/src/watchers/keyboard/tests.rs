@@ -47,8 +47,8 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
         gaming_mode: GamingKeyMode::default(),
         rotary_sensitivity: openlogi_core::config::ThumbwheelSensitivity::DEFAULT,
         keys: KeyboardWanted {
-            controls: BTreeMap::from([(0x00d4, SEARCH_KEY)]),
-            grid: BTreeMap::new(),
+            controls: BTreeSet::from([ControlId(0x00d4)]),
+            grid: BTreeSet::new(),
             gaming: GamingWanted::default(),
             rotary: std::collections::BTreeSet::new(),
         },
@@ -194,12 +194,12 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
     per_app
         .bindings
         .insert(backlight_down, Binding::Single(Action::Copy));
-    per_app.keys.controls.insert(0x01a1, backlight_down);
+    per_app.keys.controls.insert(ControlId(0x01a1));
     let grid_key = ButtonId::grid(openlogi_core::binding::GridKey::TopLeft);
     per_app
         .bindings
         .insert(grid_key, Binding::Single(Action::Paste));
-    per_app.keys.grid.insert(1, grid_key);
+    per_app.keys.grid.insert(GridKey::TopLeft);
 
     let resets_profile = reconcile_session(
         &mut session,
@@ -450,13 +450,13 @@ async fn each_published_keyboard_runs_its_own_session() {
         events,
     };
     let mut state = KeyboardManagerState::new(actions.dispatcher());
-    let both = [
+    let both = Arc::new(vec![
         spec_at("keyboard-a", target().route),
         spec_at("keypad", keypad_route()),
-    ];
+    ]);
 
     state
-        .reconcile(&ReceiverRequestState::default(), true, &both, &channels)
+        .reconcile(&ReceiverRequestState::default(), &both, &channels)
         .await;
     for route in [target().route, keypad_route()] {
         assert!(
@@ -472,8 +472,7 @@ async fn each_published_keyboard_runs_its_own_session() {
     state
         .reconcile(
             &ReceiverRequestState::default(),
-            true,
-            &both[..1],
+            &Arc::new(both[..1].to_vec()),
             &channels,
         )
         .await;
@@ -587,13 +586,13 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
         access: device_access,
         events,
     };
-    let published = [spec_at("keyboard-a", route.clone())];
-    let (_spec_tx, specs) = watch::channel(Arc::new(published.to_vec()));
+    let published = Arc::new(vec![spec_at("keyboard-a", route.clone())]);
+    let (_spec_tx, specs) = watch::channel(published.clone());
     let requests = access.subscribe_requests();
     let mut state = KeyboardManagerState::new(actions.dispatcher());
     let wait = Duration::from_secs(5);
 
-    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
         .await
         .expect("the first reconcile arms the keyboard");
     tokio::time::timeout(wait, async {
@@ -626,7 +625,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     // The production loop expedites owed restores on a registry change.
     republish_scripted_channel(&registry, "keyboard", &shared);
     state.expedite_pending_restores();
-    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
         .await
         .expect("the reconcile after the republish finishes its restore");
     assert!(
@@ -637,7 +636,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
 
     // Only the restart pacing remains.
     tokio::time::sleep(RETRY_DELAY).await;
-    tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
+    tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
         .await
         .expect("the reconcile after the restart pacing finishes");
     assert!(
@@ -816,8 +815,7 @@ impl UnreachableKeyboard {
         self.state
             .reconcile(
                 &ReceiverRequestState::default(),
-                true,
-                std::slice::from_ref(spec),
+                &Arc::new(vec![spec.clone()]),
                 &self.channels,
             )
             .await;

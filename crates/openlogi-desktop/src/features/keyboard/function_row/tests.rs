@@ -33,11 +33,8 @@ fn key_points(asset: Option<&ResolvedAsset>) -> Vec<KeyPoint> {
         .collect()
 }
 
-#[test]
-fn clicking_the_selected_key_closes_the_panel() {
-    assert_eq!(next_selection_after_click(None, 3), Some(3));
-    assert_eq!(next_selection_after_click(Some(3), 3), None);
-    assert_eq!(next_selection_after_click(Some(3), 4), Some(4));
+fn function_target(index: usize) -> KeyTarget {
+    key_slots(None, None)[index].target.clone()
 }
 
 #[test]
@@ -56,12 +53,20 @@ fn picking_an_action_sets_or_replaces_the_binding() {
 
 #[test]
 fn the_selected_key_stands_apart_from_the_hovered_one() {
-    assert_eq!(KeyState::of(2, Some(2), None), KeyState::Selected);
-    assert_eq!(KeyState::of(2, None, Some(2)), KeyState::Hovered);
+    let key = function_target(2);
+    let state = |selected: Option<usize>, hovered: Option<usize>| {
+        let highlight = KeyHighlight {
+            selected: selected.map(function_target),
+            hovered: hovered.map(function_target),
+        };
+        KeyState::of(&key, &highlight)
+    };
+    assert_eq!(state(Some(2), None), KeyState::Selected);
+    assert_eq!(state(None, Some(2)), KeyState::Hovered);
     // Selection wins over hover on the same key, so the key being configured
     // keeps its selected look while the pointer rests on it.
-    assert_eq!(KeyState::of(2, Some(2), Some(2)), KeyState::Selected);
-    assert_eq!(KeyState::of(2, Some(1), Some(7)), KeyState::Rest);
+    assert_eq!(state(Some(2), Some(2)), KeyState::Selected);
+    assert_eq!(state(Some(1), Some(7)), KeyState::Rest);
     assert!(KeyState::Selected.is_highlighted());
     assert!(KeyState::Hovered.is_highlighted());
     assert!(!KeyState::Rest.is_highlighted());
@@ -914,6 +919,19 @@ fn settle(cx: &mut gpui::VisualTestContext) {
     redraw(cx);
 }
 
+fn open_key_editor(
+    view: &Entity<FunctionRowView>,
+    kind: PowerUserKind,
+    cx: &mut gpui::VisualTestContext,
+) {
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let target = view.highlight.selected.clone().expect("a selected key");
+            view.open_editor_for_target(kind, target, window, cx);
+        });
+    });
+}
+
 /// The board used to slide half a panel to the left, out from under the click.
 #[gpui::test]
 fn selecting_a_key_leaves_the_board_where_it_was(cx: &mut gpui::TestAppContext) {
@@ -925,13 +943,59 @@ fn selecting_a_key_leaves_the_board_where_it_was(cx: &mut gpui::TestAppContext) 
     cx.simulate_click(f1.center(), gpui::Modifiers::default());
     redraw(cx);
 
-    view.read_with(cx, |view, _| assert_eq!(view.selected_key, Some(1)));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.highlight.selected, Some(function_target(1)));
+    });
     assert!(
         cx.debug_bounds("key-panel-native").is_some(),
         "panel is open"
     );
     assert!(cx.debug_bounds("key-overview").is_none());
     assert_eq!(cx.debug_bounds("key-target-1"), Some(f1));
+
+    cx.simulate_click(f1.center(), gpui::Modifiers::default());
+    redraw(cx);
+    assert!(cx.debug_bounds("key-overview").is_some());
+    view.read_with(cx, |view, _| assert_eq!(view.highlight.selected, None));
+}
+
+#[gpui::test]
+fn changing_devices_drops_selection_even_when_the_key_still_exists(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    let (view, cx) = keys_tab(cx);
+    let (first, _commands) = crate::state::tests::state_with_inventory(
+        openlogi_core::config::Config::ephemeral(),
+        &[crate::state::tests::direct_inventory([1, 2, 3, 4])],
+    );
+    cx.update(|_, cx| {
+        let state = cx.new(|_| first);
+        AppState::set_global(state, cx);
+    });
+    settle(cx);
+    let target = function_target(1);
+    view.update(cx, |view, cx| {
+        view.select_key(Some(target.clone()), cx);
+        view.set_hovered_key(Some(target.clone()), cx);
+    });
+    open_key_editor(&view, PowerUserKind::TypeText, cx);
+    redraw(cx);
+    assert!(cx.debug_bounds("key-editor-text-input").is_some());
+
+    let (second, _commands) = crate::state::tests::state_with_inventory(
+        openlogi_core::config::Config::ephemeral(),
+        &[crate::state::tests::direct_inventory([5, 6, 7, 8])],
+    );
+    cx.update(|_, cx| {
+        let state = cx.new(|_| second);
+        AppState::set_global(state, cx);
+    });
+    settle(cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.highlight.selected, None);
+        assert_eq!(view.highlight.hovered, None);
+        assert_eq!(view.active_editor_kind(), None);
+    });
+    assert!(cx.debug_bounds("key-overview").is_some());
 }
 
 /// The panel called a grid key's resting state "Native function" while its
@@ -953,7 +1017,9 @@ fn the_panel_of_an_unbound_grid_key_rests_on_off(cx: &mut gpui::TestAppContext) 
     cx.simulate_resize(gpui::size(px(1280.), px(820.)));
     settle(cx);
 
-    view.update(cx, |view, cx| view.select_key(Some(0), cx));
+    view.update(cx, |view, cx| {
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
+    });
     redraw(cx);
 
     cx.update(|window, _| {
@@ -969,14 +1035,16 @@ fn an_overview_row_points_at_its_key_and_opens_it(cx: &mut gpui::TestAppContext)
 
     cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
     redraw(cx);
-    view.read_with(cx, |view, _| assert_eq!(view.hovered_key, Some(3)));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.highlight.hovered, Some(function_target(3)));
+    });
 
     cx.simulate_click(row.center(), gpui::Modifiers::default());
     redraw(cx);
     view.read_with(cx, |view, _| {
-        assert_eq!(view.selected_key, Some(3));
+        assert_eq!(view.highlight.selected, Some(function_target(3)));
         // The row left with the overview; nothing stays hovered behind it.
-        assert_eq!(view.hovered_key, None);
+        assert_eq!(view.highlight.hovered, None);
     });
 }
 
@@ -987,7 +1055,7 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
 
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (view, cx) = keys_tab(cx);
-    view.update(cx, |view, cx| view.select_key(Some(1), cx));
+    view.update(cx, |view, cx| view.select_key(Some(function_target(1)), cx));
     redraw(cx);
 
     let viewport = cx
@@ -1028,7 +1096,7 @@ fn the_key_panel_list_stays_inside_its_panel_in_a_short_window(cx: &mut gpui::Te
 
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (view, cx) = keys_tab(cx);
-    view.update(cx, |view, cx| view.select_key(Some(1), cx));
+    view.update(cx, |view, cx| view.select_key(Some(function_target(1)), cx));
     cx.simulate_resize(gpui::size(px(1280.), px(520.)));
     settle(cx);
 
@@ -1051,7 +1119,7 @@ fn the_key_panel_only_offers_executable_power_user_actions(cx: &mut gpui::TestAp
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     let (view, cx) = keys_tab(cx);
-    view.update(cx, |view, cx| view.select_key(Some(1), cx));
+    view.update(cx, |view, cx| view.select_key(Some(function_target(1)), cx));
     redraw(cx);
     assert!(
         cx.debug_bounds("panel-power-2").is_some(),
@@ -1103,7 +1171,9 @@ fn the_key_overview_list_has_a_scrollbar(cx: &mut gpui::TestAppContext) {
     );
     cx.simulate_click(last.center(), gpui::Modifiers::default());
     redraw(cx);
-    view.read_with(cx, |view, _| assert_eq!(view.selected_key, Some(19)));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.highlight.selected, Some(function_target(19)));
+    });
 }
 
 /// The fallback F-row lists twenty keys, Esc and F1 to F19: more than the fixed
@@ -1272,10 +1342,8 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
     let (view, cx) = keys_tab(cx);
     // Slot 1 of the fallback F-row is F1.
     let f1 = key_slots(None, None)[1].target.clone();
-    view.update(cx, |view, cx| {
-        view.select_key(Some(1), cx);
-        view.open_editor(PowerUserKind::OpenApplication, cx);
-    });
+    view.update(cx, |view, cx| view.select_key(Some(f1.clone()), cx));
+    open_key_editor(&view, PowerUserKind::OpenApplication, cx);
     redraw(cx);
 
     click(cx, "key-editor-custom-application-add");
@@ -1304,9 +1372,7 @@ fn open_application_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext)
         assert!(!view.is_editor_invalid());
     });
 
-    view.update(cx, |view, cx| {
-        view.open_editor(PowerUserKind::OpenApplication, cx);
-    });
+    open_key_editor(&view, PowerUserKind::OpenApplication, cx);
     redraw(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(
@@ -1350,10 +1416,8 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
     let (view, cx) = keys_tab(cx);
     // Slot 1 of the fallback F-row is F1.
     let f1 = key_slots(None, None)[1].target.clone();
-    view.update(cx, |view, cx| {
-        view.select_key(Some(1), cx);
-        view.open_editor(PowerUserKind::CustomShortcut, cx);
-    });
+    view.update(cx, |view, cx| view.select_key(Some(f1.clone()), cx));
+    open_key_editor(&view, PowerUserKind::CustomShortcut, cx);
     redraw(cx);
 
     click(cx, "key-editor-save");
@@ -1377,9 +1441,7 @@ fn custom_shortcut_editor_binds_the_selected_key(cx: &mut gpui::TestAppContext) 
         assert!(!view.is_editor_invalid());
     });
 
-    view.update(cx, |view, cx| {
-        view.open_editor(PowerUserKind::CustomShortcut, cx);
-    });
+    open_key_editor(&view, PowerUserKind::CustomShortcut, cx);
     redraw(cx);
     view.read_with(cx, |view, cx| {
         assert_eq!(
@@ -1408,10 +1470,8 @@ fn custom_shortcut_save_reports_missing_key(cx: &mut gpui::TestAppContext) {
     rust_i18n::set_locale("en");
     let (view, cx) = keys_tab(cx);
     let f1 = key_slots(None, None)[1].target.clone();
-    view.update(cx, |view, cx| {
-        view.select_key(Some(1), cx);
-        view.open_editor(PowerUserKind::CustomShortcut, cx);
-    });
+    view.update(cx, |view, cx| view.select_key(Some(f1.clone()), cx));
+    open_key_editor(&view, PowerUserKind::CustomShortcut, cx);
     redraw(cx);
 
     click(cx, "key-editor-text-input");
@@ -1443,22 +1503,18 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
 ) {
     let (state, _commands) = crate::state::tests::keypad_pages::keypad_state();
     cx.update(|cx| {
+        gpui_kit::init(cx);
         let state = cx.new(|_| state);
         AppState::set_global(state, cx);
-        let view = cx.new(FunctionRowView::new);
-        let f1 = key_slots(None, None)[1].target.clone();
-        let f2 = key_slots(None, None)[2].target.clone();
-
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    let f1 = function_target(1);
+    let f2 = function_target(2);
+    cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.sync_edit_scope(AppState::try_read(cx));
-
-            assert_eq!(
-                view.transition_editor(EditorTransition::Open {
-                    kind: PowerUserKind::CustomShortcut,
-                    key_target: None,
-                }),
-                EditorOutcome::Refused
-            );
+            view.open_editor_for_target(PowerUserKind::CustomShortcut, f1.clone(), window, cx);
+            assert_eq!(view.active_editor_kind(), None);
             assert_eq!(
                 view.transition_editor(EditorTransition::CommitText {
                     expected_target: &f1,
@@ -1468,20 +1524,23 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
             );
             assert_eq!(view.active_editor_kind(), None);
 
-            // SyncSlot has not bound a concrete `key_target` yet.
-            view.select_key(Some(1), cx);
-            view.open_editor(PowerUserKind::CustomShortcut, cx);
+            view.select_key(Some(f1.clone()), cx);
+            view.open_editor_for_target(PowerUserKind::CustomShortcut, f1.clone(), window, cx);
+            assert_eq!(view.text_state().unwrap().read(cx).value(), "");
             assert_eq!(
                 view.transition_editor(EditorTransition::CommitText {
                     expected_target: &f1,
                     raw_text: "Ctrl+Alt+T".into(),
                 }),
-                EditorOutcome::Refused
+                EditorOutcome::Commit {
+                    target: f1.clone(),
+                    action: Action::CustomShortcut("Ctrl+Alt+T".parse().unwrap()),
+                }
             );
             assert_eq!(view.active_editor_kind(), None);
 
-            view.open_editor_for_target(PowerUserKind::CustomShortcut, f1.clone(), cx);
-            view.select_key(Some(2), cx);
+            view.open_editor_for_target(PowerUserKind::CustomShortcut, f1.clone(), window, cx);
+            view.select_key(Some(f2.clone()), cx);
             assert_eq!(view.active_editor_kind(), None);
             assert_eq!(
                 view.transition_editor(EditorTransition::CommitText {
@@ -1498,7 +1557,7 @@ fn editor_refuses_saving_without_target_or_after_key_or_scope_changes(
                 EditorOutcome::Refused
             );
 
-            view.open_editor_for_target(PowerUserKind::CustomShortcut, f2.clone(), cx);
+            view.open_editor_for_target(PowerUserKind::CustomShortcut, f2.clone(), window, cx);
         });
 
         AppState::global(cx).update(cx, |state, _| {
@@ -1545,29 +1604,26 @@ fn only_grid_targets_move_to_the_edited_page() {
 }
 
 fn view_with_a_draft_on_page_two(cx: &mut gpui::TestAppContext) -> Entity<FunctionRowView> {
-    use crate::services::assets::AssetResolver;
-    use crate::state::Sources;
-
+    let (mut state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    let page = KeypadPage::new(2).unwrap();
+    let _ = state.commit_keypad_pages(page);
     cx.update(|cx| {
-        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let resolver = AssetResolver::new();
-        let state = cx.new(|_| {
-            AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
-                &resolver,
-                commands,
-            ))
-        });
+        gpui_kit::init(cx);
+        let state = cx.new(|_| state);
         AppState::set_global(state, cx);
-        cx.new(|cx| {
-            let mut view = FunctionRowView::new(cx);
-            view.set_keypad_page(KeypadPage::new(2).unwrap(), cx);
-            view.select_key(Some(0), cx);
-            view.open_editor(PowerUserKind::Workflow, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.sync_edit_scope(AppState::try_read(cx));
+            let target = KeyTarget::grid(GridKey::TopLeft).on_page(page);
+            view.set_keypad_page(page, cx);
+            view.select_key(Some(target.clone()), cx);
+            view.open_editor_for_target(PowerUserKind::Workflow, target, window, cx);
             view.push_workflow_step(WorkflowStep::Delay { millis: 50 }, cx);
-            view
-        })
-    })
+        });
+    });
+    view
 }
 
 #[gpui::test]
@@ -1578,6 +1634,10 @@ fn turning_the_page_drops_a_draft_for_the_old_page(cx: &mut gpui::TestAppContext
             view.set_keypad_page(KeypadPage::FIRST, cx);
             assert_eq!(view.active_editor_kind(), None);
             assert!(view.workflow_draft().is_empty());
+            assert_eq!(
+                view.highlight.selected,
+                Some(KeyTarget::grid(GridKey::TopLeft))
+            );
         });
     });
 }
@@ -1600,13 +1660,17 @@ fn removing_the_edited_page_drops_its_draft(cx: &mut gpui::TestAppContext) {
 fn switching_the_app_profile_drops_a_draft_for_the_old_one(cx: &mut gpui::TestAppContext) {
     let (state, _commands) = crate::state::tests::keypad_pages::keypad_state();
     cx.update(|cx| {
+        gpui_kit::init(cx);
         let state = cx.new(|_| state);
         AppState::set_global(state, cx);
-        let view = cx.new(FunctionRowView::new);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    let target = KeyTarget::grid(GridKey::TopLeft);
+    cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.sync_edit_scope(AppState::try_read(cx));
-            view.select_key(Some(0), cx);
-            view.open_editor(PowerUserKind::Workflow, cx);
+            view.select_key(Some(target.clone()), cx);
+            view.open_editor_for_target(PowerUserKind::Workflow, target.clone(), window, cx);
             view.push_workflow_step(WorkflowStep::Delay { millis: 50 }, cx);
         });
 
@@ -1618,7 +1682,7 @@ fn switching_the_app_profile_drops_a_draft_for_the_old_one(cx: &mut gpui::TestAp
             assert_eq!(view.active_editor_kind(), None);
             assert!(view.workflow_draft().is_empty());
             // The key stays selected: only the draft belonged to the profile.
-            assert_eq!(view.selected_key, Some(0));
+            assert_eq!(view.highlight.selected, Some(target));
         });
     });
 }

@@ -179,12 +179,22 @@ fn a_refresh_checks_a_keyboard_whose_layout_support_shows_up_late() {
     let mut inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = None;
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-        orch.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
     }
     assert!(
@@ -197,6 +207,13 @@ fn a_refresh_checks_a_keyboard_whose_layout_support_shows_up_late() {
         os_layout: true,
         ..Capabilities::default()
     });
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orch.kept_os_layouts.contains(&key));
 }

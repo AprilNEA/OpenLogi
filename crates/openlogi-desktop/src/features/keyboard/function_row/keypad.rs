@@ -28,8 +28,8 @@ use super::key_points::{
 };
 use super::{
     FALLBACK_KEYBOARD_SIZE, FunctionRowView, KEYBOARD_MIN_IMG_H, KEYBOARD_W, KEYS_VERTICAL_RESERVE,
-    KeySlot, KeyState, KeySurfaceStyle as _, binding_line, device_highlight, device_scrim,
-    image_or_fallback,
+    KeyHighlight, KeySlot, KeyState, KeySurfaceStyle as _, binding_line, device_highlight,
+    device_scrim, image_or_fallback,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::services::assets::ResolvedAsset;
@@ -142,8 +142,7 @@ pub(super) struct KeypadPane {
     slots: Vec<KeySlot>,
     image: Option<std::path::PathBuf>,
     photo: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -152,35 +151,23 @@ impl KeypadPane {
         slots: Vec<KeySlot>,
         image: Option<std::path::PathBuf>,
         photo: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
             slots,
             image,
             photo,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    pub(super) fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    pub(super) fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
 impl RenderOnce for KeypadPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let canvas = keypad_canvas();
-        let (selected, hovered) = (self.selected, self.hovered);
+        let highlight = self.highlight;
         let view = self.view;
         let pal = theme::palette(cx);
         let (photo_w, photo_h) = self.photo;
@@ -191,7 +178,7 @@ impl RenderOnce for KeypadPane {
                 .h(px(canvas.1))
                 .children(self.slots.into_iter().map(move |slot| KeyCap {
                     cap: (KEYCAP_W, keycap_height(&slot.target)),
-                    state: KeyState::of(slot.idx, selected, hovered),
+                    state: KeyState::of(&slot.target, &highlight),
                     slot,
                     canvas,
                     view: view.clone(),
@@ -213,8 +200,7 @@ pub(super) struct KeypadPhotoPane {
     render: &'static KeypadRender,
     image: Option<std::path::PathBuf>,
     render_size: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -224,6 +210,7 @@ impl KeypadPhotoPane {
         render: &'static KeypadRender,
         image: Option<std::path::PathBuf>,
         render_size: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
@@ -231,29 +218,16 @@ impl KeypadPhotoPane {
             render,
             image,
             render_size,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    pub(super) fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    pub(super) fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
 impl RenderOnce for KeypadPhotoPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (img_w, img_h) = self.render_size;
-        let (selected, hovered) = (self.selected, self.hovered);
+        let highlight = self.highlight;
         let view = self.view;
         let render = self.render;
         let pal = theme::palette(cx);
@@ -264,7 +238,7 @@ impl RenderOnce for KeypadPhotoPane {
             .h(px(img_h))
             .child(image_or_fallback(self.image, img_w, img_h, &pal))
             .children(self.slots.into_iter().map(move |slot| PhotoKey {
-                state: KeyState::of(slot.idx, selected, hovered),
+                state: KeyState::of(&slot.target, &highlight),
                 shape: render.key_shape(&slot.target, img_w),
                 render: (img_w, img_h),
                 slot,
@@ -317,8 +291,6 @@ impl RenderOnce for PhotoKey {
         // The ring follows the key's own curve, one gap further out.
         let ring_radii = shape.radii.map(|r| r + outer);
         let [tl, tr, br, bl] = ring_radii.map(px);
-        let view_hover = self.view.clone();
-        let view_click = self.view;
 
         div()
             .id(("keypad-photo-key", idx))
@@ -345,13 +317,11 @@ impl RenderOnce for PhotoKey {
             })
             .cursor_pointer()
             .children(face)
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 
@@ -548,8 +518,6 @@ impl RenderOnce for KeyCap {
         let binding_icon = self.slot.bound.then_some(self.slot.binding_icon);
         let left = self.slot.x_frac * w - cap_w / 2.;
         let top = self.slot.y_frac * h - cap_h / 2.;
-        let view_hover = self.view.clone();
-        let view_click = self.view;
 
         div()
             .id(("keycap", idx))
@@ -593,13 +561,11 @@ impl RenderOnce for KeyCap {
                 highlighted,
                 &pal,
             ))
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 

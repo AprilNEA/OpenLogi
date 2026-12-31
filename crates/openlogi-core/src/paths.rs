@@ -169,6 +169,20 @@ pub fn xdg_data_home() -> Result<PathBuf, PathsError> {
     Ok(xdg()?.data_dir())
 }
 
+/// XDG data search paths, with the user's data home first. Empty and relative
+/// entries are ignored; an unset or empty `XDG_DATA_DIRS` uses the XDG defaults.
+#[must_use]
+pub fn xdg_data_dirs() -> Vec<PathBuf> {
+    let shared = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    xdg_data_home()
+        .into_iter()
+        .chain(std::env::split_paths(&shared))
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
 /// Directory holding the user's `config.toml`.
 pub fn config_dir() -> Result<PathBuf, PathsError> {
     config_dir_for(Profile::current())
@@ -226,6 +240,36 @@ pub fn agent_socket_path_for(profile: Profile) -> Result<PathBuf, PathsError> {
 #[cfg(unix)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdg_data_search_ignores_empty_and_relative_paths() {
+        const SHARED: &str = "/usr/share::relative:/opt/data:";
+        if std::env::var("XDG_DATA_DIRS").as_deref() != Ok(SHARED) {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "paths::tests::xdg_data_search_ignores_empty_and_relative_paths",
+                ])
+                .env("XDG_DATA_DIRS", SHARED)
+                .env("XDG_DATA_HOME", "relative-home")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        assert_eq!(
+            xdg_data_dirs(),
+            [
+                home_dir().unwrap().join(".local/share"),
+                PathBuf::from("/usr/share"),
+                PathBuf::from("/opt/data")
+            ]
+        );
+    }
 
     #[test]
     fn config_dir_keeps_openlogi_under_xdg_config_home() {

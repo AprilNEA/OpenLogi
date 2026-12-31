@@ -23,7 +23,7 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use super::{
-    NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
+    NodeProbe, PassContext, ProbeResult, ProbeTimeouts, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
     arrival_wait,
 };
@@ -153,7 +153,7 @@ pub(super) async fn probe_unifying_receiver(
         .await;
     drop(registers);
 
-    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().flatten().unzip();
+    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().unzip();
 
     if paired.len() != usize::from(pairing_count) {
         debug!(
@@ -176,17 +176,21 @@ pub(super) async fn probe_unifying_receiver(
     // fallback stops expected offline Unifying shortfalls after they stabilize.
     let complete = paired.len() == usize::from(pairing_count);
 
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
+            vendor_id: info.vendor_id,
+            product_id: info.product_id,
+            unique_id,
+        },
+        paired,
+    };
     NodeProbe {
-        inventory: Some(DeviceInventory {
-            receiver: ReceiverInfo {
-                name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
-                vendor_id: info.vendor_id,
-                product_id: info.product_id,
-                unique_id,
-            },
-            paired,
-        }),
-        verdict: ProbeVerdict::Healthy { complete },
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Shortfall(inventory)
+        },
         outcomes,
     }
 }
@@ -331,7 +335,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     receiver_uid: &str,
     registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
-) -> Option<(PairedDevice, CacheOutcome)> {
+) -> (PairedDevice, CacheOutcome) {
     let slot = event.index;
     let id = CacheKey::UnifyingSlot {
         receiver_uid: receiver_uid.to_string(),
@@ -357,10 +361,8 @@ pub(in crate::inventory) async fn probe_unifying_slot(
                 registers: Some(registers),
             },
             Some(id.clone()),
-            cached,
             event.online,
-            pass.now,
-            pass.subscriptions,
+            pass,
         ),
     )
     .await;
@@ -409,7 +411,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         event.online,
         pass.settings_revision(slot),
     );
-    Some((device, outcome))
+    (device, outcome)
 }
 
 /// A fresh cache hit needs only an optional battery refresh; first-sight and

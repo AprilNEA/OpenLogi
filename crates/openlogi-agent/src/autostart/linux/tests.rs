@@ -545,10 +545,9 @@ fn the_fallback_covers_the_xdg_derived_tiers() {
     assert!(has("/usr/lib/systemd/user"), "{dirs:?}");
     assert!(has("/usr/local/lib/systemd/user"), "{dirs:?}");
 
-    assert!(
-        has("/usr/share/systemd/user") || std::env::var_os("XDG_DATA_DIRS").is_some(),
-        "the data-dirs default must be expanded: {dirs:?}"
-    );
+    for data in openlogi_core::paths::xdg_data_dirs() {
+        assert!(dirs.contains(&data.join("systemd/user")), "{dirs:?}");
+    }
 
     if std::env::var_os("XDG_RUNTIME_DIR").is_some() {
         assert!(

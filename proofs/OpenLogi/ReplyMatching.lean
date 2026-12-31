@@ -12,6 +12,11 @@ Nothing in a HID++ reply says which request it answers beyond the header, the ke
 `PendingQueue` in `crates/openlogi-hidpp/src/channel/pending.rs` therefore lets one request for each
 key wait at a time, and keeps a key reserved while a reply to an abandoned request can still come.
 
+The model's `Key` corresponds to `CorrelationKey { device, feature, function }` in
+`channel/message.rs`; `keyOf` corresponds to `HidppMessage::header`. The fields preserve the three
+raw header bytes, including the software ID in the function byte. Naming these fields changes
+neither key equality nor the queue transitions modeled here.
+
 Results, for any number of requests, timeouts, and replies in any order:
 
 * `reply_is_own`: a request that adopts no older reply gets the reply that it provoked itself;

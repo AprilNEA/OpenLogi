@@ -1,6 +1,6 @@
 use gpui::{
-    App, AsyncApp, Context, IntoElement, ParentElement, Render, Size, Styled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px,
+    App, AsyncApp, Context, IntoElement, ParentElement, Render, Size, Styled, Window, WindowBounds,
+    WindowOptions, div, px,
 };
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
@@ -72,17 +72,8 @@ fn relative_level(level: u8, max_level: u8) -> f32 {
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     let bounds = crate::notice::indicator_bounds(cx, Size::new(px(280.0), px(88.0)));
     WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("openlogi-backlight-osd".to_string()),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        ..WindowOptions::default()
+        ..crate::platform::window_options("openlogi-backlight-osd")
     }
 }
 
@@ -109,6 +100,7 @@ pub(crate) async fn present(cx: &mut AsyncApp, observation: &BacklightObservatio
 mod tests {
     use crate::platform::IndicatorBackend;
     use futures_lite::future::block_on;
+    use gpui::WindowKind;
 
     use super::*;
 

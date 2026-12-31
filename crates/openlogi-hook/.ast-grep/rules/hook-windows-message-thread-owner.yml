@@ -1,0 +1,12 @@
+id: hook-windows-message-thread-owner
+language: rust
+severity: error
+message: Use windows::worker::MessageThread and create_message_queue for message-thread setup and shutdown.
+files:
+  - crates/openlogi-hook/src/windows/**
+ignores:
+  - crates/openlogi-hook/src/windows/worker.rs
+rule:
+  any:
+    - pattern: PeekMessageW($$$ARGS)
+    - pattern: PostThreadMessageW($ID, WM_QUIT, $$$ARGS)

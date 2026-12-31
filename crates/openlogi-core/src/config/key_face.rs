@@ -11,6 +11,8 @@ pub use watch::PictureWatch;
 
 use serde::{Deserialize, Serialize};
 
+use super::default_true;
+use super::device::is_true;
 use crate::color::Rgb;
 
 /// The user's styling of one LCD key on one binding page.
@@ -258,18 +260,6 @@ impl KeyFaceStyle {
     pub fn drawn_symbol(&self) -> Option<KeySymbol> {
         self.symbol.as_ref().and_then(KeySymbol::normalized)
     }
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if passes a reference"
-)]
-const fn is_true(value: &bool) -> bool {
-    *value
 }
 
 #[cfg(test)]

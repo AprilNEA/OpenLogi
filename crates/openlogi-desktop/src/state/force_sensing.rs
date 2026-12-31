@@ -83,11 +83,7 @@ impl AppState {
                 ..info
             },
         );
-        let write = self.pointer.next_force_sensing_write;
-        self.pointer.next_force_sensing_write = write.saturating_add(1);
-        self.pointer
-            .pending_force_sensing_writes
-            .insert(key.clone(), write);
+        let write = self.begin_device_write::<ForceSensingInfo>(&key);
         self.send_ipc(crate::services::ipc::SetForceSensing {
             route,
             force,
@@ -125,15 +121,14 @@ impl AppState {
     pub fn apply_force_sensing_written(
         &mut self,
         key: &DeviceKey,
-        write: u64,
+        write: super::WriteId,
         force: u16,
         result: Result<ForceSensingInfo, WriteError>,
     ) -> StateEvents {
-        if self.pointer.pending_force_sensing_writes.get(key) != Some(&write) {
-            debug!(key = %key, write, force, "a newer press-force write is pending — ignoring this answer");
+        if !self.finish_device_write::<ForceSensingInfo>(key, write) {
+            debug!(key = %key, ?write, force, "a newer press-force write is pending — ignoring this answer");
             return StateEvents::none();
         }
-        self.pointer.pending_force_sensing_writes.remove(key);
         match result {
             Ok(info) => {
                 self.pointer.refused_force_sensing.remove(key);

@@ -20,18 +20,12 @@ use tracing::trace;
 
 use super::{
     AbandonedReply, ChannelError, HidppMessage, RequestOutcome, STALE_REPLY_GRACE,
-    observation::RequestObservation,
+    message::CorrelationKey, observation::RequestObservation,
 };
 use crate::sync::lock;
 
 #[cfg(test)]
 mod tests;
-
-/// The bytes every reply is matched on before any predicate runs: device
-/// index, feature index (HID++1.0: sub id), and function/software id
-/// (HID++1.0: register address) — the first three payload bytes of every
-/// report, on both report kinds.
-type CorrelationKey = (u8, u8, u8);
 
 #[derive(Default)]
 pub(super) struct PendingQueue {
@@ -424,7 +418,11 @@ impl PendingRequest {
                 queue.key_waiters.push(wake);
                 (parked, wait)
             };
-            let (dev, feat, func) = key;
+            let CorrelationKey {
+                device: dev,
+                feature: feat,
+                function: func,
+            } = key;
             match wait {
                 Wait::InFlight => {
                     trace!(

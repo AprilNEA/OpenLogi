@@ -10,6 +10,7 @@ use az::SaturatingAs;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
+use super::{default_true, is_false};
 use crate::binding::ButtonId;
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
@@ -802,11 +803,6 @@ impl Default for MomentumScrolling {
     }
 }
 
-/// Configs predating a field keep the out-of-the-box behavior.
-fn default_true() -> bool {
-    true
-}
-
 /// Deliberately basic — per-key effects are a later addition.
 ///
 /// Crosses the agent↔GUI IPC (`set_lighting`), so field order is wire format —
@@ -913,14 +909,6 @@ impl LightSettings {
             self.temperature_kelvin = Some(kelvin);
         }
     }
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
-)]
-const fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 impl Default for Lighting {

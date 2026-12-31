@@ -3,10 +3,9 @@
 //! asked for, and a write the keypad did not take is shown as refused.
 
 use super::fn_lock::drain;
-use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadKeyBrightness, SetKeyBrightness};
-use crate::state::Load;
+use crate::state::{Load, WriteId};
 use openlogi_core::config::KeyDisplayBrightness;
 
 fn level(percent: u8) -> KeyDisplayBrightness {
@@ -31,7 +30,7 @@ fn answer_read(
 }
 
 /// The brightness writes among `commands`, as `(write, level)`.
-fn writes(commands: &[Command]) -> Vec<(u64, KeyDisplayBrightness)> {
+fn writes(commands: &[Command]) -> Vec<(WriteId, KeyDisplayBrightness)> {
     commands
         .iter()
         .filter_map(|command| match command {
@@ -50,12 +49,12 @@ fn reloads(commands: &[Command]) -> usize {
         .count()
 }
 
-/// Release the slider at `brightness` and return the number of the write.
+/// Release the slider at `brightness` and return the write's identity.
 fn release(
     cx: &mut gpui::TestAppContext,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     brightness: KeyDisplayBrightness,
-) -> u64 {
+) -> WriteId {
     let _ = with_state(cx, |state| state.commit_key_brightness(brightness));
     let [(write, written)] = writes(&drain(receiver))[..] else {
         panic!("expected one brightness write");

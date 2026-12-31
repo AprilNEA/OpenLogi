@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 use std::sync::{Arc, RwLock};
 
-use openlogi_core::binding::{ButtonId, Rotary};
+use openlogi_core::binding::Rotary;
 use openlogi_core::hid::PairingError;
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
@@ -566,10 +566,10 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let (wanted_tx, wanted) = watch::channel(g_row(true));
     let (sink, _captured) = mpsc::unbounded_channel();
     let (_shutdown, host) = replay.host(sink);
-    let capture = std::pin::pin!(run_keyboard_capture_session(
+    let capture = Box::pin(run_keyboard_capture_session(
         replay.route.clone(),
         wanted,
-        host
+        host,
     ));
     let hand_back = async {
         replay.wireless_lookup.request_written().await;
@@ -1172,9 +1172,10 @@ fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
     KeyboardWanted {
         controls: cids
             .iter()
-            .map(|&cid| (cid, ButtonId::control(cid)))
+            .copied()
+            .map(reprog_controls::ControlId)
             .collect(),
-        grid: BTreeMap::new(),
+        grid: BTreeSet::new(),
         gaming: GamingWanted::default(),
         rotary: BTreeSet::new(),
     }

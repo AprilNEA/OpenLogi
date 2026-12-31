@@ -69,7 +69,7 @@ pub struct RatchetControlMode {
 
     /// Quarter-turns per second it takes for the wheel to automatically disengage.
     /// If this value is `0xff`, the wheel will not disengage automatically.
-    pub auto_disengage: u8,
+    pub auto_disengage: NonZeroU8,
 
     /// The default value of [`Self::auto_disengage`].
     pub auto_disengage_default: u8,
@@ -80,7 +80,7 @@ impl RatchetControlMode {
         Ok(Self {
             wheel_mode: WheelMode::try_from(payload[0])
                 .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            auto_disengage: payload[1],
+            auto_disengage: NonZeroU8::new(payload[1]).ok_or(Hidpp20Error::UnsupportedResponse)?,
             auto_disengage_default: payload[2],
         })
     }
@@ -101,40 +101,23 @@ pub enum WheelMode {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU8;
-    use std::sync::Arc;
 
     use super::{Hidpp20Error, RatchetControlMode, SmartShiftFeature, WheelMode};
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
-    use crate::nibble::U4;
-    use crate::protocol::v20::{Message, MessageHeader};
+    use crate::protocol::v20::Message;
 
     fn set_with_reply(reply: [u8; 3]) -> Result<RatchetControlMode, Hidpp20Error> {
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = SmartShiftFeature::new(channel, 3, 6);
-            let mut write = Box::pin(feature.set_ratchet_control_mode(
-                Some(WheelMode::Freespin),
-                NonZeroU8::new(10),
-                None,
-            ));
-            assert!(futures::poll!(write.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 6,
-                function_id: U4::from_lo(1),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Short(header, reply).into())
-                .await;
-            let result = write.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("setRatchetControlMode was sent");
-            assert_eq!(&request[4..7], &[1, 10, 0]);
-            result
-        })
+        let (result, written) = crate::channel::mock::feature_call(
+            6,
+            1,
+            |feature: SmartShiftFeature| async move {
+                feature
+                    .set_ratchet_control_mode(Some(WheelMode::Freespin), NonZeroU8::new(10), None)
+                    .await
+            },
+            |header| Message::Short(header, reply),
+        );
+        assert_eq!(&written[0][4..7], &[1, 10, 0]);
+        result
     }
 
     #[test]
@@ -143,11 +126,15 @@ mod tests {
         let applied = set_with_reply([2, 0x20, 0x0a]).unwrap();
         assert_eq!(applied.wheel_mode, WheelMode::Ratchet);
         assert_eq!(
-            (applied.auto_disengage, applied.auto_disengage_default),
+            (applied.auto_disengage.get(), applied.auto_disengage_default),
             (0x20, 0x0a)
         );
         assert!(matches!(
             set_with_reply([0, 10, 0]),
+            Err(Hidpp20Error::UnsupportedResponse)
+        ));
+        assert!(matches!(
+            set_with_reply([2, 0, 10]),
             Err(Hidpp20Error::UnsupportedResponse)
         ));
     }

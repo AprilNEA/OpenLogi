@@ -280,7 +280,11 @@ gesture_owner = \"Off\"
 
     let cfg = Config::load_from_path(&path).expect("load");
     assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
-    assert!(cfg.gesture_mode_buttons("2b042").is_empty());
+    assert!(
+        ButtonId::ALL
+            .iter()
+            .all(|button| !cfg.is_gesture_mode("2b042", *button))
+    );
     assert_eq!(
         cfg.stored_bindings("2b042").get(&ButtonId::GestureButton),
         Some(&Binding::Single(default_binding(ButtonId::GestureButton)))

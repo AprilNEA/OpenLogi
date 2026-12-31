@@ -84,16 +84,16 @@ fn the_appearance_tab_styles_the_key_on_the_edited_page(cx: &mut gpui::TestAppCo
     });
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
-    view.update(cx, |view, cx| {
-        view.set_keypad_page(second, cx);
-        view.select_key(Some(4), cx);
-        view.set_panel_tab(KeyPanelTab::Appearance, cx);
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
     let middle = GridSlot {
         page: second,
         key: GridKey::Middle,
     };
+    view.update(cx, |view, cx| {
+        view.set_keypad_page(second, cx);
+        view.select_key(Some(KeyTarget::Grid(middle)), cx);
+        view.set_panel_tab(KeyPanelTab::Appearance, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     view.read_with(cx, |view, _| {
         assert!(
             view.appearance.draft().is_some(),
@@ -157,7 +157,7 @@ fn a_key_with_a_lucide_symbol_opens_the_icon_picker(cx: &mut gpui::TestAppContex
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Appearance, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -189,7 +189,7 @@ fn appearance_tab(
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Appearance, cx);
     });
     // Only an active window reports focus changes.
@@ -345,7 +345,7 @@ fn a_gradient_key_opens_the_gradient_chooser(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Appearance, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -391,7 +391,7 @@ fn the_live_tab_edits_the_live_key(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Live, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -445,7 +445,7 @@ fn the_live_tab_scrolls_to_its_last_field_in_a_short_window(cx: &mut gpui::TestA
     cx.simulate_resize(size(px(1280.), window_h));
     cx.update(|window, _| crate::ui::theme::apply_scale(window, UiScale::ExtraLarge));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Live, cx);
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
@@ -550,7 +550,7 @@ fn resetting_a_face_drops_its_input_feedback(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
     view.update(cx, |view, cx| {
-        view.select_key(Some(4), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::Middle)), cx);
         view.set_panel_tab(KeyPanelTab::Appearance, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -630,7 +630,7 @@ fn appearance_reset_is_reachable_in_a_short_window(cx: &mut gpui::TestAppContext
     cx.simulate_resize(size(px(1280.), window_h));
     cx.update(|window, _| crate::ui::theme::apply_scale(window, UiScale::ExtraLarge));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Appearance, cx);
     });
     let draw = |cx: &mut gpui::VisualTestContext| {
@@ -702,7 +702,7 @@ fn profile_reset_does_not_restore_old_face_label(cx: &mut gpui::TestAppContext) 
     let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
     cx.simulate_resize(size(px(1400.), px(1000.)));
     view.update(cx, |view, cx| {
-        view.select_key(Some(0), cx);
+        view.select_key(Some(KeyTarget::grid(GridKey::TopLeft)), cx);
         view.set_panel_tab(KeyPanelTab::Appearance, cx);
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));

@@ -1,10 +1,10 @@
 //! Per-device settings the orchestrator derives: wheel mode, host-switch links and the DPI cycle.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openlogi_core::hid::{HidppOperation, WriteError};
-use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hook::ScrollInversion;
 
@@ -1351,11 +1351,11 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     let spec = sole_keyboard_spec(&orch).expect("bound keys publish a spec");
     assert_eq!(
         spec.wanted,
-        BTreeMap::from([
-            (multiplatform_back, ButtonId::control(multiplatform_back)),
-            (0x010a, ButtonId::control(0x010a)),
-            (0x01f3, ButtonId::control(0x01f3)),
-            (0x00e5, ButtonId::control(0x00e5)),
+        BTreeSet::from([
+            ControlId(multiplatform_back),
+            ControlId(0x010a),
+            ControlId(0x01f3),
+            ControlId(0x00e5),
         ])
     );
     assert_eq!(spec.config_key, "kbd");
@@ -1380,11 +1380,7 @@ fn grid_only_bindings_publish_their_index_set() {
     orch.devices = vec![keypad];
 
     let spec = sole_keyboard_spec(&orch).expect("the bound grid key publishes a spec");
-    assert_eq!(
-        spec.grid,
-        // `Middle` is the vendor report's index 5.
-        BTreeMap::from([(5, ButtonId::grid(GridKey::Middle))])
-    );
+    assert_eq!(spec.grid, BTreeSet::from([GridKey::Middle]));
     assert!(spec.wanted.is_empty(), "grid keys divert nothing");
 }
 
@@ -1486,8 +1482,8 @@ fn every_bound_keyboard_publishes_its_own_spec() {
         .map(|spec| {
             (
                 spec.config_key.as_str(),
-                spec.wanted.keys().copied().collect::<Vec<_>>(),
-                spec.grid.keys().copied().collect::<Vec<_>>(),
+                spec.wanted.iter().map(|cid| cid.0).collect::<Vec<_>>(),
+                spec.grid.iter().map(|key| key.index()).collect::<Vec<_>>(),
             )
         })
         .collect();
@@ -1613,7 +1609,7 @@ fn keyboard_spec_never_diverts_reserved_controls() {
     orch.devices = vec![keyboard("kbd", 1, true)];
     assert_eq!(
         sole_keyboard_spec(&orch).expect("spec").wanted,
-        BTreeMap::from([(0x010a, ButtonId::control(0x010a))])
+        BTreeSet::from([ControlId(0x010a)])
     );
 }
 
@@ -1848,20 +1844,55 @@ fn panel_generation(orch: &Orchestrator) -> u64 {
 fn every_keypad_reconnect_moves_its_panel_generation() {
     let mut orch = orchestrator(Config::default());
     let online = [keypad_inventory(true)];
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let first = panel_generation(&orch);
 
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(panel_generation(&orch), first, "a steady snapshot");
 
     orch.reapply_reconnected_on_next_refresh();
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let announced = panel_generation(&orch);
     assert_ne!(announced, first, "an announced reconnect repaints");
 
-    orch.refresh_inventory(&[keypad_inventory(false)], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(false)],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orch.key_display_specs_for().is_empty(), "nothing to paint");
-    orch.refresh_inventory(&online, &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: online.to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_ne!(
         panel_generation(&orch),
         announced,
@@ -1874,11 +1905,25 @@ fn another_device_reconnecting_leaves_the_keypad_painted() {
     let mut orch = orchestrator(Config::default());
     let mut mouse = direct_inventory(Some("mouse"), [9, 9, 9, 9]);
     mouse.paired[0].online = false;
-    orch.refresh_inventory(&[keypad_inventory(true), mouse.clone()], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(true), mouse.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = panel_generation(&orch);
 
     mouse.paired[0].online = true;
-    orch.refresh_inventory(&[keypad_inventory(true), mouse], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![keypad_inventory(true), mouse],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
 
     assert_eq!(panel_generation(&orch), before);
 }
@@ -1895,8 +1940,8 @@ fn a_paged_keypad_with_nothing_bound_captures_its_paging_keys() {
     let spec = sole_keyboard_spec(&orch).expect("the paging keys hold a session");
     let [left, right] = openlogi_core::binding::Cid::PAGING;
     assert_eq!(
-        spec.wanted.keys().copied().collect::<Vec<_>>(),
-        [left.raw(), right.raw()]
+        spec.wanted.iter().copied().collect::<Vec<_>>(),
+        [ControlId(left.raw()), ControlId(right.raw())]
     );
     assert_eq!(
         spec.bindings[&ButtonId::Control(right)],
@@ -1952,10 +1997,7 @@ fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {
     let first = sole_keyboard_spec(&orch).expect("bound keys publish a spec");
     assert_eq!(
         first.grid,
-        BTreeMap::from([
-            (1, ButtonId::grid(GridKey::TopLeft)),
-            (5, ButtonId::grid(GridKey::Middle)),
-        ])
+        BTreeSet::from([GridKey::TopLeft, GridKey::Middle])
     );
     assert_eq!(
         first.bindings.get(&ButtonId::grid(GridKey::Middle)),
@@ -2100,10 +2142,10 @@ fn a_keypad_with_only_a_live_key_is_captured() {
     orch.devices = vec![wired_keypad("keypad", true)];
 
     let spec = sole_keyboard_spec(&orch).expect("a live key alone publishes a spec");
-    assert!(spec.grid.contains_key(&GridKey::Middle.index()));
+    assert!(spec.grid.contains(&GridKey::Middle));
     for paging in Cid::PAGING {
         assert!(
-            spec.wanted.contains_key(&paging.raw()),
+            spec.wanted.contains(&ControlId(paging.raw())),
             "{paging:?} not captured"
         );
     }
@@ -2129,7 +2171,7 @@ fn a_single_page_keypad_without_live_keys_leaves_its_paging_keys_native() {
 
     let spec = sole_keyboard_spec(&orch).expect("a bound key publishes a spec");
     for paging in Cid::PAGING {
-        assert!(!spec.wanted.contains_key(&paging.raw()));
+        assert!(!spec.wanted.contains(&ControlId(paging.raw())));
     }
     assert_eq!(spec.grid.len(), 1);
 }
@@ -2216,7 +2258,14 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
     let (a, b, c) = ((1, [1; 4]), (2, [2; 4]), (3, [3; 4]));
     let key_of = |slot: u8| {
         let mut probe = orchestrator(Config::default());
-        probe.refresh_inventory(&[receiver_mice(&[a, b, c])], &[], false);
+        probe.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![receiver_mice(&[a, b, c])],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         probe
             .devices
             .iter()
@@ -2231,7 +2280,14 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
     let mut orch = orchestrator(config);
     orch.set_os_mouse_hook_available(true);
 
-    orch.refresh_inventory(&[receiver_mice(&[a])], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![receiver_mice(&[a])],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(
         publishes(&orch, receiver),
         "the one mouse wants it reversed"
@@ -2245,7 +2301,14 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
         "never the bit the old inventory called for: {first:?}"
     );
 
-    orch.refresh_inventory(&[receiver_mice(&[a, b, c])], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![receiver_mice(&[a, b, c])],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(!publishes(&orch, receiver), "two mice now decline it");
     assert_eq!(
         wheel_writes_to(&orch, &inverted).last(),

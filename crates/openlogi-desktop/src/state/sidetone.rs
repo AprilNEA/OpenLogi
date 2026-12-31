@@ -54,7 +54,13 @@ impl AppState {
             return events;
         };
         self.pointer.reads.set_ready(&key, level);
-        self.send_ipc(crate::services::ipc::SetSidetone { route, level, key });
+        let write = self.begin_device_write::<SidetoneLevel>(&key);
+        self.send_ipc(crate::services::ipc::SetSidetone {
+            route,
+            level,
+            key,
+            write,
+        });
         events
     }
 
@@ -65,8 +71,12 @@ impl AppState {
     pub fn apply_sidetone_written(
         &mut self,
         key: &DeviceKey,
+        write: super::WriteId,
         result: Result<SidetoneLevel, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<SidetoneLevel>(key, write) {
+            return StateEvents::none();
+        }
         match result {
             Ok(level) => self.pointer.reads.set_ready(key, level),
             Err(error) => {

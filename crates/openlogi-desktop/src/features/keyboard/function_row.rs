@@ -22,11 +22,6 @@
 //! lists the same action catalog the mouse picker uses, plus a Power User
 //! section.
 
-#![expect(
-    clippy::needless_pass_by_value,
-    reason = "GPUI builders take owned Copy palette values"
-)]
-
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -169,12 +164,17 @@ const UNSET_KEY_BRIGHTNESS: KeyDisplayBrightness = match KeyDisplayBrightness::t
     Err(_) => panic!("valid default key brightness"),
 };
 
+#[derive(Clone, Default)]
+struct KeyHighlight {
+    selected: Option<KeyTarget>,
+    hovered: Option<KeyTarget>,
+}
+
 /// Saving after the key, page, G-profile, device, or app profile moves is
 /// refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EditorTarget {
-    pub key_idx: usize,
-    pub key_target: Option<KeyTarget>,
+    key_target: KeyTarget,
     scope: EditScope,
     page: KeypadPage,
     g_profile: GKeyProfile,
@@ -188,38 +188,27 @@ pub(crate) enum EditorState {
     Closed,
     CustomShortcut {
         target: EditorTarget,
-        input: Option<Entity<InputState>>,
+        input: Entity<InputState>,
         invalid: bool,
     },
     Text {
         target: EditorTarget,
         kind: TextEditorKind,
-        input: Option<Entity<InputState>>,
+        input: Entity<InputState>,
     },
     Application {
         target: EditorTarget,
-        input: Option<Entity<InputState>>,
+        input: Entity<InputState>,
         invalid: bool,
     },
     Workflow {
         target: EditorTarget,
         steps: Vec<WorkflowStep>,
-        seeded: bool,
     },
 }
 
 pub(crate) enum EditorTransition<'a> {
     Close,
-    Open {
-        kind: PowerUserKind,
-        key_target: Option<KeyTarget>,
-    },
-    SyncSlot {
-        key_idx: usize,
-        key_target: KeyTarget,
-        current_action: Option<&'a Action>,
-    },
-    AttachInput(Entity<InputState>),
     MarkInvalid,
     PushWorkflowStep(WorkflowStep),
     RemoveWorkflowStep(usize),
@@ -246,9 +235,7 @@ pub(crate) enum EditorOutcome {
 
 /// The function-row remapper view.
 pub struct FunctionRowView {
-    selected_key: Option<usize>,
-    hovered_key: Option<usize>,
-    /// Mutated solely through [`Self::transition_editor`].
+    highlight: KeyHighlight,
     editor: EditorState,
     /// This editor's own choice, independent of the page the keypad is showing.
     keypad_page: KeypadPage,
@@ -257,9 +244,7 @@ pub struct FunctionRowView {
     /// As of the last render: an M1–M3 card in profile mode makes its profile the
     /// edited one.
     selected_profile_card: bool,
-    /// As of the last render. A mode change reorders the G-series keys (nine-button
-    /// mode adds MR before G1–G5), so the selected index and any open draft would
-    /// land on another key.
+    /// A mode change changes whether M-keys are buttons or profile switches.
     gaming_mode: GamingKeyMode,
     edit_scope: EditScope,
     /// As the last frame laid them out (see [`inspector_height`]).
@@ -334,8 +319,7 @@ impl FunctionRowView {
             },
         );
         Self {
-            selected_key: None,
-            hovered_key: None,
+            highlight: KeyHighlight::default(),
             editor: EditorState::Closed,
             keypad_page: KeypadPage::FIRST,
             g_profile: GKeyProfile::M1,
@@ -443,12 +427,8 @@ impl FunctionRowView {
     /// the action it is bound to, read while `state` is still borrowed.
     /// `None` while a power-user editor is open, or a grid key's panel shows
     /// its Appearance or Live tab.
-    fn shortcut_seed(
-        &self,
-        slots: &[KeySlot],
-        state: Option<&AppState>,
-    ) -> Option<(KeyTarget, Option<Action>)> {
-        let target = &slots.get(self.selected_key?)?.target;
+    fn shortcut_seed(&self, state: Option<&AppState>) -> Option<(KeyTarget, Option<Action>)> {
+        let target = self.highlight.selected.as_ref()?;
         let other_tab = matches!(self.panel_tab, KeyPanelTab::Appearance | KeyPanelTab::Live)
             && matches!(target, KeyTarget::Grid(_));
         (matches!(self.editor, EditorState::Closed) && !other_tab).then(|| {
@@ -459,11 +439,11 @@ impl FunctionRowView {
         })
     }
 
-    pub(crate) fn select_key(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
-        if self.selected_key != idx {
+    pub(crate) fn select_key(&mut self, target: Option<KeyTarget>, cx: &mut Context<Self>) {
+        if self.highlight.selected != target {
             self.drop_editor();
         }
-        self.selected_key = idx;
+        self.highlight.selected = target;
         cx.notify();
     }
 
@@ -490,18 +470,38 @@ impl FunctionRowView {
     fn move_keypad_page(&mut self, page: KeypadPage) {
         if self.keypad_page != page {
             self.keypad_page = page;
+            self.highlight.selected = self.highlight.selected.take().map(|key| key.on_page(page));
+            self.highlight.hovered = self.highlight.hovered.take().map(|key| key.on_page(page));
             self.drop_editor();
         }
     }
 
-    pub(crate) fn click_key(&mut self, idx: usize, cx: &mut Context<Self>) {
-        self.select_key(next_selection_after_click(self.selected_key, idx), cx);
+    pub(crate) fn click_key(&mut self, target: KeyTarget, cx: &mut Context<Self>) {
+        let next = (self.highlight.selected.as_ref() != Some(&target)).then_some(target);
+        self.highlight.hovered = None;
+        self.select_key(next, cx);
     }
 
-    pub(crate) fn set_hovered_key(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
-        if self.hovered_key != idx {
-            self.hovered_key = idx;
+    pub(crate) fn set_hovered_key(&mut self, target: Option<KeyTarget>, cx: &mut Context<Self>) {
+        if self.highlight.hovered != target {
+            self.highlight.hovered = target;
             cx.notify();
+        }
+    }
+
+    fn key_hover(view: Entity<Self>, target: KeyTarget) -> impl Fn(&bool, &mut Window, &mut App) {
+        move |hovered, _, cx| {
+            let next = hovered.then(|| target.clone());
+            view.update(cx, |view, cx| view.set_hovered_key(next, cx));
+        }
+    }
+
+    fn key_click(
+        view: Entity<Self>,
+        target: KeyTarget,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) {
+        move |_, _, cx| {
+            view.update(cx, |view, cx| view.click_key(target.clone(), cx));
         }
     }
 
@@ -533,7 +533,7 @@ impl FunctionRowView {
             Some(selected) => Inspector::Panel(self.config_panel(selected, slots, view, cx)),
             None => Inspector::Overview(key_overview(
                 slots,
-                self.hovered_key,
+                self.highlight.hovered.as_ref(),
                 &self.overview_scroll,
                 room,
                 view,
@@ -552,6 +552,7 @@ impl FunctionRowView {
         };
         if self.edit_scope != scope {
             if self.edit_scope.device != scope.device {
+                self.highlight = KeyHighlight::default();
                 self.move_keypad_page(KeypadPage::FIRST);
                 self.g_profile = GKeyProfile::M1;
             }
@@ -585,13 +586,14 @@ impl FunctionRowView {
         let gaming_mode = gaming.map_or_else(GamingKeyMode::default, |gaming| gaming.mode);
         if gaming_mode != self.gaming_mode {
             self.gaming_mode = gaming_mode;
-            self.selected_key = None;
+            self.highlight = KeyHighlight::default();
             self.drop_editor();
         }
         let card = self
-            .selected_key
-            .and_then(|idx| layouts.get(idx))
-            .and_then(|layout| profile_key(&layout.target, gaming_mode));
+            .highlight
+            .selected
+            .as_ref()
+            .and_then(|target| profile_key(target, gaming_mode));
         self.selected_profile_card = card.is_some();
         if let Some(profile) = card
             && profile != self.g_profile
@@ -615,17 +617,27 @@ impl FunctionRowView {
     pub(crate) fn set_g_profile(&mut self, profile: GKeyProfile, cx: &mut Context<Self>) {
         if self.g_profile != profile {
             if self.selected_profile_card {
-                self.selected_key = None;
+                self.highlight.selected = None;
                 self.selected_profile_card = false;
             }
             self.g_profile = profile;
+            self.highlight.selected = self
+                .highlight
+                .selected
+                .take()
+                .map(|key| key.on_profile(profile));
+            self.highlight.hovered = self
+                .highlight
+                .hovered
+                .take()
+                .map(|key| key.on_profile(profile));
             self.drop_editor();
             cx.notify();
         }
     }
 
     fn target_matches_live_context(&self, target: &EditorTarget) -> bool {
-        self.selected_key == Some(target.key_idx)
+        self.highlight.selected.as_ref() == Some(&target.key_target)
             && self.edit_scope == target.scope
             && self.keypad_page == target.page
             && self.g_profile == target.g_profile
@@ -637,23 +649,6 @@ impl FunctionRowView {
                 self.editor = EditorState::Closed;
                 EditorOutcome::Applied
             }
-            EditorTransition::Open { kind, key_target } => {
-                self.open_editor_transition(kind, key_target)
-            }
-            EditorTransition::SyncSlot {
-                key_idx,
-                key_target,
-                current_action,
-            } => self.sync_editor_slot(key_idx, key_target, current_action),
-            EditorTransition::AttachInput(state) => match &mut self.editor {
-                EditorState::CustomShortcut { input, .. }
-                | EditorState::Text { input, .. }
-                | EditorState::Application { input, .. } => {
-                    *input = Some(state);
-                    EditorOutcome::Applied
-                }
-                EditorState::Closed | EditorState::Workflow { .. } => EditorOutcome::Refused,
-            },
             EditorTransition::MarkInvalid => match &mut self.editor {
                 EditorState::CustomShortcut { invalid, .. }
                 | EditorState::Application { invalid, .. } => {
@@ -665,8 +660,7 @@ impl FunctionRowView {
                 }
             },
             EditorTransition::PushWorkflowStep(step) => match &mut self.editor {
-                EditorState::Workflow { steps, seeded, .. } => {
-                    *seeded = true;
+                EditorState::Workflow { steps, .. } => {
                     steps.push(step);
                     EditorOutcome::Applied
                 }
@@ -706,100 +700,65 @@ impl FunctionRowView {
         }
     }
 
-    fn open_editor_transition(
+    pub(crate) fn open_editor_for_target(
         &mut self,
         kind: PowerUserKind,
-        key_target: Option<KeyTarget>,
-    ) -> EditorOutcome {
-        let Some(key_idx) = self.selected_key else {
-            return EditorOutcome::Refused;
-        };
+        key_target: KeyTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.highlight.selected.as_ref() != Some(&key_target) {
+            return;
+        }
+        let current_action =
+            AppState::try_read(cx).and_then(|state| bound_action(state, &key_target));
         let target = EditorTarget {
-            key_idx,
             key_target,
             scope: self.edit_scope.clone(),
             page: self.keypad_page,
             g_profile: self.g_profile,
         };
+        let seed = text_editor_seed(current_action.as_ref(), kind);
+        let placeholder = text_editor_placeholder(kind);
+        let input = || {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                input.set_value(seed, window, cx);
+                input
+            })
+        };
         self.editor = match kind {
             PowerUserKind::CustomShortcut => EditorState::CustomShortcut {
                 target,
-                input: None,
+                input: input(),
                 invalid: false,
             },
             PowerUserKind::TypeText => EditorState::Text {
                 target,
                 kind: TextEditorKind::TypeText,
-                input: None,
+                input: input(),
             },
             PowerUserKind::RunAppleScript => EditorState::Text {
                 target,
                 kind: TextEditorKind::RunAppleScript,
-                input: None,
+                input: input(),
             },
             PowerUserKind::RunShellCommand => EditorState::Text {
                 target,
                 kind: TextEditorKind::RunShellCommand,
-                input: None,
+                input: input(),
             },
             PowerUserKind::OpenApplication => EditorState::Application {
                 target,
-                input: None,
+                input: input(),
                 invalid: false,
             },
             PowerUserKind::Workflow => EditorState::Workflow {
                 target,
-                steps: Vec::new(),
-                seeded: false,
+                steps: workflow_editor_seed(current_action.as_ref()),
             },
         };
-        EditorOutcome::Applied
-    }
-
-    fn sync_editor_slot(
-        &mut self,
-        key_idx: usize,
-        key_target: KeyTarget,
-        current_action: Option<&Action>,
-    ) -> EditorOutcome {
-        let valid = match &self.editor {
-            EditorState::Closed => return EditorOutcome::Refused,
-            EditorState::CustomShortcut { target, .. }
-            | EditorState::Text { target, .. }
-            | EditorState::Application { target, .. }
-            | EditorState::Workflow { target, .. } => {
-                self.target_matches_live_context(target)
-                    && target.key_idx == key_idx
-                    && target
-                        .key_target
-                        .as_ref()
-                        .is_none_or(|existing| existing == &key_target)
-            }
-        };
-        if !valid {
-            self.editor = EditorState::Closed;
-            return EditorOutcome::Refused;
-        }
-        match &mut self.editor {
-            EditorState::CustomShortcut { target, .. }
-            | EditorState::Text { target, .. }
-            | EditorState::Application { target, .. } => {
-                target.key_target = Some(key_target);
-            }
-            EditorState::Workflow {
-                target,
-                steps,
-                seeded,
-            } => {
-                target.key_target = Some(key_target);
-                if !*seeded {
-                    *steps = workflow_editor_seed(current_action);
-                    *seeded = true;
-                }
-            }
-            EditorState::Closed => {}
-        }
-        EditorOutcome::Applied
+        cx.notify();
     }
 
     fn commit_editor_text(
@@ -811,7 +770,7 @@ impl FunctionRowView {
             EditorState::CustomShortcut { target, .. } => {
                 let target = target.clone();
                 if !self.target_matches_live_context(&target)
-                    || target.key_target.as_ref() != Some(expected_target)
+                    || &target.key_target != expected_target
                 {
                     self.editor = EditorState::Closed;
                     return EditorOutcome::Refused;
@@ -846,9 +805,7 @@ impl FunctionRowView {
         expected_target: &KeyTarget,
         action: Action,
     ) -> EditorOutcome {
-        if !self.target_matches_live_context(target)
-            || target.key_target.as_ref() != Some(expected_target)
-        {
+        if !self.target_matches_live_context(target) || &target.key_target != expected_target {
             self.editor = EditorState::Closed;
             return EditorOutcome::Refused;
         }
@@ -856,32 +813,6 @@ impl FunctionRowView {
         EditorOutcome::Commit {
             target: expected_target.clone(),
             action,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_editor(&mut self, kind: PowerUserKind, cx: &mut Context<Self>) {
-        if self.transition_editor(EditorTransition::Open {
-            kind,
-            key_target: None,
-        }) == EditorOutcome::Applied
-        {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn open_editor_for_target(
-        &mut self,
-        kind: PowerUserKind,
-        key_target: KeyTarget,
-        cx: &mut Context<Self>,
-    ) {
-        if self.transition_editor(EditorTransition::Open {
-            kind,
-            key_target: Some(key_target),
-        }) == EditorOutcome::Applied
-        {
-            cx.notify();
         }
     }
 
@@ -921,64 +852,8 @@ impl FunctionRowView {
         match &self.editor {
             EditorState::CustomShortcut { input, .. }
             | EditorState::Text { input, .. }
-            | EditorState::Application { input, .. } => input.clone(),
+            | EditorState::Application { input, .. } => Some(input.clone()),
             EditorState::Closed | EditorState::Workflow { .. } => None,
-        }
-    }
-
-    pub(crate) fn new_text_state(
-        &mut self,
-        seed: String,
-        placeholder: SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        let state = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
-            if !seed.is_empty() {
-                s.set_value(seed, window, cx);
-            }
-            s
-        });
-        let _ = self.transition_editor(EditorTransition::AttachInput(state.clone()));
-        state
-    }
-
-    /// Keep the open power-user editor on the selected key: sync its target
-    /// (seeding a workflow's steps from the key's current action), then give a
-    /// text editor its input and localized placeholder.
-    fn sync_power_user_editor(
-        &mut self,
-        key_idx: usize,
-        key_target: KeyTarget,
-        kind: PowerUserKind,
-        current_action: Option<&Action>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.transition_editor(EditorTransition::SyncSlot {
-            key_idx,
-            key_target,
-            current_action,
-        }) != EditorOutcome::Applied
-            || kind == PowerUserKind::Workflow
-        {
-            return;
-        }
-        if let Some(input_state) = self.text_state() {
-            crate::ui::components::localize_placeholder(
-                &input_state,
-                text_editor_placeholder(kind),
-                window,
-                cx,
-            );
-        } else {
-            self.new_text_state(
-                text_editor_seed(current_action, kind),
-                text_editor_placeholder(kind),
-                window,
-                cx,
-            );
         }
     }
 
@@ -1059,24 +934,28 @@ impl Render for FunctionRowView {
             )
         };
 
-        // A stale selection can outlive a device switch to a shorter F-row and would
-        // index past the new slot list.
-        if self.selected_key.is_some_and(|idx| idx >= slots.len()) {
-            self.selected_key = None;
+        let selected = self
+            .highlight
+            .selected
+            .as_ref()
+            .and_then(|target| slots.iter().position(|slot| &slot.target == target));
+        if self.highlight.selected.is_some() && selected.is_none() {
+            self.highlight.selected = None;
             self.drop_editor();
         }
-        let selected = self.selected_key;
-        let hovered = self.hovered_key;
-        let shortcut_seed = self.shortcut_seed(&slots, state);
-        if let (Some(selected_idx), Some(kind)) = (selected, self.active_editor_kind())
-            && let Some(slot) = slots.get(selected_idx)
+        if self
+            .highlight
+            .hovered
+            .as_ref()
+            .is_some_and(|target| !slots.iter().any(|slot| &slot.target == target))
         {
-            let current_action = state.and_then(|state| bound_action(state, &slot.target));
-            self.sync_power_user_editor(
-                selected_idx,
-                slot.target.clone(),
-                kind,
-                current_action.as_ref(),
+            self.highlight.hovered = None;
+        }
+        let shortcut_seed = self.shortcut_seed(state);
+        if let (Some(kind), Some(input)) = (self.active_editor_kind(), self.text_state()) {
+            crate::ui::components::localize_placeholder(
+                &input,
+                text_editor_placeholder(kind),
                 window,
                 cx,
             );
@@ -1093,17 +972,15 @@ impl Render for FunctionRowView {
                 render_size,
                 glow,
             },
-            (selected, hovered),
+            self.highlight.clone(),
             &view,
         );
         if self.active_editor_kind().is_none()
-            && let Some(KeyTarget::Grid(grid)) = selected
-                .and_then(|idx| slots.get(idx))
-                .map(|slot| &slot.target)
+            && let Some(&KeyTarget::Grid(grid)) = self.highlight.selected.as_ref()
         {
             match self.panel_tab {
-                KeyPanelTab::Appearance => self.ensure_face_draft(*grid, window, cx),
-                KeyPanelTab::Live => self.ensure_live_draft(*grid, window, cx),
+                KeyPanelTab::Appearance => self.ensure_face_draft(grid, window, cx),
+                KeyPanelTab::Live => self.ensure_live_draft(grid, window, cx),
                 KeyPanelTab::Action => {}
             }
         }
@@ -1196,7 +1073,7 @@ impl PaneKind {
         self,
         slots: Vec<KeySlot>,
         visuals: PaneVisuals,
-        (selected, hovered): (Option<usize>, Option<usize>),
+        highlight: KeyHighlight,
         view: &Entity<FunctionRowView>,
     ) -> AnyElement {
         let PaneVisuals {
@@ -1207,30 +1084,30 @@ impl PaneKind {
         } = visuals;
         let view = view.clone();
         match self {
-            Self::Dialpad(dialpad) => DialpadPane::new(slots, dialpad, image_path, photo, view)
-                .selected(selected)
-                .hovered(hovered)
-                .into_any_element(),
-            Self::Keypad => KeypadPane::new(slots, image_path, photo, view)
-                .selected(selected)
-                .hovered(hovered)
-                .into_any_element(),
+            Self::Dialpad(dialpad) => {
+                DialpadPane::new(slots, dialpad, image_path, photo, highlight, view)
+                    .into_any_element()
+            }
+            Self::Keypad => {
+                KeypadPane::new(slots, image_path, photo, highlight, view).into_any_element()
+            }
             Self::KeypadPhoto(render) => {
-                KeypadPhotoPane::new(slots, render, image_path, render_size, view)
-                    .selected(selected)
-                    .hovered(hovered)
+                KeypadPhotoPane::new(slots, render, image_path, render_size, highlight, view)
                     .into_any_element()
             }
-            Self::DialpadPhoto(dialpad, render) => {
-                DialpadPhotoPane::new(slots, (dialpad, render), image_path, render_size, view)
-                    .selected(selected)
-                    .hovered(hovered)
+            Self::DialpadPhoto(dialpad, render) => DialpadPhotoPane::new(
+                slots,
+                (dialpad, render),
+                image_path,
+                render_size,
+                highlight,
+                view,
+            )
+            .into_any_element(),
+            Self::Keyboard => {
+                KeyboardPane::new(slots, image_path, glow, render_size, highlight, view)
                     .into_any_element()
             }
-            Self::Keyboard => KeyboardPane::new(slots, image_path, glow, render_size, view)
-                .selected(selected)
-                .hovered(hovered)
-                .into_any_element(),
         }
     }
 }
@@ -1746,7 +1623,7 @@ impl RenderOnce for InspectorRow {
 
 fn key_overview(
     slots: &[KeySlot],
-    hovered: Option<usize>,
+    hovered: Option<&KeyTarget>,
     scroll: &ScrollHandle,
     room: f32,
     view: &Entity<FunctionRowView>,
@@ -1754,7 +1631,7 @@ fn key_overview(
 ) -> gpui::Div {
     let rows = slots
         .iter()
-        .map(|slot| overview_row(slot, hovered == Some(slot.idx), view, pal));
+        .map(|slot| overview_row(slot, hovered == Some(&slot.target), view, pal));
     let overflows = scroll.max_offset().y > px(0.);
     let scroll_for_measure = scroll.clone();
     let view_measure = view.clone();
@@ -1821,8 +1698,6 @@ fn overview_row(
     pal: &Palette,
 ) -> MenuRow {
     let idx = slot.idx;
-    let view_hover = view.clone();
-    let view_click = view.clone();
     let binding_color = if slot.bound {
         pal.text_primary
     } else {
@@ -1871,18 +1746,14 @@ fn overview_row(
                         .child(slot.binding.clone()),
                 ),
         )
-        .on_hover(move |hovered, _window, cx| {
-            let next = (*hovered).then_some(idx);
-            view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-        })
-        .on_click(move |_ev, _window, cx| {
-            // The key's panel replaces the overview, so this row never
-            // sees its hover end.
-            view_click.update(cx, |v, vcx| {
-                v.set_hovered_key(None, vcx);
-                v.click_key(idx, vcx);
-            });
-        })
+        .on_hover(FunctionRowView::key_hover(
+            view.clone(),
+            slot.target.clone(),
+        ))
+        .on_click(FunctionRowView::key_click(
+            view.clone(),
+            slot.target.clone(),
+        ))
 }
 
 #[derive(IntoElement)]
@@ -1891,8 +1762,7 @@ struct KeyboardPane {
     image_path: Option<std::path::PathBuf>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
     render_size: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -1902,6 +1772,7 @@ impl KeyboardPane {
         image_path: Option<std::path::PathBuf>,
         glow: Option<(Arc<GlowGeometry>, Hsla)>,
         render_size: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
@@ -1909,22 +1780,9 @@ impl KeyboardPane {
             image_path,
             glow,
             render_size,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
@@ -1933,8 +1791,7 @@ impl RenderOnce for KeyboardPane {
         let (img_w, img_h) = self.render_size;
         let img_path = self.image_path;
         let view_clone = self.view;
-        let selected = self.selected;
-        let hovered = self.hovered;
+        let highlight = self.highlight;
         let pal = theme::palette(cx);
         let markers: Vec<(f32, f32)> = self
             .slots
@@ -1962,13 +1819,14 @@ impl RenderOnce for KeyboardPane {
                     })
                     .child(image_or_fallback(img_path, img_w, img_h, &pal)),
             )
-            .child(keyboard_leader_canvas(&layout, selected, hovered))
+            .child(keyboard_leader_canvas(&layout, &self.slots, &highlight))
             .children({
                 let view_for_callouts = view_clone.clone();
                 let cards = layout.cards.clone();
+                let highlight = highlight.clone();
                 self.slots.iter().cloned().map(move |slot| KeyCallout {
                     card: cards[slot.idx],
-                    state: KeyState::of(slot.idx, selected, hovered),
+                    state: KeyState::of(&slot.target, &highlight),
                     slot,
                     view: view_for_callouts.clone(),
                 })
@@ -1981,7 +1839,7 @@ impl RenderOnce for KeyboardPane {
                     .w(px(img_w))
                     .h(px(img_h))
                     .children(self.slots.into_iter().map(|slot| {
-                        let state = KeyState::of(slot.idx, selected, hovered);
+                        let state = KeyState::of(&slot.target, &highlight);
                         key_click_target(slot, state, (img_w, img_h), &view_clone)
                     })),
             )
@@ -2001,8 +1859,6 @@ impl RenderOnce for KeyCallout {
         let pal = theme::palette(cx);
         let idx = self.slot.idx;
         let CardRect { left, top, width } = self.card;
-        let view_hover = self.view.clone();
-        let view_click = self.view;
         let state = self.state;
         let highlighted = state.is_highlighted();
         let summary = self.slot.summary();
@@ -2046,13 +1902,11 @@ impl RenderOnce for KeyCallout {
                     .bg(icon_color)
                     .into_any_element()
             })
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 
@@ -2065,8 +1919,6 @@ fn key_click_target(
     let idx = slot.idx;
     let x_frac = slot.x_frac;
     let y_frac = slot.y_frac;
-    let view_hover = view.clone();
-    let view_click = view.clone();
     let left = key_target_left_px(x_frac, img_w, KEY_TARGET_W);
     let top = key_target_top_px(y_frac, img_h, KEY_TARGET_H);
 
@@ -2110,13 +1962,11 @@ fn key_click_target(
                     }),
             )
         })
-        .on_hover(move |hovered, _window, cx| {
-            let next = (*hovered).then_some(idx);
-            view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-        })
-        .on_click(move |_ev, _window, cx| {
-            view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-        })
+        .on_hover(FunctionRowView::key_hover(
+            view.clone(),
+            slot.target.clone(),
+        ))
+        .on_click(FunctionRowView::key_click(view.clone(), slot.target))
 }
 
 /// A keyboard key does not read "Off", which reads as if every key were
@@ -2136,15 +1986,19 @@ fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
 
 fn keyboard_leader_canvas(
     layout: &CalloutLayout,
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    slots: &[KeySlot],
+    highlight: &KeyHighlight,
 ) -> impl IntoElement {
     let leaders = layout.leaders.clone();
+    let states: Vec<_> = slots
+        .iter()
+        .map(|slot| KeyState::of(&slot.target, highlight))
+        .collect();
     canvas(
-        move |_bounds, _, _| (leaders, selected, hovered),
+        move |_bounds, _, _| (leaders, states),
         move |bounds, payload, window, _app| {
-            let (leaders, selected, hovered) = payload;
-            paint_keyboard_leaders(bounds, &leaders, selected, hovered, window);
+            let (leaders, states) = payload;
+            paint_keyboard_leaders(bounds, &leaders, &states, window);
         },
     )
     .absolute()
@@ -2156,12 +2010,10 @@ fn keyboard_leader_canvas(
 fn paint_keyboard_leaders(
     bounds: Bounds<gpui::Pixels>,
     leaders: &[Vec<(f32, f32)>],
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    states: &[KeyState],
     window: &mut Window,
 ) {
-    for (idx, corners) in leaders.iter().enumerate() {
-        let state = KeyState::of(idx, selected, hovered);
+    for (corners, &state) in leaders.iter().zip(states) {
         let mut path = PathBuilder::stroke(match state {
             KeyState::Selected => px(3.),
             KeyState::Hovered => px(1.5),
@@ -2178,15 +2030,11 @@ fn paint_keyboard_leaders(
         if let Ok(path) = path.build() {
             match state {
                 KeyState::Selected => window.paint_path(path, rgb(ACCENT_BLUE)),
-                KeyState::Hovered => window.paint_path(path, accent_alpha(0.6)),
+                KeyState::Hovered => window.paint_path(path, theme::accent().opacity(0.6)),
                 KeyState::Rest => window.paint_path(path, hsla(0., 0., 0.55, 0.35)),
             }
         }
     }
-}
-
-fn next_selection_after_click(current: Option<usize>, clicked: usize) -> Option<usize> {
-    (current != Some(clicked)).then_some(clicked)
 }
 
 /// How a bindable key is drawn right now. One key is selected — its panel is
@@ -2199,10 +2047,10 @@ pub(super) enum KeyState {
 }
 
 impl KeyState {
-    pub(super) fn of(idx: usize, selected: Option<usize>, hovered: Option<usize>) -> Self {
-        if selected == Some(idx) {
+    fn of(target: &KeyTarget, highlight: &KeyHighlight) -> Self {
+        if highlight.selected.as_ref() == Some(target) {
             Self::Selected
-        } else if hovered == Some(idx) {
+        } else if highlight.hovered.as_ref() == Some(target) {
             Self::Hovered
         } else {
             Self::Rest
@@ -2243,7 +2091,7 @@ pub(super) trait KeySurfaceStyle: Styled + Sized {
                 .border_color(rgb(ACCENT_BLUE))
                 .bg(theme::accent_tint_configured())
                 .shadow(vec![BoxShadow {
-                    color: accent_alpha(0.35),
+                    color: theme::accent().opacity(0.35),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
                     spread_radius: px(SELECTED_BUTTON_RING),
@@ -2254,11 +2102,6 @@ pub(super) trait KeySurfaceStyle: Styled + Sized {
 }
 
 impl<E: Styled> KeySurfaceStyle for E {}
-
-/// The accent at `alpha`.
-fn accent_alpha(alpha: f32) -> Hsla {
-    Hsla::from(rgb(ACCENT_BLUE)).opacity(alpha)
-}
 
 /// A light wash over the hardware, which is dark in either theme: a hovered
 /// control's outline, or text laid over the device.
@@ -2295,7 +2138,7 @@ pub(super) fn selected_picture_halo(radii: [f32; 4], ring_w: f32) -> gpui::Div {
         .rounded_br(br)
         .rounded_bl(bl)
         .border(px(PICTURE_HALO_W))
-        .border_color(accent_alpha(0.35))
+        .border_color(theme::accent().opacity(0.35))
 }
 
 /// The solid accent ring and the soft glow drawn around the selected key on
@@ -2303,14 +2146,14 @@ pub(super) fn selected_picture_halo(radii: [f32; 4], ring_w: f32) -> gpui::Div {
 pub(super) fn selected_ring() -> Vec<BoxShadow> {
     vec![
         BoxShadow {
-            color: accent_alpha(0.6),
+            color: theme::accent().opacity(0.6),
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: px(SELECTED_PICTURE_RING),
             inset: false,
         },
         BoxShadow {
-            color: accent_alpha(0.35),
+            color: theme::accent().opacity(0.35),
             offset: point(px(0.), px(0.)),
             blur_radius: px(14.),
             spread_radius: px(SELECTED_PICTURE_RING),
@@ -2457,43 +2300,23 @@ fn native_row(
         resting
     };
     v_flex().child(
-        MenuRow::new("panel-native")
-            .debug_selector(|| "key-panel-native".into())
-            .selected(uses_default)
-            .role(Role::MenuItem)
-            .aria_label(resting.clone())
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        svg()
-                            .path(resting_icon)
-                            .size_4()
-                            .flex_none()
-                            .text_color(pal.text_muted),
-                    )
-                    .child(div().child(resting)),
-            )
-            .when(uses_default, |row| {
-                row.child(
-                    div()
-                        .debug_selector(|| "key-panel-native-check".into())
-                        .flex_none()
-                        .size_3()
-                        .child(
-                            gpui_kit::component::Icon::new(gpui_kit::component::IconName::Check)
-                                .size_3()
-                                .text_color(rgb(ACCENT_BLUE)),
-                        ),
-                )
-            })
-            .on_click(move |_ev, _window, cx| {
-                AppState::apply(cx, |state| {
-                    commit_key_action(state, &target_for_native, None)
-                });
-                view_for_native.update(cx, |_, vcx| vcx.notify());
-            }),
+        MenuRow::choice(
+            "panel-native",
+            gpui_kit::component::Icon::empty()
+                .path(resting_icon)
+                .text_color(pal.text_muted),
+            resting.clone(),
+        )
+        .debug_selector(|| "key-panel-native".into())
+        .selected(uses_default)
+        .role(Role::MenuItem)
+        .aria_label(resting)
+        .on_click(move |_ev, _window, cx| {
+            AppState::apply(cx, |state| {
+                commit_key_action(state, &target_for_native, None)
+            });
+            view_for_native.update(cx, |_, vcx| vcx.notify());
+        }),
     )
 }
 
@@ -2635,39 +2458,23 @@ fn panel_action_rows(
                         let view = view.clone();
                         let row_target = target.clone();
                         let selected = power_user_selected(current, kind);
-                        MenuRow::new(format!("panel-power-{idx}"))
-                            .debug_selector(move || format!("panel-power-{idx}"))
-                            .selected(selected)
-                            .role(Role::MenuItem)
-                            .aria_label(label.clone())
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        svg()
-                                            .path(*icon_path)
-                                            .size_4()
-                                            .flex_none()
-                                            .text_color(pal.text_muted),
-                                    )
-                                    .child(div().child(label.clone())),
-                            )
-                            .when(selected, |s| {
-                                s.child(
-                                    gpui_kit::component::Icon::new(
-                                        gpui_kit::component::IconName::Check,
-                                    )
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                                )
-                            })
-                            .on_click(move |_ev, _window, cx| {
-                                let row_target = row_target.clone();
-                                view.update(cx, |v, vcx| {
-                                    v.open_editor_for_target(kind, row_target, vcx);
-                                });
-                            })
+                        MenuRow::choice(
+                            format!("panel-power-{idx}"),
+                            gpui_kit::component::Icon::empty()
+                                .path(*icon_path)
+                                .text_color(pal.text_muted),
+                            label.clone(),
+                        )
+                        .debug_selector(move || format!("panel-power-{idx}"))
+                        .selected(selected)
+                        .role(Role::MenuItem)
+                        .aria_label(label.clone())
+                        .on_click(move |_ev, window, cx| {
+                            let row_target = row_target.clone();
+                            view.update(cx, |v, vcx| {
+                                v.open_editor_for_target(kind, row_target, window, vcx);
+                            });
+                        })
                     }),
             ),
     );

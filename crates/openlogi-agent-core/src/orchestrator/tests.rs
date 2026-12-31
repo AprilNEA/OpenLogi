@@ -13,6 +13,7 @@ use super::reapply::configured_disabled_keys;
 use super::reload::desktop_switch;
 use super::{AgentDevice, Orchestrator};
 use crate::hardware::WheelModeChange;
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, Binding, ButtonId, GridKey};

@@ -56,26 +56,8 @@ fn keyboard_inventory(easy_switch: bool) -> DeviceInventory {
     inventory
 }
 
-/// The device's key stays, its route does not.
-fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
-    inventory.receiver = ReceiverInfo {
-        name: "Bolt Receiver".to_string(),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
-        unique_id: Some("82839805".to_string()),
-    };
-    inventory.paired[0].slot = 1;
-    inventory
-}
-
 fn keyboard_state(easy_switch: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[keyboard_inventory(easy_switch)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(easy_switch)])
 }
 
 fn answer_hosts_read(
@@ -107,7 +89,9 @@ fn writes(commands: Vec<Command>) -> Vec<Command> {
 }
 
 /// Panics on a config reload: a rename never touches `config.toml`.
-fn sent(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<(u8, String, u64)> {
+fn sent(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Vec<(u8, String, crate::state::WriteId)> {
     writes(drain(receiver))
         .into_iter()
         .map(|command| match command {
@@ -124,21 +108,6 @@ fn hosts_reads(commands: &[Command]) -> usize {
         .iter()
         .filter(|command| matches!(command, Command::ReadEasySwitchHosts(_)))
         .count()
-}
-
-fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
 }
 
 fn installed_and_read(
@@ -167,7 +136,7 @@ fn renamed(
     cx: &mut gpui::TestAppContext,
     key: &DeviceKey,
     route: &DeviceRoute,
-    write: u64,
+    write: crate::state::WriteId,
     result: Result<EasySwitchHosts, WriteError>,
 ) -> StateEvents {
     cx.update(|cx| {
@@ -425,12 +394,22 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     assert!(
         state
-            .apply_easy_switch_host_renamed(&key, &route, 1, Ok(hosts()))
+            .apply_easy_switch_host_renamed(
+                &key,
+                &route,
+                crate::state::WriteId::next(),
+                Ok(hosts())
+            )
             .is_empty()
     );
     assert!(
         state
-            .apply_easy_switch_host_renamed(&key, &route, 1, Err(WriteError::AgentUnavailable))
+            .apply_easy_switch_host_renamed(
+                &key,
+                &route,
+                crate::state::WriteId::next(),
+                Err(WriteError::AgentUnavailable)
+            )
             .is_empty()
     );
     assert_eq!(state.current_host_rename_refusal(), None);

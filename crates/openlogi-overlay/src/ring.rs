@@ -10,9 +10,8 @@ use gpui::{
     AppContext as _, AsyncApp, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
-    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, svg,
+    WindowAppearance, WindowHandle, WindowId, WindowOptions, canvas, div, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
 use openlogi_ipc::ActionRingInvocation;
@@ -953,18 +952,7 @@ fn offset_from_centre(
 }
 
 pub(crate) fn ring_window_options() -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some(RING_APP_ID.to_string()),
-        ..WindowOptions::default()
-    }
+    crate::platform::window_options(RING_APP_ID)
 }
 
 pub(crate) fn window_title() -> String {

@@ -56,6 +56,7 @@ derive_more = { version = "2.1.1", default-features = false, features = ["displa
 # call is inert off macOS, which is the only OS that can change an installed
 # app's icon after the fact.
 appicon = { git = "https://github.com/AprilNEA/appicon", tag = "v0.1.1" }
+thiserror.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.9"

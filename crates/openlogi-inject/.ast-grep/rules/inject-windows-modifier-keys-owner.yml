@@ -1,0 +1,17 @@
+id: inject-windows-modifier-keys-owner
+language: rust
+severity: error
+message: Use held_keys_for_modifiers for Windows modifier membership; combo_modifiers may only adapt the tap ordering.
+files:
+  - crates/openlogi-inject/src/inject/windows.rs
+rule:
+  pattern: $COMBO.$METHOD()
+  inside:
+    kind: function_item
+    has:
+      field: name
+      regex: ^combo_modifiers$
+    stopBy: end
+constraints:
+  METHOD:
+    regex: ^has_(control|shift|option|super)$

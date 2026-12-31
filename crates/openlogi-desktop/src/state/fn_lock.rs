@@ -89,10 +89,12 @@ impl AppState {
                 default_fn_lock,
             },
         );
+        let write = self.begin_device_write::<FnLockState>(&device_key);
         self.send_ipc(crate::services::ipc::SetFnLock {
             route,
             fn_lock,
             key: device_key,
+            write,
         });
         events
     }
@@ -102,8 +104,12 @@ impl AppState {
     pub fn apply_fn_lock_written(
         &mut self,
         key: &DeviceKey,
+        write: super::WriteId,
         result: Result<FnLockState, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<FnLockState>(key, write) {
+            return StateEvents::none();
+        }
         match result {
             Ok(state) => self.pointer.reads.set_ready(key, state),
             Err(error) => {

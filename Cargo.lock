@@ -6343,6 +6343,7 @@ dependencies = [
 name = "openlogi-agent"
 version = "0.9.1"
 dependencies = [
+ "bitflags 2.13.3",
  "block2 0.6.2",
  "dispatch2",
  "embed-resource",
@@ -6569,6 +6570,7 @@ dependencies = [
  "sys-locale",
  "tarpc",
  "tempfile",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
  "url",
@@ -6648,6 +6650,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-util",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -6717,6 +6720,7 @@ dependencies = [
 name = "openlogi-inject"
 version = "0.9.1"
 dependencies = [
+ "bitflags 2.13.3",
  "block2 0.6.2",
  "core-foundation 0.10.0",
  "core-graphics 0.25.0",
@@ -6737,10 +6741,12 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "shellexpand",
+ "strum 0.28.0",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "wayland-client",
+ "wayland-protocols-misc",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "x11rb",
@@ -6795,7 +6801,6 @@ name = "openlogi-permissions"
 version = "0.9.1"
 dependencies = [
  "objc2 0.6.4",
- "objc2-io-kit",
  "opener",
  "openlogi-camera",
  "openlogi-core",
@@ -9486,13 +9491,15 @@ dependencies = [
 
 [[package]]
 name = "tokio-util"
-version = "0.7.18"
+version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ae9cec805b01e8fc3fd2fe289f89149a9b66dd16786abd8b19cfa7b48cb0098"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
+ "libc",
  "pin-project-lite",
  "slab",
  "tokio",
@@ -10258,6 +10265,19 @@ dependencies = [
  "bitflags 2.13.3",
  "wayland-backend",
  "wayland-client",
+ "wayland-scanner",
+]
+
+[[package]]
+name = "wayland-protocols-misc"
+version = "0.3.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
+dependencies = [
+ "bitflags 2.13.3",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
 ]
 

@@ -20,8 +20,6 @@ use openlogi_agent_core::runtime::{ActionDispatcher, ActionRequest, ActionRuntim
 use openlogi_agent_core::watchers::shutdown::{StopOutcome, WatcherHandle};
 use openlogi_agent_core::watchers::{self, gesture::GestureOutputs};
 use openlogi_core::config::Config;
-#[cfg(target_os = "macos")]
-use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::warn;
 
@@ -55,8 +53,6 @@ pub(crate) async fn bootstrap(config: Config) -> Option<Core> {
     // select loop, so it lives behind an async mutex; locks are brief. The
     // hook facts are published by the select loop, which owns the hook.
     let observable = Arc::new(ObservableState::new(env!("CARGO_PKG_VERSION").to_string()));
-    #[cfg(target_os = "macos")]
-    seed_permission_facts(&observable);
     let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
         config,
         Arc::clone(&observable),
@@ -187,7 +183,7 @@ pub(crate) struct HidppWatcherHandles {
 
 impl HidppWatcherHandles {
     /// The lifecycle retains this future and owns the terminal-exit deadline.
-    pub(crate) async fn stop_and_wait(self) -> bool {
+    pub(crate) async fn stop_and_wait(self) -> StopOutcome {
         let (gesture, host_switch, keyboard, key_display) = tokio::join!(
             self.gesture.stop_and_wait("gesture"),
             self.host_switch.stop_and_wait("host-switch"),
@@ -196,7 +192,8 @@ impl HidppWatcherHandles {
         );
         [gesture, host_switch, keyboard, key_display]
             .into_iter()
-            .all(StopOutcome::is_stopped)
+            .find(|outcome| !outcome.is_stopped())
+            .unwrap_or(StopOutcome::Stopped)
     }
 }
 
@@ -358,15 +355,6 @@ pub(crate) fn spawn_state_watchers(
         .boxed(),
     ]);
     (streams, inventory.refresh)
-}
-
-/// Non-prompting reads, so a client that connects before the watchers' first
-/// tick doesn't see a default. No hook is installed this early — arming is what
-/// may install one.
-#[cfg(target_os = "macos")]
-fn seed_permission_facts(observable: &ObservableState) {
-    observable.set_accessibility_and_hook(Hook::has_accessibility(), false);
-    observable.set_input_monitoring_granted(openlogi_hid::permissions::has_access());
 }
 
 #[cfg(test)]

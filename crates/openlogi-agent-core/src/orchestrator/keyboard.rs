@@ -11,6 +11,7 @@ use openlogi_core::binding::{
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::color::Rgb;
 use openlogi_core::config::{Config, GKeyOwner, GamingKeyMode, KeyFaceStyle, PictureRevisions};
+use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
 
@@ -256,9 +257,9 @@ struct KeyboardCandidate<'a> {
 /// `grid` keys.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct KeyboardDivertSet {
-    wanted: BTreeMap<u16, ButtonId>,
+    wanted: BTreeSet<ControlId>,
     reserved: Vec<u16>,
-    grid: BTreeMap<u8, ButtonId>,
+    grid: BTreeSet<GridKey>,
     /// A dialpad's rotary controls with a stored direction binding.
     rotary: BTreeSet<Rotary>,
 }
@@ -345,7 +346,7 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
         // the session.
         if let Some(slot) = button.grid_slot() {
             if is_bound_key(binding) {
-                set.grid.insert(slot.key.index(), ButtonId::grid(slot.key));
+                set.grid.insert(slot.key);
             }
             continue;
         }
@@ -361,7 +362,7 @@ fn keyboard_divert_set(bindings: &BTreeMap<ButtonId, Binding>) -> KeyboardDivert
         if is_reserved_keyboard_control(cid) {
             set.reserved.push(cid);
         } else {
-            set.wanted.insert(cid, *button);
+            set.wanted.insert(ControlId(cid));
         }
     }
     set

@@ -37,13 +37,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
 }
 
 fn keyboard_state(fn_lock: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[keyboard_inventory(fn_lock)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(fn_lock)])
 }
 
 pub(super) fn drain(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
@@ -76,6 +70,7 @@ fn fn_lock_toggle_persists_the_setting_and_writes_the_keyboard_directly() {
             route: written_route,
             fn_lock,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -104,19 +99,35 @@ fn fn_lock_toggle_is_inert_on_a_keyboard_without_the_control() {
 
 #[test]
 fn the_keyboards_answer_repaints_the_device_tab_either_way() {
-    let (mut state, _receiver) = keyboard_state(true);
+    let (mut state, mut receiver) = keyboard_state(true);
     let key = state.current_record().expect("keyboard").device_key();
     let echoed = FnLockState {
         fn_lock: true,
         default_fn_lock: Some(false),
     };
 
+    let _ = state.commit_fn_lock(true);
+    let write = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetFnLock(write) => Some(write.write),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(
-        state.apply_fn_lock_written(&key, Ok(echoed)),
+        state.apply_fn_lock_written(&key, write, Ok(echoed)),
         [StateEvent::FnLockChanged(key.clone())]
     );
+    let _ = state.commit_fn_lock(false);
+    let write = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetFnLock(write) => Some(write.write),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(
-        state.apply_fn_lock_written(&key, Err(WriteError::AgentUnavailable)),
+        state.apply_fn_lock_written(&key, write, Err(WriteError::AgentUnavailable)),
         [StateEvent::FnLockChanged(key)]
     );
 }
@@ -207,7 +218,7 @@ pub(crate) fn keyboard_with_an_unread_fn_lock(
     cx: &mut gpui::TestAppContext,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
     let (state, mut receiver) = keyboard_state(true);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     fail_fn_lock_reads(&mut receiver, cx);
     receiver
 }
@@ -221,6 +232,51 @@ fn current_load(cx: &gpui::TestAppContext) -> FnLockLoad {
 }
 
 #[gpui::test]
+fn an_older_fn_lock_answer_cannot_replace_a_newer_choice(cx: &mut gpui::TestAppContext) {
+    let mut receiver = keyboard_with_an_unread_fn_lock(cx);
+    cx.update(|cx| {
+        AppState::apply(cx, |state| state.commit_fn_lock(true));
+        AppState::apply(cx, |state| state.commit_fn_lock(false));
+    });
+    let writes: Vec<_> = drain(&mut receiver)
+        .into_iter()
+        .filter_map(|command| {
+            if let Command::SetFnLock(write) = command {
+                Some(write)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let [older, newer] = writes.as_slice() else {
+        panic!("two writes")
+    };
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.apply_fn_lock_written(
+                &newer.key,
+                newer.write,
+                Ok(FnLockState {
+                    fn_lock: false,
+                    default_fn_lock: None,
+                }),
+            )
+        });
+        AppState::apply(cx, |state| {
+            state.apply_fn_lock_written(
+                &older.key,
+                older.write,
+                Ok(FnLockState {
+                    fn_lock: true,
+                    default_fn_lock: None,
+                }),
+            )
+        });
+    });
+    assert!(matches!(current_load(cx), FnLockLoad::Ready(state) if !state.fn_lock));
+}
+
+#[gpui::test]
 fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpui::TestAppContext) {
     let resolver = AssetResolver::new();
     let mut inventory = keyboard_inventory(true);
@@ -231,7 +287,7 @@ fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpu
     });
     inventory.paired[0].online = false;
     let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     assert!(
         take_read(&mut receiver).is_none(),
         "sleep keeps the route but cannot answer"
@@ -286,7 +342,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     };
     let (keyboard, other) = (index(&state, true), index(&state, false));
     let _ = state.select_device(keyboard);
-    super::pointer_speed::install(state, cx);
+    install(state, cx);
     fail_fn_lock_reads(&mut receiver, cx);
 
     for selected in [other, keyboard] {

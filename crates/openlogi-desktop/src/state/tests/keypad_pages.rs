@@ -90,13 +90,7 @@ fn numpad_state_with(
             hidpp10: false,
         }],
     };
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[inventory])
 }
 
 fn page(number: u8) -> KeypadPage {

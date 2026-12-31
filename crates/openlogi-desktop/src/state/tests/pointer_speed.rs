@@ -26,13 +26,7 @@ fn mouse_state(
     pointer_scaling: bool,
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(pointer_scaling)],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(config, &[mouse_inventory(pointer_scaling)])
 }
 
 #[test]
@@ -57,6 +51,7 @@ fn a_release_persists_the_speed_and_writes_the_mouse() {
             route: written_route,
             speed: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -94,21 +89,6 @@ fn answer_speed_read(
     answered.expect("the state asked the mouse for its pointer speed")
 }
 
-pub(crate) fn install(state: AppState, cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
-        let client = swr_core::SwrClient::builder().build(runtime.clone());
-        let state = cx.new(|_| {
-            let mut state = state;
-            state.connect_device_reads(client, runtime);
-            state
-        });
-        AppState::set_global(state, cx);
-        AppState::load_current_device_reads(cx);
-    });
-    cx.run_until_parked();
-}
-
 fn shown(cx: &gpui::TestAppContext) -> Option<PointerSpeed> {
     cx.read(|cx| {
         AppState::try_read(cx)
@@ -140,7 +120,8 @@ fn answer_write(
 ) {
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_pointer_speed_written(key, result)
+            let write = state.begin_device_write::<PointerSpeed>(key);
+            state.apply_pointer_speed_written(key, write, result)
         })
     });
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key.clone())]);
@@ -185,7 +166,8 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_pointer_speed_written(&key, Ok(speed(0x0200)))
+            let write = state.begin_device_write::<PointerSpeed>(&key);
+            state.apply_pointer_speed_written(&key, write, Ok(speed(0x0200)))
         })
     });
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key.clone())]);
@@ -193,7 +175,8 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_pointer_speed_written(&key, Err(WriteError::AgentUnavailable))
+            let write = state.begin_device_write::<PointerSpeed>(&key);
+            state.apply_pointer_speed_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key)]);

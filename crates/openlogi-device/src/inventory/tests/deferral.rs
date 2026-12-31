@@ -2,16 +2,11 @@ use super::*;
 
 #[test]
 fn settling_mixed_probe_verdicts_preserves_liveness_and_neutral_deferrals() {
-    use ProbeVerdict::{AliveButIncomplete, Deferred, Failed, Healthy};
+    use ProbeResult::{AliveButIncomplete, Deferred, Failed, Healthy};
 
     let mut ledger = super::ledger::NodeLedger::default();
     let known = inventory(&[1, 3]).pop().unwrap();
-    let healthy = settle_probe(
-        &mut ledger,
-        &1,
-        Healthy { complete: true },
-        Some(known.clone()),
-    );
+    let healthy = settle_probe(&mut ledger, &1, Healthy(Some(known.clone())));
     assert_eq!(healthy.inventory, Some(known.clone()));
     assert!(!healthy.channel.retires());
 
@@ -35,7 +30,7 @@ fn settling_mixed_probe_verdicts_preserves_liveness_and_neutral_deferrals() {
     .into_iter()
     .enumerate()
     {
-        let settled = settle_probe(&mut ledger, &1, verdict, None);
+        let settled = settle_probe(&mut ledger, &1, verdict);
         assert_eq!(
             settled.inventory,
             replay.then(|| known.clone()),
@@ -53,8 +48,7 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
     let held = CacheKey::Bolt { unit_id: [1; 4] };
     let aged = CacheKey::Bolt { unit_id: [2; 4] };
     let answered = |outcomes| NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(None),
         outcomes,
     };
     // The shape of `enumerate_reporting_completeness`, without the channels.
@@ -62,8 +56,8 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
         let mut frozen = HashSet::new();
         let mut outcomes = Vec::new();
         for (node, probe) in probes {
-            settle_probe(&mut e.ledger, node, probe.verdict, probe.inventory.clone());
             e.hold_or_note_cache_keys(node, &probe, &mut frozen);
+            settle_probe(&mut e.ledger, node, probe.result);
             outcomes.extend(probe.outcomes);
         }
         let seen = e.apply_outcomes(outcomes);
@@ -127,8 +121,7 @@ fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
     e.cache.insert(persisted.clone(), cache_entry());
     let mut frozen = HashSet::new();
     let claim = NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(None),
         outcomes: vec![CacheOutcome::Fresh(claimed.clone(), cache_entry())],
     };
     e.hold_or_note_cache_keys(&checked_node, &claim, &mut frozen);
@@ -137,11 +130,10 @@ fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
     for _ in 0..=CACHE_MISS_GRACE {
         let mut frozen = HashSet::new();
         let deferred = NodeProbe::deferred();
-        settle_probe(&mut e.ledger, &receiver, deferred.verdict, None);
         e.hold_or_note_cache_keys(&receiver, &deferred, &mut frozen);
+        settle_probe(&mut e.ledger, &receiver, deferred.result);
         let checked = NodeProbe {
-            inventory: None,
-            verdict: ProbeVerdict::Healthy { complete: true },
+            result: ProbeResult::Healthy(None),
             outcomes: Vec::new(),
         };
         e.hold_or_note_cache_keys(&checked_node, &checked, &mut frozen);
@@ -165,8 +157,7 @@ fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
     // The receiver's first real probe claims nothing: from then on its
     // deferrals hold nothing, and the persisted entry ages normally.
     let first = NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(None),
         outcomes: Vec::new(),
     };
     e.hold_or_note_cache_keys(&receiver, &first, &mut HashSet::new());
@@ -192,7 +183,7 @@ fn failed_first_probe_then_deferrals_preserve_warm_cache() {
     let pass = |e: &mut Enumerator, probe: NodeProbe| {
         let mut frozen = HashSet::new();
         e.hold_or_note_cache_keys(&receiver, &probe, &mut frozen);
-        settle_probe(&mut e.ledger, &receiver, probe.verdict, probe.inventory);
+        settle_probe(&mut e.ledger, &receiver, probe.result);
         let seen = e.apply_outcomes(probe.outcomes);
         e.evict_unseen(&seen, &frozen);
     };
@@ -238,15 +229,15 @@ fn partial_first_probe_does_not_abandon_unread_slots_during_deferral() {
     let pass = |e: &mut Enumerator, probe: NodeProbe| {
         let mut frozen = HashSet::new();
         e.hold_or_note_cache_keys(&receiver, &probe, &mut frozen);
-        settle_probe(&mut e.ledger, &receiver, probe.verdict, probe.inventory);
+        settle_probe(&mut e.ledger, &receiver, probe.result);
         let seen = e.apply_outcomes(probe.outcomes);
         e.evict_unseen(&seen, &frozen);
     };
 
     // The partial walk's identifying outcome is not a complete cache-ownership
     // inventory.
-    let partial = assemble_bolt_probe(bolt_receiver_info(), Some(2), vec![bolt_slot(1)]);
-    assert_eq!(partial.verdict, ProbeVerdict::Partial);
+    let partial = assemble_bolt_probe(bolt_receiver_info(), 2, vec![bolt_slot(1)]);
+    assert!(matches!(partial.result, ProbeResult::Partial(_)));
     pass(&mut e, partial);
     assert_eq!(e.misses.get(&unread), Some(&1));
     for _ in 0..CACHE_MISS_GRACE {
@@ -264,7 +255,7 @@ fn partial_first_probe_does_not_abandon_unread_slots_during_deferral() {
     // can now protect only that slot, so the removed slot ages out normally.
     pass(
         &mut e,
-        assemble_bolt_probe(bolt_receiver_info(), Some(1), vec![bolt_slot(1)]),
+        assemble_bolt_probe(bolt_receiver_info(), 1, vec![bolt_slot(1)]),
     );
     for _ in 1..CACHE_MISS_GRACE {
         pass(&mut e, NodeProbe::deferred());

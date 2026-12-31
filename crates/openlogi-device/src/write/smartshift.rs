@@ -55,16 +55,6 @@ pub(super) fn status_matches_desired(current: SmartShiftStatus, desired: SmartSh
             .is_none_or(|torque| current.tunable_torque == Some(torque))
 }
 
-fn decode_auto_disengage(
-    value: u8,
-    feature_hex: u16,
-) -> Result<SmartShiftAutoDisengage, WriteError> {
-    SmartShiftAutoDisengage::try_from(value).map_err(|_| WriteError::UnsupportedResponse {
-        operation: HidppOperation::ReadSmartShift,
-        feature_hex,
-    })
-}
-
 /// Reported as an unsupported response: the device answered, but not with the
 /// state it was asked for.
 fn confirm_write(confirmed: bool, feature_hex: u16) -> Result<(), WriteError> {
@@ -76,20 +66,6 @@ fn confirm_write(confirmed: bool, feature_hex: u16) -> Result<(), WriteError> {
             feature_hex,
         })
     }
-}
-
-/// `0` carries no torque level, `1..=100` is a percentage of the maximum force,
-/// and anything above is not a level the firmware defines.
-fn decode_tunable_torque(value: u8) -> Result<Option<TunableTorque>, WriteError> {
-    if value == 0 {
-        return Ok(None);
-    }
-    TunableTorque::try_from(value)
-        .map(Some)
-        .map_err(|_| WriteError::UnsupportedResponse {
-            operation: HidppOperation::ReadSmartShift,
-            feature_hex: SmartShiftEnhancedFeature::ID,
-        })
 }
 
 /// Both types bound the level to `1..=100`;
@@ -155,11 +131,13 @@ impl SmartShift {
                 })?;
                 Ok(SmartShiftStatus {
                     mode: wheel_mode_to_smartshift(status.wheel_mode),
-                    auto_disengage: decode_auto_disengage(
-                        status.auto_disengage,
-                        SmartShiftEnhancedFeature::ID,
-                    )?,
-                    tunable_torque: decode_tunable_torque(status.current_tunable_torque)?,
+                    auto_disengage: status.auto_disengage.into(),
+                    tunable_torque: status.current_tunable_torque.map(|torque| {
+                        let Ok(level) = TunableTorque::try_from(torque.get()) else {
+                            unreachable!("TorquePercent and TunableTorque share the 1..=100 range");
+                        };
+                        level
+                    }),
                 })
             }
             Self::Legacy(feature) => {
@@ -168,10 +146,7 @@ impl SmartShift {
                 })?;
                 Ok(SmartShiftStatus {
                     mode: wheel_mode_to_smartshift(rcm.wheel_mode),
-                    auto_disengage: decode_auto_disengage(
-                        rcm.auto_disengage,
-                        SmartShiftFeature::ID,
-                    )?,
+                    auto_disengage: rcm.auto_disengage.into(),
                     tunable_torque: None,
                 })
             }
@@ -215,9 +190,9 @@ impl SmartShift {
                     })?;
                 confirm_write(
                     applied.wheel_mode == wheel_mode
-                        && applied.auto_disengage == auto_disengage.get()
+                        && applied.auto_disengage == auto_disengage
                         && tunable_torque
-                            .is_none_or(|torque| applied.current_tunable_torque == torque.get()),
+                            .is_none_or(|torque| applied.current_tunable_torque == Some(torque)),
                     SmartShiftEnhancedFeature::ID,
                 )
             }
@@ -233,8 +208,7 @@ impl SmartShift {
                         )
                     })?;
                 confirm_write(
-                    applied.wheel_mode == wheel_mode
-                        && applied.auto_disengage == auto_disengage.get(),
+                    applied.wheel_mode == wheel_mode && applied.auto_disengage == auto_disengage,
                     SmartShiftFeature::ID,
                 )
             }
@@ -284,7 +258,7 @@ impl SmartShift {
                 )
             })?;
         confirm_write(
-            applied.current_tunable_torque == torque.get(),
+            applied.current_tunable_torque == Some(torque),
             SmartShiftEnhancedFeature::ID,
         )
     }

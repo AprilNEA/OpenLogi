@@ -1,5 +1,4 @@
 use super::fn_lock::drain;
-use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadSidetone, SetSidetone};
 use crate::state::SidetoneLoad;
@@ -21,13 +20,7 @@ fn headset_inventory(sidetone: bool) -> DeviceInventory {
 }
 
 fn headset_state(sidetone: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[headset_inventory(sidetone)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::ephemeral(), &[headset_inventory(sidetone)])
 }
 
 fn answer_read(
@@ -70,6 +63,7 @@ fn a_release_writes_the_headset_and_saves_nothing() {
             route: written_route,
             level: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -128,7 +122,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Ok(level(25)))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Ok(level(25)))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key.clone())]);
@@ -136,7 +131,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Err(WriteError::AgentUnavailable))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key)]);

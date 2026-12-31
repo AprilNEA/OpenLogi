@@ -117,7 +117,7 @@ impl AppState {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: super::WriteId,
         result: Result<EasySwitchHosts, WriteError>,
     ) -> StateEvents {
         if let Err(error) = &result {
@@ -128,7 +128,7 @@ impl AppState {
             .reads
             .finish_host_rename(key, route, write, result)
         {
-            debug!(key = %key, write, "host rename answer superseded, or for a connection no read is on — dropping it");
+            debug!(key = %key, ?write, "host rename answer superseded, or for a connection no read is on — dropping it");
             return StateEvents::none();
         }
         StateEvent::EasySwitchChanged(key.clone()).into()

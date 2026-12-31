@@ -2,26 +2,13 @@
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
-use crate::protocol::v20::Hidpp20Error;
+use crate::{
+    feature::{LedBinIndex, Rgb},
+    protocol::v20::{Hidpp20Error, be16},
+};
 
 /// Number of effect parameters carried by `setZoneEffect` / `getZoneEffect`.
 pub const ZONE_EFFECT_PARAM_COUNT: usize = 10;
-
-pub(super) fn be16(payload: &[u8; 16], offset: usize) -> u16 {
-    u16::from_be_bytes([payload[offset], payload[offset + 1]])
-}
-
-/// An 8-bit-per-channel RGB color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct Rgb {
-    /// Red channel.
-    pub red: u8,
-    /// Green channel.
-    pub green: u8,
-    /// Blue channel.
-    pub blue: u8,
-}
 
 /// Identifies the type of a zone effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
@@ -147,26 +134,6 @@ pub enum NvCapabilityState {
     Enabled = 1,
     /// The capability is disabled.
     Disabled = 2,
-}
-
-/// Which LED bin parameter a call addresses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-#[repr(u8)]
-pub enum LedBinIndex {
-    /// Bin value: brightness.
-    BinValueBrightness = 0,
-    /// Bin value: color.
-    BinValueColor = 1,
-    /// Calibration factors.
-    CalibrationFactors = 2,
-    /// Brightness.
-    Brightness = 3,
-    /// Colorimetric X.
-    ColorimetricX = 4,
-    /// Colorimetric Y.
-    ColorimetricY = 5,
 }
 
 bitflags::bitflags! {

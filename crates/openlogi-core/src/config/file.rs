@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, PoisonError},
@@ -223,12 +222,7 @@ impl ConfigFile {
         // pre-migration file, and the next save that *did* succeed would
         // overwrite it with migrated content and no backup anywhere.
         if let Some((version, original)) = self.migrated_from.as_ref() {
-            let backup = migration_backup_path(&self.path, *version).map_err(|source| {
-                ConfigError::Write {
-                    path: self.path.clone(),
-                    source,
-                }
-            })?;
+            let backup = self.path.with_added_extension(format!("v{version}.bak"));
             // Atomic like the config write itself: this is the only copy of
             // the pre-migration file, so an interrupted write must not be
             // able to leave a truncated one behind.
@@ -279,15 +273,6 @@ impl Config {
     /// Load from `path` without retaining a writable source revision.
     pub fn load_from_path(path: &Path) -> Result<Self, ConfigError> {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
-    }
-
-    /// Long-lived writers should retain and use [`ConfigFile`] so concurrent edits
-    /// can be detected.
-    pub fn save_atomic(&self) -> Result<(), ConfigError> {
-        if self.ephemeral {
-            return Ok(());
-        }
-        self.save_to_path(&paths::config_path()?)
     }
 
     /// Preserves comments in the current content of `path`. Long-lived writers
@@ -443,10 +428,10 @@ fn backup_config_once(path: &Path, target: &Path) -> io::Result<()> {
 
 pub(super) fn backup_existing_config(path: &Path, current: &[u8]) -> io::Result<()> {
     for generation in (1..CONFIG_BACKUP_GENERATIONS).rev() {
-        let source = config_backup_path(path, generation)?;
+        let source = config_backup_path(path, generation);
         match fs::read(&source) {
             Ok(bytes) => write_atomic(
-                &config_backup_path(path, generation + 1)?,
+                &config_backup_path(path, generation + 1),
                 &bytes,
                 Some(0o600),
             )?,
@@ -454,34 +439,11 @@ pub(super) fn backup_existing_config(path: &Path, current: &[u8]) -> io::Result<
             Err(error) => return Err(error),
         }
     }
-    write_atomic(&config_backup_path(path, 1)?, current, Some(0o600))
+    write_atomic(&config_backup_path(path, 1), current, Some(0o600))
 }
 
-/// `config.toml` yields `config.toml.v4.bak`. Appended, not substituted —
-/// `with_extension` would replace `.toml` and hand back `config.v4.bak`, which
-/// no longer names the file it is a copy of.
-pub(super) fn migration_backup_path(path: &Path, version: u32) -> io::Result<PathBuf> {
-    let Some(file_name) = path.file_name() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "config path has no file name",
-        ));
-    };
-    let mut backup_name = OsString::from(file_name);
-    backup_name.push(format!(".v{version}.bak"));
-    Ok(path.with_file_name(backup_name))
-}
-
-pub(super) fn config_backup_path(path: &Path, generation: usize) -> io::Result<PathBuf> {
-    let Some(file_name) = path.file_name() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "config path has no file name",
-        ));
-    };
-    let mut backup_name = OsString::from(file_name);
-    backup_name.push(format!(".backup.{generation}"));
-    Ok(path.with_file_name(backup_name))
+pub(super) fn config_backup_path(path: &Path, generation: usize) -> PathBuf {
+    path.with_added_extension(format!("backup.{generation}"))
 }
 
 /// The final file need not exist yet: a dangling link is written through, not

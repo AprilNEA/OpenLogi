@@ -47,23 +47,22 @@ use hidpp::feature::multi_roller::{
     MultiRollerFeature, RollerId, RollerReportingMode, RollerRotation,
 };
 use hidpp::protocol::v20;
-use openlogi_core::binding::{ButtonId, GKey, ModeKey, Rotary};
+use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey, Rotary};
 use openlogi_core::hid::{DIRECT_DEVICE_INDEX, DialpadDescriptor, HidppOperation, paired_dialpad};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use crate::keypad_vendor::{VendorFunction, input_payload};
 
-use hidpp::channel::HidppChannel;
 use hidpp::feature::root::RootFeature;
 
 use super::capture::{
     ArmedCapture, CaptureHost, CaptureListeners, Liveness, ReportingChangeStream, arm_listening,
-    open_device, read_until_stopped, run_listening, subscribe_reporting_changes,
+    open_device, read_until_stopped, run_listening,
 };
 use super::capture_restore::{
-    ArmedReporting, CaptureSessionStop, GKeysRestore, ReprogRestore, RollerRestore,
-    divert_keyboard_key,
+    ArmedReporting, CaptureRestorePlan, CaptureSessionStop, DivertedControls, GKeysRestore,
+    RollerRestore, divert_keyboard_key,
 };
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
@@ -73,7 +72,7 @@ use crate::channel::route::DeviceRoute;
 use crate::inventory::went_unanswered;
 use crate::{ChannelRegistry, SharedChannel};
 
-use crate::reprog_controls::{self, CtrlIdInfo, RawControlEvent, ReprogControlsV4};
+use crate::reprog_controls::{self, CidInfo, ControlId, RawControlEvent, ReprogControlsV4};
 
 /// Controls that are never diverted as keyboard keys, whatever a binding says.
 ///
@@ -105,13 +104,12 @@ pub fn is_reserved_keyboard_control(cid: u16) -> bool {
 /// Which keys the keyboard session captures, by the plane each reports on.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct KeyboardWanted {
-    /// `0x1b04` controls to divert, keyed by control ID. Controls the device
+    /// `0x1b04` controls to divert. Controls the device
     /// doesn't expose (or can't divert) are skipped, so a partially-supported
     /// keyboard degrades per key rather than failing whole.
-    pub controls: BTreeMap<u16, ButtonId>,
-    /// Keypad grid keys to observe, keyed by the wire index the vendor report
-    /// carries (the numbering [`openlogi_core::binding::GridKey`] pins).
-    pub grid: BTreeMap<u8, ButtonId>,
+    pub controls: BTreeSet<ControlId>,
+    /// Keypad grid keys to observe.
+    pub grid: BTreeSet<GridKey>,
     /// What to do with the G-series gaming cluster.
     pub gaming: GamingWanted,
     /// Dialpad rotary controls to divert over `0x4610` MultiRoller. Only a
@@ -212,22 +210,16 @@ async fn read_keyboard(
         Some(rc) => enumerate_controls(rc).await?,
         None => Vec::new(),
     };
-    // Subscribed before the first diversion write (see
-    // `subscribe_reporting_changes`).
-    let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
     let rollers = arm_rollers(shared, &mut device).await?;
     Ok(ArmedKeys {
-        controls,
+        controls: controls.map(DivertedControls::new),
         table,
-        reporting: Vec::new(),
         keys: Arc::default(),
         grid: Arc::default(),
         root,
-        channel: Arc::clone(shared.channel()),
-        device_index: shared.device_index(),
+        shared: shared.clone(),
         gaming: Arc::default(),
         rollers,
-        reporting_changes,
         wanted,
     })
 }
@@ -389,15 +381,16 @@ fn decode_rotation(
 /// `Mutex`.
 #[derive(Debug, Default)]
 struct DivertedKeys {
-    buttons: BTreeMap<u16, ButtonId>,
-    held: BTreeSet<u16>,
+    controls: BTreeSet<ControlId>,
+    held: BTreeSet<ControlId>,
 }
 
 impl DivertedKeys {
     /// Unchanged snapshots are deliberately silent.
     fn report(&mut self, cids: &[u16], sink: &mpsc::UnboundedSender<CapturedInput>) {
-        for (&cid, &button) in &self.buttons {
-            let now = cids.contains(&cid);
+        for &cid in &self.controls {
+            let button = ButtonId::control(cid.0);
+            let now = cids.contains(&cid.0);
             let was = self.held.contains(&cid);
             if now && !was {
                 let _ = sink.send(CapturedInput::ButtonDown(button));
@@ -414,8 +407,8 @@ impl DivertedKeys {
 
     /// A press still held gets no release edge: the binding change that
     /// removed the key also cancels the owner's input lifecycles.
-    fn remove(&mut self, cid: u16) {
-        self.buttons.remove(&cid);
+    fn remove(&mut self, cid: ControlId) {
+        self.controls.remove(&cid);
         self.held.remove(&cid);
     }
 }
@@ -424,33 +417,24 @@ impl DivertedKeys {
 /// native function in between.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DivertChange {
-    hand_back: Vec<u16>,
-    divert: Vec<(u16, ButtonId)>,
-    keep: Vec<(u16, ButtonId)>,
+    hand_back: Vec<ControlId>,
+    divert: Vec<ControlId>,
 }
 
 impl DivertChange {
     fn between(
-        diverted: &BTreeMap<u16, ButtonId>,
-        wanted: &BTreeMap<u16, ButtonId>,
-        table: &[CtrlIdInfo],
+        diverted: &BTreeSet<ControlId>,
+        wanted: &BTreeSet<ControlId>,
+        table: &[CidInfo],
     ) -> Self {
-        let mut change = Self {
-            hand_back: diverted
-                .keys()
+        Self {
+            hand_back: diverted.difference(wanted).copied().collect(),
+            divert: wanted
+                .difference(diverted)
                 .copied()
-                .filter(|cid| !wanted.contains_key(cid))
+                .filter(|&cid| can_divert(cid, table))
                 .collect(),
-            ..Self::default()
-        };
-        for (&cid, &button) in wanted {
-            if diverted.contains_key(&cid) {
-                change.keep.push((cid, button));
-            } else if can_divert(cid, table) {
-                change.divert.push((cid, button));
-            }
         }
-        change
     }
 
     fn writes_nothing(&self) -> bool {
@@ -458,18 +442,20 @@ impl DivertChange {
     }
 }
 
-fn can_divert(cid: u16, table: &[CtrlIdInfo]) -> bool {
-    if is_reserved_keyboard_control(cid) {
+fn can_divert(cid: ControlId, table: &[CidInfo]) -> bool {
+    if is_reserved_keyboard_control(cid.0) {
         warn!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{:#06x}", cid.0),
             "reserved control requested as a keyboard key — left native"
         );
         return false;
     }
-    let divertable = table.iter().any(|c| c.cid == cid && c.is_divertable());
+    let divertable = table
+        .iter()
+        .any(|c| c.cid == cid && c.flags.is_divertable());
     if !divertable {
         debug!(
-            cid = format_args!("{cid:#06x}"),
+            cid = format_args!("{:#06x}", cid.0),
             "bound key not divertable on this keyboard — left native"
         );
     }
@@ -498,20 +484,23 @@ fn grid_key_frame(bytes: &[u8]) -> Option<impl Iterator<Item = u8> + '_> {
 /// Unbound indices never enter the state, so their firmware function is all
 /// they do.
 fn emit_grid_edges(
-    down: &mut BTreeSet<u8>,
+    down: &mut BTreeSet<GridKey>,
     bytes: &[u8],
-    grid: &BTreeMap<u8, ButtonId>,
+    grid: &BTreeSet<GridKey>,
     sink: &mpsc::UnboundedSender<CapturedInput>,
 ) {
     let Some(ids) = grid_key_frame(bytes) else {
         return;
     };
-    let held: BTreeSet<u8> = ids.filter(|id| grid.contains_key(id)).collect();
-    for index in down.difference(&held) {
-        let _ = sink.send(CapturedInput::ButtonUp(grid[index]));
+    let held: BTreeSet<GridKey> = ids
+        .filter_map(GridKey::from_index)
+        .filter(|key| grid.contains(key))
+        .collect();
+    for &key in down.difference(&held) {
+        let _ = sink.send(CapturedInput::ButtonUp(ButtonId::grid(key)));
     }
-    for index in held.difference(down) {
-        let _ = sink.send(CapturedInput::ButtonDown(grid[index]));
+    for &key in held.difference(down) {
+        let _ = sink.send(CapturedInput::ButtonDown(ButtonId::grid(key)));
     }
     *down = held;
 }
@@ -520,8 +509,8 @@ fn emit_grid_edges(
 /// report whatever the binding does.
 #[derive(Debug, Default)]
 struct GridKeys {
-    buttons: BTreeMap<u8, ButtonId>,
-    held: BTreeSet<u8>,
+    buttons: BTreeSet<GridKey>,
+    held: BTreeSet<GridKey>,
 }
 
 impl GridKeys {
@@ -531,9 +520,9 @@ impl GridKeys {
 
     /// A held key that left the set gets no release edge, as in
     /// [`DivertedKeys::remove`].
-    fn follow(&mut self, wanted: &BTreeMap<u8, ButtonId>) {
+    fn follow(&mut self, wanted: &BTreeSet<GridKey>) {
         self.buttons.clone_from(wanted);
-        self.held.retain(|index| wanted.contains_key(index));
+        self.held.retain(|key| wanted.contains(key));
     }
 }
 
@@ -785,22 +774,18 @@ fn edge(was: bool, now: bool, button: ButtonId, sink: &mpsc::UnboundedSender<Cap
 }
 
 struct ArmedKeys {
-    controls: Option<ReprogControlsV4>,
+    controls: Option<DivertedControls>,
     /// Read once at arming, so a divert-set change writes only the keys that
     /// change.
-    table: Vec<CtrlIdInfo>,
-    /// Every key whose diversion may have been written.
-    reporting: Vec<ArmedReporting>,
+    table: Vec<CidInfo>,
     keys: Arc<Mutex<DivertedKeys>>,
     grid: Arc<Mutex<GridKeys>>,
     /// For looking up the gaming cluster the first time the owner asks for it.
     root: Arc<RootFeature>,
-    channel: Arc<HidppChannel>,
-    device_index: u8,
+    shared: SharedChannel,
     gaming: Arc<Mutex<GamingKeys>>,
     /// A dialpad's rollers, when the device is one.
     rollers: Option<ArmedRollers>,
-    reporting_changes: Option<ReportingChangeStream>,
     /// [`ArmedCapture::retarget`] marks a value seen when it applies it.
     wanted: watch::Receiver<KeyboardWanted>,
 }
@@ -874,42 +859,41 @@ impl ArmedKeys {
     }
 
     fn g_key_feature(&self, index: u8) -> GamingGKeysFeature {
-        GamingGKeysFeature::new(Arc::clone(&self.channel), self.device_index, index)
+        GamingGKeysFeature::new(
+            Arc::clone(self.shared.channel()),
+            self.shared.device_index(),
+            index,
+        )
     }
 
     async fn apply(&mut self, change: DivertChange) -> Result<(), CaptureError> {
         // An empty `0x1b04` table never yields a change, so a change always
         // has the feature it writes through.
-        let Some(controls) = self.controls.as_ref() else {
+        let Some(controls) = self.controls.as_mut() else {
             return Ok(());
         };
         for cid in change.hand_back {
-            if let Some(position) = self.reporting.iter().position(|r| r.cid == cid) {
-                let reporting = self.reporting[position];
-                controls
-                    .set_cid_reporting_full(cid, reporting.undivert_change())
-                    .await?;
-                // Forgotten only once the firmware has it back: after a
-                // failure, teardown hands it back again.
-                self.reporting.remove(position);
-            }
-            self.keys().remove(cid);
+            controls.hand_back(cid, self.shared.route()).await?;
+            self.keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(cid);
         }
-        for (cid, button) in change.divert {
-            let original = controls.get_cid_reporting(cid).await?;
-            // A transport failure does not prove the firmware rejected the
-            // command, so include this CID in rollback before writing.
-            self.reporting.push(ArmedReporting::keyboard(cid, original));
+        for cid in change.divert {
+            let original = controls.feature().get_cid_reporting(cid).await?;
             // Dispatched before the write lands, so the key's first diverted
             // report is not dropped.
-            self.keys().buttons.insert(cid, button);
+            self.keys
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .controls
+                .insert(cid);
             controls
-                .set_cid_reporting_full(cid, divert_keyboard_key(original))
+                .divert(
+                    ArmedReporting::keyboard(cid, original),
+                    divert_keyboard_key(original),
+                )
                 .await?;
-        }
-        let mut keys = self.keys();
-        for (cid, button) in change.keep {
-            keys.buttons.insert(cid, button);
         }
         Ok(())
     }
@@ -922,7 +906,7 @@ impl ArmedCapture for ArmedKeys {
     fn log_active(&self, device_index: u8, wake_rearm: bool) {
         info!(
             index = device_index,
-            keys = self.keys().buttons.len(),
+            keys = self.keys().controls.len(),
             grid_keys = self.grid().buttons.len(),
             g_row = self.gaming().row.owed().is_some(),
             rotary = self.rollers.as_ref().map_or(0, |r| r.dispatch().len()),
@@ -936,7 +920,10 @@ impl ArmedCapture for ArmedKeys {
         device_index: u8,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
-        let feature_index = self.controls.as_ref().map(ReprogControlsV4::feature_index);
+        let feature_index = self
+            .controls
+            .as_ref()
+            .map(|controls| controls.feature().feature_index());
         let keys = Arc::clone(&self.keys);
         let gaming = Arc::clone(&self.gaming);
         self.gaming().sink = Some(sink.clone());
@@ -999,35 +986,26 @@ impl ArmedCapture for ArmedKeys {
         self.gaming().interrupt();
     }
 
-    async fn rearm(&self) -> bool {
-        if let Some(controls) = &self.controls
-            && !super::capture::rearm_reporting(controls, &self.reporting).await
-        {
-            return false;
+    async fn rearm(&self) -> Result<(), CaptureError> {
+        if let Some(controls) = &self.controls {
+            controls.rearm().await?;
         }
         if let Some(rollers) = &self.rollers {
             for id in rollers.diverted_ids() {
-                if let Err(error) = rollers
+                rollers
                     .feature
                     .set_mode(id, RollerReportingMode::Diverted)
-                    .await
-                {
-                    warn!(roller = id.0, %error, "re-divert after wake failed");
-                    return false;
-                }
+                    .await?;
             }
         }
         // The keyboard forgets a taken row when it power-cycles. Left onboard,
         // every G-key would run its onboard action instead of its binding, so
         // a failed retake ends the session and capture arms again.
         let retake = self.gaming().row.claimed();
-        if let Some(index) = retake
-            && let Err(error) = self.g_key_feature(index).take_row().await
-        {
-            warn!(%error, "retaking the G-key row after wake failed");
-            return false;
+        if let Some(index) = retake {
+            self.g_key_feature(index).take_row().await?;
         }
-        true
+        Ok(())
     }
 
     async fn retarget_requested(&self) {
@@ -1044,7 +1022,7 @@ impl ArmedCapture for ArmedKeys {
         let wanted = self.wanted.borrow_and_update().clone();
         self.grid().follow(&wanted.grid);
         self.follow_gaming(&wanted.gaming).await?;
-        let change = DivertChange::between(&self.keys().buttons, &wanted.controls, &self.table);
+        let change = DivertChange::between(&self.keys().controls, &wanted.controls, &self.table);
         if !change.writes_nothing() {
             debug!(
                 hand_back = change.hand_back.len(),
@@ -1063,26 +1041,29 @@ impl ArmedCapture for ArmedKeys {
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {
-        let controls = self.controls.as_ref()?;
-        (!self.reporting.is_empty()).then_some((controls, self.reporting.as_slice()))
+        self.controls.as_ref()?.armed_reporting()
     }
 
     fn take_reporting_changes(&mut self) -> Option<ReportingChangeStream> {
         // Kept while no key is diverted too: a later divert-set change may
         // divert one.
-        self.reporting_changes.take()
+        self.controls.as_mut()?.take_changes()
     }
 
     fn into_pending(self, retired: &SharedChannel) -> Option<PendingCaptureRestore> {
         let g_keys = self.gaming().row.owed().map(GKeysRestore::new);
-        let reprog = self
-            .controls
-            .as_ref()
-            .and_then(|controls| ReprogRestore::new(controls.feature_index(), self.reporting));
         let rollers = self
             .rollers
             .and_then(|r| RollerRestore::new(r.feature_index, r.diverted_ids()));
-        PendingCaptureRestore::new(retired, reprog, None, None, None, g_keys, rollers)
+        PendingCaptureRestore::new(
+            retired,
+            CaptureRestorePlan {
+                reprog: self.controls.and_then(DivertedControls::into_restore),
+                g_keys,
+                rollers,
+                ..Default::default()
+            },
+        )
     }
 }
 
@@ -1430,10 +1411,7 @@ mod tests {
     #[test]
     fn keyboard_snapshots_emit_balanced_edges_without_duplicates() {
         let mut keys = DivertedKeys {
-            buttons: BTreeMap::from([
-                (0x00d4, ButtonId::control(0x00d4)),
-                (0x0103, ButtonId::control(0x0103)),
-            ]),
+            controls: BTreeSet::from([ControlId(0x00d4), ControlId(0x0103)]),
             held: BTreeSet::new(),
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
@@ -1458,14 +1436,14 @@ mod tests {
     #[test]
     fn a_removed_key_emits_no_edges() {
         let mut keys = DivertedKeys {
-            buttons: BTreeMap::from([(0x00d4, ButtonId::control(0x00d4))]),
+            controls: BTreeSet::from([ControlId(0x00d4)]),
             held: BTreeSet::new(),
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
         keys.report(&[0x00d4], &sink);
-        keys.remove(0x00d4);
+        keys.remove(ControlId(0x00d4));
         keys.report(&[], &sink);
-        keys.buttons.insert(0x00d4, ButtonId::control(0x00d4));
+        keys.controls.insert(ControlId(0x00d4));
         keys.report(&[0x00d4], &sink);
 
         assert_eq!(
@@ -1477,23 +1455,24 @@ mod tests {
         );
     }
 
-    fn control(cid: u16, divertable: bool) -> CtrlIdInfo {
+    fn control(cid: u16, divertable: bool) -> CidInfo {
         let flags = if divertable {
             reprog_controls::CidFlags::DIVERTABLE
         } else {
             reprog_controls::CidFlags::empty()
         };
-        CtrlIdInfo {
-            cid,
-            task_id: 0,
-            flags: flags.bits(),
+        CidInfo {
+            cid: ControlId(cid),
+            task_id: reprog_controls::TaskId(0),
+            flags,
+            position: 0,
+            group: 0,
+            group_mask: reprog_controls::GroupMask(0),
         }
     }
 
-    fn keys(cids: &[u16]) -> BTreeMap<u16, ButtonId> {
-        cids.iter()
-            .map(|&cid| (cid, ButtonId::control(cid)))
-            .collect()
+    fn keys(cids: &[u16]) -> BTreeSet<ControlId> {
+        cids.iter().copied().map(ControlId).collect()
     }
 
     #[test]
@@ -1513,9 +1492,8 @@ mod tests {
         assert_eq!(
             change,
             DivertChange {
-                hand_back: vec![0x00e8],
-                divert: vec![(0x00e9, ButtonId::control(0x00e9))],
-                keep: vec![(0x00e7, ButtonId::control(0x00e7))],
+                hand_back: vec![ControlId(0x00e8)],
+                divert: vec![ControlId(0x00e9)],
             }
         );
 
@@ -1524,7 +1502,7 @@ mod tests {
         assert!(DivertChange::between(&keys(&[]), &keys(&[]), &table).writes_nothing());
         assert_eq!(
             DivertChange::between(&keys(&[0x00e7, 0x00e8]), &keys(&[]), &table).hand_back,
-            [0x00e7, 0x00e8]
+            [ControlId(0x00e7), ControlId(0x00e8)]
         );
     }
 
@@ -1570,10 +1548,7 @@ mod tests {
     /// even and odd values alike.
     #[test]
     fn a_press_and_its_empty_release_frame_make_one_edge_pair() {
-        let grid = BTreeMap::from([
-            (8, ButtonId::grid(GridKey::BottomMiddle)),
-            (9, ButtonId::grid(GridKey::BottomRight)),
-        ]);
+        let grid = BTreeSet::from([GridKey::BottomMiddle, GridKey::BottomRight]);
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
@@ -1595,7 +1570,7 @@ mod tests {
 
     #[test]
     fn grid_edges_are_balanced_and_ignore_unbound_keys() {
-        let grid = BTreeMap::from([(2, ButtonId::grid(GridKey::TopMiddle))]);
+        let grid = BTreeSet::from([GridKey::TopMiddle]);
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
@@ -1618,14 +1593,11 @@ mod tests {
     #[test]
     fn a_grid_key_removed_while_held_emits_no_release() {
         let mut grid = GridKeys::default();
-        grid.follow(&BTreeMap::from([
-            (2, ButtonId::grid(GridKey::TopMiddle)),
-            (3, ButtonId::grid(GridKey::TopRight)),
-        ]));
+        grid.follow(&BTreeSet::from([GridKey::TopMiddle, GridKey::TopRight]));
         let (sink, mut inputs) = mpsc::unbounded_channel();
 
         grid.report(&grid_pdu(0x01, &[2, 3]), &sink);
-        grid.follow(&BTreeMap::from([(3, ButtonId::grid(GridKey::TopRight))]));
+        grid.follow(&BTreeSet::from([GridKey::TopRight]));
         grid.report(&grid_pdu(0x02, &[]), &sink);
 
         assert_eq!(
@@ -1641,10 +1613,7 @@ mod tests {
 
     #[test]
     fn grid_chords_emit_one_balanced_edge_pair_per_key() {
-        let grid = BTreeMap::from([
-            (3, ButtonId::grid(GridKey::TopRight)),
-            (8, ButtonId::grid(GridKey::BottomMiddle)),
-        ]);
+        let grid = BTreeSet::from([GridKey::TopRight, GridKey::BottomMiddle]);
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
@@ -1689,40 +1658,53 @@ mod tests {
         let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
             .await
             .expect("the scripted keyboard answers");
-        let controls = ReprogControlsV4::new(Arc::clone(&channel), 0xff, G);
+        let mut controls =
+            DivertedControls::new(ReprogControlsV4::new(Arc::clone(&channel), 0xff, G));
+        let reporting = ArmedReporting::keyboard(
+            ControlId(0x00c7),
+            crate::reprog_controls::CidReporting {
+                cid: crate::reprog_controls::ControlId(0x00c7),
+                diverted: false,
+                persistently_diverted: false,
+                force_raw_xy: false,
+                raw_xy: false,
+                remap: None,
+                analytics_key_events: false,
+                raw_wheel: false,
+            },
+        );
+        controls
+            .divert(reporting, reporting.divert_change())
+            .await
+            .expect("initial diversion succeeds");
         let armed = ArmedKeys {
             controls: Some(controls),
             table: Vec::new(),
-            reporting: vec![ArmedReporting::keyboard(
-                0x00c7,
-                crate::reprog_controls::CidReporting {
-                    cid: crate::reprog_controls::ControlId(0x00c7),
-                    diverted: false,
-                    persistently_diverted: false,
-                    force_raw_xy: false,
-                    raw_xy: false,
-                    remap: None,
-                    analytics_key_events: false,
-                    raw_wheel: false,
-                },
-            )],
             keys: Arc::default(),
             grid: Arc::default(),
             root: device.root(),
-            channel,
-            device_index: 0xff,
+            shared: SharedChannel::new(
+                channel,
+                DeviceRoute::Direct {
+                    vendor_id: 0x046d,
+                    product_id: 0xb369,
+                },
+            ),
             gaming: Arc::default(),
             rollers: None,
-            reporting_changes: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
 
-        assert!(
-            armed.rearm().await,
-            "successful diversion keeps capture active"
-        );
+        armed
+            .rearm()
+            .await
+            .expect("successful diversion keeps capture active");
         divert_fails.store(true, Ordering::Relaxed);
-        assert!(!armed.rearm().await, "a native key must restart capture");
+        std::assert_matches!(
+            armed.rearm().await,
+            Err(_),
+            "a native key must restart capture"
+        );
     }
 
     #[tokio::test]
@@ -1753,12 +1735,16 @@ mod tests {
         let armed = ArmedKeys {
             controls: None,
             table: Vec::new(),
-            reporting: Vec::new(),
             keys: Arc::default(),
             grid: Arc::default(),
             root: device.root(),
-            channel: Arc::clone(&channel),
-            device_index: 0xff,
+            shared: SharedChannel::new(
+                Arc::clone(&channel),
+                DeviceRoute::Direct {
+                    vendor_id: 0x046d,
+                    product_id: 0xbc00,
+                },
+            ),
             gaming: Arc::default(),
             rollers: Some(ArmedRollers {
                 feature: MultiRollerFeature::new(channel, 0xff, G),
@@ -1769,13 +1755,19 @@ mod tests {
                     (Rotary::Dial, dial.1),
                 )]))),
             }),
-            reporting_changes: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
 
-        assert!(armed.rearm().await, "a diverted dial keeps the session");
+        armed
+            .rearm()
+            .await
+            .expect("a diverted dial keeps the session");
         divert_fails.store(true, Ordering::Relaxed);
-        assert!(!armed.rearm().await, "a native dial must restart capture");
+        std::assert_matches!(
+            armed.rearm().await,
+            Err(_),
+            "a native dial must restart capture"
+        );
     }
 
     #[tokio::test]
@@ -1811,23 +1803,33 @@ mod tests {
         let armed = ArmedKeys {
             controls: None,
             table: Vec::new(),
-            reporting: Vec::new(),
             keys: Arc::default(),
             grid: Arc::default(),
             root: device.root(),
-            channel,
-            device_index: 0xff,
+            shared: SharedChannel::new(
+                channel,
+                DeviceRoute::Direct {
+                    vendor_id: 0x046d,
+                    product_id: 0xb369,
+                },
+            ),
             gaming: Arc::default(),
             rollers: None,
-            reporting_changes: None,
             wanted: watch::channel(KeyboardWanted::default()).1,
         };
         armed.gaming().set_row(GRow::Taken { index: G });
 
-        assert!(armed.rearm().await, "a retaken row keeps the session");
+        armed
+            .rearm()
+            .await
+            .expect("a retaken row keeps the session");
         take_fails.store(true, Ordering::Relaxed);
-        assert!(!armed.rearm().await, "a row left onboard ends the session");
+        std::assert_matches!(
+            armed.rearm().await,
+            Err(_),
+            "a row left onboard ends the session"
+        );
         armed.gaming().set_row(GRow::ReleaseOwed { index: G });
-        assert!(armed.rearm().await, "a row owed back is not retaken");
+        armed.rearm().await.expect("a row owed back is not retaken");
     }
 }

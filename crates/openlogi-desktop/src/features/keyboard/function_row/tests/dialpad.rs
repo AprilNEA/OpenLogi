@@ -324,9 +324,11 @@ fn clicking_the_dial_selects_its_direction_for_binding(cx: &mut gpui::TestAppCon
         .expect("the dial's right half");
     cx.simulate_click(bounds.center(), Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    view.read_with(cx, |view, _| assert_eq!(view.selected_key, Some(3)));
-
     let clockwise = KeyTarget::Control(ButtonId::DialRight);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.highlight.selected.as_ref(), Some(&clockwise));
+    });
+
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
             commit_key_action(state, &clockwise, Some(Action::VolumeUp))
@@ -437,25 +439,28 @@ fn a_refused_key_brightness_shows_a_note(cx: &mut gpui::TestAppContext) {
     use openlogi_core::config::KeyDisplayBrightness;
     use openlogi_core::hid::WriteError;
 
+    use crate::services::ipc::Command;
+
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
 
     init_ui(cx);
-    let (state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    let (state, mut commands) = crate::state::tests::keypad_pages::keypad_state();
     let key = state.current_record().unwrap().device_key();
     let (view, window) = open_keys_view(cx, state);
     assert!(window.debug_bounds("key-brightness-refusal").is_none());
 
     let level = KeyDisplayBrightness::try_new(30).unwrap();
-    let answer = |result: Result<KeyDisplayBrightness, WriteError>,
-                  window: &mut gpui::VisualTestContext| {
+    let mut answer = |result: Result<KeyDisplayBrightness, WriteError>,
+                      window: &mut gpui::VisualTestContext| {
         window.update(|_, cx| {
             AppState::apply(cx, |state| state.commit_key_brightness(level));
-            // The state numbers its writes from zero, one per release.
-            let write = AppState::try_read(cx)
-                .map(|state| state.pending_key_brightness_write(&key))
-                .unwrap()
-                .expect("the release is pending");
+            let write = std::iter::from_fn(|| commands.try_recv().ok())
+                .find_map(|command| match command {
+                    Command::SetKeyBrightness(request) => Some(request.write),
+                    _ => None,
+                })
+                .expect("the release writes the keypad");
             AppState::apply(cx, |state| {
                 state.apply_key_brightness_written(&key, write, level, result)
             });

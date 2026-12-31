@@ -64,7 +64,12 @@ fn camera_record<'a>(state: &'a AppState, capture_id: &str) -> &'a DeviceRecord 
     state
         .devices()
         .iter()
-        .find(|record| record.capture_id.as_deref() == Some(capture_id))
+        .find(|record| {
+            record
+                .camera
+                .as_ref()
+                .is_some_and(|camera| camera.capture_id == capture_id)
+        })
         .expect("camera record")
 }
 

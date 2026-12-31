@@ -3,7 +3,6 @@
 //! for.
 
 use super::fn_lock::drain;
-pub(crate) use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadForceSensing, SetForceSensing};
 use crate::state::ForceSensingLoad;
@@ -32,13 +31,7 @@ pub(crate) fn mouse_state(
     force_sensing: bool,
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(force_sensing)],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(config, &[mouse_inventory(force_sensing)])
 }
 
 pub(crate) fn answer_force_read(
@@ -68,8 +61,8 @@ fn force_writes(commands: &[Command]) -> Vec<(DeviceRoute, u16)> {
         .collect()
 }
 
-fn the_write(commands: &[Command]) -> u64 {
-    let writes: Vec<u64> = commands
+fn the_write(commands: &[Command]) -> crate::state::WriteId {
+    let writes: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
             Command::SetForceSensing(SetForceSensing { write, .. }) => Some(*write),
@@ -86,7 +79,7 @@ fn release(
     cx: &mut gpui::TestAppContext,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     force: u16,
-) -> u64 {
+) -> crate::state::WriteId {
     let _ = with_state(cx, |state| state.commit_force_sensing(force));
     the_write(&drain(receiver))
 }

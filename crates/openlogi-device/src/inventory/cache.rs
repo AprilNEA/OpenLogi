@@ -2,13 +2,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+use openlogi_core::device::{BatteryInfo, BatteryLevel};
 
-use super::events::{EventFeatureIndices, EventSubscriptionHandle};
+use super::events::EventFeatureIndices;
 use super::features::{
     BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed, probe_features,
     read_battery, refresh_features,
 };
+use super::probe::PassContext;
 use crate::backend::NodeId;
 use crate::host_lock::ReceiverRegisterPhase;
 
@@ -110,11 +111,7 @@ fn hold_percentage_while_charging(
     prev: Option<&BatteryInfo>,
     probe: BatteryProbe,
 ) -> BatteryInfo {
-    let charging = matches!(
-        fresh.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    );
-    if !charging {
+    if !fresh.status.is_charging() {
         return fresh;
     }
     let held = |p: &BatteryInfo| BatteryInfo {
@@ -232,14 +229,11 @@ pub(super) async fn probe_or_reuse(
     channel: &Arc<HidppChannel>,
     target: ProbeTarget<'_>,
     id: Option<CacheKey>,
-    cached: Option<&Cached>,
     online: bool,
-    now: Instant,
-    subscriptions: Option<&EventSubscriptionHandle>,
+    pass: PassContext<'_>,
 ) -> (ProbedFeatures, CacheOutcome) {
-    let probed =
-        probe_or_reuse_registered(channel, target, id, cached, online, now, subscriptions).await;
-    if let Some(subscriptions) = subscriptions {
+    let probed = probe_or_reuse_registered(channel, target, id, online, pass).await;
+    if let Some(subscriptions) = pass.subscriptions {
         subscriptions
             .sync_lock_keys(channel, target.index, online)
             .await;
@@ -251,11 +245,11 @@ async fn probe_or_reuse_registered(
     channel: &Arc<HidppChannel>,
     target: ProbeTarget<'_>,
     id: Option<CacheKey>,
-    cached: Option<&Cached>,
     online: bool,
-    now: Instant,
-    subscriptions: Option<&EventSubscriptionHandle>,
+    pass: PassContext<'_>,
 ) -> (ProbedFeatures, CacheOutcome) {
+    let cached = id.as_ref().and_then(|key| pass.cache.get(key));
+    let (now, subscriptions) = (pass.now, pass.subscriptions);
     let ProbeTarget { index, registers } = target;
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);

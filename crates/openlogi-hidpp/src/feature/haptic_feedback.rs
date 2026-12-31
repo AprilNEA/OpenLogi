@@ -267,37 +267,21 @@ mod tests {
     }
 
     fn set_with_reply(reply: [u8; 3]) -> Result<HapticConfiguration, Hidpp20Error> {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::{Message, MessageHeader};
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = HapticFeedbackFeature::new(channel, 3, 0x0b);
-            let intensity = HapticIntensity::new(63).unwrap();
-            let mut write = Box::pin(
-                feature.set_configuration(HapticConfigFlags::from_bits_retain(0x83), intensity),
-            );
-            assert!(futures::poll!(write.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 0x0b,
-                function_id: U4::from_lo(2),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Short(header, reply).into())
-                .await;
-            let result = write.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("setHapticConfig was sent");
-            assert_eq!(&request[4..7], &[0x83, 63, 0]);
-            result
-        })
+        let (result, written) = crate::channel::mock::feature_call(
+            0x0b,
+            2,
+            |feature: HapticFeedbackFeature| async move {
+                feature
+                    .set_configuration(
+                        HapticConfigFlags::from_bits_retain(0x83),
+                        HapticIntensity::new(63).unwrap(),
+                    )
+                    .await
+            },
+            |header| crate::protocol::v20::Message::Short(header, reply),
+        );
+        assert_eq!(&written[0][4..7], &[0x83, 63, 0]);
+        result
     }
 
     #[test]
@@ -323,35 +307,14 @@ mod tests {
     }
 
     fn status_with_reply(reply: [u8; 3]) -> HapticStatus {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::{Message, MessageHeader};
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = HapticFeedbackFeature::new(channel, 3, 0x0b);
-            let mut read = Box::pin(feature.get_haptic_status());
-            assert!(futures::poll!(read.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 0x0b,
-                function_id: U4::from_lo(3),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Short(header, reply).into())
-                .await;
-            let status = read.await.expect("the device answered getHapticInfo");
-            let written = handle.written_reports();
-            let request = written.last().expect("getHapticInfo was sent");
-            assert_eq!(request[3] >> 4, 3, "getHapticInfo is function 3");
-            assert_eq!(&request[4..7], &[0, 0, 0], "with an empty request");
-            status
-        })
+        let (result, written) = crate::channel::mock::feature_call(
+            0x0b,
+            3,
+            |feature: HapticFeedbackFeature| async move { feature.get_haptic_status().await },
+            |header| crate::protocol::v20::Message::Short(header, reply),
+        );
+        assert_eq!(&written[0][4..7], &[0, 0, 0], "with an empty request");
+        result.expect("the device answered getHapticInfo")
     }
 
     #[test]
