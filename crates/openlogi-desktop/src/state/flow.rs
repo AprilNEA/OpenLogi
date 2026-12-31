@@ -13,6 +13,7 @@ use openlogi_core::config::{
 };
 use openlogi_core::device::DeviceKind;
 use openlogi_core::device_order::PhysicalDeviceKey;
+use openlogi_core::hid::EasySwitchHosts;
 use openlogi_ipc::{
     FlowEdgeOff, FlowLinkState, FlowPairTarget, FlowPairingCommandError, FlowPairingPhase,
     FlowStatus,
@@ -389,7 +390,11 @@ impl AppState {
                 row.switchable &= switchable;
                 continue;
             }
-            let current = match self.pointer.reads.easy_switch_load(&record.device_key()) {
+            let current = match self
+                .pointer
+                .reads
+                .load::<EasySwitchHosts>(&record.device_key())
+            {
                 Some(Load::Ready(hosts)) => {
                     hosts.current.and_then(|slot| FlowHostSlot::new(slot).ok())
                 }

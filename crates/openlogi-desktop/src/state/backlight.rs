@@ -82,7 +82,7 @@ impl AppState {
     #[must_use]
     pub fn current_backlight_load(&self) -> BacklightLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.backlight_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -168,7 +168,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_backlight_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_backlight(key);
+        self.pointer.reads.retry::<BacklightState>(key);
         StateEvent::BacklightChanged(key.clone()).into()
     }
 
@@ -186,7 +186,7 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_backlight(key, route, self.ipc_sender(), cx);
+            .ensure::<BacklightState>(key, route, self.ipc_sender(), cx);
     }
 }
 
