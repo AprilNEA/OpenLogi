@@ -73,11 +73,9 @@ pub(super) struct Lights {
 impl Orchestrator {
     pub(super) fn watched_lights(&self) -> Vec<WatchedLight> {
         self.online_lights()
-            .filter_map(|(_, route, _)| {
-                Some(WatchedLight {
-                    route: route.clone(),
-                    model: litra_model_for_route(route)?,
-                })
+            .filter(|(_, route, _)| litra_model_for_route(route).is_some())
+            .map(|(_, route, _)| WatchedLight {
+                route: route.clone(),
             })
             .collect()
     }

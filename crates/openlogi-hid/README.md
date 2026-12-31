@@ -21,6 +21,7 @@ Public entry points include:
 - `set_keyboard_color_with` for a solid `openlogi_core::color::Rgb` over a selected feature,
   with the lighting worker retaining ownership through cleanup.
 - `dump_features` and `dump_reprog_reporting` for diagnostics.
+- `apply_litra`, `read_litra_state`, and `watch_litra` resolve the light model from the complete route.
 - `run_keyboard_capture_session` with a `KeyboardWanted` set of HID++
   `ControlId`s and keypad `GridKey`s; captured edges carry the corresponding
   `ButtonId` without a caller-supplied mapping.

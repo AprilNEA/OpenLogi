@@ -7,7 +7,7 @@ use openlogi_hid::inventory::persist::ProbeCacheStore;
 use openlogi_hid::pairing::ReceiverIdentityCache;
 use openlogi_hid::{
     ChannelPool, DeviceIoGate, DeviceRoute, Enumerator, FileProbeCacheStore, InventoryError,
-    LightWatch, LitraModel, PairingCommand, PairingEvent, ReceiverSelector,
+    LightWatch, PairingCommand, PairingEvent, ReceiverSelector,
 };
 use tokio::sync::mpsc;
 
@@ -119,19 +119,17 @@ impl HardwareContext {
     pub(super) async fn apply_litra(
         &self,
         route: &DeviceRoute,
-        model: LitraModel,
         command: LightCommand,
     ) -> Result<Option<LightState>, WriteError> {
-        openlogi_hid::write::apply_litra(&*self.backend, route, model, command).await
+        openlogi_hid::write::apply_litra(&*self.backend, route, command).await
     }
 
     /// `None` when only the light's raw report reaches it.
     pub(crate) async fn watch_litra(
         &self,
         route: &DeviceRoute,
-        model: LitraModel,
     ) -> Result<Option<LightWatch>, WriteError> {
-        openlogi_hid::write::watch_litra(&*self.backend, route, model).await
+        openlogi_hid::write::watch_litra(&*self.backend, route).await
     }
 
     fn from_parts(

@@ -23,8 +23,8 @@ use openlogi_device::backend::HidBackend;
 use openlogi_device::inventory::InventoryError;
 use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, LightingMethod, LitraModel,
-    PointerScaling, ReprogControlReporting, ScrollResolution, ScrollWheelMode, SidetoneLevel,
+    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, LightingMethod, PointerScaling,
+    ReprogControlReporting, ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -183,27 +183,20 @@ pub async fn walk_per_key_zones(
 /// `None` when only the Litra's raw report reaches it.
 pub async fn apply_litra(
     route: &DeviceRoute,
-    model: LitraModel,
     command: LightCommand,
 ) -> Result<Option<LightState>, WriteError> {
-    device::apply_litra(&*native_backend(), route, model, command).await
+    device::apply_litra(&*native_backend(), route, command).await
 }
 
 /// `None` when only the Litra's raw report reaches it, which reads nothing
 /// back.
-pub async fn read_litra_state(
-    route: &DeviceRoute,
-    model: LitraModel,
-) -> Result<Option<LightState>, WriteError> {
-    device::read_litra_state(&*native_backend(), route, model).await
+pub async fn read_litra_state(route: &DeviceRoute) -> Result<Option<LightState>, WriteError> {
+    device::read_litra_state(&*native_backend(), route).await
 }
 
 /// `None` when only the Litra's raw report reaches it, which announces nothing.
-pub async fn watch_litra(
-    route: &DeviceRoute,
-    model: LitraModel,
-) -> Result<Option<LightWatch>, WriteError> {
-    device::watch_litra(&*native_backend(), route, model).await
+pub async fn watch_litra(route: &DeviceRoute) -> Result<Option<LightWatch>, WriteError> {
+    device::watch_litra(&*native_backend(), route).await
 }
 
 /// Walk the HID++ feature table of the device `route` reaches.
