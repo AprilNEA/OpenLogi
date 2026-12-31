@@ -54,8 +54,8 @@ contents:
       mode: 0644
 
   # ── XDG desktop entry ───────────────────────────────────────────────────────
-  - src: packaging/linux/desktop/openlogi.desktop
-    dst: /usr/share/applications/openlogi.desktop
+  - src: packaging/linux/desktop/org.openlogi.openlogi.desktop
+    dst: /usr/share/applications/org.openlogi.openlogi.desktop
     file_info:
       mode: 0644
 
