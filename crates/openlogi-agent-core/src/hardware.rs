@@ -1601,7 +1601,7 @@ async fn write_native_wheel_mode(
 ///
 /// Resolves the configured colour (scaled by brightness, or black when the
 /// lighting is off) and writes every key over HID++ via
-/// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
+/// [`openlogi_hid::set_keyboard_color_with`]. A registry miss and write
 /// failures are logged, not surfaced.
 pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     match op.lighting(lighting) {
