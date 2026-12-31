@@ -8,7 +8,7 @@
 //! such a change the new setting, so a reconnect or an unrelated save must
 //! not undo it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use openlogi_core::config::{Config, ConfigRevision, LightSettings};
 use openlogi_core::device::{ChangedOnLight, LightCapabilities, LightState};
@@ -50,6 +50,26 @@ pub(super) struct LightWrite {
     pub(super) capabilities: LightCapabilities,
 }
 
+/// What the agent knows of the online lights beyond their saved settings.
+#[derive(Default)]
+pub(super) struct Lights {
+    /// `None` means the macOS watcher has not produced its first usable observation
+    /// yet.
+    camera_active: Option<bool>,
+    /// A camera-use transition clears these transient choices; they are never
+    /// written to the config.
+    pub(super) manual_power: BTreeMap<String, bool>,
+    states: BTreeMap<String, (DeviceRoute, LightState)>,
+    /// Stand in for the saved values until a save or a GUI write of that control
+    /// replaces them.
+    pub(super) changed_on_light: BTreeMap<String, ChangedOnLight>,
+    /// A reload replaces these as it replaces the changes above, and a failed write
+    /// puts back what is left. A write whose RPC is cancelled before it settles
+    /// leaves its claim here; it is never put back.
+    pub(super) writes: BTreeMap<u64, TakenLightChange>,
+    next_write: u64,
+}
+
 impl Orchestrator {
     pub(super) fn watched_lights(&self) -> Vec<WatchedLight> {
         self.online_lights()
@@ -67,7 +87,7 @@ impl Orchestrator {
         let Some(key) = self.online_light_key(route) else {
             return;
         };
-        self.light_states.insert(key, (route.clone(), state));
+        self.lights.states.insert(key, (route.clone(), state));
         self.publish_lights();
     }
 
@@ -78,16 +98,17 @@ impl Orchestrator {
             return;
         };
         let LightChange { state, on_light } = change;
-        self.light_states
+        self.lights
+            .states
             .insert(key.clone(), (route.clone(), state));
         let camera_linked = self
             .config
             .light(&key)
             .is_some_and(|light| light.auto_camera);
-        let changed = self.lights_changed_on_light.entry(key.clone()).or_default();
+        let changed = self.lights.changed_on_light.entry(key.clone()).or_default();
         if on_light.power {
             if camera_linked {
-                self.manual_light_overrides.insert(key.clone(), state.on);
+                self.lights.manual_power.insert(key.clone(), state.on);
             } else {
                 changed.enabled = Some(state.on);
             }
@@ -106,7 +127,7 @@ impl Orchestrator {
         }
         let changed = *changed;
         if changed.is_empty() {
-            self.lights_changed_on_light.remove(&key);
+            self.lights.changed_on_light.remove(&key);
         }
         if on_light == LightControls::default() {
             debug!(device = %key, ?state, "a light reads back a new state");
@@ -125,7 +146,7 @@ impl Orchestrator {
         command: LightCommand,
     ) -> Option<LightWriteClaim> {
         let key = self.online_light_key(route)?;
-        let changed = self.lights_changed_on_light.get_mut(&key)?;
+        let changed = self.lights.changed_on_light.get_mut(&key)?;
         let mut taken = ChangedOnLight::default();
         match command {
             LightCommand::Power(_) => taken.enabled = changed.enabled.take(),
@@ -137,15 +158,15 @@ impl Orchestrator {
             }
         }
         if changed.is_empty() {
-            self.lights_changed_on_light.remove(&key);
+            self.lights.changed_on_light.remove(&key);
         }
         if taken.is_empty() {
             return None;
         }
         self.publish_lights();
-        let claim = self.next_light_write;
-        self.next_light_write += 1;
-        self.light_writes.insert(
+        let claim = self.lights.next_write;
+        self.lights.next_write += 1;
+        self.lights.writes.insert(
             claim,
             TakenLightChange {
                 key,
@@ -157,7 +178,7 @@ impl Orchestrator {
 
     /// The light holds the user's choice, so what the write took is gone.
     pub fn light_written(&mut self, LightWriteClaim(claim): LightWriteClaim) {
-        self.light_writes.remove(&claim);
+        self.lights.writes.remove(&claim);
     }
 
     /// The light may still hold the value changed on it. That holds as well for a
@@ -167,11 +188,11 @@ impl Orchestrator {
         let Some(TakenLightChange {
             key,
             changed: taken,
-        }) = self.light_writes.remove(&claim)
+        }) = self.lights.writes.remove(&claim)
         else {
             return;
         };
-        let changed = self.lights_changed_on_light.entry(key).or_default();
+        let changed = self.lights.changed_on_light.entry(key).or_default();
         changed.enabled = changed.enabled.or(taken.enabled);
         changed.brightness_percent = changed.brightness_percent.or(taken.brightness_percent);
         changed.temperature_kelvin = changed.temperature_kelvin.or(taken.temperature_kelvin);
@@ -180,7 +201,16 @@ impl Orchestrator {
 
     #[cfg(test)]
     pub(super) fn claimed(&self, claim: &LightWriteClaim) -> Option<&TakenLightChange> {
-        self.light_writes.get(&claim.0)
+        self.lights.writes.get(&claim.0)
+    }
+
+    /// Parameter-only edits must not erase a transient manual choice while the light
+    /// remains camera-linked. Changing the policy invalidates it.
+    pub(super) fn forget_unlinked_manual_power(&mut self) {
+        let config = &self.config;
+        self.lights
+            .manual_power
+            .retain(|key, _| config.light(key).is_some_and(|light| light.auto_camera));
     }
 
     /// Also covers the changes that writes in flight took, so a write that fails
@@ -191,11 +221,11 @@ impl Orchestrator {
         source: ConfigSource<'_>,
     ) {
         let config = &self.config;
-        self.lights_changed_on_light.retain(|key, changed| {
+        self.lights.changed_on_light.retain(|key, changed| {
             forget_saved_changes(key, changed, previous, config, source);
             !changed.is_empty()
         });
-        self.light_writes.retain(|_, taken| {
+        self.lights.writes.retain(|_, taken| {
             forget_saved_changes(&taken.key, &mut taken.changed, previous, config, source);
             !taken.changed.is_empty()
         });
@@ -207,12 +237,13 @@ impl Orchestrator {
         let lights = self
             .online_lights()
             .filter_map(|(dev, route, _)| {
-                let (read_on, state) = self.light_states.get(&dev.config_key)?;
+                let (read_on, state) = self.lights.states.get(&dev.config_key)?;
                 (read_on == route).then(|| ObservedLight {
                     route: route.clone(),
                     state: *state,
                     changed_on_light: self
-                        .lights_changed_on_light
+                        .lights
+                        .changed_on_light
                         .get(&dev.config_key)
                         .copied()
                         .unwrap_or_default(),
@@ -231,13 +262,13 @@ impl Orchestrator {
     /// Only effective power is transient; persisted manual power and the remaining
     /// light settings are unchanged.
     pub fn set_camera_active(&mut self, active: bool) {
-        if self.camera_active == Some(active) {
+        if self.lights.camera_active == Some(active) {
             return;
         }
-        let previous = self.camera_active;
-        self.camera_active = Some(active);
+        let previous = self.lights.camera_active;
+        self.lights.camera_active = Some(active);
         self.observable.set_camera_active(active);
-        self.manual_light_overrides.clear();
+        self.lights.manual_power.clear();
         let mut applied = 0;
         for dev in self
             .devices
@@ -263,13 +294,13 @@ impl Orchestrator {
 
     pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
         let mut light = self.config.light(key)?;
-        if let Some(changed) = self.lights_changed_on_light.get(key) {
+        if let Some(changed) = self.lights.changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
         }
         if light.auto_camera {
-            if let Some(override_enabled) = self.manual_light_overrides.get(key) {
+            if let Some(override_enabled) = self.lights.manual_power.get(key) {
                 light.enabled = *override_enabled;
-            } else if let Some(active) = self.camera_active {
+            } else if let Some(active) = self.lights.camera_active {
                 light.enabled = active;
             }
         }
@@ -285,7 +316,8 @@ impl Orchestrator {
         }) else {
             return false;
         };
-        self.manual_light_overrides
+        self.lights
+            .manual_power
             .insert(device.config_key.clone(), enabled);
         true
     }
