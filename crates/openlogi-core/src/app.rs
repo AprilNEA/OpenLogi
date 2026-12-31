@@ -14,6 +14,7 @@ use std::fmt;
 use std::num::{NonZeroU32, TryFromIntError};
 use std::path::Path;
 
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 mod aliases;
@@ -58,6 +59,40 @@ impl fmt::Display for ProcessId {
     }
 }
 
+/// An identifier reported by the operating system, preserving its spelling and case.
+/// Profile selectors such as `app:editor` and `exe:editor.exe` are not OS identifiers.
+#[nutype(derive(
+    Clone,
+    Debug,
+    Display,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    AsRef,
+    From,
+    Serialize,
+    Deserialize
+))]
+pub struct AppId(String);
+
+impl AppId {
+    /// Borrow the exact OS identifier without normalizing it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+impl std::ops::Deref for AppId {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
 /// [`Self::id`] is the whole of the matching contract; [`Self::display_name`]
 /// exists only so a UI never has to show a reverse-DNS string to a human.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +108,7 @@ pub struct ForegroundApp {
     /// which is why a profile keyed by one of them will not match under
     /// another; an [`AppAlias`] lists one application's identifier on each
     /// platform for a profile that must.
-    pub id: String,
+    pub id: AppId,
     /// Equal to [`Self::id`] on the platforms that report no name of their own.
     pub display_name: String,
 }
@@ -83,9 +118,9 @@ impl ForegroundApp {
     /// report no name (X11's `WM_CLASS`, a Wayland `app_id`) is already close to
     /// readable.
     #[must_use]
-    pub fn unnamed(id: String) -> Self {
+    pub fn unnamed(id: AppId) -> Self {
         Self {
-            display_name: id.clone(),
+            display_name: id.as_str().to_owned(),
             id,
         }
     }

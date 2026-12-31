@@ -1753,7 +1753,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
 
 fn terminal_holds_secure_input() -> openlogi_ipc::SecureInput {
     openlogi_ipc::SecureInput::On(Some(openlogi_core::app::ForegroundApp {
-        id: "com.apple.Terminal".to_string(),
+        id: "com.apple.Terminal".into(),
         display_name: "Terminal".to_string(),
     }))
 }

@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
@@ -107,7 +107,7 @@ pub struct Orchestrator {
     config: Config,
     devices: Vec<AgentDevice>,
     current: usize,
-    current_app: Option<String>,
+    current_app: Option<AppId>,
     pointer_context: openlogi_hook::PointerContext,
     inventory: Inventory,
     reapply: Reapply,

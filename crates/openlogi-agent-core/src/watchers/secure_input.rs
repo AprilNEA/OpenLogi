@@ -109,7 +109,7 @@ mod tests {
     use openlogi_ipc::SecureInput;
 
     fn on(id: &str) -> SecureInput {
-        SecureInput::On(Some(ForegroundApp::unnamed(id.to_string())))
+        SecureInput::On(Some(ForegroundApp::unnamed(id.into())))
     }
 
     #[test]
@@ -172,7 +172,7 @@ mod tests {
         let app = || -> Option<ForegroundApp> { panic!("read the app while off") };
         assert_eq!(sample(|| false, app), SecureInput::Off);
         assert_eq!(
-            sample(|| true, || Some(ForegroundApp::unnamed("x".to_string()))),
+            sample(|| true, || Some(ForegroundApp::unnamed("x".into()))),
             on("x")
         );
         assert_eq!(sample(|| true, || None), SecureInput::On(None));

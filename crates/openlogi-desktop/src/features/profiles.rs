@@ -500,7 +500,7 @@ mod tests {
             let recent: Vec<ForegroundApp> = recent
                 .iter()
                 .map(|(id, name)| ForegroundApp {
-                    id: (*id).to_string(),
+                    id: (*id).into(),
                     display_name: (*name).to_string(),
                 })
                 .collect();

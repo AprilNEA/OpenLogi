@@ -458,7 +458,7 @@ mod tests {
     }
 
     fn front(state: &ObservableState, id: &str) {
-        state.set_foreground(Some(ForegroundApp::unnamed(id.to_string())));
+        state.set_foreground(Some(ForegroundApp::unnamed(id.into())));
     }
 
     fn recent(state: &ObservableState) -> Vec<String> {
@@ -467,7 +467,7 @@ mod tests {
             .foreground
             .recent
             .into_iter()
-            .map(|app| app.id)
+            .map(|app| app.id.into_inner())
             .collect()
     }
 
@@ -491,7 +491,7 @@ mod tests {
 
         assert_eq!(
             state.snapshot().foreground.current.map(|app| app.id),
-            Some(APP_ID.to_string()),
+            Some(APP_ID.into()),
             "current mirrors the matcher, unfiltered"
         );
         assert_eq!(recent(&state), ["com.apple.Safari"]);
@@ -520,7 +520,7 @@ mod tests {
         rx.mark_unchanged();
 
         state.set_foreground(Some(ForegroundApp {
-            id: "com.example.App".to_string(),
+            id: "com.example.App".into(),
             display_name: "Renamed".to_string(),
         }));
 

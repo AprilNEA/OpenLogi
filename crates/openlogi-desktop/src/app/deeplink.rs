@@ -31,7 +31,7 @@ pub(crate) struct Deeplinks {
 enum Page {
     Device(DeviceLink),
     /// Holds a [`ForegroundApp::id`](openlogi_core::app::ForegroundApp::id).
-    AppProfile(String),
+    AppProfile(openlogi_core::app::AppId),
     /// `key` is the camera's settings key.
     Camera {
         key: String,

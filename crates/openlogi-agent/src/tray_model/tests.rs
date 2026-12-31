@@ -93,7 +93,7 @@ const LIGHTSPEED: u16 = 0xc539;
 
 fn app(id: &str, name: &str) -> ForegroundApp {
     ForegroundApp {
-        id: id.to_owned(),
+        id: id.into(),
         display_name: name.to_owned(),
     }
 }
@@ -468,7 +468,7 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
     assert_eq!(row.summary(), "Buttons of its own: 3");
     assert_eq!(
         row.current.profile,
-        DeeplinkCommand::OpenAppProfile("com.apple.Safari".to_owned())
+        DeeplinkCommand::OpenAppProfile("com.apple.Safari".into())
     );
     assert_eq!(
         row.recent

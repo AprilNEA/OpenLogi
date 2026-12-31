@@ -214,7 +214,7 @@ mod tests {
     use super::*;
 
     fn app(id: &str) -> ForegroundApp {
-        ForegroundApp::unnamed(id.to_owned())
+        ForegroundApp::unnamed(id.into())
     }
 
     #[test]

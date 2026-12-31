@@ -266,7 +266,7 @@ fn context_on_session(
         return Ok(None);
     };
     Ok(Some(PointerContext {
-        app: Some(ForegroundApp::unnamed(app_id)),
+        app: Some(ForegroundApp::unnamed(app_id.into())),
         target,
     }))
 }

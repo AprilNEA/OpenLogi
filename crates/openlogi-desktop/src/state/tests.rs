@@ -193,7 +193,7 @@ pub(super) fn state_with_a_known_mouse() -> AppState {
 
 fn app(id: &str, display_name: &str) -> ForegroundApp {
     ForegroundApp {
-        id: id.to_string(),
+        id: id.into(),
         display_name: display_name.to_string(),
     }
 }
