@@ -21,6 +21,7 @@ pub struct HardwareContext {
     channel_pool: ChannelPool,
     probe_cache: Option<Arc<dyn ProbeCacheStore>>,
     receiver_identities: ReceiverIdentityCache,
+    pub(super) light_order: super::WriteOrder,
 }
 
 impl HardwareContext {
@@ -70,7 +71,6 @@ impl HardwareContext {
         route: &DeviceRoute,
         command: LightCommand,
     ) -> Result<(), WriteError> {
-        super::light::cancel_light_reapply(route);
         super::light::apply_light(self, route, command).await
     }
 
@@ -153,6 +153,7 @@ impl HardwareContext {
             channel_pool,
             probe_cache,
             receiver_identities: ReceiverIdentityCache::default(),
+            light_order: super::WriteOrder::default(),
         }
     }
 }
