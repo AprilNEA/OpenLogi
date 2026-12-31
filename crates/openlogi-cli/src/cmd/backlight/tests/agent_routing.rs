@@ -8,7 +8,7 @@ use openlogi_core::device::{
 use openlogi_core::hid::WriteError;
 use openlogi_ipc::client::ProtocolSkew;
 use openlogi_ipc::testing::{Answer, in_memory_agent};
-use openlogi_ipc::{AgentRequest, AgentResponse, AgentStatus, ForegroundApps};
+use openlogi_ipc::{AgentRequest, AgentResponse};
 
 use super::*;
 
@@ -16,18 +16,6 @@ type Step = Box<dyn FnOnce(AgentRequest) -> Answer + Send>;
 
 fn snapshot() -> AgentSnapshot {
     AgentSnapshot {
-        status: AgentStatus {
-            accessibility_granted: false,
-            hook_installed: false,
-            launch_at_login: false,
-            inventory: InventoryHealth::Ready,
-            protocol_version: 0,
-            agent_version: "test-agent".into(),
-            input_monitoring_granted: true,
-            hid_open_failures: false,
-            secure_input: openlogi_ipc::SecureInput::Off,
-            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
-        },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {
                 name: "Test Bolt receiver".into(),
@@ -48,16 +36,7 @@ fn snapshot() -> AgentSnapshot {
                 hidpp10: false,
             }],
         }],
-        standalone: Vec::new(),
-        camera_active: false,
-        pairing: None,
-        foreground: ForegroundApps {
-            current: None,
-            recent: Vec::new(),
-        },
-        lights: Vec::new(),
-        flow: openlogi_ipc::FlowStatus::default(),
-        config_revision: openlogi_core::config::ConfigRevision::default(),
+        ..openlogi_ipc::testing::snapshot()
     }
 }
 
