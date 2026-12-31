@@ -14,8 +14,9 @@
 //!
 //! Cards that would overlap are pushed apart as little as possible without
 //! changing their order (see [`spread_at_offsets`]). The leaders above the board
-//! then share one slope, and [`uncross`] pairs the cards beside it with their
-//! keys. `proofs/OpenLogi/Leaders/Keyboard.lean` proves that no two leaders of a
+//! then share one slope and pass between the keys of a row above their own (see
+//! [`passage`]), and [`uncross`] pairs the cards beside it with their keys.
+//! `proofs/OpenLogi/Leaders/Keyboard.lean` proves that no two leaders of a
 //! keyboard cross; change the Lean model with this file.
 
 use super::{CALLOUT_BAND_H, KEY_CALLOUT_H, KEY_CALLOUT_TOP_LOWER, KEY_CALLOUT_TOP_UPPER};
@@ -29,6 +30,10 @@ const KEY_CALLOUT_MIN_W: f32 = 44.;
 const KEY_CALLOUT_TIGHT_W: f32 = 26.;
 /// On each side of a leader that drops between two lower cards.
 const LEADER_CLEARANCE: f32 = 7.;
+/// From a leader to the marker of a key it passes on the way to a lower row.
+/// Wide enough for a marker that sits off the middle of its key: the K650's
+/// media markers are about 5 px to the right of it.
+const KEY_CLEARANCE: f32 = 14.;
 /// Where the leaders above the board start their slant toward their keys.
 const RUN_Y: f32 = KEY_CALLOUT_TOP_LOWER + KEY_CALLOUT_H + 6.;
 const SIDE_CARD_W: f32 = KEY_CALLOUT_MAX_W;
@@ -103,8 +108,11 @@ pub(super) fn callout_layout(markers: &[(f32, f32)], img_w: f32, img_h: f32) -> 
     };
     let in_band =
         |band: Band| -> Vec<usize> { (0..markers.len()).filter(|&i| bands[i] == band).collect() };
-    place_cards_above(&mut layout, in_band(Band::Above), &keys, img_h);
-    let top = CALLOUT_BAND_H + last_row_above(markers) * img_h;
+    let (row_top, row_end) = fullest_row(markers);
+    let to_pane_y = |y: f32| CALLOUT_BAND_H + y * img_h;
+    let above = in_band(Band::Above);
+    place_cards_above(&mut layout, above, &keys, to_pane_y(row_top), img_h);
+    let top = to_pane_y(row_end);
     for column in [Column::Right, Column::Left] {
         let beside = in_band(Band::Beside(column));
         place_cards_beside(&mut layout, beside, &keys, column, (img_w, img_h), top);
@@ -122,11 +130,11 @@ pub(super) fn side_bands_width(markers: &[(f32, f32)]) -> f32 {
 }
 
 fn bands(markers: &[(f32, f32)]) -> Vec<Band> {
-    let last_above = last_row_above(markers);
+    let (_, row_end) = fullest_row(markers);
     markers
         .iter()
         .map(|&(x, y)| {
-            if y <= last_above {
+            if y <= row_end {
                 Band::Above
             } else if x < 0.5 {
                 Band::Beside(Column::Left)
@@ -137,25 +145,32 @@ fn bands(markers: &[(f32, f32)]) -> Vec<Band> {
         .collect()
 }
 
-/// The lowest marker of the row that holds the most keys.
-fn last_row_above(markers: &[(f32, f32)]) -> f32 {
+/// The highest and the lowest marker of the row that holds the most keys.
+fn fullest_row(markers: &[(f32, f32)]) -> (f32, f32) {
     let mut ys: Vec<f32> = markers.iter().map(|&(_, y)| y).collect();
     ys.sort_by(f32::total_cmp);
     ys.chunk_by(|a, b| b - a < ROW_BAND)
         .max_by_key(|row| row.len())
-        .and_then(|row| row.last().copied())
-        .unwrap_or(0.)
+        .and_then(|row| Some((*row.first()?, *row.last()?)))
+        .unwrap_or_default()
 }
 
 /// Neighbours in different lanes stay far enough apart for an upper leader to
 /// pass the lower card; neighbours in one lane, a whole card plus that room.
+/// The last row with cards here starts at `row_top`.
 fn place_cards_above(
     layout: &mut CalloutLayout,
     mut above: Vec<usize>,
     keys: &[(f32, f32)],
+    row_top: f32,
     img_h: f32,
 ) {
-    above.sort_by(|&a, &b| keys[a].0.total_cmp(&keys[b].0));
+    // Of two keys in one column the upper one goes first, so the leader of the
+    // lower one passes it on the right.
+    above.sort_by(|&a, &b| {
+        let ((ax, ay), (bx, by)) = (keys[a], keys[b]);
+        ax.total_cmp(&bx).then(ay.total_cmp(&by))
+    });
     let xs: Vec<f32> = above.iter().map(|&i| keys[i].0).collect();
     let width = band_card_width(&xs, layout.pane_w);
     let apart = width / 2. + LEADER_CLEARANCE;
@@ -174,15 +189,8 @@ fn place_cards_above(
         offsets = card_offsets(&lanes, apart);
     }
     let centres = spread_at_offsets(&xs, &offsets, width / 2., layout.pane_w - width / 2.);
-    // How far a leader moves sideways per unit of height: 45°, or more where a
-    // key near the board's edge leaves less room. One slope for all of them
-    // keeps them in the order of their keys.
-    let slope = ordered
-        .iter()
-        .zip(&centres)
-        .map(|(&(x, y), centre)| (x - centre).abs() / (y - RUN_Y))
-        .fold(1., f32::max);
-    for ((&i, centre), lane) in above.iter().zip(centres).zip(lanes) {
+    let leaders = leaders_above(&ordered, &centres, row_top);
+    for (((&i, centre), lane), mut leader) in above.iter().zip(centres).zip(lanes).zip(leaders) {
         let top = match lane {
             Lane::Lower => KEY_CALLOUT_TOP_LOWER,
             Lane::Upper => KEY_CALLOUT_TOP_UPPER,
@@ -192,16 +200,89 @@ fn place_cards_above(
             top,
             width,
         };
-        let (x, y) = keys[i];
-        let run_end = RUN_Y + (x - centre).abs() / slope;
-        let mut corners = vec![
-            (centre, top + KEY_CALLOUT_H),
-            (centre, RUN_Y),
-            (x, run_end),
-            (x, y),
-        ];
-        corners.dedup();
-        layout.leaders[i] = corners;
+        leader.insert(0, (centre, top + KEY_CALLOUT_H));
+        layout.leaders[i] = leader;
+    }
+}
+
+/// The leaders to `keys` from [`RUN_Y`] on, where each starts below the middle
+/// of its card. Where rows lie above the one that starts at `row_top`, the
+/// leaders to that row first pass between the keys of those rows and turn to
+/// their own keys below them.
+fn leaders_above(keys: &[(f32, f32)], centres: &[f32], row_top: f32) -> Vec<Vec<(f32, f32)>> {
+    let upper: Vec<(f32, f32)> = keys.iter().copied().filter(|&(_, y)| y < row_top).collect();
+    let upper_xs: Vec<f32> = upper.iter().map(|&(x, _)| x).collect();
+    let (upper_top, upper_end) = upper
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(top, end), &(_, y)| {
+            (top.min(y), end.max(y))
+        });
+    let turn_y = f32::midpoint(upper_end, row_top);
+    let passages: Vec<f32> = keys
+        .iter()
+        .map(|&(x, y)| {
+            if y < row_top {
+                x
+            } else {
+                passage(x, &upper_xs)
+            }
+        })
+        .collect();
+    let slope = shared_slope(
+        keys.iter()
+            .zip(&passages)
+            .zip(centres)
+            .map(|((&(_, y), passage), centre)| (passage - centre, y.min(upper_top) - RUN_Y)),
+    );
+    let last_slope = shared_slope(
+        keys.iter()
+            .zip(&passages)
+            .map(|(&(x, y), passage)| (x - passage, y - turn_y)),
+    );
+    keys.iter()
+        .zip(passages)
+        .zip(centres)
+        .map(|((&(x, y), passage), &centre)| {
+            let mut corners = vec![
+                (centre, RUN_Y),
+                (passage, RUN_Y + (passage - centre).abs() / slope),
+            ];
+            if y >= row_top && !upper.is_empty() {
+                corners.push((passage, turn_y));
+                corners.push((x, turn_y + (x - passage).abs() / last_slope));
+            }
+            corners.push((x, y));
+            corners.dedup();
+            corners
+        })
+        .collect()
+}
+
+/// How far leaders move sideways per unit of height: 45°, or more where one of
+/// `moves`, each a sideways distance and the height it has for that, needs it.
+/// One slope for all of them keeps the leaders in the order of their keys.
+fn shared_slope(moves: impl Iterator<Item = (f32, f32)>) -> f32 {
+    moves
+        .map(|(sideways, height)| sideways.abs() / height)
+        .fold(1., f32::max)
+}
+
+/// Where the leader to a key at `x` passes the rows above that key, whose keys
+/// are at `upper`, in order: straight above its own key, or as near to that as
+/// [`KEY_CLEARANCE`] from the keys on both sides allows. A gap too narrow for
+/// that is passed in the middle.
+fn passage(x: f32, upper: &[f32]) -> f32 {
+    let (before, after) = upper.split_at(upper.partition_point(|&key| key <= x));
+    let lo = before
+        .last()
+        .map_or(f32::NEG_INFINITY, |key| key + KEY_CLEARANCE);
+    let hi = after
+        .first()
+        .map_or(f32::INFINITY, |key| key - KEY_CLEARANCE);
+    if lo > hi {
+        f32::midpoint(lo, hi)
+    } else {
+        x.clamp(lo, hi)
     }
 }
 

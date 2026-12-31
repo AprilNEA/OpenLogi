@@ -590,10 +590,21 @@ fn a_crowded_row_pushes_cards_apart_without_crossing() {
     assert_clean_callouts(&layout);
 }
 
+fn distance(p: (f32, f32), segment: &[(f32, f32)]) -> f32 {
+    let [a, b] = segment else {
+        panic!("a segment has two ends");
+    };
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let along = ((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy);
+    let t = along.clamp(0., 1.);
+    (a.0 + t * dx - p.0).hypot(a.1 + t * dy - p.1)
+}
+
 /// The key markers of the K650, whose 24 top-row and media keys hardly fit the
-/// band, and of the K620, which marks one key twice.
+/// band, of the K370, whose media keys sit right above the F keys, and of the
+/// K620, which marks one key twice.
 #[test]
-fn a_full_size_board_keeps_every_card_on_screen_and_every_leader_uncrossed() {
+fn a_full_size_board_keeps_cards_on_screen_and_leaders_off_other_keys() {
     let row = |y: f32, xs: &[f32]| -> Vec<(f32, f32)> {
         xs.iter().map(|x| (x / 100., y / 100.)).collect()
     };
@@ -623,12 +634,35 @@ fn a_full_size_board_keeps_every_card_on_screen_and_every_leader_uncrossed() {
         row(83.5, &[60.2, 60.2]),
     ]
     .concat();
-    for markers in [k650, k620] {
+    let k370 = [
+        row(3.8, &[11.3, 16.5, 21.5, 26.5, 32.3, 37.3, 42.3, 47.3]),
+        row(
+            13.5,
+            &[
+                9., 13.3, 17.6, 21.9, 29.1, 33.4, 37.7, 42.1, 49.2, 53.6, 57.9, 62.3, 72., 76.4,
+            ],
+        ),
+    ]
+    .concat();
+    for markers in [k650, k620, k370] {
         for pane_w in [MIN_WINDOW_W - KEYS_HORIZONTAL_RESERVE, KEYBOARD_W] {
             let img_w = pane_w - side_bands_width(&markers);
-            let layout = callout_layout(&markers, img_w, img_w * 728. / 1872.);
+            let img_h = img_w * 728. / 1872.;
+            let layout = callout_layout(&markers, img_w, img_h);
 
             assert_clean_callouts(&layout);
+            for (own, leader) in markers.iter().zip(&layout.leaders) {
+                for other in markers.iter().filter(|&other| other != own) {
+                    let key = (
+                        layout.image_left + other.0 * img_w,
+                        CALLOUT_BAND_H + other.1 * img_h,
+                    );
+                    assert!(
+                        leader.windows(2).all(|part| distance(key, part) > 5.),
+                        "the leader to {own:?} runs over the key at {other:?}: {leader:?}"
+                    );
+                }
+            }
             for card in &layout.cards {
                 let (left, top, right, bottom) = card_box(card, -0.01);
                 assert!(
