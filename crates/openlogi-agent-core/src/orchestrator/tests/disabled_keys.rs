@@ -83,7 +83,8 @@ impl Keyboard {
 
     fn configure(&self, shared: &SharedHandles) {
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .sync_policy(&self.route, Some(DisableKeysMask::CAPS_LOCK));
     }
 
@@ -159,7 +160,8 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     let route = orchestrator.devices[0].route.clone().expect("direct route");
     drop(
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .begin(&route, Some(DisableKeysMask::EMPTY)),
     );
     orchestrator.refresh_inventory_for_settings_confirmation(
@@ -219,7 +221,8 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     .await
     .expect("reload applies saved policy");
     let (_, ticket) = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .policy(&keyboard.route)
         .expect("saved policy");
     assert!(ticket.turn().await.is_some());
@@ -955,7 +958,8 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
     assert!(config.adopt_route(&canonical, legacy, None));
     let (_, before_adoption) = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .policy(&route)
         .expect("old policy");
     orchestrator.reload_config(config.clone());
@@ -965,7 +969,11 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
     );
     config.set_disabled_keys(canonical.as_str(), BTreeSet::new());
     orchestrator.reload_config(config.clone());
-    let (policy, ticket) = shared.disabled_keys_order.policy(&route).expect("policy");
+    let (policy, ticket) = shared
+        .write_orders
+        .disabled_keys
+        .policy(&route)
+        .expect("policy");
     assert_eq!(policy, Some(DisableKeysMask::EMPTY));
     tokio::time::timeout(Duration::from_secs(2), async {
         keyboard.write_notice.notified().await;

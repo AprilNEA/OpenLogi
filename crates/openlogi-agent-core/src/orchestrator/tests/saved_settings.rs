@@ -409,7 +409,7 @@ async fn a_superseded_fn_lock_is_not_saved() {
         let settings = agent.settings.clone();
         let device = agent.device.clone();
         let older = tokio::spawn(async move { settings.set_fn_lock(&device, false).await });
-        while shared.fn_lock_order.requested(&agent.route) == 0 {
+        while shared.write_orders.fn_lock.requested(&agent.route) == 0 {
             assert!(
                 !older.is_finished(),
                 "the older change ended before its write: {:?}",

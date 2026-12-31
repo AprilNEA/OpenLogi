@@ -13,33 +13,21 @@
 //! [`DpiCycleState::capabilities`]: crate::DpiCycleState::capabilities
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
-use openlogi_hid::{ChannelRegistry, DeviceRoute};
+use openlogi_hid::DeviceRoute;
 use openlogi_ipc::LockKeyChange;
-use tokio::sync::watch;
 use tracing::{debug, info};
 
-use crate::DpiCycles;
 use crate::action_ring::ActionRingSessionSpec;
-use crate::capture_plan::CapturePublication;
-use crate::flow::FlowController;
-use crate::hardware::{HardwareContext, KeptOsLayouts, WriteOrder};
+use crate::hardware::{HardwareContext, KeptOsLayouts};
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
-use crate::receiver_access::ReceiverAccess;
-use crate::runtime::hook::HookMaps;
-use crate::runtime::scroll::ScrollPreferences;
-use crate::watchers::host_switch::{HostSwitchLink, LinkedHostSwitch};
-use crate::watchers::key_display::KeyDisplaySpec;
-use crate::watchers::keyboard::KeyboardSpec;
-use crate::watchers::light::WatchedLight;
 
 mod devices;
 mod inventory;
@@ -60,6 +48,7 @@ pub use shared_handles::SharedHandles;
 use devices::{FollowerCookieState, is_hidpp_device, stable_id};
 use inventory::Inventory;
 use lights::Lights;
+use publish::Publications;
 use reapply::Reapply;
 use reload::desktop_switch;
 
@@ -120,17 +109,9 @@ pub struct Orchestrator {
     /// only while the broader mouse-remapping path is available so losing the hook
     /// leaves the side buttons native.
     os_mouse_hook_available: bool,
-    #[cfg(test)]
-    published_scroll_inversion: std::sync::atomic::AtomicBool,
-    /// Private producer halves keep the orchestrator's single-writer contract
-    /// structural.
-    capture_plans_tx: watch::Sender<Arc<CapturePublication>>,
-    keyboard_specs_tx: watch::Sender<Arc<Vec<KeyboardSpec>>>,
-    key_display_specs_tx: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
-    host_switch_links_tx: watch::Sender<Arc<Vec<HostSwitchLink>>>,
-    watched_lights_tx: watch::Sender<Arc<Vec<WatchedLight>>>,
+    publications: Publications,
     shared: SharedHandles,
-    /// Every mutator below that changes one of its facts republishes here, so the
+    /// Every mutator that changes one of its facts republishes here, so the
     /// cell cannot go stale behind a new code path.
     observable: Arc<ObservableState>,
     low_battery: LowBatteryWatch,
@@ -156,60 +137,9 @@ impl Orchestrator {
         observable: Arc<ObservableState>,
         hardware: HardwareContext,
     ) -> Self {
-        let (capture_plans_tx, capture_plans) =
-            watch::channel(Arc::new(CapturePublication::default()));
-        let (keyboard_specs_tx, keyboard_specs) = watch::channel(Arc::new(Vec::new()));
-        let (key_display_specs_tx, key_display_specs) = watch::channel(Arc::new(Vec::new()));
-        let (host_switch_links_tx, host_switch_links) = watch::channel(Arc::new(Vec::new()));
-        let (watched_lights_tx, watched_lights) = watch::channel(Arc::new(Vec::new()));
         openlogi_inject::set_desktop_switch(desktop_switch(&config.app_settings));
-        let receiver_access = ReceiverAccess::default();
-        let channel_registry = ChannelRegistry::default();
-        let flow = FlowController::new(
-            &config.flow,
-            Arc::clone(&observable),
-            channel_registry.clone(),
-            hardware.channel_pool(),
-            receiver_access.clone(),
-            hardware.device_io(),
-        );
-        let shared = SharedHandles {
-            device_io: hardware.device_io(),
-            channel_pool: hardware.channel_pool(),
-            hardware,
-            hook_maps: Arc::new(RwLock::new(HookMaps::default())),
-            keyboard_bindings: Arc::new(RwLock::new(config.keyboard.bindings.clone())),
-            scroll_preferences: Arc::new(ScrollPreferences::new(
-                config.app_settings.smooth_scroll,
-                config.app_settings.vertical_scroll_sensitivity,
-            )),
-            dpi_cycle: Arc::new(RwLock::new(DpiCycles::default())),
-            capture_plans,
-            capture_channel: Arc::new(RwLock::new(None)),
-            channel_registry,
-            keyboard_specs,
-            keyboard_channel: Arc::new(RwLock::new(None)),
-            key_display_specs,
-            capture_rearm_generation: Arc::new(AtomicU64::new(0)),
-            receiver_access,
-            flow,
-            transport_turns: crate::hardware::TransportTurns::default(),
-            linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
-            host_switch_links,
-            watched_lights,
-            fn_lock_order: WriteOrder::default(),
-            report_rate_order: WriteOrder::default(),
-            pointer_speeds: Arc::default(),
-            force_sensing_order: WriteOrder::default(),
-            sidetone_order: WriteOrder::default(),
-            backlight_order: WriteOrder::default(),
-            host_name_order: WriteOrder::default(),
-            host_switch_order: WriteOrder::default(),
-            follower_cookie_order: WriteOrder::default(),
-            disabled_keys_order: WriteOrder::default(),
-            inventory_refresh: Arc::new(RwLock::new(None)),
-            reaching: None,
-        };
+        let publications = Publications::default();
+        let shared = SharedHandles::new(&config, &observable, hardware, &publications);
         let orch = Self {
             config,
             devices: Vec::new(),
@@ -226,13 +156,7 @@ impl Orchestrator {
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),
             os_mouse_hook_available: false,
-            #[cfg(test)]
-            published_scroll_inversion: std::sync::atomic::AtomicBool::new(false),
-            capture_plans_tx,
-            keyboard_specs_tx,
-            key_display_specs_tx,
-            host_switch_links_tx,
-            watched_lights_tx,
+            publications,
             shared,
             observable,
             low_battery: LowBatteryWatch::default(),
@@ -294,7 +218,7 @@ impl Orchestrator {
             return;
         }
         debug!(key, slot, "Easy-Switch action → switching host");
-        let ticket = self.shared.host_switch_order.request(&route);
+        let ticket = self.shared.write_orders.host_switch.request(&route);
         crate::hardware::switch_host_in_background(
             self.shared.device(&route),
             ticket,
