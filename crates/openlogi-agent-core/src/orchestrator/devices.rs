@@ -2,7 +2,6 @@
 //! way the GUI carousel is, then diffed across ticks into the volatile-settings
 //! re-apply plan, the host-switch links, and the follower cookie writes.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
@@ -277,44 +276,6 @@ pub(super) fn build_devices(
             .then_with(|| a.model_key.cmp(&b.model_key))
     });
     devices
-}
-
-pub(super) fn bump_settings_epoch(epochs: &mut Vec<(DeviceRoute, u64)>, route: &DeviceRoute) {
-    match epochs.iter_mut().find(|(known, _)| known == route) {
-        Some((_, epoch)) => *epoch = epoch.wrapping_add(1),
-        None => epochs.push((route.clone(), 1)),
-    }
-}
-
-/// Agent decisions keep the raw snapshot, whose revision only a device report
-/// moves.
-pub(super) fn published_inventories<'a>(
-    inventories: &'a [DeviceInventory],
-    epochs: &[(DeviceRoute, u64)],
-) -> Cow<'a, [DeviceInventory]> {
-    if epochs.is_empty() {
-        return Cow::Borrowed(inventories);
-    }
-    Cow::Owned(
-        inventories
-            .iter()
-            .map(|inventory| {
-                let mut published = inventory.clone();
-                for paired in &mut published.paired {
-                    let epoch = DeviceRoute::for_slot(inventory, paired.slot).and_then(|route| {
-                        epochs
-                            .iter()
-                            .find(|(known, _)| *known == route)
-                            .map(|(_, epoch)| *epoch)
-                    });
-                    if let Some(epoch) = epoch {
-                        paired.settings_revision = paired.settings_revision.wrapping_add(epoch);
-                    }
-                }
-                published
-            })
-            .collect(),
-    )
 }
 
 /// One saved device can still occupy more than one Bolt slot.
@@ -616,10 +577,9 @@ pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) 
     {
         return false;
     }
-    if let (DeviceIdentity::Serial(before), DeviceIdentity::Serial(after)) = (
-        DeviceIdentity::from_parts(previous.serial.as_deref(), previous.unit_id),
-        DeviceIdentity::from_parts(next.serial.as_deref(), next.unit_id),
-    ) && before != after
+    if let (DeviceIdentity::Serial(before), DeviceIdentity::Serial(after)) =
+        (previous.identity(), next.identity())
+        && before != after
     {
         return false;
     }

@@ -1,7 +1,7 @@
 //! An unrelated save must never undo a change made on the light itself.
 
 use super::*;
-use crate::orchestrator::LightWrite;
+use crate::orchestrator::lights::LightWrite;
 use openlogi_core::device::{LightValueRange, LightValueUnit};
 
 const KEY: &str = "raw:046d:c900:ff43:0202:serial:glow";
