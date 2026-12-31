@@ -16,6 +16,11 @@
 //! agent publishes a write before it answers it. So an answer moves its
 //! control only when no snapshot came after the choice. One that did may
 //! already hold the write and a later change made on the microphone.
+//!
+//! One that did may also be older than the write. So the agent link reads the
+//! state again after each successful write, and hands over that snapshot
+//! before the answer. The reading under the choice is then never older than
+//! the write.
 
 use std::mem::discriminant;
 

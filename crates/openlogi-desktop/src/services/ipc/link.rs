@@ -34,6 +34,8 @@ pub(super) enum ConnectionEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplyVerdict {
     Delivered,
+    /// Kept for [`ConnectionOwner::publish_state`].
+    AwaitsState,
     DeliveredAndLostLink,
     DiscardedStale,
 }
@@ -42,6 +44,8 @@ pub(super) struct LiveConnection {
     generation: u64,
     observer: Observer<Observation>,
     in_flight: tokio::task::JoinSet<(u64, PendingDelivery)>,
+    /// Answers whose state the observer has not read yet.
+    awaiting_state: Vec<PendingDelivery>,
 }
 
 pub(super) enum ConnectionState {
@@ -169,6 +173,9 @@ impl ConnectionOwner {
             );
             if let ConnectionState::Up(mut live) = previous {
                 drop(live.observer);
+                for delivery in live.awaiting_state {
+                    delivery.settle_retired(updates);
+                }
                 live.in_flight.abort_all();
                 while let Some(finished) = live.in_flight.join_next().await {
                     if let Ok((_generation, delivery)) = finished {
@@ -190,11 +197,22 @@ impl ConnectionOwner {
         }
     }
 
-    /// The buffered phase of an observation begun before a pairing command must not
-    /// overwrite the command's completion or newly started flow.
+    /// Read the whole state again, and drop the observation in flight. The buffered
+    /// phase of one begun before a pairing command must not overwrite the command's
+    /// completion or newly started flow.
     pub(super) fn refresh_state(&mut self) {
         if let ConnectionState::Up(live) = &mut self.state {
             live.observer = Observer::state(live.observer.client().clone());
+        }
+    }
+
+    /// Hand the GUI what the observer read, then the answers that waited for it.
+    pub(super) fn publish_state(&mut self, snapshot: Box<AgentSnapshot>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::Snapshot(snapshot));
+        if let ConnectionState::Up(live) = &mut self.state {
+            for delivery in live.awaiting_state.drain(..) {
+                delivery.deliver(updates);
+            }
         }
     }
 
@@ -219,6 +237,7 @@ impl ConnectionOwner {
             generation,
             observer: Observer::state(client),
             in_flight: tokio::task::JoinSet::new(),
+            awaiting_state: Vec::new(),
         });
     }
 
@@ -275,6 +294,14 @@ impl ConnectionOwner {
     ) -> ReplyVerdict {
         if self.active_generation() != Some(generation) {
             return ReplyVerdict::DiscardedStale;
+        }
+        if delivery.follows_state()
+            && let ConnectionState::Up(live) = &mut self.state
+        {
+            live.awaiting_state.push(delivery);
+            // The observation in flight can predate the answer.
+            self.refresh_state();
+            return ReplyVerdict::AwaitsState;
         }
         let lost = delivery.transport().is_err();
         delivery.deliver(updates);

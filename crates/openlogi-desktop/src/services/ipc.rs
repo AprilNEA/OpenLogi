@@ -427,7 +427,7 @@ async fn observe_loop(
         };
         match woken {
             Woken::Connection(ConnectionEvent::Observed(Ok(Some(snapshot)))) => {
-                let _ = update_tx.send(GuiUpdate::Snapshot(snapshot));
+                connection.publish_state(snapshot, update_tx);
             }
             // The agent's heartbeat or a stale observe reply.
             Woken::Connection(ConnectionEvent::Observed(Ok(None))) => {}

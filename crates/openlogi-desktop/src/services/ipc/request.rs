@@ -85,6 +85,7 @@ type DeliveryPublisher = Box<dyn FnOnce(DeliveryMode, &UpdateSender) + Send>;
 pub(super) struct PendingDelivery {
     publish: DeliveryPublisher,
     completion: Result<ReplyStatus, LinkLost>,
+    follows_state: bool,
 }
 
 impl PendingDelivery {
@@ -103,6 +104,11 @@ impl PendingDelivery {
         }
     }
 
+    /// [`Request::follows_state`] of the answer held here.
+    pub(super) const fn follows_state(&self) -> bool {
+        self.follows_state
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(
         transport: Result<(), LinkLost>,
@@ -111,6 +117,7 @@ impl PendingDelivery {
         Self {
             publish: Box::new(move |_mode, updates| publish(updates)),
             completion: transport.map(|()| ReplyStatus::Answered),
+            follows_state: false,
         }
     }
 }
@@ -122,6 +129,13 @@ pub(super) trait Request: Send + 'static {
         &self,
         client: &AgentClient,
     ) -> impl Future<Output = Result<Self::Answer, RpcError>> + Send;
+
+    /// Whether the GUI must get the agent's state, read after `answer`, before
+    /// it gets `answer`. A snapshot already sent can be older or newer than the
+    /// write, and only a later read settles which value stands.
+    fn follows_state(_answer: &Self::Answer) -> bool {
+        false
+    }
 
     /// Consumes the request, so a reply channel it carries can be used.
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender);
@@ -168,6 +182,7 @@ pub(super) fn execute<R: Request>(
         };
         match result {
             Ok(answer) => PendingDelivery {
+                follows_state: R::follows_state(&answer),
                 publish: Box::new(move |mode, updates| match mode {
                     DeliveryMode::Normal => request.deliver(Ok(answer), updates),
                     DeliveryMode::Retired => request.deliver(Err(Unavailable), updates),
@@ -187,6 +202,7 @@ pub(super) fn execute<R: Request>(
                         request.deliver(Err(Unavailable), updates);
                     }),
                     completion,
+                    follows_state: false,
                 }
             }
         }
@@ -731,6 +747,13 @@ impl Request for SetMicrophone {
         client
             .set_microphone(context::current(), self.id.clone(), self.change)
             .await
+    }
+
+    /// The agent publishes a write before it answers it, so that state holds
+    /// the write and any later change made on the microphone. It publishes
+    /// nothing for a refusal.
+    fn follows_state(answer: &Self::Answer) -> bool {
+        answer.is_ok()
     }
 
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
