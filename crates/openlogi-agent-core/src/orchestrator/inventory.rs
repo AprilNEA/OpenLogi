@@ -295,10 +295,9 @@ impl Orchestrator {
             return;
         };
         if snapshot.inventories.iter().any(|inventory| {
-            inventory.paired.iter().any(|device| {
-                device.online
-                    && DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route)
-            })
+            route
+                .find_in(std::slice::from_ref(inventory))
+                .is_some_and(|device| device.online)
         }) {
             self.inventory.bump_settings_epoch(route);
             self.publish_inventory();

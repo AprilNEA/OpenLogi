@@ -37,17 +37,8 @@ async fn position_of(agent: &MockAgent, route: &DeviceRoute) -> usize {
 }
 
 async fn observed(agent: &MockAgent, route: &DeviceRoute) -> PairedDevice {
-    agent
-        .current()
-        .await
-        .snapshot
-        .inventory
-        .iter()
-        .find_map(|inventory| {
-            inventory.paired.iter().find(|device| {
-                DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route)
-            })
-        })
+    route
+        .find_in(&agent.current().await.snapshot.inventory)
         .cloned()
         .expect("the snapshot has the device")
 }
