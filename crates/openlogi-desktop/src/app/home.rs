@@ -198,7 +198,8 @@ impl RenderOnce for KeyboardGlow {
                 let (sx, sy) = if prepared.matches(dw, dh) {
                     (1., 1.)
                 } else {
-                    (dw / prepared.width, dh / prepared.height)
+                    let (prepared_w, prepared_h) = prepared.dimensions();
+                    (dw / prepared_w, dh / prepared_h)
                 };
                 for span in prepared.spans.iter() {
                     let quad = gpui::Bounds {
@@ -638,17 +639,24 @@ pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette
                 )
             },
         )
-        .child(
-            div()
-                .debug_selector(|| "device-photo-render".into())
-                .size_full()
-                // Lights keep a fixed-size face; centre it in the stage as the
-                // outer photo did before this wrapper.
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(device_image(record, light_enabled, light_settings, pal)),
-        )
+        .child({
+            let image = device_image(record, light_enabled, light_settings, pal);
+            if record.kind == DeviceKind::Light {
+                // A light keeps its fixed size, even when that is taller than
+                // the list's stage. Centre it directly in the outer photo, as
+                // master does; the outer photo clips the overflow equally.
+                image
+            } else {
+                div()
+                    .debug_selector(|| "device-photo-render".into())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(image)
+                    .into_any_element()
+            }
+        })
 }
 
 #[cfg(test)]

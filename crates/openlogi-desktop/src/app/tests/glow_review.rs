@@ -110,21 +110,41 @@ fn light_list_thumbnail_stays_centered(cx: &mut gpui::TestAppContext) {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
 
                 let outer = cx.debug_bounds("test-stage").expect("stage");
-                let wrapper = cx.debug_bounds("device-photo-render").expect("wrapper");
-                let content = cx
-                    .debug_bounds(if product {
+                assert!((f32::from(outer.size.height) - height).abs() <= 1.);
+                let mut contents = vec![
+                    cx.debug_bounds(if product {
                         "light-gallery-product"
                     } else {
                         "light-gallery-generated"
                     })
-                    .expect("light content");
-                assert_eq!(wrapper, outer);
-                let dy = f32::from(content.center().y - outer.center().y).abs();
-                let dx = f32::from(content.center().x - outer.center().x).abs();
-                assert!(
-                    dy <= 1. && dx <= 1.,
-                    "light off centre at scale {scale}, height {height}, product {product}: {content:?} in {outer:?}"
-                );
+                    .expect("light content"),
+                ];
+                if !product {
+                    contents.push(
+                        cx.debug_bounds("light-generated-face")
+                            .expect("generated light face"),
+                    );
+                }
+                for content in &contents {
+                    let above = f32::from(outer.top() - content.top());
+                    let below = f32::from(content.bottom() - outer.bottom());
+                    let left = f32::from(outer.left() - content.left());
+                    let right = f32::from(content.right() - outer.right());
+                    assert!(
+                        (above - below).abs() <= 1. && (left - right).abs() <= 2.,
+                        "light off centre at scale {scale}, height {height}, product {product}: {content:?} in {outer:?}"
+                    );
+                }
+                if height < 180. {
+                    let content = contents[0];
+                    // The 180 px light extends past both edges of the list stage.
+                    assert!(
+                        content.size.height > px(179.)
+                            && content.top() < outer.top() - px(54.)
+                            && content.bottom() > outer.bottom() + px(54.),
+                        "the 180 px light must straddle the {height} px stage: {content:?} in {outer:?}"
+                    );
+                }
             }
         }
     }

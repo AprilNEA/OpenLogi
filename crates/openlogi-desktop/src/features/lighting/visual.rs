@@ -139,6 +139,7 @@ fn generated_visual(
         .child(
             halo.child(
                 div()
+                    .debug_selector(|| "light-generated-face".into())
                     .size(px(face_size))
                     .flex()
                     .items_center()

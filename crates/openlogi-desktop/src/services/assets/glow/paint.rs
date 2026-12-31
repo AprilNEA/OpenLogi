@@ -14,8 +14,6 @@ const MAX_READY_BYTES: u64 = 48 * 1024 * 1024;
 #[derive(Debug)]
 pub(crate) struct PreparedGlow {
     key: SoftKey,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
     pub(crate) image: Option<Arc<RenderImage>>,
     pub(crate) spans: Arc<[GlowSpan]>,
 }
@@ -28,22 +26,120 @@ impl PreparedGlow {
             .map_or(0, |bytes| bytes.len() as u64)
     }
 
-    pub(crate) fn matches(&self, width: f32, height: f32) -> bool {
-        self.width.to_bits() == width.to_bits() && self.height.to_bits() == height.to_bits()
+    pub(crate) fn dimensions(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.key.width),
+            f32::from_bits(self.key.height),
+        )
     }
+
+    pub(crate) fn matches(&self, width: f32, height: f32) -> bool {
+        self.key.width == width.to_bits() && self.key.height == height.to_bits()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PaintJob {
+    key: SoftKey,
+    serial: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+enum NextPaint {
+    #[default]
+    Nothing,
+    Latest(SoftKey),
+}
+
+/// Least recently used first.
+#[derive(Debug, Default)]
+struct ReadyGlows(Vec<Arc<PreparedGlow>>);
+
+impl ReadyGlows {
+    fn get(&mut self, key: SoftKey) -> Option<Arc<PreparedGlow>> {
+        let index = self.0.iter().position(|entry| entry.key == key)?;
+        let hit = self.0.remove(index);
+        self.0.push(Arc::clone(&hit));
+        Some(hit)
+    }
+
+    fn fallback(&self, key: SoftKey) -> Option<Arc<PreparedGlow>> {
+        self.0
+            .iter()
+            .rev()
+            .find(|entry| entry.key.color == key.color && entry.key.opacity == key.opacity)
+            .cloned()
+    }
+
+    fn contains(&self, key: SoftKey) -> bool {
+        self.0.iter().any(|entry| entry.key == key)
+    }
+
+    fn insert(&mut self, prepared: PreparedGlow) {
+        self.0.push(Arc::new(prepared));
+        while self.0.len() > 1
+            && (self.0.len() > MAX_READY
+                || self.0.iter().map(|entry| entry.bytes()).sum::<u64>() > MAX_READY_BYTES)
+        {
+            let old = self.0.remove(0);
+            retire([old]);
+        }
+    }
+}
+
+/// One worker per render. Retired renders hold no cached glow and never publish
+/// the work they were still doing.
+#[derive(Debug)]
+enum PaintState {
+    Idle {
+        ready: ReadyGlows,
+    },
+    Building {
+        ready: ReadyGlows,
+        running: PaintJob,
+        next: NextPaint,
+    },
+    RetiredBuilding {
+        running: PaintJob,
+    },
+    Retired,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct PaintCache {
-    /// Least recently used first.
-    ready: Vec<Arc<PreparedGlow>>,
-    /// One worker per render; it takes the newest pending request next.
-    active: bool,
-    running: Option<SoftKey>,
-    pending: Option<SoftKey>,
-    invalidated: bool,
+    state: PaintState,
+    last_serial: u64,
     #[cfg(test)]
     builds: usize,
+}
+
+impl Default for PaintState {
+    fn default() -> Self {
+        Self::Idle {
+            ready: ReadyGlows::default(),
+        }
+    }
+}
+
+enum PaintEvent {
+    Request(SoftKey),
+    Completed {
+        job: PaintJob,
+        prepared: PreparedGlow,
+    },
+    Retire,
+}
+
+#[derive(Debug)]
+enum PaintEffect {
+    Display(Option<Arc<PreparedGlow>>),
+    Start {
+        fallback: Option<Arc<PreparedGlow>>,
+        job: PaintJob,
+    },
+    Published(Option<PaintJob>),
+    Discarded,
+    Retired,
 }
 
 /// Textures no cache holds any more, released from the sprite atlas on the UI
@@ -68,72 +164,142 @@ pub(crate) fn release_retired_glow(cx: &mut App) {
 }
 
 impl PaintCache {
-    /// The cached result, else the last ready one of the same colour, and the
-    /// key a new worker must start with.
-    fn request(&mut self, key: SoftKey) -> (Option<Arc<PreparedGlow>>, bool) {
-        if self.invalidated {
-            return (None, false);
-        }
-        if let Some(index) = self.ready.iter().position(|entry| entry.key == key) {
-            let hit = self.ready.remove(index);
-            self.ready.push(Arc::clone(&hit));
-            return (Some(hit), false);
-        }
-        let fallback = self
-            .ready
-            .iter()
-            .rev()
-            .find(|entry| entry.key.color == key.color && entry.key.opacity == key.opacity)
-            .cloned();
-        if self.active {
-            self.pending = if self.running == Some(key) {
-                // Another view may still want the pending size; keep it.
-                self.pending
-            } else {
-                Some(key)
-            };
-            (fallback, false)
-        } else {
-            self.active = true;
-            self.running = Some(key);
-            (fallback, true)
+    fn start(&mut self, key: SoftKey) -> PaintJob {
+        self.last_serial += 1;
+        PaintJob {
+            key,
+            serial: self.last_serial,
         }
     }
 
-    /// Publishes a result; returns the next key for the same worker.
-    fn finish(&mut self, prepared: PreparedGlow) -> Option<SoftKey> {
-        self.active = false;
-        self.running = None;
-        if self.invalidated {
-            self.pending = None;
-            return None;
+    fn handle_request(&mut self, state: PaintState, key: SoftKey) -> (PaintState, PaintEffect) {
+        match state {
+            PaintState::Idle { mut ready } => {
+                if let Some(hit) = ready.get(key) {
+                    (PaintState::Idle { ready }, PaintEffect::Display(Some(hit)))
+                } else {
+                    let fallback = ready.fallback(key);
+                    let job = self.start(key);
+                    (
+                        PaintState::Building {
+                            ready,
+                            running: job,
+                            next: NextPaint::Nothing,
+                        },
+                        PaintEffect::Start { fallback, job },
+                    )
+                }
+            }
+            PaintState::Building {
+                mut ready,
+                running,
+                next,
+            } => {
+                if let Some(hit) = ready.get(key) {
+                    (
+                        PaintState::Building {
+                            ready,
+                            running,
+                            next,
+                        },
+                        PaintEffect::Display(Some(hit)),
+                    )
+                } else {
+                    let fallback = ready.fallback(key);
+                    // Another view may still want the pending size; keep it
+                    // when the running size is asked for again.
+                    let next = if running.key == key {
+                        next
+                    } else {
+                        NextPaint::Latest(key)
+                    };
+                    (
+                        PaintState::Building {
+                            ready,
+                            running,
+                            next,
+                        },
+                        PaintEffect::Display(fallback),
+                    )
+                }
+            }
+            state @ (PaintState::Retired | PaintState::RetiredBuilding { .. }) => {
+                (state, PaintEffect::Display(None))
+            }
         }
-        self.ready.push(Arc::new(prepared));
-        while self.ready.len() > 1
-            && (self.ready.len() > MAX_READY
-                || self.ready.iter().map(|entry| entry.bytes()).sum::<u64>() > MAX_READY_BYTES)
-        {
-            let old = self.ready.remove(0);
-            retire([old]);
-        }
-        let next = self.pending.take()?;
-        if self.ready.iter().any(|entry| entry.key == next) {
-            return None;
-        }
-        self.active = true;
-        self.running = Some(next);
-        Some(next)
+    }
+
+    /// The only place the paint lifecycle changes.
+    fn transition(&mut self, event: PaintEvent) -> PaintEffect {
+        let state = std::mem::take(&mut self.state);
+        let (state, effect) = match (state, event) {
+            (
+                state @ (PaintState::Retired | PaintState::RetiredBuilding { .. }),
+                PaintEvent::Request(_),
+            ) => (state, PaintEffect::Display(None)),
+            (state, PaintEvent::Request(key)) => self.handle_request(state, key),
+            (
+                PaintState::Building {
+                    mut ready,
+                    running,
+                    next,
+                },
+                PaintEvent::Completed { job, prepared },
+            ) if running == job && prepared.key == running.key => {
+                ready.insert(prepared);
+                match next {
+                    NextPaint::Latest(key) if !ready.contains(key) => {
+                        let next_job = self.start(key);
+                        (
+                            PaintState::Building {
+                                ready,
+                                running: next_job,
+                                next: NextPaint::Nothing,
+                            },
+                            PaintEffect::Published(Some(next_job)),
+                        )
+                    }
+                    NextPaint::Latest(_) | NextPaint::Nothing => {
+                        (PaintState::Idle { ready }, PaintEffect::Published(None))
+                    }
+                }
+            }
+            (PaintState::RetiredBuilding { running }, PaintEvent::Completed { job, .. })
+                if running == job =>
+            {
+                (PaintState::Retired, PaintEffect::Discarded)
+            }
+            (state, PaintEvent::Completed { .. }) => (state, PaintEffect::Discarded),
+            (PaintState::Idle { ready }, PaintEvent::Retire) => {
+                retire(ready.0);
+                (PaintState::Retired, PaintEffect::Retired)
+            }
+            (PaintState::Building { ready, running, .. }, PaintEvent::Retire) => {
+                retire(ready.0);
+                (
+                    PaintState::RetiredBuilding { running },
+                    PaintEffect::Retired,
+                )
+            }
+            (
+                state @ (PaintState::Retired | PaintState::RetiredBuilding { .. }),
+                PaintEvent::Retire,
+            ) => (state, PaintEffect::Retired),
+        };
+        self.state = state;
+        effect
     }
 
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.ready.is_empty()
+        match &self.state {
+            PaintState::Idle { ready } | PaintState::Building { ready, .. } => ready.0.is_empty(),
+            PaintState::Retired | PaintState::RetiredBuilding { .. } => true,
+        }
     }
 
     pub(super) fn invalidate(&mut self) {
-        self.invalidated = true;
-        self.pending = None;
-        retire(self.ready.drain(..));
+        let _ = self.transition(PaintEvent::Retire);
     }
 }
 
@@ -147,13 +313,7 @@ impl GlowGeometry {
         } else {
             cover(&self.segments, width, height).into()
         };
-        PreparedGlow {
-            key,
-            width,
-            height,
-            image,
-            spans,
-        }
+        PreparedGlow { key, image, spans }
     }
 
     /// The glow to paint now. Never builds on the calling thread: a miss starts
@@ -180,29 +340,41 @@ impl GlowGeometry {
             color,
             opacity: opacity.to_bits(),
         };
-        let (shown, start) = lock(&self.paint).request(key);
-        if start {
+        let (shown, start) = match lock(&self.paint).transition(PaintEvent::Request(key)) {
+            PaintEffect::Display(shown) => (shown, None),
+            PaintEffect::Start { fallback, job } => (fallback, Some(job)),
+            PaintEffect::Published(_) | PaintEffect::Discarded | PaintEffect::Retired => {
+                unreachable!("a paint request only displays a glow or starts a worker")
+            }
+        };
+        if let Some(job) = start {
             let geometry = Arc::clone(self);
             cx.spawn(async move |cx| {
-                let mut next = Some(key);
-                while let Some(key) = next {
+                let mut next = Some(job);
+                while let Some(job) = next {
                     let worker = Arc::clone(&geometry);
                     let prepared = cx
                         .background_executor()
-                        .spawn(async move { worker.build_prepared(key) })
+                        .spawn(async move { worker.build_prepared(job.key) })
                         .await;
-                    let current = {
+                    let completion = {
                         let mut cache = lock(&geometry.paint);
                         #[cfg(test)]
                         {
                             cache.builds += 1;
                         }
-                        next = cache.finish(prepared);
-                        !cache.invalidated
+                        cache.transition(PaintEvent::Completed { job, prepared })
+                    };
+                    let published = if let PaintEffect::Published(following) = completion {
+                        next = following;
+                        true
+                    } else {
+                        next = None;
+                        false
                     };
                     cx.update(|cx| {
                         release_retired_glow(cx);
-                        if current {
+                        if published {
                             cx.refresh_windows();
                         }
                     });
@@ -254,7 +426,7 @@ mod tests {
         assert!(request(cx, &geometry, 600., 300., red).is_none());
         assert!(request(cx, &geometry, 600., 300., red).is_none());
         assert_eq!(lock(&geometry.paint).builds, 0);
-        assert!(lock(&geometry.paint).ready.is_empty());
+        assert!(lock(&geometry.paint).is_empty());
 
         cx.run_until_parked();
         let first = request(cx, &geometry, 600., 300., red).expect("background result");
@@ -319,7 +491,10 @@ mod tests {
         ] {
             assert!(request(cx, &geometry, width, height, red).is_none());
         }
-        assert!(!lock(&geometry.paint).active);
+        assert!(matches!(
+            lock(&geometry.paint).state,
+            PaintState::Idle { .. }
+        ));
 
         assert!(request(cx, &geometry, 600., 300., red).is_none());
         cx.run_until_parked();
@@ -350,7 +525,8 @@ mod tests {
             request(cx, &geometry, 700. + f32::from(step), 320., blue);
             cx.run_until_parked();
         }
-        assert!(lock(&geometry.paint).ready.len() <= MAX_READY);
+        assert!(matches!(&lock(&geometry.paint).state,
+            PaintState::Idle { ready } | PaintState::Building { ready, .. } if ready.0.len() <= MAX_READY));
 
         // A render replaced while its glow is being built publishes nothing.
         let mut slots = super::super::GlowSlots::default();
@@ -366,9 +542,125 @@ mod tests {
         request(cx, &old, 900., 450., red);
         slots.clear();
         cx.run_until_parked();
-        assert!(lock(&old.paint).ready.is_empty());
-        assert!(!lock(&old.paint).active);
+        assert!(lock(&old.paint).is_empty());
+        assert!(matches!(lock(&old.paint).state, PaintState::Retired));
         assert!(request(cx, &old, 800., 400., red).is_none());
-        assert!(!lock(&old.paint).active);
+        assert!(matches!(lock(&old.paint).state, PaintState::Retired));
+    }
+    fn test_key(width: f32) -> SoftKey {
+        SoftKey {
+            width: width.to_bits(),
+            height: 300_f32.to_bits(),
+            color: [255, 32, 32],
+            opacity: 0.84_f32.to_bits(),
+        }
+    }
+
+    fn started(effect: PaintEffect) -> PaintJob {
+        match effect {
+            PaintEffect::Start { job, .. } => job,
+            other => panic!("expected a new worker, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn glow_paint_transitions_reject_stale_completions_and_retired_requests() {
+        let geometry = geometry();
+        let mut cache = PaintCache::default();
+        let a = test_key(600.);
+        let b = test_key(620.);
+        let c = test_key(640.);
+        let complete = |job| PaintEvent::Completed {
+            job,
+            prepared: geometry.build_prepared(job.key),
+        };
+
+        let idle_job = PaintJob { key: a, serial: 0 };
+        assert!(matches!(
+            cache.transition(complete(idle_job)),
+            PaintEffect::Discarded
+        ));
+        assert!(matches!(&cache.state, PaintState::Idle { ready } if ready.0.is_empty()));
+
+        let first = started(cache.transition(PaintEvent::Request(a)));
+        // No worker starts twice, and only the newest resize waits.
+        assert!(matches!(
+            cache.transition(PaintEvent::Request(b)),
+            PaintEffect::Display(None)
+        ));
+        assert!(matches!(
+            cache.transition(PaintEvent::Request(c)),
+            PaintEffect::Display(None)
+        ));
+        let second = match cache.transition(complete(first)) {
+            PaintEffect::Published(Some(job)) => job,
+            other => panic!("expected the newest resize, got {other:?}"),
+        };
+        assert_eq!(second.key, c);
+
+        // A duplicate completion neither publishes again nor stops its successor.
+        assert!(matches!(
+            cache.transition(complete(first)),
+            PaintEffect::Discarded
+        ));
+        assert!(matches!(cache.state, PaintState::Building { running, .. } if running == second));
+
+        // A result for another size cannot complete the running job.
+        assert!(matches!(
+            cache.transition(PaintEvent::Completed {
+                job: second,
+                prepared: geometry.build_prepared(b),
+            }),
+            PaintEffect::Discarded
+        ));
+
+        assert!(matches!(
+            cache.transition(complete(second)),
+            PaintEffect::Published(None)
+        ));
+        assert!(matches!(
+            cache.transition(complete(second)),
+            PaintEffect::Discarded
+        ));
+        assert!(matches!(&cache.state, PaintState::Idle { ready } if ready.0.len() == 2));
+
+        let third = started(cache.transition(PaintEvent::Request(b)));
+        assert!(matches!(
+            cache.transition(PaintEvent::Request(a)),
+            PaintEffect::Display(Some(_))
+        ));
+        cache.transition(PaintEvent::Request(test_key(660.)));
+        assert!(matches!(
+            cache.transition(PaintEvent::Retire),
+            PaintEffect::Retired
+        ));
+        assert!(matches!(cache.state, PaintState::RetiredBuilding { running } if running == third));
+        cache.transition(PaintEvent::Retire);
+        assert!(matches!(
+            cache.transition(PaintEvent::Request(a)),
+            PaintEffect::Display(None)
+        ));
+        assert!(matches!(
+            cache.transition(complete(third)),
+            PaintEffect::Discarded
+        ));
+        assert!(matches!(cache.state, PaintState::Retired));
+        assert!(matches!(
+            cache.transition(complete(third)),
+            PaintEffect::Discarded
+        ));
+        assert!(matches!(
+            cache.transition(PaintEvent::Request(c)),
+            PaintEffect::Display(None)
+        ));
+        assert!(matches!(cache.state, PaintState::Retired));
+
+        let mut idle = PaintCache::default();
+        idle.transition(PaintEvent::Retire);
+        assert!(matches!(
+            idle.transition(PaintEvent::Request(a)),
+            PaintEffect::Display(None)
+        ));
+        assert!(matches!(idle.state, PaintState::Retired));
     }
 }
