@@ -239,9 +239,17 @@ fn range_selector(control: Control) -> Option<AudioObjectPropertySelector> {
 
 /// The recognized microphones among CoreAudio's devices, in a stable order.
 fn groups() -> Result<Vec<Group>, Status> {
+    scan(devices, read_string)
+}
+
+/// Group the devices `list` answers with by the identity strings `text` reads.
+fn scan(
+    list: impl FnOnce() -> Result<Vec<AudioObjectID>, Status>,
+    mut text: impl FnMut(AudioObjectID, AudioObjectPropertySelector) -> Result<Option<String>, Status>,
+) -> Result<Vec<Group>, Status> {
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
-    for device in devices()? {
-        let Some(model) = read_string(device, kAudioDevicePropertyModelUID) else {
+    for device in list()? {
+        let Ok(Some(model)) = text(device, kAudioDevicePropertyModelUID) else {
             continue;
         };
         let Some(descriptor) = usb_ids_from_model_uid(&model)
@@ -249,7 +257,7 @@ fn groups() -> Result<Vec<Group>, Status> {
         else {
             continue;
         };
-        let Some(uid) = read_string(device, kAudioDevicePropertyDeviceUID) else {
+        let Ok(Some(uid)) = text(device, kAudioDevicePropertyDeviceUID) else {
             continue;
         };
         let id = device_stem(&uid).to_owned();
@@ -396,8 +404,12 @@ fn write<T: Copy>(
     if status == 0 { Ok(()) } else { Err(status) }
 }
 
-/// Read a global `CFString` property, which CoreAudio returns retained.
-fn read_string(device: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<String> {
+/// Read a global `CFString` property, which CoreAudio returns retained. `None`
+/// is a property that holds no string.
+fn read_string(
+    device: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+) -> Result<Option<String>, Status> {
     let address = address(
         selector,
         kAudioObjectPropertyScopeGlobal,
@@ -418,13 +430,15 @@ fn read_string(device: AudioObjectID, selector: AudioObjectPropertySelector) -> 
         )
     };
     if status != 0 {
-        return None;
+        return Err(status);
     }
-    let string = NonNull::new(string.cast_mut())?;
+    let Some(string) = NonNull::new(string.cast_mut()) else {
+        return Ok(None);
+    };
     // SAFETY: CoreAudio hands string properties to the caller under the Create
     // rule, so this takes over its one retain.
     let string = unsafe { CFRetained::from_raw(string) };
-    Some(string.to_string())
+    Ok(Some(string.to_string()))
 }
 
 #[cfg(test)]
