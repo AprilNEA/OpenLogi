@@ -11,6 +11,7 @@ use super::devices::{
     build_devices, os_layout_appeared, pick_current, same_device_lifecycle, settings_moved,
 };
 use super::{AgentDevice, Orchestrator};
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 
 /// What the last enumeration found, and what clients must read again.
 ///
@@ -34,13 +35,7 @@ enum InventoryState {
     #[default]
     Pending,
     /// Empty means "checked, no devices".
-    Ready {
-        inventories: Vec<DeviceInventory>,
-        standalone: Vec<StandaloneDevice>,
-        /// Travels with the device set so no observation pairs a fresh set with a stale
-        /// flag.
-        hid_open_failures: bool,
-    },
+    Ready(InventorySnapshot),
     /// Enumeration has never succeeded (broken HID backend / dead watcher).
     Unavailable,
 }
@@ -92,19 +87,10 @@ impl Orchestrator {
     /// Goes through the normal inventory lifecycle without waiting for other slot
     /// probes.
     pub fn apply_confirmed_links(&mut self) {
-        let InventoryState::Ready {
-            inventories,
-            standalone,
-            hid_open_failures,
-        } = &self.inventory.state
-        else {
+        let InventoryState::Ready(snapshot) = &self.inventory.state else {
             return;
         };
-        self.refresh_inventory(
-            &inventories.clone(),
-            &standalone.clone(),
-            *hid_open_failures,
-        );
+        self.refresh_inventory(snapshot.clone(), InventoryRefreshKind::Observed);
     }
 
     /// Always refreshes the snapshot the IPC `inventory()` poll serves (battery /
@@ -115,36 +101,15 @@ impl Orchestrator {
     /// snap DPI back to `preset[0]` (and burn three `RwLock` writes) for nothing.
     pub fn refresh_inventory(
         &mut self,
-        inventories: &[DeviceInventory],
-        standalone: &[StandaloneDevice],
-        hid_open_failures: bool,
-    ) {
-        self.refresh_inventory_inner(inventories, standalone, hid_open_failures, false);
-    }
-
-    /// Only this path consumes one bounded confirmation attempt; ordinary HID and
-    /// hotplug snapshots may arrive much sooner and must not exhaust the retry run
-    /// while a device's feature path is still booting.
-    pub fn refresh_inventory_for_settings_confirmation(
-        &mut self,
-        inventories: &[DeviceInventory],
-        standalone: &[StandaloneDevice],
-        hid_open_failures: bool,
-    ) {
-        self.refresh_inventory_inner(inventories, standalone, hid_open_failures, true);
-    }
-
-    fn refresh_inventory_inner(
-        &mut self,
-        inventories: &[DeviceInventory],
-        standalone: &[StandaloneDevice],
-        hid_open_failures: bool,
-        confirm_reapply: bool,
+        mut snapshot: InventorySnapshot,
+        refresh: InventoryRefreshKind,
     ) {
         // A finished scan may have queued its snapshot just before a radio
         // transition. Read the newest confirmed state before rebuilding maps.
-        let mut merged = inventories.to_vec();
-        let returned = self.shared.channel_registry.reconcile_links(&mut merged);
+        let returned = self
+            .shared
+            .channel_registry
+            .reconcile_links(&mut snapshot.inventories);
         // The physical link went down and came back, even when coalesced
         // inventory events left the previous published row online. Supply
         // that fact to the normal reconnect planner and capture rearming.
@@ -155,15 +120,11 @@ impl Orchestrator {
                 previous.online = false;
             }
         }
-        let devices = build_devices(&self.config, &merged, standalone);
+        let devices = build_devices(&self.config, &snapshot.inventories, &snapshot.standalone);
         // Even an empty snapshot is a *completed* enumeration — the watcher
         // skips failed ticks — so the device set is now known either way (and
         // a recovered backend upgrades `Unavailable` back to live data).
-        self.inventory.state = InventoryState::Ready {
-            inventories: merged,
-            standalone: standalone.to_vec(),
-            hid_open_failures,
-        };
+        self.inventory.state = InventoryState::Ready(snapshot);
         self.publish_inventory();
         // Retire departing routes before forgetting them. Offline routes that
         // remain in inventory still observe config changes without doing I/O.
@@ -193,8 +154,14 @@ impl Orchestrator {
         // transitions are observable.
         let forced = self.reapply.take_forced();
         let next_current = pick_current(&devices, self.config.selected_device());
-        self.rearm_capture_routes(&devices, forced);
-        self.repaint_panels(&devices, forced.budget().is_some());
+        self.reapply.capture_generations.refresh(
+            &self.devices,
+            &devices,
+            forced.rearms_every_capture(),
+        );
+        self.reapply
+            .panel_generations
+            .refresh(&self.devices, &devices, forced.budget().is_some());
         // Manual cancellation can happen long after the boot/reconnect ladder
         // drained. Its owner requests only a Disable Keys recovery, and does
         // not consume a request while a successor still owns the setting.
@@ -210,9 +177,7 @@ impl Orchestrator {
                 self.reapply.start_disabled_keys_recovery(dev);
             }
         }
-        let targets = self
-            .reapply
-            .plan(&self.devices, &devices, forced, confirm_reapply);
+        let targets = self.reapply.plan(&self.devices, &devices, forced, refresh);
         // A keyboard switched to another platform on the device (a platform
         // key combination) is put back, as Logi Options+ does on its
         // platform-change report. So is one whose `0x4531` support shows up
@@ -297,7 +262,7 @@ impl Orchestrator {
     #[must_use]
     pub fn inventory(&self) -> Vec<DeviceInventory> {
         match &self.inventory.state {
-            InventoryState::Ready { inventories, .. } => inventories.clone(),
+            InventoryState::Ready(snapshot) => snapshot.inventories.clone(),
             InventoryState::Pending | InventoryState::Unavailable => Vec::new(),
         }
     }
@@ -306,7 +271,7 @@ impl Orchestrator {
     #[must_use]
     pub fn standalone(&self) -> Vec<StandaloneDevice> {
         match &self.inventory.state {
-            InventoryState::Ready { standalone, .. } => standalone.clone(),
+            InventoryState::Ready(snapshot) => snapshot.standalone.clone(),
             InventoryState::Pending | InventoryState::Unavailable => Vec::new(),
         }
     }
@@ -316,7 +281,7 @@ impl Orchestrator {
     pub fn inventory_health(&self) -> InventoryHealth {
         match self.inventory.state {
             InventoryState::Pending => InventoryHealth::Scanning,
-            InventoryState::Ready { .. } => InventoryHealth::Ready,
+            InventoryState::Ready(_) => InventoryHealth::Ready,
             InventoryState::Unavailable => InventoryHealth::Unavailable,
         }
     }
@@ -326,10 +291,10 @@ impl Orchestrator {
     /// stays absent; a replacement route can only publish its own fresh read.
     /// This does not rescan inventory or re-apply persisted settings.
     pub fn announce_settings_changed(&mut self, route: &DeviceRoute) {
-        let InventoryState::Ready { inventories, .. } = &self.inventory.state else {
+        let InventoryState::Ready(snapshot) = &self.inventory.state else {
             return;
         };
-        if inventories.iter().any(|inventory| {
+        if snapshot.inventories.iter().any(|inventory| {
             inventory.paired.iter().any(|device| {
                 device.online
                     && DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route)
@@ -345,14 +310,14 @@ impl Orchestrator {
     pub(super) fn publish_inventory(&self) {
         let health = self.inventory_health();
         match &self.inventory.state {
-            InventoryState::Ready {
-                inventories,
-                standalone,
-                hid_open_failures,
-            } => {
-                let inventories = self.inventory.published(inventories);
-                self.observable
-                    .set_inventory(health, &inventories, standalone, *hid_open_failures);
+            InventoryState::Ready(snapshot) => {
+                let inventories = self.inventory.published(&snapshot.inventories);
+                self.observable.set_inventory(
+                    health,
+                    &inventories,
+                    &snapshot.standalone,
+                    snapshot.hid_open_failures,
+                );
             }
             InventoryState::Pending | InventoryState::Unavailable => {
                 self.observable.set_inventory(health, &[], &[], false);

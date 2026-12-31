@@ -43,8 +43,7 @@ use hidpp::{
             ANNOUNCEMENT_MIN_VERSION, ChangeHostFeature, ChangeHostFeatureCapabilities,
             HostChangeRequest, decode_host_change_request,
         },
-        device_information::DeviceInformationFeature,
-        hosts_info::{HostIndex, HostSlotStatus, HostsInfoFeature},
+        hosts_info::HostIndex,
     },
     protocol::v20,
 };
@@ -75,7 +74,7 @@ use crate::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, IoSuspended, SharedChannel,
     backend::BackendError,
     channel::registry::PublicationState,
-    reprog_controls::{self, ReprogControlsV4},
+    reprog_controls::{self, ControlId, ReprogControlsV4},
     write::HOSTS_INFO_BUDGET,
 };
 
@@ -122,7 +121,7 @@ enum ReportingMode {
 
 #[derive(Clone, Copy)]
 struct ArmedControl {
-    cid: u16,
+    cid: ControlId,
     host: u8,
     mode: ReportingMode,
     original: reprog_controls::CidReporting,
@@ -547,7 +546,6 @@ enum HostTrigger {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyboardPosition {
-    feature_index: u8,
     version: u8,
     host_count: u8,
     current_host: u8,
@@ -596,7 +594,6 @@ impl KeyboardPosition {
                 }
             };
         Ok(Self {
-            feature_index: change_host.index,
             version: change_host.version,
             host_count: state.host_count,
             current_host: state.current_host,
@@ -1064,18 +1061,14 @@ async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), Ho
     if expected == [0; 4] {
         return Ok(());
     }
-    let Some(info) = timed_hidpp(
-        "locating device information feature",
-        device.root().get_feature(DeviceInformationFeature::ID),
+    let Some(reported) = timed_hidpp(
+        "reading unit ID",
+        crate::write::unit_id(device, HidppOperation::ChangeHost),
     )
     .await?
     else {
         return Ok(());
     };
-    let feature = device.add_feature::<DeviceInformationFeature>(info.index);
-    let reported = timed_hidpp("reading unit ID", feature.get_device_info())
-        .await?
-        .unit_id;
     if reported == expected {
         Ok(())
     } else {
@@ -1095,12 +1088,6 @@ async fn ensure_unit_id(device: &mut Device, expected: [u8; 4]) -> Result<(), Ho
 pub struct PreparedHostSwitch(PreparedHostChange);
 
 impl PreparedHostSwitch {
-    /// The zero-based destination host slot.
-    #[must_use]
-    pub const fn host(&self) -> u8 {
-        self.0.host
-    }
-
     /// Whether the device still has to move.
     #[must_use]
     pub const fn is_required(&self) -> bool {
@@ -1200,23 +1187,23 @@ async fn read_host_controls(
     for index in 0..count {
         let info = timed_hidpp(
             "reading host control information",
-            controls.get_ctrl_id_info(index),
+            controls.get_cid_info(index),
         )
         .await?;
         let Some(host) = host_channel(info) else {
             continue;
         };
         debug!(
-            cid = format_args!("{:#06x}", info.cid),
-            task_id = format_args!("{:#06x}", info.task_id),
+            cid = format_args!("{:#06x}", info.cid.0),
+            task_id = format_args!("{:#06x}", info.task_id.0),
             host,
-            divertable = info.is_divertable(),
-            analytics = info.supports_analytics_events(),
+            divertable = info.flags.is_divertable(),
+            analytics = info.flags.supports_analytics_key_events(),
             "host switch control discovered"
         );
-        let mode = if info.is_divertable() {
+        let mode = if info.flags.is_divertable() {
             Some(ReportingMode::Diverted)
-        } else if info.supports_analytics_events() {
+        } else if info.flags.supports_analytics_key_events() {
             Some(ReportingMode::Analytics)
         } else {
             None
@@ -1250,12 +1237,23 @@ async fn arm_host_controls(
         armed.push(control);
         match control.mode {
             ReportingMode::Diverted => {
-                timed_hidpp("diverting host control", controls.divert_cid(control.cid)).await?;
+                timed_hidpp(
+                    "diverting host control",
+                    controls.set_cid_reporting(
+                        control.cid,
+                        reprog_controls::CidReportingChange {
+                            diverted: Some(true),
+                            raw_xy: Some(false),
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await?;
             }
             ReportingMode::Analytics => {
                 timed_hidpp(
                     "enabling host control analytics",
-                    controls.set_cid_reporting_full(
+                    controls.set_cid_reporting(
                         control.cid,
                         reprog_controls::CidReportingChange {
                             analytics_key_events: Some(true),
@@ -1280,7 +1278,7 @@ async fn restore_host_controls(controls: &ReprogControlsV4, armed: &[ArmedContro
         if let Err(error) = restored {
             debug!(
                 ?error,
-                cid = control.cid,
+                cid = control.cid.0,
                 "could not restore host switch control"
             );
             complete = false;
@@ -1295,7 +1293,7 @@ async fn restore_host_control(
 ) -> Result<(), HostSwitchError> {
     timed_hidpp(
         "restoring host control reporting",
-        controls.set_cid_reporting_full(control.cid, restoration_change(control)),
+        controls.set_cid_reporting(control.cid, restoration_change(control)),
     )
     .await
     .map(|_echo| ())
@@ -1487,27 +1485,16 @@ async fn host_slot_is_empty(device: &mut Device, host: u8) -> bool {
 }
 
 async fn slot_reported_empty(device: &mut Device, host: u8) -> bool {
-    let feature = timed_hidpp(
-        "locating hosts-info feature",
-        device.root().get_feature(HostsInfoFeature::ID),
-    )
-    .await;
-    let index = match feature {
-        Ok(Some(info)) => info.index,
-        Ok(None) => return false,
-        Err(error) => {
-            debug!(host, %error, "hosts-info lookup failed; treating the slot as usable");
-            return false;
-        }
+    let Some((_, hosts_info)) = hosts::locate_hosts_info(device).await else {
+        return false;
     };
-    let hosts_info = device.add_feature::<HostsInfoFeature>(index);
     match timed_hidpp(
         "reading host slot status",
         hosts_info.get_host_info(HostIndex::Slot(host)),
     )
     .await
     {
-        Ok(slot) => slot.status == HostSlotStatus::Empty && slot.name_len == 0,
+        Ok(slot) => !crate::write::host_slot_is_paired(slot),
         Err(error) => {
             debug!(host, %error, "host slot status is unreadable; treating the slot as usable");
             false
@@ -1537,14 +1524,14 @@ fn hidpp_error(operation: &'static str, error: impl std::fmt::Debug) -> HostSwit
     HostSwitchError::Hidpp(format!("{operation}: {error:?}"))
 }
 
-pub(super) fn host_channel(info: reprog_controls::CtrlIdInfo) -> Option<u8> {
+pub(super) fn host_channel(info: reprog_controls::CidInfo) -> Option<u8> {
     HOST_CONTROL_IDS
         .iter()
-        .find_map(|(cid, host)| (info.cid == cid.0).then_some(*host))
+        .find_map(|(cid, host)| (info.cid == *cid).then_some(*host))
         .or_else(|| {
             HOST_TASK_IDS
                 .iter()
-                .find_map(|(task, host)| (info.task_id == task.0).then_some(*host))
+                .find_map(|(task, host)| (info.task_id == *task).then_some(*host))
         })
 }
 
@@ -1563,7 +1550,7 @@ fn key_trigger(
             Some(
                 diverted
                     .find_map(|control| {
-                        cids.contains(&control.cid.into())
+                        cids.contains(&control.cid)
                             .then_some(HostTrigger::Pressed(control.host))
                     })
                     .unwrap_or(HostTrigger::Released),
@@ -1573,7 +1560,7 @@ fn key_trigger(
             armed_as(ReportingMode::Analytics).find_map(|control| {
                 events
                     .iter()
-                    .any(|event| event.cid.0 == control.cid)
+                    .any(|event| event.cid == control.cid)
                     .then_some(HostTrigger::Reported(control.host))
             })
         }

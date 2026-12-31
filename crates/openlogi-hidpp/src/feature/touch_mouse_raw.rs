@@ -11,25 +11,9 @@ use openlogi_hidpp_derive::Feature;
 pub use event::{TouchMousePoint, TouchMouseRawEvent, TouchMouseStatus};
 
 use crate::{
-    feature::{EventSource, FeatureEndpoint},
+    feature::{EventSource, FeatureEndpoint, Origin},
     protocol::v20::Hidpp20Error,
 };
-
-/// The position of the touch surface's coordinate origin, viewed from above.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-#[repr(u8)]
-pub enum Origin {
-    /// Lower-left corner.
-    LowerLeft = 1,
-    /// Lower-right corner.
-    LowerRight = 2,
-    /// Upper-left corner.
-    UpperLeft = 3,
-    /// Upper-right corner.
-    UpperRight = 4,
-}
 
 /// The raw-reporting mode of a touch mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]

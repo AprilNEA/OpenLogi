@@ -474,6 +474,38 @@ fn value_of(
 }
 
 #[gpui::test]
+fn exact_value_dialog_has_save_and_cancel_buttons(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(streamcam_lens());
+    let (view, visual) = lens_window(cx, uvc.clone());
+
+    let value = visual.debug_bounds("camera-control-value-0").unwrap();
+    visual.simulate_click(value.center(), Modifiers::none());
+    redraw(visual);
+    let cancel = visual
+        .debug_bounds("dialog-cancel")
+        .expect("Cancel is visible");
+    assert!(
+        visual.debug_bounds("dialog-save").is_some(),
+        "Save is visible"
+    );
+    visual.simulate_click(cancel.center(), Modifiers::none());
+    redraw(visual);
+    assert_eq!(value_of(&view, visual, CameraControl::Zoom), 100);
+    assert_eq!(uvc.calls(), [format!("read {UID}")]);
+
+    visual.simulate_click(value.center(), Modifiers::none());
+    redraw(visual);
+    let save = visual.debug_bounds("dialog-save").expect("Save is visible");
+    visual.simulate_click(save.center(), Modifiers::none());
+    redraw(visual);
+    assert_eq!(uvc.calls().last().map(String::as_str), Some("set Zoom 100"));
+    assert!(visual.debug_bounds("dialog-save").is_none());
+}
+
+#[gpui::test]
 fn minimum_zoom_blocks_pan_tilt_input(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let uvc = Arc::new(FakeUvc::default());

@@ -25,8 +25,8 @@ async fn associates_concurrent_out_of_order_requests_and_retains_unmatched_evide
         .await
         .unwrap();
     capture.complete(RecordedChannelOpenOutcome::Opened {
-        supports_short: channel.supports_short,
-        supports_long: channel.supports_long,
+        supports_short: channel.report_support.supports_short(),
+        supports_long: channel.report_support.supports_long(),
     });
     drop(capture);
 
@@ -184,8 +184,8 @@ async fn channel_raw_report_is_observed_once_without_a_raw_writer_event() {
         .await
         .unwrap();
     capture.complete(RecordedChannelOpenOutcome::Opened {
-        supports_short: channel.supports_short,
-        supports_long: channel.supports_long,
+        supports_short: channel.report_support.supports_short(),
+        supports_long: channel.report_support.supports_long(),
     });
     drop(capture);
 
@@ -494,8 +494,8 @@ impl RawHidChannel for FakeRawHidChannel {
         Ok(report.len())
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((true, true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        Some(hidpp::channel::HidppReportSupport::ShortAndLong)
     }
 
     async fn get_report_descriptor(

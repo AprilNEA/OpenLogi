@@ -107,7 +107,9 @@ fn writes(commands: Vec<Command>) -> Vec<Command> {
 }
 
 /// Panics on a config reload: a rename never touches `config.toml`.
-fn sent(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<(u8, String, u64)> {
+fn sent(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Vec<(u8, String, crate::state::WriteId)> {
     writes(drain(receiver))
         .into_iter()
         .map(|command| match command {
@@ -167,7 +169,7 @@ fn renamed(
     cx: &mut gpui::TestAppContext,
     key: &DeviceKey,
     route: &DeviceRoute,
-    write: u64,
+    write: crate::state::WriteId,
     result: Result<EasySwitchHosts, WriteError>,
 ) -> StateEvents {
     cx.update(|cx| {
@@ -425,12 +427,22 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     assert!(
         state
-            .apply_easy_switch_host_renamed(&key, &route, 1, Ok(hosts()))
+            .apply_easy_switch_host_renamed(
+                &key,
+                &route,
+                crate::state::WriteId::next(),
+                Ok(hosts())
+            )
             .is_empty()
     );
     assert!(
         state
-            .apply_easy_switch_host_renamed(&key, &route, 1, Err(WriteError::AgentUnavailable))
+            .apply_easy_switch_host_renamed(
+                &key,
+                &route,
+                crate::state::WriteId::next(),
+                Err(WriteError::AgentUnavailable)
+            )
             .is_empty()
     );
     assert_eq!(state.current_host_rename_refusal(), None);

@@ -9,10 +9,9 @@
 //! reconnects.
 
 use openlogi_core::hid::{PointerSpeed, WriteError};
-use tracing::{debug, warn};
+use tracing::warn;
 
 use super::device_key::DeviceKey;
-use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::load::PointerSpeedLoad;
 use super::{AppState, StateEvent};
@@ -30,10 +29,7 @@ impl AppState {
     /// What is known of the active mouse's pointer-speed reading.
     #[must_use]
     pub fn current_pointer_speed_load(&self) -> PointerSpeedLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The speed the slider shows for the active mouse: its saved speed, or
@@ -109,10 +105,12 @@ impl AppState {
         };
         self.pointer.refused_pointer_speeds.remove(&device_key);
         self.pointer.reads.set_ready(&device_key, speed);
+        let write = self.begin_device_write::<PointerSpeed>(&device_key);
         self.send_ipc(crate::services::ipc::SetPointerSpeed {
             route,
             speed,
             key: device_key,
+            write,
         });
         events
     }
@@ -122,8 +120,12 @@ impl AppState {
     pub fn apply_pointer_speed_written(
         &mut self,
         key: &DeviceKey,
+        write: super::WriteId,
         result: Result<PointerSpeed, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<PointerSpeed>(key, write) {
+            return StateEvents::none();
+        }
         match result {
             Ok(speed) => {
                 self.pointer.refused_pointer_speeds.remove(key);
@@ -139,8 +141,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_pointer_speed_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<PointerSpeed>(key);
-        StateEvent::PointerSpeedChanged(key.clone()).into()
+        self.retry_read::<PointerSpeed>(key)
     }
 
     /// The agent writes the saved speed again when a mouse connects, so a refused
@@ -150,24 +151,4 @@ impl AppState {
         self.pointer.refused_pointer_speeds.remove(key);
         self.pointer.reads.refresh::<PointerSpeed>(key);
     }
-
-    pub(super) fn load_current_pointer_speed(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| scales_pointer(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        debug!(key = %key, "reading the mouse's pointer speed");
-        self.pointer
-            .reads
-            .ensure::<PointerSpeed>(key, route, self.ipc_sender(), cx);
-    }
-}
-
-fn scales_pointer(record: &DeviceRecord) -> bool {
-    record
-        .capabilities
-        .is_some_and(|capabilities| capabilities.pointer_scaling)
 }

@@ -49,7 +49,7 @@ const FRAME_PERIOD: Duration = Duration::from_millis(8);
 /// far below the pause between separate spins.
 const PHASED_IDLE: Duration = Duration::from_millis(120);
 /// px/s. A push after the glide has faded is ordinary scrolling again.
-const REPEAT_MIN_SPEED: f64 = 400.0;
+const REPEAT_MIN_SPEED: PageSpeed = PageSpeed(400.0);
 /// A push after the peak is a repeated spin. A finger driving the wheel keeps
 /// re-reaching its speed, so it stays one spin.
 const FLICK_PEAKED_AFTER: Duration = Duration::from_millis(250);
@@ -59,6 +59,14 @@ const REPEAT_WINDOW: Duration = Duration::from_millis(600);
 /// A single step the other way this soon after a free-spinning wheel's last
 /// tick is the wheel springing back from a finger stopping it.
 const SPRING_BACK: Duration = Duration::from_millis(100);
+
+/// Raw wheel motion, in notches per second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+struct WheelSpeed(f64);
+
+/// Page motion, in pixels per second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+struct PageSpeed(f64);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct WheelDelta {
@@ -150,10 +158,8 @@ enum FrameKind {
 enum FrameUnit {
     /// Each application scales these its own way.
     Ticks,
-    /// `per_tick` to a wheel tick, sent as continuous pixel events so every
-    /// application scrolls the same distance. Platforms without pixel wheel
-    /// events get ticks back.
-    Pixels { per_tick: f64 },
+    /// Continuous pixel events. Platforms without pixel wheel events get ticks back.
+    Pixels,
 }
 
 impl ScrollFrame {
@@ -177,17 +183,17 @@ impl ScrollFrame {
             delta: ticks.scale(per_tick),
             phase: SmoothScrollPhase::Changed,
             kind: FrameKind::Eased,
-            unit: FrameUnit::Pixels { per_tick },
+            unit: FrameUnit::Pixels,
         }
     }
 
     /// `delta` is in pixels.
-    fn momentum(delta: WheelDelta, per_tick: f64) -> Self {
+    fn momentum(delta: WheelDelta) -> Self {
         Self {
             delta,
             phase: SmoothScrollPhase::Changed,
             kind: FrameKind::Glide,
-            unit: FrameUnit::Pixels { per_tick },
+            unit: FrameUnit::Pixels,
         }
     }
 
@@ -199,7 +205,7 @@ impl ScrollFrame {
             // Use a fixed reference, not this frame's configured distance:
             // dividing by `per_tick` would cancel the distance slider out.
             // Native applications still choose how far a wheel tick moves.
-            FrameUnit::Pixels { .. } => self.delta.scale(
+            FrameUnit::Pixels => self.delta.scale(
                 f64::from(openlogi_core::config::MomentumScrolling::default().pixels_per_notch)
                     .recip(),
             ),
@@ -214,11 +220,11 @@ impl ScrollFrame {
         let delta = match self.unit {
             FrameUnit::Ticks => self.delta.into(),
             #[cfg(target_os = "macos")]
-            FrameUnit::Pixels { .. } => ScrollDelta::pixels(self.delta.x, self.delta.y),
+            FrameUnit::Pixels => ScrollDelta::pixels(self.delta.x, self.delta.y),
             #[cfg(not(target_os = "macos"))]
-            FrameUnit::Pixels { .. } => self.wheel_delta().into(),
+            FrameUnit::Pixels => self.wheel_delta().into(),
         };
-        openlogi_inject::post_smooth_scroll(delta, self.phase);
+        openlogi_inject::post_smooth_scroll(delta);
     }
 }
 
@@ -518,7 +524,7 @@ impl Default for GlideState {
 struct GlideEnd {
     at: Instant,
     direction: Direction,
-    speed: f64,
+    speed: PageSpeed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -553,8 +559,17 @@ struct WheelTick {
     notches: f64,
 }
 
-/// Velocity owns the smooth target transitions and distance integral; the
-/// engine owns frame cadence.
+/// The launch separates page velocity from the wheel's sensitivity and repeat boost.
+#[derive(Clone, Copy)]
+struct GlideLaunch {
+    direction: Direction,
+    sensitivity: f64,
+    boost: f64,
+    pace: PageSpeed,
+    speed: PageSpeed,
+}
+
+/// Velocity owns the smooth target transitions and distance integral; the engine owns frame cadence.
 struct Glide {
     /// Inversion and natural scrolling included.
     direction: Direction,
@@ -571,19 +586,19 @@ struct Glide {
 
 impl Glide {
     /// `pace` is how fast the page is already scrolling.
-    fn new(
-        direction: Direction,
-        sensitivity: f64,
-        boost: f64,
-        (pace, speed): (f64, f64),
-        momentum: &MomentumParams,
-        at: Instant,
-    ) -> Self {
+    fn new(launch: GlideLaunch, momentum: &MomentumParams, at: Instant) -> Self {
+        let GlideLaunch {
+            direction,
+            sensitivity,
+            boost,
+            pace,
+            speed,
+        } = launch;
         Self {
             direction,
             sensitivity,
             boost,
-            velocity: Velocity::new(pace.min(speed), speed, momentum, at),
+            velocity: Velocity::new(PageSpeed(pace.0.min(speed.0)), speed, momentum, at),
             flick: Flick::start(at),
             next_frame: at + FRAME_PERIOD,
             #[cfg(test)]
@@ -592,24 +607,21 @@ impl Glide {
     }
 
     /// px/s.
-    fn speed(&self, at: Instant) -> f64 {
-        self.speed_with_floor(at, 0.0)
+    fn speed(&self, at: Instant) -> PageSpeed {
+        self.speed_with_floor(at, PageSpeed(0.0))
     }
 
-    fn speed_with_floor(&self, at: Instant, floor: f64) -> f64 {
-        self.velocity.speed(at).max(floor)
+    fn speed_with_floor(&self, at: Instant, floor: PageSpeed) -> PageSpeed {
+        PageSpeed(self.velocity.speed(at).0.max(floor.0))
     }
 
-    fn advance(&mut self, at: Instant, per_tick: f64) -> Option<ScrollFrame> {
+    fn advance(&mut self, at: Instant) -> Option<ScrollFrame> {
         let distance = self.velocity.advance(at);
         (distance > 0.0 && distance.is_finite()).then(|| {
-            ScrollFrame::momentum(
-                WheelDelta {
-                    x: 0.0,
-                    y: distance * self.direction.sign(),
-                },
-                per_tick,
-            )
+            ScrollFrame::momentum(WheelDelta {
+                x: 0.0,
+                y: distance * self.direction.sign(),
+            })
         })
     }
 
@@ -617,7 +629,7 @@ impl Glide {
         self.velocity.finished(at)
     }
 
-    fn retarget(&mut self, speed: f64, momentum: &MomentumParams, at: Instant) {
+    fn retarget(&mut self, speed: PageSpeed, momentum: &MomentumParams, at: Instant) {
         self.velocity.retarget(speed, momentum, at);
     }
 }
@@ -625,17 +637,20 @@ impl Glide {
 #[derive(Clone, Copy)]
 enum Flick {
     /// `top` is in notches/s. A faster wheel relaunches the glide faster.
-    Rising { top: f64, at: Instant },
+    Rising { top: WheelSpeed, at: Instant },
     /// A push from now on is a repeated spin.
     Peaked,
 }
 
 impl Flick {
     fn start(at: Instant) -> Self {
-        Self::Rising { top: 0.0, at }
+        Self::Rising {
+            top: WheelSpeed(0.0),
+            at,
+        }
     }
 
-    fn follow(&mut self, speed: f64, now: Instant) {
+    fn follow(&mut self, speed: WheelSpeed, now: Instant) {
         if let Self::Rising { top, at } = *self {
             if speed > top {
                 *self = Self::Rising {
@@ -722,14 +737,14 @@ impl ScrollEngine {
         if self.report_driven_momentum {
             let gain = self.wheels.get(source).and_then(|state| {
                 match state.detector.phase() {
-                    WheelPhase::Stopped(_) => return None,
+                    WheelPhase::Stopped => return None,
                     WheelPhase::Ratchet => return Some(1.0),
                     WheelPhase::FreeSpin => {}
                 }
                 let speed = state.detector.speed(at);
                 let sensitivity = (impulse.y / notches).abs();
                 let pace = glide::pace(speed, sensitivity, &momentum);
-                if pace <= 0.0 {
+                if pace.0 <= 0.0 {
                     return Some(1.0);
                 }
                 let sustained = glide::launch_speed(speed, sensitivity, &momentum);
@@ -738,7 +753,7 @@ impl ScrollEngine {
                 });
                 // A decelerating wheel can report much less motion than the
                 // curve predicts. Bound the boost by the current spin speed.
-                Some((desired / pace).clamp(1.0, glide::flick_response(speed) * repeat))
+                Some((desired.0 / pace.0).clamp(1.0, glide::flick_response(speed) * repeat))
             });
             if let Some(gain) = gain {
                 self.impulse(source.clone(), impulse.scale(gain), at, emit);
@@ -754,10 +769,9 @@ impl ScrollEngine {
         momentum: MomentumParams,
         emit: &mut impl FnMut(ScrollFrame),
     ) {
-        let state = self
-            .wheels
-            .entry(source.clone())
-            .or_insert_with(|| WheelState::new(momentum));
+        let Some(state) = self.wheels.get_mut(source) else {
+            return;
+        };
         let phase = state.detector.report(at, notches);
         // A push the detector reads as a finger driving the wheel, landing on
         // a glide still going strong the same way, is a repeated spin: keep
@@ -773,7 +787,7 @@ impl ScrollEngine {
                 && let Flick::Peaked = glide.flick
             {
                 if !self.report_driven_momentum
-                    && let Some(frame) = glide.advance(at, momentum.pixels_per_notch())
+                    && let Some(frame) = glide.advance(at)
                 {
                     emit(frame);
                 }
@@ -809,13 +823,16 @@ impl ScrollEngine {
                 });
                 state.chain = if repeat.is_some() { state.chain + 1 } else { 0 };
                 let boost = glide::chain_boost(&momentum, state.chain);
-                let caught = repeat.map_or(0.0, |last| last.speed);
-                let speed = (launch * boost).max(caught);
+                let caught = repeat.map_or(PageSpeed(0.0), |last| last.speed);
+                let speed = PageSpeed((launch.0 * boost).max(caught.0));
                 state.glide = GlideState::Gliding(Glide::new(
-                    direction,
-                    sensitivity,
-                    boost,
-                    (pace, speed),
+                    GlideLaunch {
+                        direction,
+                        sensitivity,
+                        boost,
+                        pace,
+                        speed,
+                    },
                     &momentum,
                     at,
                 ));
@@ -826,7 +843,7 @@ impl ScrollEngine {
                 }
             }
             (WheelPhase::FreeSpin, ..) => {}
-            (WheelPhase::Stopped(_), ..) => self.stop_wheel(source, at, emit),
+            (WheelPhase::Stopped, ..) => self.stop_wheel(source, at, emit),
         }
     }
 
@@ -874,14 +891,13 @@ impl ScrollEngine {
                 continue;
             };
             let momentum = state.momentum;
-            let per_tick = momentum.pixels_per_notch();
             let phase = state.detector.tick(at);
             let wheel_speed = match phase {
-                WheelPhase::Stopped(_) => {
+                WheelPhase::Stopped => {
                     self.stop_wheel(&source, at, emit);
                     continue;
                 }
-                WheelPhase::Ratchet => 0.0,
+                WheelPhase::Ratchet => WheelSpeed(0.0),
                 WheelPhase::FreeSpin => state.detector.speed(at),
             };
             let GlideState::Gliding(glide) = &mut state.glide else {
@@ -892,15 +908,16 @@ impl ScrollEngine {
             }
             glide.next_frame = at + FRAME_PERIOD;
             if !self.report_driven_momentum
-                && let Some(frame) = glide.advance(at, per_tick)
+                && let Some(frame) = glide.advance(at)
             {
                 emit(frame);
             }
             // A zero target uses the configured coast curve until more input or
             // a finger stop. Target changes retain distance without creating
             // extra frames.
-            let target =
-                glide::launch_speed(wheel_speed, glide.sensitivity, &momentum) * glide.boost;
+            let target = PageSpeed(
+                glide::launch_speed(wheel_speed, glide.sensitivity, &momentum).0 * glide.boost,
+            );
             glide.retarget(target, &momentum, at);
             glide.flick.follow(wheel_speed, at);
             if glide.finished(at) {

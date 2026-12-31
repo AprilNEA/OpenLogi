@@ -18,14 +18,14 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
     Styled, Subscription, Task, Window, div, px,
 };
-use gpui_kit::component::{WindowExt as _, dialog::DialogButtonProps, input::InputState, v_flex};
+use gpui_kit::component::{WindowExt as _, input::InputState, v_flex};
 use openlogi_camera::{AutoToggle, CameraControl, ControlRange, PanTilt};
 use openlogi_core::config::CameraControls;
 use tracing::debug;
 
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::control_input;
+use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, Typography as _};
 
 mod hardware;
@@ -422,12 +422,7 @@ impl CameraControlsPanel {
                             )),
                     ),
                 )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text(tr!("common.save"))
-                        .cancel_text(tr!("common.cancel"))
-                        .show_cancel(true),
-                )
+                .footer(save_cancel_footer())
                 .on_ok({
                     let input = input.clone();
                     let panel = panel.clone();

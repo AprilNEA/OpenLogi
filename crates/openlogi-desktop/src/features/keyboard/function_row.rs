@@ -46,7 +46,7 @@ use openlogi_core::binding::{
 use openlogi_core::config::GamingKeyMode;
 
 use super::editors::{
-    PowerUserKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
+    PowerUserKind, TextEditorKind, text_editor_placeholder, text_editor_seed, workflow_editor_seed,
 };
 use crate::app::{glow_canvas, keyboard_glow};
 use crate::features::binding_editor::{
@@ -133,25 +133,6 @@ const KEY_TARGET_W: f32 = 30.;
 const KEY_TARGET_H: f32 = 30.;
 const KEY_HOTSPOT_DOT: f32 = 12.;
 const NATIVE_FUNCTION_ICON: &str = "action-icons/keyboard.svg";
-
-/// These commit directly without input rejection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextEditorKind {
-    TypeText,
-    RunAppleScript,
-    RunShellCommand,
-}
-
-impl TextEditorKind {
-    #[must_use]
-    pub const fn power_user_kind(self) -> PowerUserKind {
-        match self {
-            Self::TypeText => PowerUserKind::TypeText,
-            Self::RunAppleScript => PowerUserKind::RunAppleScript,
-            Self::RunShellCommand => PowerUserKind::RunShellCommand,
-        }
-    }
-}
 
 /// Saving after the key, page, G-profile, device, or app profile moves is
 /// refused.
@@ -655,11 +636,7 @@ impl FunctionRowView {
             }
             EditorState::Text { target, kind, .. } => {
                 let (target, kind) = (target.clone(), *kind);
-                let action = match kind {
-                    TextEditorKind::TypeText => Action::TypeText(raw_text),
-                    TextEditorKind::RunAppleScript => Action::RunAppleScript(raw_text),
-                    TextEditorKind::RunShellCommand => Action::RunShellCommand(raw_text),
-                };
+                let action = kind.action(raw_text);
                 self.finish_target_commit(&target, expected_target, action)
             }
             EditorState::Closed
@@ -1789,45 +1766,23 @@ impl FunctionRowView {
         };
         rows.push(
             v_flex().child(
-                MenuRow::new("panel-native")
-                    .debug_selector(|| "key-panel-native".into())
-                    .selected(uses_default)
-                    .role(Role::MenuItem)
-                    .aria_label(resting.clone())
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                svg()
-                                    .path(resting_icon)
-                                    .size_4()
-                                    .flex_none()
-                                    .text_color(pal.text_muted),
-                            )
-                            .child(div().child(resting)),
-                    )
-                    .when(uses_default, |row| {
-                        row.child(
-                            div()
-                                .debug_selector(|| "key-panel-native-check".into())
-                                .flex_none()
-                                .size_3()
-                                .child(
-                                    gpui_kit::component::Icon::new(
-                                        gpui_kit::component::IconName::Check,
-                                    )
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                                ),
-                        )
-                    })
-                    .on_click(move |_ev, _window, cx| {
-                        AppState::apply(cx, |state| {
-                            commit_key_action(state, &target_for_native, None)
-                        });
-                        view_for_native.update(cx, |_, vcx| vcx.notify());
-                    }),
+                MenuRow::choice(
+                    "panel-native",
+                    gpui_kit::component::Icon::empty()
+                        .path(resting_icon)
+                        .text_color(pal.text_muted),
+                    resting.clone(),
+                )
+                .debug_selector(|| "key-panel-native".into())
+                .selected(uses_default)
+                .role(Role::MenuItem)
+                .aria_label(resting.clone())
+                .on_click(move |_ev, _window, cx| {
+                    AppState::apply(cx, |state| {
+                        commit_key_action(state, &target_for_native, None)
+                    });
+                    view_for_native.update(cx, |_, vcx| vcx.notify());
+                }),
             ),
         );
         rows.extend(panel_action_rows(
@@ -1974,46 +1929,35 @@ fn panel_action_rows(
     children.push(
         v_flex()
             .child(editor_section(tr!("actions.power_user").to_string(), *pal))
-            .children(power_user_actions.iter().enumerate().map(
-                |(idx, (kind, label, icon_path))| {
-                    let kind = *kind;
-                    let view = view.clone();
-                    let row_target = target.clone();
-                    let selected = power_user_selected(current, kind);
-                    MenuRow::new(format!("panel-power-{idx}"))
+            .children(
+                power_user_actions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (kind, _, _))| kind.is_available())
+                    .map(|(idx, (kind, label, icon_path))| {
+                        let kind = *kind;
+                        let view = view.clone();
+                        let row_target = target.clone();
+                        let selected = power_user_selected(current, kind);
+                        MenuRow::choice(
+                            format!("panel-power-{idx}"),
+                            gpui_kit::component::Icon::empty()
+                                .path(*icon_path)
+                                .text_color(pal.text_muted),
+                            label.clone(),
+                        )
+                        .debug_selector(move || format!("panel-power-{idx}"))
                         .selected(selected)
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(*icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label.clone())),
-                        )
-                        .when(selected, |s| {
-                            s.child(
-                                gpui_kit::component::Icon::new(
-                                    gpui_kit::component::IconName::Check,
-                                )
-                                .size_3()
-                                .text_color(rgb(ACCENT_BLUE)),
-                            )
-                        })
                         .on_click(move |_ev, _window, cx| {
                             let row_target = row_target.clone();
                             view.update(cx, |v, vcx| {
                                 v.open_editor_for_target(kind, row_target, vcx);
                             });
                         })
-                },
-            )),
+                    }),
+            ),
     );
     children
 }

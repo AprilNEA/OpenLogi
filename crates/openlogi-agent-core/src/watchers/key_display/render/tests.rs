@@ -16,7 +16,7 @@ fn luma(pixel: Rgb<u8>) -> u16 {
 
 #[test]
 fn every_ring_icon_renders_to_a_key_sized_jpeg() {
-    for icon in ActionRingIcon::ALL {
+    for &icon in ActionRingIcon::ALL {
         let tile = render_tile(KeyFace::Icon(icon), KEY)
             .unwrap_or_else(|error| panic!("{icon:?}: {error}"));
         assert_eq!(decode(&tile).dimensions(), (118, 118), "{icon:?}");

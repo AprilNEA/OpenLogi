@@ -2,10 +2,11 @@
 
 use super::event::{RgbEffectsEvent, decode_event};
 use super::types::{
-    ActivityEventType, DisplayPersistencyCapabilities, LedBinIndex, PowerModeTarget,
-    RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities,
-    RgbPersistence, RgbPowerMode, RgbPowerModeConfig, SlotInfoType,
+    ActivityEventType, DisplayPersistencyCapabilities, PowerModeTarget, RgbClusterInfo,
+    RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities, RgbPersistence,
+    RgbPowerMode, RgbPowerModeConfig, SlotInfoType,
 };
+use crate::feature::LedBinIndex;
 
 #[test]
 fn restoring_control_rejects_late_claim_and_different_notification_flags() {

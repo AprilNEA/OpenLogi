@@ -596,11 +596,11 @@ fn handle_moved(
 ) -> EventDisposition {
     let commit = PRESSES.with_borrow_mut(|presses| presses.accumulate(delta_x, delta_y));
     if let Some((press, button, dir)) = commit {
-        let action = hooks.try_read().ok().map(|m| {
-            m.gestures
-                .get(&button)
-                .and_then(|dirs| dirs.get(&dir).cloned())
-                .unwrap_or_else(|| resolve_gesture_click(&m.gestures, button))
+        let action = hooks.try_read().ok().and_then(|m| {
+            m.gestures.get(&button).map_or_else(
+                || Some(resolve_gesture_click(&m.gestures, button)),
+                |directions| directions.get(&dir).cloned(),
+            )
         });
         if let Some(action) = action {
             debug!(button = %button, ?dir, "gesture swipe committed");

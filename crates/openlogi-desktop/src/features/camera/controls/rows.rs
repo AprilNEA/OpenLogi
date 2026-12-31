@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    IconName, Selectable as _, Sizable as _, h_flex, scroll::ScrollableElement as _,
+    Icon, IconName, Selectable as _, Sizable as _, h_flex, scroll::ScrollableElement as _,
     slider::Slider, switch::Switch, v_flex,
 };
 use openlogi_camera::CameraControl;
@@ -113,7 +113,7 @@ pub(super) fn presets_bar(
     }
     tabs = tabs.child(
         ProfileTab::new("camera-profile-save", tr!("common.new"))
-            .icon(IconName::Plus)
+            .leading(Icon::new(IconName::Plus).size_3())
             .on_click(cx.listener(|panel, _: &ClickEvent, _window, cx| {
                 panel.save_profile(cx);
             })),
@@ -299,6 +299,7 @@ fn control_row(
         );
 
     let value_button = BaseButton::new(("camera-control-value", ix))
+        .debug_selector(move || format!("camera-control-value-{ix}"))
         .w(VALUE_W)
         .flex_shrink_0()
         .justify_end()

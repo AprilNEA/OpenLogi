@@ -11,6 +11,8 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::{Mutex, PoisonError};
 use tokio::sync::Notify;
 
+use super::super::MicrophoneEndpoint;
+
 static CHANGED: Notify = Notify::const_new();
 static LISTENERS: Mutex<Listeners> = Mutex::new(Listeners {
     system: false,
@@ -78,26 +80,29 @@ fn default_address() -> AudioObjectPropertyAddress {
     }
 }
 
-trait MicrophoneBackend {
-    fn default_input(&mut self) -> Result<u32, String>;
-    fn read_mute(&mut self, device: u32) -> Result<bool, String>;
-    fn write_mute(&mut self, device: u32, muted: bool) -> Result<(), String>;
+trait MicrophoneBackend: MicrophoneEndpoint<Endpoint = u32, Error = String> {
     fn system_listener(&mut self) -> bool;
     fn device_listener(&mut self, device: u32, operation: ListenerOperation) -> bool;
 }
 
 struct CoreAudio;
 
-impl MicrophoneBackend for CoreAudio {
-    fn default_input(&mut self) -> Result<u32, String> {
+impl MicrophoneEndpoint for CoreAudio {
+    type Endpoint = u32;
+    type Error = String;
+
+    fn default_endpoint(&mut self) -> Result<u32, String> {
         default_input()
     }
-    fn read_mute(&mut self, device: u32) -> Result<bool, String> {
-        Ok(read(device, mute_address())? != 0)
+    fn read_mute(&mut self, device: &u32) -> Result<bool, String> {
+        Ok(read(*device, mute_address())? != 0)
     }
-    fn write_mute(&mut self, device: u32, muted: bool) -> Result<(), String> {
-        write_mute(device, muted)
+    fn write_mute(&mut self, device: &u32, muted: bool) -> Result<(), String> {
+        write_mute(*device, muted)
     }
+}
+
+impl MicrophoneBackend for CoreAudio {
     fn system_listener(&mut self) -> bool {
         listen(
             kAudioObjectSystemObject as u32,
@@ -134,20 +139,14 @@ fn read_muted(
     backend: &mut impl MicrophoneBackend,
     listeners: &mut Listeners,
 ) -> Result<bool, String> {
-    let device = backend.default_input()?;
+    let device = backend.default_endpoint()?;
     listeners.listen_to(backend, device);
     // Recheck the default after registering, to close the device-switch race.
-    let current = backend.default_input()?;
+    let current = backend.default_endpoint()?;
     if current != device {
         listeners.listen_to(backend, current);
     }
-    backend.read_mute(current)
-}
-
-fn toggle_with(backend: &mut impl MicrophoneBackend) -> Result<(), String> {
-    let device = backend.default_input()?;
-    let muted = backend.read_mute(device)?;
-    backend.write_mute(device, !muted)
+    backend.read_mute(&current)
 }
 
 /// Wait for a Core Audio default-input or input-mute notification.
@@ -223,7 +222,7 @@ pub(crate) fn muted() -> Result<bool, String> {
 }
 
 pub(super) fn toggle() {
-    if let Err(error) = super::super::serialize_microphone_toggle(|| toggle_with(&mut CoreAudio)) {
+    if let Err(error) = super::super::serialize_microphone_toggle(|| CoreAudio.toggle_mute()) {
         tracing::warn!(%error, "could not toggle microphone mute");
     }
 }
@@ -241,17 +240,23 @@ mod tests {
         listener_ok: bool,
     }
 
-    impl MicrophoneBackend for FakeBackend {
-        fn default_input(&mut self) -> Result<u32, String> {
+    impl MicrophoneEndpoint for FakeBackend {
+        type Endpoint = u32;
+        type Error = String;
+
+        fn default_endpoint(&mut self) -> Result<u32, String> {
             self.devices.pop_front().expect("scripted lookup")
         }
-        fn read_mute(&mut self, _: u32) -> Result<bool, String> {
+        fn read_mute(&mut self, _: &u32) -> Result<bool, String> {
             self.muted.clone()
         }
-        fn write_mute(&mut self, device: u32, muted: bool) -> Result<(), String> {
-            self.writes.push((device, muted));
+        fn write_mute(&mut self, device: &u32, muted: bool) -> Result<(), String> {
+            self.writes.push((*device, muted));
             Ok(())
         }
+    }
+
+    impl MicrophoneBackend for FakeBackend {
         fn system_listener(&mut self) -> bool {
             self.system_ok
         }
@@ -325,10 +330,10 @@ mod tests {
     fn failed_reads_do_not_write_and_successful_toggle_writes_inverse() {
         let mut backend = fake(&[4, 4]);
         backend.muted = Err("read failed".into());
-        assert!(toggle_with(&mut backend).is_err());
+        assert!(backend.toggle_mute().is_err());
         assert!(backend.writes.is_empty());
         backend.muted = Ok(true);
-        toggle_with(&mut backend).unwrap();
+        backend.toggle_mute().unwrap();
         assert_eq!(backend.writes, [(4, false)]);
     }
 

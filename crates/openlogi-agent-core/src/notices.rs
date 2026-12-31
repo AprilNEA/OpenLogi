@@ -170,10 +170,7 @@ impl LowBatteryWatch {
 }
 
 fn recharged(battery: &BatteryInfo) -> bool {
-    let charging = matches!(
-        battery.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
-    );
+    let charging = battery.status.is_charging() || battery.status == BatteryStatus::Full;
     charging
         || battery.percentage.map_or_else(
             || matches!(battery.level, BatteryLevel::Good | BatteryLevel::Full),

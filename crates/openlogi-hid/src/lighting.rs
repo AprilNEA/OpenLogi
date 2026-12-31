@@ -1,43 +1,26 @@
 //! Native ownership of complete lighting transactions, independent of the
 //! requester runtime. Cancellation signals the worker; it never aborts I/O.
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
-use openlogi_core::color::Rgb;
-use openlogi_device::write::LightingWrite;
 use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, warn};
 
-use crate::{DeviceRoute, HidppOperation, LightingMethod, SharedChannel, WriteError};
+use crate::{DeviceRoute, HidppOperation, RouteLocks, WriteError};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
-type RouteLock = Arc<tokio::sync::Mutex<()>>;
-static LIGHTING_LOCKS: LazyLock<Mutex<HashMap<String, RouteLock>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LIGHTING_LOCKS: RouteLocks = RouteLocks::new();
 
 #[cfg(test)]
 mod tests;
-
-/// Cancellation read by the transaction owner between native requests.
-pub struct LightingCancellation(Arc<AtomicBool>);
-
-impl LightingCancellation {
-    /// Whether the foreground caller stopped waiting for this transaction.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
 
 /// Owns its runtime and route lock until compensation finishes. Dropping this
 /// handle requests cancellation, without blocking or destroying the worker.
 #[must_use = "wait for lighting or explicitly detach it"]
 pub struct LightingJob {
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: DropGuard,
     result: oneshot::Receiver<Result<(), WriteError>>,
 }
 
@@ -45,20 +28,15 @@ impl LightingJob {
     /// `operation` runs under the route's lighting lock; acquire receiver access
     /// and resolve the current publication inside it, not in the requester. The
     /// future must observe cancellation and drain native writes/rollback itself, as
-    /// [`LightingWrite::apply_on`] does.
+    /// [`openlogi_device::write::LightingWrite::apply_on`] does.
     pub fn spawn<F, Fut>(route: &DeviceRoute, operation: F) -> Result<Self, WriteError>
     where
-        F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), WriteError>>,
     {
-        let lock = LIGHTING_LOCKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(route.to_string())
-            .or_default()
-            .clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancellation = LightingCancellation(Arc::clone(&cancel));
+        let lock = LIGHTING_LOCKS.get(route);
+        let cancellation = CancellationToken::new();
+        let cancel = cancellation.clone().drop_guard();
         let (sender, result) = oneshot::channel();
         let route = route.clone();
         std::thread::Builder::new()
@@ -89,10 +67,7 @@ impl LightingJob {
             .map_err(|error| {
                 WriteError::Hid(format!("could not start lighting worker: {error}"))
             })?;
-        Ok(Self {
-            cancel: Some(cancel),
-            result,
-        })
+        Ok(Self { cancel, result })
     }
 
     /// Wait up to five seconds. On elapse the worker is signalled but retains
@@ -117,16 +92,8 @@ impl LightingJob {
 
     /// Continue in the background rather than cancelling when the requester
     /// returns.
-    pub fn detach(mut self) {
-        self.cancel = None;
-    }
-}
-
-impl Drop for LightingJob {
-    fn drop(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::Release);
-        }
+    pub fn detach(self) {
+        self.cancel.disarm();
     }
 }
 
@@ -134,38 +101,4 @@ fn timed_out() -> WriteError {
     WriteError::RequestTimedOut {
         operation: HidppOperation::Lighting,
     }
-}
-
-/// Set a solid colour on an existing standalone channel with owned cleanup.
-pub async fn set_keyboard_color_on(
-    shared: &SharedChannel,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    set_keyboard_color_with_on(shared, LightingMethod::Auto, r, g, b).await
-}
-
-/// Agent callers use [`LightingJob::spawn`] so the worker also owns the
-/// receiver lease and validates the inventory publication between requests.
-pub async fn set_keyboard_color_with_on(
-    shared: &SharedChannel,
-    method: LightingMethod,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    let channel = shared.clone();
-    let gate = crate::host::device_io_gate();
-    LightingJob::spawn(shared.route(), move |cancel| async move {
-        LightingWrite {
-            method,
-            color: Rgb::new(r, g, b),
-        }
-        .apply_on(&channel, || cancel.is_cancelled(), || gate.allows_io())
-        .await
-        .map(drop)
-    })?
-    .finish()
-    .await
 }

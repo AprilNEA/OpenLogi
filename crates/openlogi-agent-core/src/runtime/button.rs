@@ -18,15 +18,19 @@ use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
-use super::ActionDispatchTarget;
+use super::{ActionDispatchTarget, SHUTDOWN_TIMEOUT, ShutdownRequest, stop_worker};
 
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
-/// Bounds how long graceful process exit waits for terminal handlers.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct CaptureEpoch(u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct CaptureEpoch(u64);
+
+impl std::fmt::Display for CaptureEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 mod worker;
 use worker::run_worker;
@@ -68,8 +72,8 @@ impl HidppSessionId {
         &self.device_key
     }
 
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch.0
+    pub(crate) fn epoch(&self) -> CaptureEpoch {
+        self.epoch
     }
 
     pub(crate) fn same_epoch(&self, other: &Self) -> bool {
@@ -346,10 +350,6 @@ enum ButtonCommand {
     Wake,
 }
 
-struct ShutdownRequest {
-    done: mpsc::SyncSender<()>,
-}
-
 #[derive(Default)]
 struct ButtonState {
     active: HashMap<PressKey, ActivePress>,
@@ -511,11 +511,16 @@ impl ButtonInputHandle {
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        self.try_down(ButtonSource::hook_device(device), button, binding, target)
+        self.try_press(
+            PressKey::new(ButtonSource::hook_device(device), button),
+            PressBehavior::new(binding, Instant::now()),
+            target,
+            ButtonInput::Down,
+        )
     }
 
     pub(crate) fn try_hook_up(&self, device: Option<&EventDevice>, button: ButtonId) -> bool {
-        self.try_up(ButtonSource::hook_device(device), button)
+        self.try_up(PressKey::new(ButtonSource::hook_device(device), button))
     }
 
     pub(crate) fn try_hook_key_down(
@@ -524,27 +529,16 @@ impl ButtonInputHandle {
         action: &Action,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
+        self.try_press(
             PressKey::for_key(ButtonSource::current_hook(), keycode),
             PressBehavior::Immediate(action.clone()),
-            generation,
             target,
-        );
-        let token = press.token.clone();
-        self.try_input(generation, ButtonInput::Down(press))
-            .then_some(token)
+            ButtonInput::Down,
+        )
     }
 
     pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
-        self.try_input(
-            generation,
-            ButtonInput::Up {
-                key: PressKey::for_key(ButtonSource::current_hook(), keycode),
-                released_at: Instant::now(),
-            },
-        )
+        self.try_up(PressKey::for_key(ButtonSource::current_hook(), keycode))
     }
 
     pub(crate) fn cancel_hook_thread(&self) {
@@ -566,16 +560,16 @@ impl ButtonInputHandle {
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        self.try_down(
-            ButtonSource::Hidpp(session.clone()),
-            button,
-            binding,
+        self.try_press(
+            PressKey::new(ButtonSource::Hidpp(session.clone()), button),
+            PressBehavior::new(binding, Instant::now()),
             target,
+            ButtonInput::Down,
         )
     }
 
     pub(crate) fn try_hidpp_up(&self, session: &HidppSessionId, button: ButtonId) -> bool {
-        self.try_up(ButtonSource::Hidpp(session.clone()), button)
+        self.try_up(PressKey::new(ButtonSource::Hidpp(session.clone()), button))
     }
 
     pub(crate) fn try_hidpp_pulse(
@@ -585,14 +579,13 @@ impl ButtonInputHandle {
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
+        self.try_press(
             PressKey::new(ButtonSource::Hidpp(session.clone()), button),
             PressBehavior::new(binding, Instant::now()),
-            generation,
             target,
-        );
-        self.try_input(generation, ButtonInput::Pulse(press))
+            ButtonInput::Pulse,
+        )
+        .is_some()
     }
 
     pub(crate) fn try_trigger_while_pressed(&self, token: &PressToken, action: &Action) -> bool {
@@ -655,31 +648,25 @@ impl ButtonInputHandle {
         let _ = self.events.try_send(ButtonCommand::Wake);
     }
 
-    fn try_down(
+    fn try_press(
         &self,
-        source: ButtonSource,
-        button: ButtonId,
-        binding: Option<&Binding>,
+        key: PressKey,
+        behavior: PressBehavior,
         target: ActionDispatchTarget,
+        input: fn(ActivePress) -> ButtonInput,
     ) -> Option<PressToken> {
         let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
-            PressKey::new(source, button),
-            PressBehavior::new(binding, Instant::now()),
-            generation,
-            target,
-        );
+        let press = self.new_press(key, behavior, generation, target);
         let token = press.token.clone();
-        self.try_input(generation, ButtonInput::Down(press))
-            .then_some(token)
+        self.try_input(generation, input(press)).then_some(token)
     }
 
-    fn try_up(&self, source: ButtonSource, button: ButtonId) -> bool {
+    fn try_up(&self, key: PressKey) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         self.try_input(
             generation,
             ButtonInput::Up {
-                key: PressKey::new(source, button),
+                key,
                 released_at: Instant::now(),
             },
         )
@@ -776,29 +763,14 @@ impl ButtonRuntimeOwner {
     }
 
     fn shutdown_with_timeout(&mut self, timeout: Duration) -> bool {
-        let Some(worker) = self.worker.take() else {
-            return true;
-        };
         self.input.stop_accepting();
-        let (done, wait) = mpsc::sync_channel(0);
-        if self.shutdown.send(ShutdownRequest { done }).is_err() {
-            let _ = worker.join();
-            return false;
-        }
-        // Send the wake only after the shutdown request is visible. Otherwise
-        // an idle worker could consume it first and block again on `events`.
-        self.input.wake();
-        if wait.recv_timeout(timeout).is_err() {
-            warn!("button lifecycle worker did not shut down before the deadline");
-            // Dropping a JoinHandle detaches the worker; the queued request
-            // still makes it exit if the current terminal handler returns.
-            return false;
-        }
-        if worker.join().is_err() {
-            warn!("button lifecycle worker panicked during shutdown");
-            return false;
-        }
-        true
+        stop_worker(
+            &mut self.worker,
+            timeout,
+            "button lifecycle",
+            |request| self.shutdown.send(request).is_ok(),
+            || self.input.wake(),
+        )
     }
 }
 

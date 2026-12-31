@@ -1,14 +1,8 @@
-use std::sync::Arc;
-
-use hidpp::{
-    channel::HidppChannel,
-    device::Device,
-    feature::{
-        CreatableFeature,
-        backlight::{
-            BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
-            BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
-        },
+use hidpp::feature::{
+    CreatableFeature,
+    backlight::{
+        BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
+        BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
     },
 };
 use tracing::debug;
@@ -144,7 +138,7 @@ fn held_level(
 
 /// Everything `change` does not touch is written back as read, except a mode of
 /// [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot write;
-/// see [`update_backlight`].
+/// see [`update_backlight_on`].
 fn request_for(
     config: &BacklightConfig,
     change: BacklightChange,
@@ -213,25 +207,15 @@ pub async fn get_backlight(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<BacklightState, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        get_backlight_on_channel(&channel, index).await
+        get_backlight_on(&channel).await
     })
     .await
 }
 
 /// Read the current backlight state on an already-open [`SharedChannel`].
 pub async fn get_backlight_on(shared: &SharedChannel) -> Result<BacklightState, WriteError> {
-    get_backlight_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_backlight_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<BacklightState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
     let (config, info) = read_raw(&feature).await?;
     Ok(state_from(&config, &info, version))
@@ -262,34 +246,12 @@ async fn get_backlight_on_channel(
 ///   not offer `change` (see [`BacklightState::accepts`]); nothing is written.
 /// - `BacklightNotApplied` when the keyboard acknowledges the write but the
 ///   configuration read back afterwards does not carry `change`.
-pub async fn update_backlight(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    change: BacklightChange,
-) -> Result<BacklightState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        update_backlight_on_channel(&channel, index, change).await
-    })
-    .await
-}
-
-/// [`update_backlight`] on an already-open [`SharedChannel`].
 pub async fn update_backlight_on(
     shared: &SharedChannel,
     change: BacklightChange,
 ) -> Result<BacklightState, WriteError> {
-    update_backlight_on_channel(shared.channel(), shared.device_index(), change).await
-}
-
-async fn update_backlight_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    change: BacklightChange,
-) -> Result<BacklightState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
     let (config, info) = read_raw(&feature).await?;
     let before = state_from(&config, &info, version);
@@ -451,7 +413,14 @@ mod tests {
     ) -> (Result<BacklightState, WriteError>, Vec<Vec<u8>>) {
         let (raw, handle) = stateful_backlight(keyboard);
         let channel = scripted_channel(raw).await;
-        let result = update_backlight_on_channel(&channel, 0xff, change).await;
+        let shared = SharedChannel::new(
+            channel,
+            crate::DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+            },
+        );
+        let result = update_backlight_on(&shared, change).await;
         (result, config_writes(&handle))
     }
 

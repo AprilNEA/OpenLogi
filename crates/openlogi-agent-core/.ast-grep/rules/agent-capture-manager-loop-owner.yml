@@ -5,7 +5,7 @@
 id: agent-capture-manager-loop-owner
 language: rust
 severity: error
-message: The capture managers run on watchers::capture_manager::run; implement CaptureManager instead of deciding a ManagerCompletion in a second select loop here.
+message: Use watchers::capture_manager for the shared capture loop and pending-restore policies; keep only device-specific state transitions here.
 note: |
   gesture::manage and keyboard::manage were the same 82-line select loop. See
   "Single source of truth" in AGENTS.md.
@@ -19,6 +19,14 @@ ignores:
   - "**/tests/**"
 rule:
   any:
+    - all:
+        - pattern: $RECOVERY.pending_restore
+        - inside:
+            kind: function_item
+            stopBy: end
+            has:
+              field: name
+              regex: '^(expedite_pending_restores|has_pending_restores)$'
     - all:
         - kind: scoped_identifier
         - regex: '^ManagerCompletion::'

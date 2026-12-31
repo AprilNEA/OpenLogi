@@ -86,6 +86,36 @@ fn build_devices_carries_the_settings_revision() {
     assert_eq!(devices[0].settings_revision, 5);
 }
 
+#[test]
+fn identity_enrichment_keeps_setting_and_layout_transitions() {
+    let mut previous = kbd(1, true, 0);
+    previous.route = Some(DeviceRoute::Direct {
+        vendor_id: 0x046d,
+        product_id: 0xb023,
+    });
+    previous.unit_id = [1, 2, 3, 4];
+    previous.capabilities = None;
+    let mut next = kbd(1, true, 1);
+    next.route = previous.route.clone();
+    next.unit_id = previous.unit_id;
+    next.serial = Some("learned-serial".into());
+    assert_ne!(stable_id(&previous), stable_id(&next));
+    assert_eq!(
+        settings_moved(std::slice::from_ref(&previous), std::slice::from_ref(&next)),
+        [0]
+    );
+    assert_eq!(
+        os_layout_appeared(std::slice::from_ref(&previous), std::slice::from_ref(&next)),
+        [0]
+    );
+
+    next.unit_id = [5, 6, 7, 8];
+    assert!(
+        settings_moved(std::slice::from_ref(&previous), std::slice::from_ref(&next)).is_empty()
+    );
+    assert!(os_layout_appeared(&[previous], &[next]).is_empty());
+}
+
 fn kbd_with(slot: u8, online: bool, capabilities: Option<Capabilities>) -> AgentDevice {
     AgentDevice {
         capabilities,
@@ -149,12 +179,22 @@ fn a_refresh_checks_a_keyboard_whose_layout_support_shows_up_late() {
     let mut inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = None;
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-        orch.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
     }
     assert!(
@@ -167,6 +207,13 @@ fn a_refresh_checks_a_keyboard_whose_layout_support_shows_up_late() {
         os_layout: true,
         ..Capabilities::default()
     });
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orch.kept_os_layouts.contains(&key));
 }

@@ -47,23 +47,38 @@ pub use pointer::{
 };
 
 mod probe;
-pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpError};
+pub use probe::{
+    DesktopPoint, DisplayBounds, PointerProbe, PointerState, Sighting, WarpError,
+    connect_pointer_probe,
+};
+
+mod edge;
+pub use edge::{EdgeSegment, ExposedEdges};
 
 /// Widened from [`openlogi_core::hid::LOGITECH_VENDOR_ID`] because the hook's
 /// identity sources (IOKit, evdev) hand it back as a `u32`.
 pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u32;
 
-/// The Windows backend divides physical `GetCursorPos` pixels by the cursor's
-/// monitor DPI scale to line up with GPUI's logical (DIP) display bounds, and
-/// macOS `CGEvent` points already do. Linux root-window coordinates are
-/// physical pixels: GPUI's X11 bounds are those divided by its scale factor,
-/// which `x11_root_size` lets a caller recover.
+/// A cursor sample labelled with the coordinate space its backend reports.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CursorPosition {
-    /// Horizontal screen coordinate.
-    pub x: f64,
-    /// Vertical screen coordinate.
-    pub y: f64,
+pub enum CursorPosition {
+    /// macOS display points or Windows monitor-DPI-normalized pixels.
+    Logical {
+        /// Horizontal screen coordinate.
+        x: f64,
+        /// Vertical screen coordinate.
+        y: f64,
+    },
+    /// Physical X11 root-window pixels. GPUI's root-display width supplies
+    /// the logical scale; the native width comes from this sample's connection.
+    X11Root {
+        /// Horizontal root-window coordinate.
+        x: f64,
+        /// Vertical root-window coordinate.
+        y: f64,
+        /// Physical root width, absent when its geometry query failed.
+        root_width: Option<u16>,
+    },
 }
 
 /// Consumers use this to apply host-side settings per device rather than
@@ -755,19 +770,19 @@ pub fn watch_frontmost_application_changes(
     #[cfg(target_os = "macos")]
     {
         let native_callback = Arc::clone(&on_change);
-        let platform = macos::watch_frontmost_application_activations(move |_| native_callback());
+        let platform = macos::watch_frontmost_application_activations(move || native_callback());
         on_change();
         Ok(ForegroundApplicationObserver { platform })
     }
     #[cfg(target_os = "linux")]
     {
-        let platform = linux::watch_frontmost_application_activations(move |_| on_change())
+        let platform = linux::watch_frontmost_application_activations(move || on_change())
             .map_err(|error| ForegroundApplicationObserverError::Platform(error.to_string()))?;
         Ok(ForegroundApplicationObserver { platform })
     }
     #[cfg(target_os = "windows")]
     {
-        let platform = windows::foreground::watch_frontmost_application_activations(move |_| {
+        let platform = windows::foreground::watch_frontmost_application_activations(move || {
             on_change();
         })
         .map_err(|error| ForegroundApplicationObserverError::Platform(error.to_string()))?;
@@ -780,32 +795,11 @@ pub fn watch_frontmost_application_changes(
     }
 }
 
-/// The callback may run on any thread and must return quickly.
-#[cfg(target_os = "macos")]
-pub fn watch_frontmost_application_activations(
-    on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
-) -> ForegroundApplicationObserver {
-    ForegroundApplicationObserver {
-        platform: macos::watch_frontmost_application_activations(on_activation),
-    }
-}
-
 /// Returns `None` on unsupported platforms and on native Wayland, where the
 /// compositor deliberately does not expose global pointer coordinates.
 #[must_use]
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
-}
-
-/// In physical pixels. `None` without a reachable X server.
-///
-/// GPUI reports the X screen as this size divided by its scale factor, so the
-/// ratio converts [`cursor_position`]'s physical root coordinates to GPUI's
-/// logical pixels.
-#[cfg(target_os = "linux")]
-#[must_use]
-pub fn x11_root_size() -> Option<(f64, f64)> {
-    linux::x11_root_size()
 }
 
 #[cfg(target_os = "macos")]

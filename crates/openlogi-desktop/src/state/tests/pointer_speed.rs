@@ -57,6 +57,7 @@ fn a_release_persists_the_speed_and_writes_the_mouse() {
             route: written_route,
             speed: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -140,7 +141,8 @@ fn answer_write(
 ) {
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_pointer_speed_written(key, result)
+            let write = state.begin_device_write::<PointerSpeed>(key);
+            state.apply_pointer_speed_written(key, write, result)
         })
     });
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key.clone())]);
@@ -185,7 +187,8 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_pointer_speed_written(&key, Ok(speed(0x0200)))
+            let write = state.begin_device_write::<PointerSpeed>(&key);
+            state.apply_pointer_speed_written(&key, write, Ok(speed(0x0200)))
         })
     });
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key.clone())]);
@@ -193,7 +196,8 @@ fn the_mouses_answer_lands_and_a_refusal_reads_it_again(cx: &mut gpui::TestAppCo
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_pointer_speed_written(&key, Err(WriteError::AgentUnavailable))
+            let write = state.begin_device_write::<PointerSpeed>(&key);
+            state.apply_pointer_speed_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::PointerSpeedChanged(key)]);

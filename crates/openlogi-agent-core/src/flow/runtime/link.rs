@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use openlogi_flow::frame::{Envelope, FrameKind};
 use openlogi_flow::session::{PeerSessionHandle, TrustedInitialState};
-use openlogi_flow::transport::{
-    FlowConnection, NotificationEvent, RpcEvent, TransportError, message_envelope,
-};
+use openlogi_flow::transport::{FlowConnection, NotificationEvent, RpcEvent, message_envelope};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::debug;
@@ -178,9 +176,7 @@ async fn deliver(handle: &PeerSessionHandle, envelope: Envelope) {
         debug!(?kind, "no Flow connection; dropped a notification");
         return;
     };
-    let outcome = tokio::time::timeout(NOTIFY_TIMEOUT, connection.notify(envelope))
-        .await
-        .unwrap_or(Err(TransportError::StreamTimeout));
+    let outcome = crate::flow::within(NOTIFY_TIMEOUT, connection.notify(envelope)).await;
     if let Err(error) = outcome {
         debug!(?kind, %error, "Flow notification not delivered");
     }

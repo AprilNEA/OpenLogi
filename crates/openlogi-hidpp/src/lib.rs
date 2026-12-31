@@ -47,7 +47,7 @@
 //! use std::sync::Arc;
 //!
 //! use hidpp::{
-//!     channel::{HidppChannel, SwIdPolicy},
+//!     channel::HidppChannel,
 //!     device::Device,
 //!     feature::{
 //!        CreatableFeature,
@@ -62,17 +62,14 @@
 //! // First, we will create the HID++ channel.
 //! // This function will return `ChannelError::HidppNotSupported`
 //! // if the passed HID channel does not support HID++.
-//! let mut channel = HidppChannel::from_raw_channel(my_hid_channel)
+//! let channel = HidppChannel::from_raw_channel(my_hid_channel)
 //!     .await
 //!     .expect("could not establish HID++ communication");
 //!
 //! // HID++2.0 includes an arbitrary "software ID" in every message, used to
-//! // map responses back to requests. The channel's policy decides it per
-//! // request: `Fixed` (the default, id 1), `Rotating` (one id per request),
-//! // or `Leased` (a fixed id held for the channel's lifetime and handed
-//! // back on drop, for concurrent opens of one node). Decide the policy
-//! // while the channel is still exclusively owned, then share it.
-//! channel.set_sw_id_policy(SwIdPolicy::rotating());
+//! // map responses back to requests. The default policy uses fixed id 1.
+//! // Transports opening one node concurrently must install a `SwIdPolicy::Leased`
+//! // policy before sharing the channel, keeping the id exclusive until drop.
 //! let channel = Arc::new(channel);
 //!
 //! // If a wireless receiver is handling the HID++ communication,

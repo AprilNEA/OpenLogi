@@ -22,7 +22,7 @@ fn disabled_keys_roundtrip_and_clear_per_device() {
     let restored = write_and_read(&cfg);
     assert_eq!(restored.disabled_keys("keyboard"), Some(&desired));
 
-    cfg.clear_disabled_keys("keyboard");
+    cfg.devices.get_mut("keyboard").unwrap().disabled_keys = None;
     assert_eq!(cfg.disabled_keys("keyboard"), None);
 }
 

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -20,8 +19,8 @@ pub struct ZonesArgs {
     pub device: Option<String>,
 
     /// Colour of the lit zone as `RRGGBB` hex.
-    #[arg(long, value_name = "RRGGBB", default_value = "ffffff")]
-    pub color: String,
+    #[arg(long, value_name = "RRGGBB", default_value = "ffffff", value_parser = super::parse_color)]
+    pub color: Rgb,
 
     /// Where to write the zone map, as tab-separated `zone_id` and `key`.
     #[arg(long, value_name = "FILE", default_value = "zones.tsv")]
@@ -50,7 +49,7 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     // The agent writes lighting whenever a device arrives; the walk does not
     // take its lighting lock, so they must not run together.
     let _agent_lock = crate::agent::exclude().await?;
-    let lit: Rgb = args.color.trim_start_matches('#').parse()?;
+    let lit = args.color;
     let (route, name) = select_device(args.device.as_deref(), &[0x8081]).await?;
     println!("device: {name} ({route})");
     println!(
@@ -61,7 +60,13 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     let mut keys: BTreeMap<u8, Option<String>> = BTreeMap::new();
     let mut saved: Result<()> = Ok(());
     let walked = openlogi_hid::walk_per_key_zones(&route, lit, async |zone: LitZone| {
-        let answer = match prompt(zone).await {
+        let question = format!(
+            "zone {}/{} (id {:#04x}): ",
+            zone.position + 1,
+            zone.total,
+            zone.zone_id
+        );
+        let answer = match super::prompt(&question).await {
             Ok(line) => parse_answer(line.as_deref()),
             Err(error) => {
                 eprintln!("could not read the answer ({error}); stopping");
@@ -94,25 +99,6 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     }
     walked.context("walk the keyboard's zones")?;
     Ok(())
-}
-
-/// `None` at the end of input.
-async fn prompt(zone: LitZone) -> Result<Option<String>> {
-    print!(
-        "zone {}/{} (id {:#04x}): ",
-        zone.position + 1,
-        zone.total,
-        zone.zone_id
-    );
-    std::io::stdout().flush()?;
-    let line = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .map(|read| (read > 0).then_some(line))
-    })
-    .await??;
-    Ok(line)
 }
 
 /// An empty key means nothing visible lit.

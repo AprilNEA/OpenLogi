@@ -4,8 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -27,9 +26,7 @@ use crate::features::binding_editor::{
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_button, control_input};
-use crate::ui::theme::{
-    self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
-};
+use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 mod modes;
 
@@ -161,22 +158,10 @@ pub(super) fn binding_inspector(
 }
 
 fn empty_inspector(app: Option<&str>, override_count: usize, pal: Palette) -> gpui::Div {
-    let summary = match (app, override_count) {
-        (Some(app), 0) => tr!(
-            "profiles.app_profile_no_overrides",
-            app => app.to_string()
-        ),
-        (Some(app), 1) => tr!(
-            "profiles.app_profile_single_override",
-            app => app.to_string()
-        ),
-        (Some(app), count) => tr!(
-            "profiles.app_profile_override_count",
-            app => app.to_string(),
-            count => count.to_string()
-        ),
-        (None, _) => tr!("profiles.select_device_button_description"),
-    };
+    let summary = app.map_or_else(
+        || tr!("profiles.select_device_button_description"),
+        |app| crate::features::profiles::app_profile_summary(app, override_count),
+    );
     v_flex()
         .gap_3()
         .child(inspector_heading(
@@ -290,6 +275,7 @@ fn button_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::Delivered,
                 &on_pick,
@@ -424,6 +410,7 @@ fn inherited_gesture_inspector(
                 ActionOffer {
                     extra: data.extra_actions,
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::Delivered,
                 &on_pick,
@@ -482,6 +469,7 @@ fn gesture_inspector(
                 ActionOffer {
                     extra: &[],
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::Delivered,
                 &on_pick,
@@ -514,49 +502,29 @@ fn gesture_directions(
                         tr!(direction.translation_key()),
                         localized_action_label(&action)
                     );
-                    MenuRow::new(("inspector-direction", index))
-                        .selected(selected)
-                        .role(Role::Button)
-                        .aria_label(aria_label)
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .gap_2()
-                                // `.size_4()` is not decoration: a bare `Icon`
-                                // falls through to the current font size, which
-                                // would leave these a step under the 16px leading
-                                // column the action rows below use.
-                                .child(gesture_direction_icon(direction).size_4())
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_body()
-                                                .child(tr!(direction.translation_key())),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_caption()
-                                                .text_color(pal.text_muted)
-                                                .child(localized_action_label(&action)),
-                                        ),
-                                ),
-                        )
-                        .when(selected, |row| {
-                            row.child(
-                                Icon::new(IconName::Check)
-                                    .size_3()
-                                    .text_color(rgb(ACCENT_BLUE)),
-                            )
-                        })
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |view, cx| {
-                                view.select_gesture_direction(direction);
-                                cx.notify();
-                            });
-                        })
+                    MenuRow::choice(
+                        ("inspector-direction", index),
+                        gesture_direction_icon(direction),
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_body().child(tr!(direction.translation_key())))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_caption()
+                                    .text_color(pal.text_muted)
+                                    .child(localized_action_label(&action)),
+                            ),
+                    )
+                    .selected(selected)
+                    .role(Role::Button)
+                    .aria_label(aria_label)
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |view, cx| {
+                            view.select_gesture_direction(direction);
+                            cx.notify();
+                        });
+                    })
                 }),
         )
 }
@@ -591,10 +559,6 @@ fn thumbwheel_body(
         .child(thumbwheel_tap_section(data, picker, pal, cx))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the thumb-wheel inspector lays out its rows inline"
-)]
 fn thumbwheel_inspector(
     data: &BindingInspectorData<'_>,
     picker: ActionPickerContext<'_>,
@@ -654,38 +618,21 @@ fn thumbwheel_inspector(
                         |(index, preset)| {
                             let selected = current == Some(preset);
                             let observer = observer.clone();
-                            MenuRow::new(("inspector-thumbwheel", index))
-                                .selected(selected)
-                                .role(Role::Button)
-                                .aria_label(tr!(preset.translation_key()))
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            svg()
-                                                .path(preset.icon())
-                                                .size_4()
-                                                .text_color(pal.text_muted),
-                                        )
-                                        .child(div().child(tr!(preset.translation_key()))),
-                                )
-                                .when(selected, |row| {
-                                    row.child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    )
-                                })
-                                .on_click(move |_, _, cx| {
-                                    AppState::apply(cx, |state| {
-                                        state.commit_thumbwheel_preset(preset)
-                                    });
-                                    observer.update(cx, |view, cx| {
-                                        view.close_thumbwheel_preset_picker();
-                                        cx.notify();
-                                    });
-                                })
+                            MenuRow::choice(
+                                ("inspector-thumbwheel", index),
+                                Icon::empty().path(preset.icon()).text_color(pal.text_muted),
+                                tr!(preset.translation_key()),
+                            )
+                            .selected(selected)
+                            .role(Role::Button)
+                            .aria_label(tr!(preset.translation_key()))
+                            .on_click(move |_, _, cx| {
+                                AppState::apply(cx, |state| state.commit_thumbwheel_preset(preset));
+                                observer.update(cx, |view, cx| {
+                                    view.close_thumbwheel_preset_picker();
+                                    cx.notify();
+                                });
+                            })
                         },
                     ))
                     .child(thumbwheel_custom_editor(
@@ -768,6 +715,7 @@ fn thumbwheel_tap_section(
                     // this list. The catalog already leaves them out.
                     extra: &[],
                     hidden: data.hidden_actions,
+                    ..ActionOffer::default()
                 },
                 Release::None,
                 &on_pick_tap,
@@ -857,6 +805,7 @@ fn thumbwheel_custom_editor(
             ActionOffer {
                 extra: &extra,
                 hidden: data.hidden_actions,
+                ..ActionOffer::default()
             },
             Release::None,
             &on_pick,

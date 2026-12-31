@@ -63,7 +63,7 @@ impl Drop for ForegroundApplicationObserver {
 }
 
 pub(crate) fn watch_frontmost_application_activations(
-    on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+    on_activation: impl Fn() + Send + Sync + 'static,
 ) -> ForegroundApplicationObserver {
     objc2::rc::autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
@@ -72,7 +72,7 @@ pub(crate) fn watch_frontmost_application_activations(
             RcBlock::new(move |notification: NonNull<NSNotification>| {
                 // A panic must not unwind across the Objective-C block boundary.
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let activation = objc2::rc::autoreleasepool(|pool| {
+                    objc2::rc::autoreleasepool(|pool| {
                         // SAFETY: NotificationCenter passes a live, non-null
                         // NSNotification to the block for the duration of this call.
                         let notification = unsafe { notification.as_ref() };
@@ -83,9 +83,9 @@ pub(crate) fn watch_frontmost_application_activations(
                                 .downcast::<NSRunningApplication>()
                                 .ok()
                         });
-                        observe_frontmost_application(app.as_deref(), pool)
+                        observe_frontmost_application(app.as_deref(), pool);
                     });
-                    on_activation(activation);
+                    on_activation();
                     crate::pointer::note_activity();
                 }));
                 if result.is_err() {
@@ -128,6 +128,14 @@ pub(super) fn foreground_app_from_running_application(
     };
     let display_name = name.unwrap_or_else(|| id.clone());
     Some(ForegroundApp { id, display_name })
+}
+
+/// Resolves an owner without changing the foreground Safari snapshot.
+pub(super) fn application_for_process(process_id: i32) -> Option<ForegroundApp> {
+    objc2::rc::autoreleasepool(|pool| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process_id)?;
+        foreground_app_from_running_application(&app, pool)
+    })
 }
 
 #[cfg(test)]

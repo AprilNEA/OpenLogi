@@ -20,11 +20,19 @@ use evdev::{AttributeSet, EventType, InputEvent, KeyCode, RelativeAxisCode};
 use zbus::blocking::Connection as DbusConn;
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, HeldKeys, KeyCombo, MediaKey, MouseButton, NativeAction, ScrollDirection,
+    Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
+use super::{HeldChordKind, HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
+
+mod layout;
+
+#[cfg(test)]
+pub(super) use layout::LayoutKey;
+use layout::{InjectorLayout, SessionLayout};
+pub(super) use layout::{LayoutLookup, LayoutUnknown};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -45,7 +53,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Click(button) => super::click_mouse(button),
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        Effect::Scroll(direction) => dispatch_scroll(direction),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(action, native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -108,19 +116,18 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
 }
 
 pub(super) fn press_combo(combo: &KeyCombo) {
-    let Some(key) = hid_usage_to_linux(combo.key().code()) else {
-        tracing::warn!(
-            usage = combo.key().code(),
-            "shortcut usage has no Linux mapping — press ignored"
-        );
-        return;
-    };
-    press_key(&modifiers_to_keycodes(combo), key);
+    if let Some(PhysicalChord {
+        modifiers,
+        key: Some(key),
+    }) = PhysicalChord::resolve(combo, &INJECTOR_LAYOUT)
+    {
+        press_key(&modifiers, key);
+    }
 }
 
 pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
-    let keys: Vec<_> = keys.iter().filter_map(|key| held_keycode(*key)).collect();
     if !keys.is_empty() {
+        let keys: Vec<_> = keys.iter().copied().map(keycode).collect();
         emit(&held_key_events(&keys, phase));
     }
 }
@@ -129,9 +136,9 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
 /// system mixer (PulseAudio/PipeWire) which is what users expect.
 fn dispatch_media(key: MediaKey) {
     match key {
-        MediaKey::PlayPause => mpris_command("PlayPause"),
-        MediaKey::NextTrack => mpris_command("Next"),
-        MediaKey::PrevTrack => mpris_command("Previous"),
+        MediaKey::PlayPause => mpris_command(MprisCommand::PlayPause),
+        MediaKey::NextTrack => mpris_command(MprisCommand::Next),
+        MediaKey::PrevTrack => mpris_command(MprisCommand::Previous),
         MediaKey::VolumeUp => press_key(&[], KeyCode::KEY_VOLUMEUP),
         MediaKey::VolumeDown => press_key(&[], KeyCode::KEY_VOLUMEDOWN),
         MediaKey::Mute => press_key(&[], KeyCode::KEY_MUTE),
@@ -165,9 +172,9 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // share this arm without its own promised single-app scope.
         NativeAction::MissionControl => {
             if is_kde() {
-                kwin_invoke_shortcut(action, "Overview");
+                kwin_invoke_shortcut("Overview");
             } else {
-                gnome_key_or_skip(action, &[], KeyCode::KEY_LEFTMETA);
+                gnome_or_skip(action, || press_key(&[], KeyCode::KEY_LEFTMETA));
             }
         }
         // KWin's "Expose windows of current class" effect keeps the
@@ -176,7 +183,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // rather than substitute the wrong scope.
         NativeAction::AppExpose => {
             if is_kde() {
-                kwin_invoke_shortcut(action, "ExposeClass");
+                kwin_invoke_shortcut("ExposeClass");
             } else {
                 tracing::debug!(
                     action = action.label(),
@@ -187,14 +194,14 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // GNOME's default "Show desktop" keybinding off KDE.
         NativeAction::ShowDesktop => {
             if is_kde() {
-                kwin_toggle_show_desktop(action);
+                kwin_toggle_show_desktop();
             } else {
-                gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_D);
+                gnome_or_skip(action, || press_combo(&super::parse_shortcut("Super+D")));
             }
         }
         // GNOME's default "Show Applications" keybinding.
         NativeAction::LaunchpadShow => {
-            gnome_key_or_skip(action, &[KeyCode::KEY_LEFTMETA], KeyCode::KEY_A);
+            gnome_or_skip(action, || press_combo(&super::parse_shortcut("Super+A")));
         }
         NativeAction::PreviousDesktop => {
             kwin_switch_desktop("previousDesktop").unwrap_or_else(|| {
@@ -463,9 +470,9 @@ fn resolve_allowlisted_under(name: &str, prefixes: &[&str]) -> Option<PathBuf> {
 }
 
 /// Super-based bindings vary by desktop, so every other desktop skips.
-fn gnome_key_or_skip(action: &Action, mods: &[KeyCode], key: KeyCode) {
+fn gnome_or_skip(action: &Action, press: impl FnOnce()) {
     if is_gnome() {
-        press_key(mods, key);
+        press();
     } else {
         tracing::debug!(
             action = action.label(),
@@ -488,13 +495,13 @@ fn desktop_is_gnome(current_desktop: impl AsRef<str>) -> bool {
     current_desktop.as_ref().to_lowercase().contains("gnome")
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-fn dispatch_scroll(dx: i8, dy: i8) {
-    post_scroll(action_scroll(dx, dy));
+fn dispatch_scroll(direction: ScrollDirection) {
+    post_scroll(action_scroll(direction));
 }
 
-fn action_scroll(dx: i8, dy: i8) -> ScrollDelta {
-    ScrollDelta::wheel_ticks(f64::from(dx) * 3.0, f64::from(dy) * 3.0)
+fn action_scroll(direction: ScrollDirection) -> ScrollDelta {
+    let (x, y) = direction.components(3);
+    ScrollDelta::wheel_ticks(f64::from(x), f64::from(y))
 }
 
 /// Not implemented yet: unicode text has no uinput encoding without a keymap.
@@ -531,6 +538,14 @@ static VIRTUAL_INPUT: LazyLock<Option<Mutex<VirtualDevice>>> = LazyLock::new(|| 
     Some(Mutex::new(device))
 });
 
+/// The layout every chord is resolved with.
+pub(super) const INJECTOR_LAYOUT: InjectorLayout<SessionLayout> = InjectorLayout {
+    create_injector: || {
+        LazyLock::force(&VIRTUAL_INPUT);
+    },
+    session: SessionLayout,
+};
+
 #[rustfmt::skip]
 const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_A, KeyCode::KEY_B, KeyCode::KEY_C, KeyCode::KEY_D,
@@ -546,7 +561,8 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_MINUS,      KeyCode::KEY_EQUAL,   KeyCode::KEY_LEFTBRACE,
     KeyCode::KEY_RIGHTBRACE, KeyCode::KEY_BACKSLASH, KeyCode::KEY_SEMICOLON,
     KeyCode::KEY_APOSTROPHE, KeyCode::KEY_GRAVE,   KeyCode::KEY_COMMA,
-    KeyCode::KEY_DOT,        KeyCode::KEY_SLASH,
+    KeyCode::KEY_DOT,        KeyCode::KEY_SLASH,     KeyCode::KEY_102ND,
+    KeyCode::KEY_RO,         KeyCode::KEY_YEN,
     KeyCode::KEY_LEFT,  KeyCode::KEY_RIGHT, KeyCode::KEY_UP,       KeyCode::KEY_DOWN,
     KeyCode::KEY_HOME,  KeyCode::KEY_END,   KeyCode::KEY_PAGEUP,   KeyCode::KEY_PAGEDOWN,
     KeyCode::KEY_TAB,   KeyCode::KEY_ENTER, KeyCode::KEY_BACKSPACE, KeyCode::KEY_DELETE,
@@ -557,6 +573,8 @@ const KEY_CAPABILITIES: &[KeyCode] = &[
     KeyCode::KEY_KPSLASH, KeyCode::KEY_KPASTERISK, KeyCode::KEY_KPMINUS, KeyCode::KEY_KPPLUS,
     KeyCode::KEY_KPENTER, KeyCode::KEY_KPDOT,      KeyCode::KEY_KPEQUAL,
     KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_LEFTALT, KeyCode::KEY_LEFTMETA,
+    KeyCode::KEY_RIGHTALT, KeyCode::KEY_CAPSLOCK, KeyCode::KEY_RIGHTCTRL,
+    KeyCode::KEY_RIGHTMETA, KeyCode::KEY_COMPOSE,
     KeyCode::KEY_F1,  KeyCode::KEY_F2,  KeyCode::KEY_F3,  KeyCode::KEY_F4,
     KeyCode::KEY_F5,  KeyCode::KEY_F6,  KeyCode::KEY_F7,  KeyCode::KEY_F8,
     KeyCode::KEY_F9,  KeyCode::KEY_F10, KeyCode::KEY_F11, KeyCode::KEY_F12,
@@ -629,32 +647,24 @@ fn rel_ev(axis: RelativeAxisCode, value: i32) -> InputEvent {
 /// release, which matches what the kernel `uinput` docs show and avoids
 /// toolkits treating a zero-duration event as invalid.
 ///
-/// A modifier a held chord keeps down on the device gets neither edge. The
-/// kernel drops the repeated press, but the release would lift the held
-/// chord's modifier while that chord is still held (#2413).
+/// A key a held chord keeps down on the device gets neither edge. The kernel
+/// drops the repeated press, but the release would lift the key while that chord
+/// is still held (#2413).
 fn press_key(mods: &[KeyCode], key: KeyCode) {
     super::with_held_output(|held| {
-        let mods = unheld_modifiers(mods, held);
+        let Some(mods) = unheld_press(mods, key, held) else {
+            tracing::debug!(?key, "a held shortcut keeps this key down — press ignored");
+            return;
+        };
         emit(&key_phase_events(&mods, key, KeyPhase::Down));
         emit(&key_phase_events(&mods, key, KeyPhase::Up));
     });
 }
 
-fn unheld_modifiers(mods: &[KeyCode], held: &HeldOutput) -> Vec<KeyCode> {
-    let held: Vec<KeyCode> = [
-        HeldKey::Control,
-        HeldKey::Shift,
-        HeldKey::Alt,
-        HeldKey::Super,
-    ]
-    .into_iter()
-    .filter(|&key| held.owns(key))
-    .filter_map(held_keycode)
-    .collect();
-    mods.iter()
-        .copied()
-        .filter(|code| !held.contains(code))
-        .collect()
+/// The modifiers to press with `key`; `None` when `key` itself is held.
+fn unheld_press(mods: &[KeyCode], key: KeyCode, held: &HeldOutput) -> Option<Vec<KeyCode>> {
+    let free = |code: &KeyCode| !held.owners.keys().any(|&owned| keycode(owned) == *code);
+    free(&key).then(|| mods.iter().copied().filter(free).collect())
 }
 
 /// Up order is the exact reverse of down order, so the ordinary key never
@@ -757,39 +767,93 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
     None
 }
 
-fn modifiers_to_keycodes(combo: &openlogi_core::binding::KeyCombo) -> Vec<KeyCode> {
-    let mut modifiers = Vec::new();
-    if combo.has_command() || combo.has_control() {
-        modifiers.push(KeyCode::KEY_LEFTCTRL);
-    }
-    if combo.has_shift() {
-        modifiers.push(KeyCode::KEY_LEFTSHIFT);
-    }
-    if combo.has_option() {
-        modifiers.push(KeyCode::KEY_LEFTALT);
-    }
-    if combo.has_super() {
-        modifiers.push(KeyCode::KEY_LEFTMETA);
-    }
-    modifiers
+/// The keys that type a chord, from one look at the user's keyboard layout: a
+/// second look could find another layout.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PhysicalChord {
+    /// The chord's own modifiers, then the ones the layout needs to type its
+    /// character: AZERTY types `/` with Shift, QWERTZ types `[` with `AltGr`.
+    modifiers: Vec<KeyCode>,
+    /// `None` when the usage has no Linux mapping.
+    key: Option<KeyCode>,
 }
 
-fn held_keycode(key: HeldKey) -> Option<KeyCode> {
-    match key {
-        HeldKey::Control => Some(KeyCode::KEY_LEFTCTRL),
-        HeldKey::Shift => Some(KeyCode::KEY_LEFTSHIFT),
-        HeldKey::Alt => Some(KeyCode::KEY_LEFTALT),
-        HeldKey::Super => Some(KeyCode::KEY_LEFTMETA),
-        HeldKey::Key(usage) => {
+impl PhysicalChord {
+    /// Keys a layout never moves, and characters it does not type, keep their US
+    /// position. `None` when the chord needs a layout nobody has reported: a
+    /// guess could send another shortcut, as Ctrl+W for Undo on AZERTY.
+    fn resolve(combo: &KeyCombo, layout: &impl LayoutLookup) -> Option<Self> {
+        let mut modifiers: Vec<_> = super::held_keys_for_modifiers(combo.modifiers())
+            .into_iter()
+            .map(keycode)
+            .collect();
+        let usage = combo.key();
+        let key = match usage.ascii_char().map(|ch| layout.layout_key(ch)) {
+            Some(Ok(key)) => key,
+            None => None,
+            Some(Err(LayoutUnknown)) => {
+                tracing::warn!("keyboard layout unknown — shortcut not sent");
+                return None;
+            }
+        };
+        let Some(key) = key else {
             let key = hid_usage_to_linux(usage.code());
             if key.is_none() {
                 tracing::warn!(
                     usage = usage.code(),
-                    "held shortcut usage has no Linux mapping — edge ignored"
+                    "shortcut usage has no Linux mapping — key ignored"
                 );
             }
-            key
+            return Some(Self { modifiers, key });
+        };
+        for modifier in key.modifiers {
+            if !modifiers.contains(&modifier) {
+                modifiers.push(modifier);
+            }
         }
+        Some(Self {
+            modifiers,
+            key: Some(key.code),
+        })
+    }
+}
+
+pub(super) fn held_chord(
+    combo: &KeyCombo,
+    keys: HeldKeys,
+    layout: &impl LayoutLookup,
+) -> HeldChordKind {
+    let chord = PhysicalChord::resolve(combo, layout).unwrap_or_default();
+    let key = chord.key.map(held_key);
+    let mut held: Vec<_> = chord.modifiers.into_iter().map(held_key).collect();
+    match keys {
+        HeldKeys::WholeChord => {
+            held.extend(key);
+            HeldChordKind::Chord { held, tap: None }
+        }
+        HeldKeys::ModifiersOnly => HeldChordKind::Chord { held, tap: key },
+    }
+}
+
+/// The inverse of [`keycode`], so a key has one owner however a chord came to
+/// press it. A layout can make left Alt or the logo key its `AltGr`.
+fn held_key(code: KeyCode) -> HeldKey {
+    match code {
+        KeyCode::KEY_LEFTCTRL => HeldKey::Control,
+        KeyCode::KEY_LEFTSHIFT => HeldKey::Shift,
+        KeyCode::KEY_LEFTALT => HeldKey::Alt,
+        KeyCode::KEY_LEFTMETA => HeldKey::Super,
+        code => HeldKey::Key(code),
+    }
+}
+
+fn keycode(key: HeldKey) -> KeyCode {
+    match key {
+        HeldKey::Control => KeyCode::KEY_LEFTCTRL,
+        HeldKey::Shift => KeyCode::KEY_LEFTSHIFT,
+        HeldKey::Alt => KeyCode::KEY_LEFTALT,
+        HeldKey::Super => KeyCode::KEY_LEFTMETA,
+        HeldKey::Key(code) => code,
     }
 }
 
@@ -1033,21 +1097,14 @@ fn is_kde() -> bool {
 }
 
 fn kwin_bus() -> Option<&'static DbusConn> {
-    if !is_kde() {
-        return None;
-    }
     SESSION_BUS.as_ref().or_else(|| {
         tracing::warn!("KDE session but no D-Bus session bus — KWin action skipped");
         None
     })
 }
 
-fn kwin_invoke_shortcut(action: &Action, effect: &str) {
+fn kwin_invoke_shortcut(effect: &str) {
     let Some(conn) = kwin_bus() else {
-        tracing::debug!(
-            action = action.label(),
-            "only implemented for KDE — action skipped"
-        );
         return;
     };
     match conn.call_method(
@@ -1069,12 +1126,8 @@ fn kwin_invoke_shortcut(action: &Action, effect: &str) {
 static SHOW_DESKTOP_TOGGLE: Mutex<()> = Mutex::new(());
 
 /// Reads the current value first so the action mirrors the native toggle.
-fn kwin_toggle_show_desktop(action: &Action) {
+fn kwin_toggle_show_desktop() {
     let Some(conn) = kwin_bus() else {
-        tracing::debug!(
-            action = action.label(),
-            "only implemented for KDE — action skipped"
-        );
         return;
     };
     let _toggle = SHOW_DESKTOP_TOGGLE
@@ -1120,6 +1173,9 @@ fn kwin_toggle_show_desktop(action: &Action) {
 /// `None` when the action was not handled — off KDE, or when the D-Bus call
 /// failed — so the caller can fall back to a key combo.
 fn kwin_switch_desktop(method: &str) -> Option<()> {
+    if !is_kde() {
+        return None;
+    }
     let conn = kwin_bus()?;
     match conn.call_method(
         Some("org.kde.KWin"),
@@ -1143,6 +1199,30 @@ fn kwin_switch_desktop(method: &str) -> Option<()> {
 /// app cannot hold the command up.
 const MPRIS_STATUS_DEADLINE: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::AsRefStr)]
+enum MprisCommand {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+impl MprisCommand {
+    fn fallback(self) -> KeyCode {
+        match self {
+            Self::PlayPause => KeyCode::KEY_PLAYPAUSE,
+            Self::Next => KeyCode::KEY_NEXTSONG,
+            Self::Previous => KeyCode::KEY_PREVIOUSSONG,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, strum::EnumString)]
+enum PlaybackStatus {
+    Playing,
+    Paused,
+    Stopped,
+}
+
 /// Falls back to the corresponding XF86 multimedia key when no player is
 /// clearly the one in use, so the desktop's media-key daemon picks it. When a
 /// player is chosen but the call fails, the fallback is suppressed to avoid
@@ -1150,7 +1230,7 @@ const MPRIS_STATUS_DEADLINE: Duration = Duration::from_millis(250);
 ///
 /// The bus calls run on their own thread, in press order, so a slow player
 /// never holds up the button worker that dispatched the action.
-fn mpris_command(command: &'static str) {
+fn mpris_command(command: MprisCommand) {
     if !MEDIA_QUEUE
         .as_ref()
         .is_some_and(|queue| queue.push(command))
@@ -1173,14 +1253,14 @@ pub(super) fn flush_media(timeout: Duration) {
 }
 
 enum MediaJob {
-    Command(&'static str),
+    Command(MprisCommand),
     Flush(mpsc::SyncSender<()>),
 }
 
 struct MediaQueue(Mutex<mpsc::Sender<MediaJob>>);
 
 impl MediaQueue {
-    fn spawn(run: impl Fn(&'static str) + Send + 'static) -> Option<Self> {
+    fn spawn(run: impl Fn(MprisCommand) + Send + 'static) -> Option<Self> {
         let (tx, rx) = mpsc::channel::<MediaJob>();
         std::thread::Builder::new()
             .name("openlogi-mpris".into())
@@ -1205,7 +1285,7 @@ impl MediaQueue {
             .is_ok()
     }
 
-    fn push(&self, command: &'static str) -> bool {
+    fn push(&self, command: MprisCommand) -> bool {
         self.send(MediaJob::Command(command))
     }
 
@@ -1215,18 +1295,12 @@ impl MediaQueue {
     }
 }
 
-fn run_mpris_command(command: &'static str) {
+fn run_mpris_command(command: MprisCommand) {
     let sent = SESSION_BUS.as_ref().and_then(|conn| {
         try_mpris_command(&SessionMpris(conn.clone()), command, MPRIS_STATUS_DEADLINE)
     });
     if sent.is_none() {
-        let fallback = match command {
-            "PlayPause" => KeyCode::KEY_PLAYPAUSE,
-            "Next" => KeyCode::KEY_NEXTSONG,
-            "Previous" => KeyCode::KEY_PREVIOUSSONG,
-            _ => return,
-        };
-        press_key(&[], fallback);
+        press_key(&[], command.fallback());
     }
 }
 
@@ -1235,8 +1309,8 @@ trait MprisBus: Clone + Send + 'static {
     /// `None` when the bus does not answer.
     fn names(&self) -> Option<Vec<String>>;
     /// `Playing`, `Paused` or `Stopped`, or `None` when the player does not answer.
-    fn playback_status(&self, player: &str) -> Option<String>;
-    fn send(&self, player: &str, command: &str) -> Result<(), String>;
+    fn playback_status(&self, player: &str) -> Option<PlaybackStatus>;
+    fn send(&self, player: &str, command: MprisCommand) -> Result<(), String>;
 }
 
 #[derive(Clone)]
@@ -1257,7 +1331,7 @@ impl MprisBus for SessionMpris {
         reply.body().deserialize::<Vec<String>>().ok()
     }
 
-    fn playback_status(&self, player: &str) -> Option<String> {
+    fn playback_status(&self, player: &str) -> Option<PlaybackStatus> {
         let reply = self
             .0
             .call_method(
@@ -1270,16 +1344,16 @@ impl MprisBus for SessionMpris {
             .ok()?;
         let body = reply.body();
         let value = body.deserialize::<zbus::zvariant::Value<'_>>().ok()?;
-        value.downcast::<String>().ok()
+        value.downcast::<String>().ok()?.parse().ok()
     }
 
-    fn send(&self, player: &str, command: &str) -> Result<(), String> {
+    fn send(&self, player: &str, command: MprisCommand) -> Result<(), String> {
         self.0
             .call_method(
                 Some(player),
                 "/org/mpris/MediaPlayer2",
                 Some("org.mpris.MediaPlayer2.Player"),
-                command,
+                command.as_ref(),
                 &(),
             )
             .map(drop)
@@ -1289,7 +1363,7 @@ impl MprisBus for SessionMpris {
 
 /// `None` means no player was chosen and the caller should press the XF86 key
 /// instead.
-fn try_mpris_command(bus: &impl MprisBus, command: &str, deadline: Duration) -> Option<()> {
+fn try_mpris_command(bus: &impl MprisBus, command: MprisCommand, deadline: Duration) -> Option<()> {
     let names: Vec<String> = bus
         .names()?
         .into_iter()
@@ -1299,13 +1373,13 @@ fn try_mpris_command(bus: &impl MprisBus, command: &str, deadline: Duration) -> 
     let Some(player) = pick_player(&players) else {
         tracing::debug!(
             players = players.len(),
-            "no MPRIS player clearly in use — {command} via XF86 key fallback"
+            "no MPRIS player clearly in use — {command:?} via XF86 key fallback"
         );
         return None;
     };
     match bus.send(player, command) {
-        Ok(()) => tracing::debug!("MPRIS {command} via {player}"),
-        Err(e) => tracing::warn!("MPRIS {command} on {player} failed: {e}"),
+        Ok(()) => tracing::debug!("MPRIS {command:?} via {player}"),
+        Err(e) => tracing::warn!("MPRIS {command:?} on {player} failed: {e}"),
     }
     Some(())
 }
@@ -1315,13 +1389,15 @@ fn playback_statuses<B: MprisBus>(
     bus: &B,
     names: Vec<String>,
     deadline: Duration,
-) -> Vec<(String, Option<String>)> {
+) -> Vec<(String, Option<PlaybackStatus>)> {
     let (tx, rx) = mpsc::channel();
     for (index, name) in names.iter().enumerate() {
         let (bus, name, tx) = (bus.clone(), name.clone(), tx.clone());
         let spawned = std::thread::Builder::new()
             .name("openlogi-mpris-status".into())
-            .spawn(move || drop(tx.send((index, bus.playback_status(&name)))));
+            .spawn(move || {
+                let _ = tx.send((index, bus.playback_status(&name)));
+            });
         if let Err(e) = spawned {
             tracing::debug!("MPRIS status query not started: {e}");
         }
@@ -1342,18 +1418,18 @@ fn playback_statuses<B: MprisBus>(
 /// `ListNames` order is arbitrary, so with several paused or stopped players
 /// there is no telling which one is in use: `None` hands the key to the
 /// desktop, which tracks the last-used player.
-fn pick_player(players: &[(String, Option<String>)]) -> Option<&str> {
-    let named = |status: &str| {
+fn pick_player(players: &[(String, Option<PlaybackStatus>)]) -> Option<&str> {
+    let named = |status| {
         players
             .iter()
-            .filter(|(_, s)| s.as_deref() == Some(status))
+            .filter(|(_, s)| *s == Some(status))
             .map(|(n, _)| n.as_str())
             .collect::<Vec<_>>()
     };
-    if let Some(playing) = named("Playing").first() {
+    if let Some(playing) = named(PlaybackStatus::Playing).first() {
         return Some(playing);
     }
-    if let [only] = named("Paused")[..] {
+    if let [only] = named(PlaybackStatus::Paused)[..] {
         return Some(only);
     }
     match players {
@@ -1408,15 +1484,8 @@ fn classify(
 
 /// Most preferred first.
 fn application_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")));
-    let data_dirs = std::env::var_os("XDG_DATA_DIRS")
-        .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    home.into_iter()
-        .chain(std::env::split_paths(&data_dirs))
+    openlogi_core::paths::xdg_data_dirs()
+        .into_iter()
         .map(|dir| dir.join("applications"))
         .collect()
 }
@@ -1481,10 +1550,8 @@ fn launch_entry_with(entry: &Path, find: impl Fn(&str) -> Option<PathBuf>) -> bo
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+            Ok(child) => {
+                super::reap_in_background(child);
                 return true;
             }
             Err(error) => tracing::warn!(
@@ -1545,10 +1612,8 @@ fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+            Ok(child) => {
+                super::reap_in_background(child);
                 return Spawn::Started(program);
             }
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -1610,12 +1675,13 @@ pub(super) fn launch_program(target: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
     use std::process::Command;
 
     use evdev::{KeyCode, RelativeAxisCode};
     use openlogi_core::binding::{
-        HeldKeys, KeyCombo, KeyboardUsage, MouseButton, NativeAction, Shortcut,
+        HeldKeys, KeyCombo, KeyboardUsage, MouseButton, NativeAction, ScrollDirection, Shortcut,
     };
 
     use std::path::PathBuf;
@@ -1624,16 +1690,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
-        action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
-        is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
-        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
-        unheld_modifiers, wait_with_retry,
+        HELPER_PREFIXES, InjectorLayout, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup,
+        LayoutUnknown, MediaQueue, MprisBus, MprisCommand, PhysicalChord, PlaybackStatus,
+        ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
+        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, held_chord,
+        held_key, hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord,
+        hyprland_lock_helper, hyprland_session_from_signature, is_executable, key_ev,
+        key_phase_events, keycode, launch_entry_with, launch_program, mouse_edge_events, on_path,
+        pick_player, rel_ev, resolve_allowlisted_under, scroll_events, spawn_first, syn,
+        try_mpris_command, unheld_press, wait_with_retry,
     };
-    use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
+    use crate::inject::tests::NoLayout;
+    use crate::inject::{HeldKey, HeldOutput, HoldTransition, KeyPhase};
 
     /// A held button is one edge per frame, so the release can come later. The
     /// kernel drops a code the device never registered, so check that too.
@@ -1663,9 +1731,14 @@ mod tests {
         }
     }
 
-    fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+    fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<PlaybackStatus>)> {
         list.iter()
-            .map(|(n, s)| (format!("org.mpris.MediaPlayer2.{n}"), s.map(str::to_owned)))
+            .map(|(n, s)| {
+                (
+                    format!("org.mpris.MediaPlayer2.{n}"),
+                    s.and_then(|s| s.parse().ok()),
+                )
+            })
             .collect()
     }
 
@@ -1706,17 +1779,17 @@ mod tests {
             Some(names)
         }
 
-        fn playback_status(&self, player: &str) -> Option<String> {
+        fn playback_status(&self, player: &str) -> Option<PlaybackStatus> {
             let (_, status, delay) = self.players.iter().find(|(n, ..)| player.ends_with(n))?;
             std::thread::sleep(*delay);
-            status.map(str::to_owned)
+            status.and_then(|s| s.parse().ok())
         }
 
-        fn send(&self, player: &str, command: &str) -> Result<(), String> {
+        fn send(&self, player: &str, command: MprisCommand) -> Result<(), String> {
             self.sent
                 .lock()
                 .unwrap()
-                .push((player.to_owned(), command.to_owned()));
+                .push((player.to_owned(), command.as_ref().to_owned()));
             Ok(())
         }
     }
@@ -1729,7 +1802,10 @@ mod tests {
             ("spotify", None, 0),
         ]);
         let deadline = std::time::Duration::from_secs(5);
-        assert_eq!(try_mpris_command(&bus, "PlayPause", deadline), Some(()));
+        assert_eq!(
+            try_mpris_command(&bus, MprisCommand::PlayPause, deadline),
+            Some(())
+        );
         assert_eq!(
             bus.sent(),
             [(
@@ -1739,7 +1815,10 @@ mod tests {
         );
 
         let unclear = FakeBus::new(&[("chromium.instance1", None, 0), ("spotify", None, 0)]);
-        assert_eq!(try_mpris_command(&unclear, "Next", deadline), None);
+        assert_eq!(
+            try_mpris_command(&unclear, MprisCommand::Next, deadline),
+            None
+        );
         assert!(unclear.sent().is_empty());
     }
 
@@ -1754,12 +1833,15 @@ mod tests {
             log.lock().unwrap().push(command);
         })
         .expect("worker starts");
-        assert!(queue.push("PlayPause"));
-        assert!(queue.push("Next"));
+        assert!(queue.push(MprisCommand::PlayPause));
+        assert!(queue.push(MprisCommand::Next));
         assert!(queue.flush(std::time::Duration::from_secs(5)));
-        assert_eq!(*ran.lock().unwrap(), ["PlayPause", "Next"]);
+        assert_eq!(
+            *ran.lock().unwrap(),
+            [MprisCommand::PlayPause, MprisCommand::Next]
+        );
 
-        assert!(queue.push("Previous"));
+        assert!(queue.push(MprisCommand::Previous));
         assert!(!queue.flush(std::time::Duration::from_millis(10)));
     }
 
@@ -1772,7 +1854,11 @@ mod tests {
         ]);
         let started = std::time::Instant::now();
         assert_eq!(
-            try_mpris_command(&bus, "PlayPause", std::time::Duration::from_millis(200)),
+            try_mpris_command(
+                &bus,
+                MprisCommand::PlayPause,
+                std::time::Duration::from_millis(200)
+            ),
             Some(())
         );
         assert!(
@@ -1853,24 +1939,236 @@ mod tests {
     #[test]
     fn one_shot_chord_leaves_held_chord_modifiers_alone() {
         let mods = [KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT];
-        assert_eq!(unheld_modifiers(&mods, &HeldOutput::default()), mods);
+        assert_eq!(
+            unheld_press(&mods, KeyCode::KEY_C, &HeldOutput::default()),
+            Some(mods.to_vec())
+        );
 
         let mut output = HeldOutput::default();
         let chord: KeyCombo = "Cmd+X".parse().expect("test chord must be valid");
-        let chord = HeldChordKind::Chord(chord, HeldKeys::ModifiersOnly);
+        let chord = held_chord(&chord, HeldKeys::ModifiersOnly, &NoLayout);
         let _ = output.transition(None, Some(&chord));
         assert_eq!(
-            unheld_modifiers(&mods, &output),
-            [KeyCode::KEY_LEFTSHIFT],
+            unheld_press(&mods, KeyCode::KEY_C, &output),
+            Some(vec![KeyCode::KEY_LEFTSHIFT]),
             "the held chord's Ctrl must get neither edge"
         );
 
         let _ = output.transition(Some(&chord), None);
         assert_eq!(
-            unheld_modifiers(&mods, &output),
-            mods,
+            unheld_press(&mods, KeyCode::KEY_C, &output),
+            Some(mods.to_vec()),
             "a released chord no longer keeps its Ctrl out"
         );
+    }
+
+    /// A session whose layout changes after every look, starting with US.
+    #[derive(Default)]
+    struct SwitchingLayout(Cell<usize>);
+
+    impl LayoutLookup for SwitchingLayout {
+        fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+            let looks = self.0.replace(self.0.get() + 1);
+            if looks % 2 == 0 {
+                NoLayout.layout_key(ch)
+            } else {
+                German.layout_key(ch)
+            }
+        }
+    }
+
+    struct German;
+
+    impl LayoutLookup for German {
+        fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+            let (code, modifiers) = match ch {
+                'z' => (KeyCode::KEY_Y, vec![]),
+                '7' => (KeyCode::KEY_7, vec![]),
+                '/' => (KeyCode::KEY_7, vec![KeyCode::KEY_LEFTSHIFT]),
+                '[' => (KeyCode::KEY_8, vec![KeyCode::KEY_RIGHTALT]),
+                _ => return Ok(None),
+            };
+            Ok(Some(LayoutKey { code, modifiers }))
+        }
+    }
+
+    fn own_modifiers(combo: &KeyCombo) -> Vec<KeyCode> {
+        PhysicalChord::resolve(combo, &NoLayout)
+            .expect("no layout to wait for")
+            .modifiers
+    }
+
+    fn test_combo(label: &str) -> KeyCombo {
+        label.parse().expect("test chord must be valid")
+    }
+
+    fn physical(modifiers: &[KeyCode], key: KeyCode) -> PhysicalChord {
+        PhysicalChord {
+            modifiers: modifiers.to_vec(),
+            key: Some(key),
+        }
+    }
+
+    #[test]
+    fn a_chord_gets_the_modifiers_its_layout_needs() {
+        const CTRL: KeyCode = KeyCode::KEY_LEFTCTRL;
+        const SHIFT: KeyCode = KeyCode::KEY_LEFTSHIFT;
+        for (label, modifiers, key) in [
+            ("Ctrl+Z", &[CTRL][..], KeyCode::KEY_Y),
+            ("Ctrl+/", &[CTRL, SHIFT], KeyCode::KEY_7),
+            ("Ctrl+Shift+/", &[CTRL, SHIFT], KeyCode::KEY_7),
+            ("Ctrl+[", &[CTRL, KeyCode::KEY_RIGHTALT], KeyCode::KEY_8),
+            ("Ctrl+Left", &[CTRL], KeyCode::KEY_LEFT),
+        ] {
+            assert_eq!(
+                PhysicalChord::resolve(&test_combo(label), &German),
+                Some(physical(modifiers, key)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chord_without_a_layout_keeps_its_us_position() {
+        assert_eq!(
+            PhysicalChord::resolve(&test_combo("Ctrl+/"), &NoLayout),
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH))
+        );
+    }
+
+    /// A desktop that has not answered yet.
+    struct Stalled;
+
+    impl LayoutLookup for Stalled {
+        fn layout_key(&self, _: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+            Err(LayoutUnknown)
+        }
+    }
+
+    /// At its US position Undo would close the document on AZERTY (#2524).
+    #[test]
+    fn a_chord_is_not_sent_while_the_layout_is_unknown() {
+        let undo = test_combo("Ctrl+Z");
+        assert_eq!(PhysicalChord::resolve(&undo, &Stalled), None);
+        for keys in [HeldKeys::WholeChord, HeldKeys::ModifiersOnly] {
+            let chord = held_chord(&undo, keys, &Stalled);
+            let pressed = HeldOutput::default().transition(None, Some(&chord));
+            assert_eq!(pressed, HoldTransition::default());
+        }
+        assert_eq!(
+            PhysicalChord::resolve(&test_combo("Ctrl+Left"), &Stalled),
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_LEFT)),
+            "no layout moves an arrow key"
+        );
+    }
+
+    /// X has the French map on its core keyboard and the US one on keyboards
+    /// added later. Read before the injector exists, Undo was `KEY_W`, which the
+    /// new injector then sent as Ctrl+W.
+    #[test]
+    fn first_chord_uses_injector_keymap() {
+        thread_local! {
+            static INJECTOR_EXISTS: Cell<bool> = const { Cell::new(false) };
+        }
+        struct PerDeviceKeymaps;
+        impl LayoutLookup for PerDeviceKeymaps {
+            fn layout_key(&self, _: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+                let code = if INJECTOR_EXISTS.get() {
+                    KeyCode::KEY_Z
+                } else {
+                    KeyCode::KEY_W
+                };
+                Ok(Some(LayoutKey {
+                    code,
+                    modifiers: Vec::new(),
+                }))
+            }
+        }
+        let layout = InjectorLayout {
+            create_injector: || INJECTOR_EXISTS.set(true),
+            session: PerDeviceKeymaps,
+        };
+        assert_eq!(
+            PhysicalChord::resolve(&test_combo("Ctrl+Z"), &layout),
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_Z))
+        );
+    }
+
+    /// Two looks would press the US key of `/` with the Shift German needs.
+    #[test]
+    fn chord_uses_one_layout_snapshot() {
+        let layout = SwitchingLayout::default();
+        let slash = test_combo("Ctrl+/");
+        assert_eq!(
+            PhysicalChord::resolve(&slash, &layout),
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH))
+        );
+        assert_eq!(
+            PhysicalChord::resolve(&slash, &layout),
+            Some(physical(
+                &[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT],
+                KeyCode::KEY_7
+            ))
+        );
+    }
+
+    /// The layout changes between the two edges of the hold.
+    #[test]
+    fn a_held_chord_releases_the_keys_it_pressed() {
+        let layout = SwitchingLayout::default();
+        let chord = held_chord(&test_combo("Ctrl+Z"), HeldKeys::WholeChord, &layout);
+        let mut held = HeldOutput::default();
+        let pressed = held.transition(None, Some(&chord));
+        assert_eq!(
+            pressed.down,
+            [HeldKey::Control, HeldKey::Key(KeyCode::KEY_Z)]
+        );
+        let released = held.transition(Some(&chord), None);
+        assert_eq!(released.up, pressed.down);
+    }
+
+    /// QWERTZ has `7` and `/` on one key. Only the last hold to end lifts it.
+    #[test]
+    fn overlapping_holds_share_resolved_key() {
+        let seven = held_chord(&test_combo("Ctrl+7"), HeldKeys::WholeChord, &German);
+        let slash = held_chord(&test_combo("Ctrl+/"), HeldKeys::WholeChord, &German);
+        for (first, last) in [(&seven, &slash), (&slash, &seven)] {
+            let mut held = HeldOutput::default();
+            let _ = held.transition(None, Some(&seven));
+            assert_eq!(
+                held.transition(None, Some(&slash)).down,
+                [HeldKey::Shift],
+                "Ctrl and the key are down already"
+            );
+            let key = HeldKey::Key(KeyCode::KEY_7);
+            assert!(!held.transition(Some(first), None).up.contains(&key));
+            assert!(held.transition(Some(last), None).up.contains(&key));
+        }
+    }
+
+    #[test]
+    fn a_press_leaves_the_keys_of_a_held_chord_alone() {
+        let mut held = HeldOutput::default();
+        let chord = held_chord(&test_combo("Ctrl+["), HeldKeys::WholeChord, &German);
+        let _ = held.transition(None, Some(&chord));
+        assert_eq!(
+            unheld_press(
+                &[KeyCode::KEY_RIGHTALT, KeyCode::KEY_LEFTSHIFT],
+                KeyCode::KEY_9,
+                &held
+            ),
+            Some(vec![KeyCode::KEY_LEFTSHIFT])
+        );
+        assert_eq!(unheld_press(&[], KeyCode::KEY_8, &held), None);
+    }
+
+    /// A layout whose `AltGr` is a key a chord can name shares that key's owner.
+    #[test]
+    fn a_key_has_one_owner() {
+        for key in KEY_CAPABILITIES {
+            assert_eq!(keycode(held_key(*key)), *key);
+        }
+        assert_eq!(held_key(KeyCode::KEY_LEFTMETA), HeldKey::Super);
     }
 
     /// #775: configuring `/usr/bin/nautilus` (or bare `nautilus`) did
@@ -1918,16 +2216,16 @@ mod tests {
             RelativeAxisCode::REL_HWHEEL,
             RelativeAxisCode::REL_HWHEEL_HI_RES,
         );
-        for (dx, dy, hi_res, legacy, sign) in [
-            (0, 1, wheel_hi, wheel, 1),
-            (0, -1, wheel_hi, wheel, -1),
-            (1, 0, hwheel_hi, hwheel, 1),
-            (-1, 0, hwheel_hi, hwheel, -1),
+        for (direction, hi_res, legacy, sign) in [
+            (ScrollDirection::Up, wheel_hi, wheel, 1),
+            (ScrollDirection::Down, wheel_hi, wheel, -1),
+            (ScrollDirection::Right, hwheel_hi, hwheel, 1),
+            (ScrollDirection::Left, hwheel_hi, hwheel, -1),
         ] {
             assert_eq!(
-                scroll_events(&mut ScrollOutput::default(), action_scroll(dx, dy)),
+                scroll_events(&mut ScrollOutput::default(), action_scroll(direction)),
                 vec![rel_ev(hi_res, sign * 360), rel_ev(legacy, sign * 3), syn()],
-                "scroll ({dx}, {dy})"
+                "scroll {direction:?}"
             );
         }
     }
@@ -2225,7 +2523,7 @@ printf '%s %s %s' "${0##*/}" "$1" "$2" > "${0%/*}/ran"
             .parse::<KeyCombo>()
             .expect("a valid shortcut must parse");
         assert_eq!(
-            modifiers_to_keycodes(&combo),
+            own_modifiers(&combo),
             vec![
                 KeyCode::KEY_LEFTCTRL,
                 KeyCode::KEY_LEFTSHIFT,

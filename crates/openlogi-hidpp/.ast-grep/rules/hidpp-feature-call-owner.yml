@@ -1,0 +1,44 @@
+id: hidpp-write-completion-owner
+language: rust
+severity: error
+message: FeatureEndpoint::call_with_completion owns bounded versus drain dispatch; feature wrappers must use that method.
+files:
+  - crates/openlogi-hidpp/src/feature/**/*.rs
+rule:
+  kind: match_expression
+  has:
+    pattern: $ENDPOINT.call_write_through($$$ARGS)
+    stopBy: end
+---
+id: hidpp-friendly-name-loop-owner
+language: rust
+severity: error
+message: DeviceFriendlyNameFeature::read_whole_name owns friendly-name chunk iteration.
+files:
+  - crates/openlogi-hidpp/src/feature/device_friendly_name.rs
+rule:
+  kind: while_expression
+  inside:
+    kind: function_item
+    has:
+      field: name
+      regex: '^get_whole_(default_)?friendly_name$'
+    stopBy: end
+---
+id: hidpp-reporting-change-echo-owner
+language: rust
+severity: error
+message: CidReportingChange owns the changed reporting fields; CidReportingChangeEcho must embed that type.
+files:
+  - crates/openlogi-hidpp/src/feature/reprog_controls.rs
+rule:
+  kind: field_declaration
+  has:
+    field: name
+    regex: '^(diverted|persistently_diverted|force_raw_xy|raw_xy|remap|analytics_key_events|raw_wheel)$'
+  inside:
+    kind: struct_item
+    has:
+      field: name
+      regex: '^CidReportingChangeEcho$'
+    stopBy: end

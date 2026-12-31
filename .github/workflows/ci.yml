@@ -28,8 +28,8 @@ env:
 
 # Runners: every job runs on Namespace (namespace.so), which sponsors
 # OpenLogi's CI. Labels pick the shape: 2x4 for jobs that compile nothing,
-# 8x16 for the Linux and Windows compile jobs (8x32 for Linux clippy, MSRV and
-# lean proofs, which need the memory), 6x14 for macOS. Namespace has no Intel Macs,
+# 8x16 for the Linux and Windows compile jobs (8x32 for Linux clippy and
+# MSRV, which need the memory), 6x14 for macOS. Namespace has no Intel Macs,
 # so the macOS x86_64 tests run on Apple Silicon under Rosetta 2.
 #
 # Cache policy:
@@ -86,6 +86,7 @@ jobs:
               - '.cargo/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/cargo-volume/**'
+              - '.github/actions/linux-build-deps/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.rustfmt.toml'
@@ -167,6 +168,8 @@ jobs:
         run: xargs shellcheck < "${RUNNER_TEMP}/shell-scripts"
       - name: shfmt
         run: xargs shfmt -d < "${RUNNER_TEMP}/shell-scripts"
+      - name: Linux installer smoke tests
+        run: sh packaging/linux/tests/install-smoke.sh
 
   clippy:
     name: clippy
@@ -185,13 +188,7 @@ jobs:
         with:
           version: "v0.23.0"
       - uses: ./.github/actions/cargo-volume
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The floor tracks current stable (see `rust-version` in the root Cargo.toml),
@@ -235,13 +232,7 @@ jobs:
         with:
           version: "v0.23.0"
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+        uses: ./.github/actions/linux-build-deps
       - uses: ./.github/actions/cargo-volume
       - run: cargo check --workspace --all-targets
 
@@ -299,13 +290,7 @@ jobs:
         with:
           version: "v0.23.0"
       - uses: ./.github/actions/cargo-volume
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo test --workspace --exclude openlogi-desktop
 
   test-macos:
@@ -488,10 +473,9 @@ jobs:
     if: ${{ !cancelled() && needs.fmt.outputs.proofs == 'true' }}
     name: lean proofs
     # `lake check` builds inside bwrap, which needs a privileged runner
-    # container for pivot_root. 32 GB: on 8x16 `lake lint` was killed by signal
-    # 9; it peaked at 18 GB for 9 modules and takes about 2 GB more for each one.
+    # container for pivot_root. The job peaks at about 9 GB.
     runs-on:
-      - nscloud-ubuntu-24.04-amd64-8x32-with-features
+      - nscloud-ubuntu-24.04-amd64-8x16-with-features
       - namespace-features:container.privileged=true
     permissions:
       contents: read
@@ -510,6 +494,8 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
+      # `lake lint` reads only what `OpenLogi.lean` imports.
+      - run: lake exe mk_all --check
       - run: lake build --wfail
       - run: lake lint
       # Replays every proof in the kernel and rejects added axioms. The kernel

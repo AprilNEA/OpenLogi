@@ -14,15 +14,14 @@ use crate::channel::scripted::{
 };
 use crate::reprog_controls::CidFlags;
 use crate::write::diagnostics::{
-    RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply, dump_features_on_channel,
-    dump_firmware_entities_on_channel, dump_reprog_reporting_on_channel,
-    raw_feature_calls_on_channel, read_battery_raw_on_channel, release_reprog_controls_on_channel,
+    RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply, dump_features_on,
+    dump_firmware_entities_on, dump_reprog_reporting_on, raw_feature_calls_on, read_battery_raw_on,
+    release_reprog_controls_on,
 };
-use crate::write::dpi::expand_dpi_ranges;
 use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
 use crate::write::smartshift::{
-    is_missing_enhanced, is_transient_smartshift_error, smartshift_to_wheel,
-    status_matches_desired, wheel_mode_to_smartshift,
+    is_transient_smartshift_error, smartshift_to_wheel, status_matches_desired,
+    wheel_mode_to_smartshift,
 };
 use crate::write::{HidppFeatureErrorKind, HidppOperation};
 use crate::{
@@ -31,6 +30,21 @@ use crate::{
 };
 use hidpp::feature::device_information::DeviceEntityType;
 use openlogi_core::hid::DisableKeysMask;
+
+fn channel_at(channel: &Arc<HidppChannel>, index: u8) -> SharedChannel {
+    let route = if index == 0xff {
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb035,
+        }
+    } else {
+        DeviceRoute::Bolt {
+            receiver_uid: "write-test".into(),
+            slot: index,
+        }
+    };
+    SharedChannel::new(Arc::clone(channel), route)
+}
 
 const TEST_THRESHOLD: SmartShiftThreshold = match SmartShiftThreshold::try_new(10) {
     Ok(value) => value,
@@ -149,7 +163,8 @@ async fn disable_keys_reads_exact_raw_masks() -> Result<(), WriteError> {
 #[tokio::test]
 async fn disable_keys_write_mask_is_capability_bounded() -> Result<(), WriteError> {
     let (shared, handle) = disable_keys_channel(false).await;
-    let state = set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await?;
+    let state =
+        set_disable_keys_write_through_on(&shared, DisableKeysMask::CAPS_LOCK, || Ok(())).await?;
     assert_eq!(state.disabled.bits(), 0xa1);
     let writes = handle.written_reports();
     let set = writes
@@ -164,7 +179,7 @@ async fn disable_keys_write_mask_is_capability_bounded() -> Result<(), WriteErro
 async fn disable_keys_mismatch_checks_complete_supported_mask() {
     let (shared, _) = disable_keys_channel(true).await;
     assert!(matches!(
-        set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await,
+        set_disable_keys_write_through_on(&shared, DisableKeysMask::CAPS_LOCK, || Ok(())).await,
         Err(WriteError::WriteNotApplied {
             operation: HidppOperation::WriteDisableKeys,
             feature_hex: 0x4521,
@@ -185,7 +200,7 @@ async fn hidden_or_engineering_disable_keys_root_lookup_never_reads_or_writes() 
             })
         ));
         assert!(matches!(
-            set_disable_keys_on(&shared, DisableKeysMask::CAPS_LOCK).await,
+            set_disable_keys_write_through_on(&shared, DisableKeysMask::CAPS_LOCK, || Ok(())).await,
             Err(WriteError::FeatureUnsupported {
                 feature_hex: 0x4521
             })
@@ -232,31 +247,6 @@ fn smartshift_to_wheel_round_trips() {
     for mode in [SmartShiftMode::Free, SmartShiftMode::Ratchet] {
         assert_eq!(wheel_mode_to_smartshift(smartshift_to_wheel(mode)), mode);
     }
-}
-
-#[test]
-fn missing_enhanced_triggers_fallback() {
-    assert!(is_missing_enhanced(&WriteError::FeatureUnsupported {
-        feature_hex: 0x2111,
-    }));
-}
-
-#[test]
-fn missing_legacy_does_not_trigger_fallback() {
-    // A device missing 0x2110 must NOT loop back — it genuinely has no
-    // SmartShift.
-    assert!(!is_missing_enhanced(&WriteError::FeatureUnsupported {
-        feature_hex: 0x2110,
-    }));
-}
-
-#[test]
-fn transport_errors_do_not_trigger_fallback() {
-    // Real failures must propagate, not be masked by a fallback attempt.
-    assert!(!is_missing_enhanced(&WriteError::DeviceUnreachable {
-        index: 0xff,
-    }));
-    assert!(!is_missing_enhanced(&WriteError::Hidpp("boom".into())));
 }
 
 #[test]
@@ -428,11 +418,12 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
 #[test]
 fn stepped_dpi_ranges_expand_onto_their_step_grid() {
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 400,
             to: 800,
             step: 100,
-        }]),
+        }])
+        .unwrap(),
         [400, 500, 600, 700, 800]
     );
 }
@@ -443,11 +434,12 @@ fn a_stepped_range_always_offers_its_high_endpoint() {
     // high endpoint selectable regardless — dropping it would put a device's
     // maximum DPI out of reach.
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 100,
             to: 1000,
             step: 300,
-        }]),
+        }])
+        .unwrap(),
         [100, 400, 700, 1000]
     );
 }
@@ -455,7 +447,7 @@ fn a_stepped_range_always_offers_its_high_endpoint() {
 #[test]
 fn fixed_and_stepped_ranges_mix_in_one_description() {
     assert_eq!(
-        expand_dpi_ranges(&[
+        DpiRange::expand(&[
             DpiRange::Fixed(200),
             DpiRange::Stepped {
                 from: 400,
@@ -463,7 +455,8 @@ fn fixed_and_stepped_ranges_mix_in_one_description() {
                 step: 100,
             },
             DpiRange::Fixed(1600),
-        ]),
+        ])
+        .unwrap(),
         [200, 400, 500, 600, 1600]
     );
 }
@@ -473,7 +466,7 @@ fn adjacent_ranges_may_share_an_endpoint() {
     // The device reports one range's high value as the next one's low value;
     // `DpiCapabilities::new` is what deduplicates, so the raw expansion is
     // allowed to repeat it.
-    let values = expand_dpi_ranges(&[
+    let values = DpiRange::expand(&[
         DpiRange::Stepped {
             from: 100,
             to: 300,
@@ -484,7 +477,8 @@ fn adjacent_ranges_may_share_an_endpoint() {
             to: 500,
             step: 100,
         },
-    ]);
+    ])
+    .unwrap();
     assert_eq!(values, [100, 200, 300, 300, 400, 500]);
     assert_eq!(
         DpiCapabilities::new(values).expect("non-empty").values(),
@@ -501,11 +495,12 @@ fn adjacent_ranges_may_share_an_endpoint() {
 #[test]
 fn a_single_value_range_yields_just_that_value() {
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 800,
             to: 800,
             step: 50,
-        }]),
+        }])
+        .unwrap(),
         [800]
     );
 }
@@ -603,7 +598,10 @@ fn zone_presence_bits_decode_lsb_first_from_the_page_base() {
 
     collect_present_zones(0, &bitfield, &mut zones);
 
-    assert_eq!(zones, [1, 2, 15]);
+    assert_eq!(
+        zones.iter().map(|zone| zone.get()).collect::<Vec<_>>(),
+        [1, 2, 15]
+    );
 }
 
 #[test]
@@ -614,7 +612,10 @@ fn zone_presence_pages_are_offset_by_their_base() {
 
     collect_present_zones(112, &bitfield, &mut zones);
 
-    assert_eq!(zones, [112]);
+    assert_eq!(
+        zones.iter().map(|zone| zone.get()).collect::<Vec<_>>(),
+        [112]
+    );
 }
 
 #[test]
@@ -624,7 +625,10 @@ fn zone_presence_skips_sentinels_and_padding_past_255() {
     // 0xff are the feature's own end-of-list sentinels.
     let mut zones = Vec::new();
     collect_present_zones(0, &[0b0000_0001; 14], &mut zones);
-    assert!(!zones.contains(&0), "zone 0 is an end-of-list sentinel");
+    assert!(
+        !zones.iter().any(|zone| zone.get() == 0),
+        "zone 0 is an end-of-list sentinel"
+    );
 
     let mut last_page = [0u8; 14];
     last_page[3] = 0b1000_0000; // id 255 — the other sentinel
@@ -1135,7 +1139,7 @@ async fn an_entity_the_device_cannot_describe_does_not_stop_the_dump() {
     let (raw, handle) = ScriptedRawHidChannel::with_responder(g502_plus_two_failing_entities);
     let channel = scripted_device_info_channel(raw).await;
 
-    let entities = dump_firmware_entities_on_channel(&channel, 1)
+    let entities = dump_firmware_entities_on(&channel_at(&channel, 1))
         .await
         .expect("an entity the device cannot describe is a row, not a failed dump");
 
@@ -1211,7 +1215,7 @@ async fn a_channel_failure_aborts_the_dump_instead_of_blaming_the_firmware() {
         });
     let channel = scripted_device_info_channel(raw).await;
 
-    let error = dump_firmware_entities_on_channel(&channel, 1)
+    let error = dump_firmware_entities_on(&channel_at(&channel, 1))
         .await
         .expect_err("a dead route is not an entity-local failure");
     assert!(matches!(error, WriteError::Hidpp(_)), "got {error:?}");
@@ -1266,7 +1270,7 @@ async fn the_raw_battery_read_reports_a_voltage_only_device() {
         ScriptedRawHidChannel::with_responder(|request| voltage_only_battery(request, true));
     let channel = scripted_channel(raw).await;
 
-    let line = read_battery_raw_on_channel(&channel, 1)
+    let line = read_battery_raw_on(&channel_at(&channel, 1))
         .await
         .expect("a 0x1001 device has a readable battery");
     assert_eq!(
@@ -1281,7 +1285,7 @@ async fn the_raw_battery_read_fails_only_without_any_battery_feature() {
         ScriptedRawHidChannel::with_responder(|request| voltage_only_battery(request, false));
     let channel = scripted_channel(raw).await;
 
-    let error = read_battery_raw_on_channel(&channel, 1)
+    let error = read_battery_raw_on(&channel_at(&channel, 1))
         .await
         .expect_err("no battery feature to read");
     assert_eq!(
@@ -1973,7 +1977,7 @@ async fn a_refused_root_index_leaves_out_only_the_root_row() {
     let (raw, _handle) =
         ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 0));
     let channel = scripted_channel(raw).await;
-    let entries = dump_features_on_channel(&channel, 0xff)
+    let entries = dump_features_on(&channel_at(&channel, 0xff))
         .await
         .expect("a refused root row is not a failed dump");
     let rows: Vec<(u8, u16)> = entries
@@ -1989,7 +1993,7 @@ async fn a_refused_index_after_the_root_still_fails_the_dump() {
     let (raw, _handle) =
         ScriptedRawHidChannel::with_dynamic_responder(|request| yeti_x_feature_table(request, 3));
     let channel = scripted_channel(raw).await;
-    let error = dump_features_on_channel(&channel, 0xff)
+    let error = dump_features_on(&channel_at(&channel, 0xff))
         .await
         .expect_err("only the root row may be refused");
     assert!(
@@ -2062,9 +2066,8 @@ async fn raw_feature_calls_answer_each_call_in_order() {
         ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, true));
     let channel = scripted_channel(raw).await;
 
-    let answers = raw_feature_calls_on_channel(
-        &channel,
-        1,
+    let answers = raw_feature_calls_on(
+        &channel_at(&channel, 1),
         0x1b05,
         &[raw_call(0, &[]), raw_call(1, &[0xab, 0xcd])],
     )
@@ -2096,7 +2099,7 @@ async fn raw_feature_calls_find_no_feature_the_device_lacks() {
         ScriptedRawHidChannel::with_responder(|request| raw_feature_device(request, false));
     let channel = scripted_channel(raw).await;
 
-    let answer = raw_feature_calls_on_channel(&channel, 1, 0x1b05, &[raw_call(0, &[])])
+    let answer = raw_feature_calls_on(&channel_at(&channel, 1), 0x1b05, &[raw_call(0, &[])])
         .await
         .expect("the lookup answers");
 
@@ -2119,9 +2122,8 @@ async fn raw_feature_calls_keep_the_answers_before_a_lost_call() {
     );
     let channel = scripted_channel(raw).await;
 
-    let answers = raw_feature_calls_on_channel(
-        &channel,
-        1,
+    let answers = raw_feature_calls_on(
+        &channel_at(&channel, 1),
         0x1b05,
         &[raw_call(0, &[]), raw_call(2, &[]), raw_call(1, &[])],
     )
@@ -2155,11 +2157,14 @@ async fn raw_feature_calls_reach_the_root_at_index_zero() {
 
     // A ping, with a byte past what a short report carries to tell it apart
     // from the one `Device::new` sends.
-    let answers =
-        raw_feature_calls_on_channel(&channel, 1, 0x0000, &[raw_call(1, &[0, 0, 0x5a, 0xc3])])
-            .await
-            .expect("the call goes out")
-            .expect("every device has the root");
+    let answers = raw_feature_calls_on(
+        &channel_at(&channel, 1),
+        0x0000,
+        &[raw_call(1, &[0, 0, 0x5a, 0xc3])],
+    )
+    .await
+    .expect("the call goes out")
+    .expect("every device has the root");
 
     assert_eq!(answers.index, 0);
     let mut ping = [0u8; RAW_FEATURE_PARAMS];
@@ -2244,9 +2249,12 @@ async fn the_control_dump_reports_each_controls_current_reporting() {
     let (channel, handle) =
         scripted_mouse_channel(vec![STALE_BACK, STALE_VIRTUAL, NATIVE_MIDDLE], None).await;
 
-    let entries = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 1))
-        .await
-        .expect("a scripted mouse dumps");
+    let entries = within_deadline(
+        "the dump",
+        dump_reprog_reporting_on(&channel_at(&channel, 1)),
+    )
+    .await
+    .expect("a scripted mouse dumps");
 
     assert_eq!(entries.len(), 3);
     assert_eq!(
@@ -2283,9 +2291,12 @@ async fn a_control_whose_reporting_the_device_refuses_is_reported_as_unreadable(
     });
     let channel = within_deadline("channel setup", scripted_channel(raw)).await;
 
-    let entries = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 1))
-        .await
-        .expect("one refused readback does not fail the table");
+    let entries = within_deadline(
+        "the dump",
+        dump_reprog_reporting_on(&channel_at(&channel, 1)),
+    )
+    .await
+    .expect("one refused readback does not fail the table");
 
     assert_eq!(entries.len(), 2);
     assert!(entries[0].reporting.is_some());
@@ -2303,7 +2314,10 @@ async fn release_lands_diverted_controls_on_native_and_leaves_the_rest_alone() {
 
     let released = within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+        release_reprog_controls_on(&SharedChannel::new(
+            Arc::clone(&channel),
+            MOUSE_ROUTE.clone(),
+        )),
     )
     .await
     .expect("a scripted mouse releases");
@@ -2350,7 +2364,7 @@ async fn release_keeps_the_kernels_m650_back_diversion() {
 
     within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &m650),
+        release_reprog_controls_on(&SharedChannel::new(Arc::clone(&channel), m650.clone())),
     )
     .await
     .expect("a scripted mouse releases");
@@ -2363,9 +2377,12 @@ async fn release_keeps_the_kernels_m650_back_diversion() {
 
     // The scripted mouse keeps answering the state it was built with, so this
     // reads both controls as still diverted.
-    let table = within_deadline("the dump", dump_reprog_reporting_on_channel(&channel, 0xff))
-        .await
-        .expect("a scripted mouse dumps");
+    let table = within_deadline(
+        "the dump",
+        dump_reprog_reporting_on(&channel_at(&channel, 0xff)),
+    )
+    .await
+    .expect("a scripted mouse dumps");
     assert_eq!(
         table
             .iter()
@@ -2390,7 +2407,10 @@ async fn release_skips_a_control_whose_reporting_cannot_be_read() {
 
     let released = within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+        release_reprog_controls_on(&SharedChannel::new(
+            Arc::clone(&channel),
+            MOUSE_ROUTE.clone(),
+        )),
     )
     .await
     .expect("the readable control still releases");
@@ -2409,7 +2429,10 @@ async fn a_refused_release_write_is_an_error() {
 
     let error = within_deadline(
         "the release",
-        release_reprog_controls_on_channel(&channel, &MOUSE_ROUTE),
+        release_reprog_controls_on(&SharedChannel::new(
+            Arc::clone(&channel),
+            MOUSE_ROUTE.clone(),
+        )),
     )
     .await
     .expect_err("a control the device will not release is a failure");

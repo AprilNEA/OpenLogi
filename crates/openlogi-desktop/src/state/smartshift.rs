@@ -1,7 +1,7 @@
 //! SmartShift optimistic writes and post-write confirmation. Device reads are
 //! swr-backed queries owned by the device-read service.
 
-use gpui::{App, Context};
+use gpui::App;
 use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
 use openlogi_core::hid::{DeviceRoute, SmartShiftAutoDisengage, SmartShiftStatus};
 use tracing::debug;
@@ -9,22 +9,16 @@ use tracing::debug;
 use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::SmartShiftLoad;
-use super::{AppState, SmartShiftWriteStatus, StateEvent};
+use super::{AppState, SmartShiftWriteStatus, StateEvent, WriteId};
 
-/// A queued confirmation and an in-flight one are different states: only the
-/// latter may accept a read tagged with its request id. Keeping that
-/// distinction here also makes resetting a write after a route change atomic.
+/// The expected value and write identity retire together after confirmation.
 #[derive(Debug, Default)]
 pub(super) enum SmartShiftDeviceState {
     #[default]
     Idle,
-    Queued {
-        expected: SmartShiftStatus,
-        write_id: u64,
-    },
     Confirming {
         expected: SmartShiftStatus,
-        write_id: u64,
+        write_id: WriteId,
     },
     Confirmed,
     Failed,
@@ -34,41 +28,23 @@ impl SmartShiftDeviceState {
     fn status(&self) -> Option<SmartShiftWriteStatus> {
         match *self {
             Self::Idle => None,
-            Self::Queued { expected, write_id } | Self::Confirming { expected, write_id } => {
-                Some(SmartShiftWriteStatus::Applying { expected, write_id })
-            }
+            Self::Confirming { .. } => Some(SmartShiftWriteStatus::Applying),
             Self::Confirmed => Some(SmartShiftWriteStatus::Confirmed),
             Self::Failed => Some(SmartShiftWriteStatus::Failed),
         }
     }
 
-    pub(super) fn queue(&mut self, expected: SmartShiftStatus, write_id: u64) {
-        *self = Self::Queued { expected, write_id };
-    }
-
-    pub(super) fn begin_confirmation(&mut self) -> Option<u64> {
-        let Self::Queued { expected, write_id } = *self else {
-            return None;
-        };
-        *self = Self::Confirming { expected, write_id };
-        Some(write_id)
-    }
-
-    fn confirming_expected(&self, write_id: u64) -> Option<SmartShiftStatus> {
+    fn confirming_expected(&self, write_id: WriteId) -> Option<SmartShiftStatus> {
         match *self {
             Self::Confirming {
                 expected,
                 write_id: current,
             } if current == write_id => Some(expected),
-            Self::Idle
-            | Self::Queued { .. }
-            | Self::Confirming { .. }
-            | Self::Confirmed
-            | Self::Failed => None,
+            Self::Idle | Self::Confirming { .. } | Self::Confirmed | Self::Failed => None,
         }
     }
 
-    fn fail_confirmation(&mut self, write_id: u64) {
+    fn fail_confirmation(&mut self, write_id: WriteId) {
         if matches!(
             self,
             Self::Confirming {
@@ -86,34 +62,6 @@ impl SmartShiftDeviceState {
 }
 
 impl AppState {
-    pub(super) fn load_current_smartshift(&mut self, cx: &mut Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<SmartShiftStatus>(key.clone(), route, self.ipc_sender(), cx);
-        self.apply_smartshift_read(&key, None);
-    }
-
-    pub(super) fn confirm_current_smartshift(&mut self, cx: &mut Context<Self>) {
-        let Some((key, route, write_id)) = self.take_active_smartshift_confirm() else {
-            return;
-        };
-        if !self.pointer.reads.confirm_smartshift(
-            key.clone(),
-            route,
-            write_id,
-            self.ipc_sender(),
-            cx,
-        ) {
-            self.fail_smartshift_confirm(&key, write_id);
-        }
-    }
-
     pub(crate) fn retry_smartshift_read(&mut self, key: &DeviceKey) -> StateEvents {
         self.retry_smartshift(key);
         StateEvent::SmartShiftChanged(key.clone()).into()
@@ -123,8 +71,18 @@ impl AppState {
     /// subscription, which only the entity's own context can open.
     pub(crate) fn update_smartshift(cx: &mut App, status: SmartShiftStatus) {
         Self::update(cx, |state, cx| {
-            let events = state.commit_smartshift(status);
-            state.confirm_current_smartshift(cx);
+            let (events, confirmation) = state.commit_smartshift(status);
+            if let Some((key, route, write_id)) = confirmation
+                && !state.pointer.reads.confirm_smartshift(
+                    key.clone(),
+                    route,
+                    write_id,
+                    state.ipc_sender(),
+                    cx,
+                )
+            {
+                state.fail_smartshift_confirm(&key, write_id);
+            }
             events.emit(cx);
         });
     }
@@ -178,19 +136,7 @@ impl AppState {
     }
     /// The service's flight guard independently rejects callbacks from queries
     /// replaced by a newer confirmation.
-    pub(crate) fn apply_smartshift_read(&mut self, key: &DeviceKey, write_id: Option<u64>) {
-        let current_write = self
-            .devices
-            .sessions
-            .get(key)
-            .map(|entry| &entry.smartshift);
-        if !smartshift_read_is_current(write_id, current_write) {
-            debug!(key = %key, ?write_id, "stale SmartShift read result ignored");
-            return;
-        }
-        let Some(write_id) = write_id else {
-            return;
-        };
+    pub(crate) fn apply_smartshift_read(&mut self, key: &DeviceKey, write_id: WriteId) {
         let expected = self
             .devices
             .sessions
@@ -215,17 +161,19 @@ impl AppState {
     /// Persisted to `config.toml` because the values live in device RAM and reset
     /// on a power cycle (#189), so the agent re-applies them when the device
     /// reconnects.
-    pub fn commit_smartshift(&mut self, status: SmartShiftStatus) -> StateEvents {
+    pub(super) fn commit_smartshift(
+        &mut self,
+        status: SmartShiftStatus,
+    ) -> (StateEvents, Option<(DeviceKey, DeviceRoute, WriteId)>) {
         let status = with_persistable_threshold(status);
         let events = self.for_current_device(StateEvent::SmartShiftChanged);
         let Some(record) = self.current_record() else {
             debug!("no active device — SmartShift change ignored");
-            return events;
+            return (events, None);
         };
         let key = record.device_key();
         let persistent_key = record.persistent_config_key().map(str::to_string);
         let route = record.route.clone();
-        let can_confirm = route.is_some();
         if let Some(persistent_key) = persistent_key {
             self.config.edit(|config| {
                 config.set_smartshift(
@@ -234,11 +182,14 @@ impl AppState {
                 );
             });
             if !self.persist_and_reload("SmartShift") {
-                return events;
+                return (events, None);
             }
         }
-        if let Some(route) = route {
-            self.send_ipc(crate::services::ipc::SetSmartShift { route, status });
+        if let Some(route) = &route {
+            self.send_ipc(crate::services::ipc::SetSmartShift {
+                route: route.clone(),
+                status,
+            });
         }
         // Reflect the write immediately so the panel doesn't flicker back to
         // the previous value before a re-read lands, but queue a confirming
@@ -247,39 +198,23 @@ impl AppState {
         // showing as "applied" forever (Ready blocks any further read).
         let expected = status;
         self.pointer.reads.set_ready(&key, expected);
-        let write_id = can_confirm.then(|| {
-            let write_id = self.pointer.next_smartshift_write_id;
-            self.pointer.next_smartshift_write_id =
-                self.pointer.next_smartshift_write_id.saturating_add(1);
+        let confirmation = route.map(|route| {
+            let write_id = WriteId::next();
             self.devices
                 .sessions
                 .entry(key.clone())
                 .or_default()
-                .smartshift
-                .queue(expected, write_id);
-            write_id
+                .smartshift = SmartShiftDeviceState::Confirming { expected, write_id };
+            (key.clone(), route, write_id)
         });
-        if write_id.is_none() {
+        if confirmation.is_none() {
             self.devices.sessions.entry(key).or_default().smartshift =
                 SmartShiftDeviceState::Failed;
         }
-        events
-    }
-    /// Consumed once so the confirming re-read doesn't re-fire.
-    pub fn take_active_smartshift_confirm(&mut self) -> Option<(DeviceKey, DeviceRoute, u64)> {
-        let record = self.current_record()?;
-        let key = record.device_key();
-        let route = record.route.clone()?;
-        let write_id = self
-            .devices
-            .sessions
-            .get_mut(&key)?
-            .smartshift
-            .begin_confirmation()?;
-        Some((key, route, write_id))
+        (events, confirmation)
     }
     /// Mark a post-write confirmation as failed when its reply channel closes.
-    pub fn fail_smartshift_confirm(&mut self, key: &DeviceKey, write_id: u64) {
+    pub fn fail_smartshift_confirm(&mut self, key: &DeviceKey, write_id: WriteId) {
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.fail_confirmation(write_id);
         }
@@ -322,25 +257,5 @@ pub(crate) fn smartshift_write_outcome(
             Some(ConfirmationOutcome::Failed)
         }
         None | Some(SmartShiftLoad::Unknown | SmartShiftLoad::Loading) => None,
-    }
-}
-
-pub(crate) fn smartshift_read_is_current(
-    read_id: Option<u64>,
-    write: Option<&SmartShiftDeviceState>,
-) -> bool {
-    match (read_id, write) {
-        (
-            Some(read_id),
-            Some(SmartShiftDeviceState::Confirming {
-                write_id: current, ..
-            }),
-        ) => read_id == *current,
-        (
-            None,
-            Some(SmartShiftDeviceState::Queued { .. } | SmartShiftDeviceState::Confirming { .. }),
-        )
-        | (Some(_), _) => false,
-        (None, _) => true,
     }
 }

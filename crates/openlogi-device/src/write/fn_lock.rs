@@ -17,7 +17,6 @@
 use std::sync::Arc;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature as _,
@@ -32,22 +31,11 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use crate::SharedChannel;
-use crate::backend::HidBackend;
-use crate::channel::route::DeviceRoute;
 use openlogi_core::hid::FnLockState;
 
 use super::{
-    HOSTS_INFO_BUDGET, HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route,
+    HOSTS_INFO_BUDGET, HidppOperation, WriteError, classify_hidpp_error, find_feature, open_feature,
 };
-
-/// Only that feature being missing moves on to the older one; transport and
-/// protocol errors propagate unchanged.
-fn is_missing(err: &WriteError, feature: u16) -> bool {
-    matches!(
-        err,
-        WriteError::FeatureUnsupported { feature_hex } if *feature_hex == feature
-    )
-}
 
 fn inversion_for(fn_lock: bool) -> FnInversionState {
     if fn_lock {
@@ -76,24 +64,18 @@ enum FnInversion {
 impl FnInversion {
     /// `operation` names the access in the error a failed slot lookup carries.
     async fn open(device: &mut Device, operation: HidppOperation) -> Result<Self, WriteError> {
-        match open_feature::<FnInversionMultiHostFeature>(device).await {
-            Ok(feature) => {
-                let host = timeout(HOSTS_INFO_BUDGET, current_host(device, operation))
-                    .await
-                    .map_err(|_| WriteError::RequestTimedOut { operation })??;
-                Ok(Self::MultiHost { feature, host })
-            }
-            Err(err) if is_missing(&err, 0x40a3) => {
-                match open_feature::<FnInversionWithDefaultStateFeature>(device).await {
-                    Ok(feature) => Ok(Self::SingleHost(feature)),
-                    Err(err) if is_missing(&err, 0x40a2) => Ok(Self::Legacy(
-                        open_feature::<FnInversionFeature>(device).await?,
-                    )),
-                    Err(err) => Err(err),
-                }
-            }
-            Err(err) => Err(err),
+        if let Some(feature) = find_feature::<FnInversionMultiHostFeature>(device).await? {
+            let host = timeout(HOSTS_INFO_BUDGET, current_host(device, operation))
+                .await
+                .map_err(|_| WriteError::RequestTimedOut { operation })??;
+            return Ok(Self::MultiHost { feature, host });
         }
+        if let Some(feature) = find_feature::<FnInversionWithDefaultStateFeature>(device).await? {
+            return Ok(Self::SingleHost(feature));
+        }
+        Ok(Self::Legacy(
+            open_feature::<FnInversionFeature>(device).await?,
+        ))
     }
 
     fn feature_hex(&self) -> u16 {
@@ -173,14 +155,8 @@ async fn current_host(
     device: &mut Device,
     operation: HidppOperation,
 ) -> Result<HostIndex, WriteError> {
-    let hosts_info = match open_feature::<HostsInfoFeature>(device).await {
-        Ok(hosts_info) => hosts_info,
-        Err(WriteError::FeatureUnsupported { feature_hex })
-            if feature_hex == HostsInfoFeature::ID =>
-        {
-            return Ok(HostIndex::Current);
-        }
-        Err(error) => return Err(error),
+    let Some(hosts_info) = find_feature::<HostsInfoFeature>(device).await? else {
+        return Ok(HostIndex::Current);
     };
     let info = hosts_info
         .get_feature_info()
@@ -189,30 +165,9 @@ async fn current_host(
     Ok(info.current_host)
 }
 
-/// Read the keyboard's Fn-lock state on `route`.
-pub async fn get_fn_lock(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-) -> Result<FnLockState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        get_fn_lock_on_channel(&channel, index).await
-    })
-    .await
-}
-
 /// Read the keyboard's Fn-lock state on an already-open [`SharedChannel`].
 pub async fn get_fn_lock_on(shared: &SharedChannel) -> Result<FnLockState, WriteError> {
-    get_fn_lock_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_fn_lock_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<FnLockState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     FnInversion::open(&mut device, HidppOperation::ReadFnLock)
         .await?
         .get()
@@ -221,26 +176,9 @@ async fn get_fn_lock_on_channel(
 
 /// `true` = the F-row sends F1–F12 without holding Fn. A keyboard that did not
 /// take the write surfaces as [`WriteError::UnsupportedResponse`].
-pub async fn set_fn_lock(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    on: bool,
-) -> Result<FnLockState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        set_fn_lock_on_channel(&channel, index, on).await
-    })
-    .await
-}
-
-pub(super) async fn set_fn_lock_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    on: bool,
-) -> Result<FnLockState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
     let fn_inversion = FnInversion::open(&mut device, HidppOperation::WriteFnLock).await?;
     let echoed = fn_inversion.set(inversion_for(on)).await?;
     if echoed.fn_lock != on {
@@ -255,11 +193,6 @@ pub(super) async fn set_fn_lock_on_channel(
     }
     debug!(index, on, "fn-lock written");
     Ok(echoed)
-}
-
-/// The fast path that skips enumeration and channel setup.
-pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
-    set_fn_lock_on_channel(shared.channel(), shared.device_index(), on).await
 }
 
 #[cfg(test)]

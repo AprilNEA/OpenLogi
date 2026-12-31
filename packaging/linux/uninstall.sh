@@ -49,7 +49,8 @@ sudo rm -f /etc/udev/rules.d/70-openlogi.rules
 if command -v udevadm >/dev/null 2>&1; then
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=hidraw
-  sudo udevadm trigger --subsystem-match=misc --attr-match=name=uinput 2>/dev/null || true
+  sudo udevadm trigger --subsystem-match=input
+  sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
 fi
 
 echo "Removing systemd user unit …"

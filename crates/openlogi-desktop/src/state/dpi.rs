@@ -2,7 +2,6 @@
 //! saved DPI again at every reconnect, so saving a value the device refused or
 //! did not apply would show that value and re-send it at each reconnect.
 
-use gpui::Context;
 use openlogi_core::hid::{Dpi, DpiCapabilities, DpiInfo, WriteError};
 use tracing::{debug, warn};
 
@@ -21,23 +20,8 @@ impl AppState {
         self.current_record().is_some_and(has_adjustable_dpi)
     }
 
-    pub(super) fn load_current_dpi(&mut self, cx: &mut Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| has_adjustable_dpi(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<DpiInfo>(key.clone(), route, self.ipc_sender(), cx);
-        self.apply_dpi_read(&key);
-    }
-
     pub(crate) fn retry_dpi_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<DpiInfo>(key);
-        StateEvent::DpiChanged(key.clone()).into()
+        self.retry_read::<DpiInfo>(key)
     }
 
     /// Replace the DPI preset list for the currently selected device: persist
@@ -129,9 +113,7 @@ impl AppState {
             debug!(key = %key, "device unreachable — DPI change kept in memory only");
             return events;
         };
-        let write = self.pointer.next_dpi_write;
-        self.pointer.next_dpi_write = write.saturating_add(1);
-        self.pointer.pending_dpi_writes.insert(key.clone(), write);
+        let write = self.begin_device_write::<DpiInfo>(&key);
         self.send_ipc(crate::services::ipc::SetDpi {
             route,
             dpi,
@@ -158,14 +140,13 @@ impl AppState {
     pub fn apply_dpi_written(
         &mut self,
         key: &DeviceKey,
-        write: u64,
+        write: super::WriteId,
         dpi: Dpi,
         result: Result<(), WriteError>,
     ) -> StateEvents {
-        let newest = self.pointer.pending_dpi_writes.get(key) == Some(&write);
-        if newest {
-            self.pointer.pending_dpi_writes.remove(key);
-        }
+        let Some(newest) = self.finish_ordered_device_write::<DpiInfo>(key, write) else {
+            return StateEvents::none();
+        };
         // `None` shows the DPI the device is known to run at.
         let reported = match result {
             Ok(()) => {

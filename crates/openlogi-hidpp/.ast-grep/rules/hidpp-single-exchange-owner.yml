@@ -1,0 +1,14 @@
+id: hidpp-single-exchange-owner
+language: rust
+severity: error
+message: channel::mock::feature_call owns single-request feature test exchanges; local adapters must use the shared helper.
+files:
+  - crates/openlogi-hidpp/src/feature/**/*.rs
+rule:
+  pattern: MockRawHidChannel::new()
+  inside:
+    kind: function_item
+    has:
+      field: name
+      regex: '^(answer|answered|exchange|call_with|set_with_reply|status_with_reply|read_status|read_rate)$'
+    stopBy: end

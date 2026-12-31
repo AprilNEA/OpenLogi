@@ -15,6 +15,7 @@ Rust sources, in `crates/openlogi-agent-core/src/` unless a path says otherwise:
   slots and a mutex, the setting turn.
 * `hardware.rs`: `TransportTurns`, and the read and write paths that take the locks.
 * `hardware/disable_keys.rs`: the Disable Keys path.
+* `hardware/light.rs`: standalone lights use request slots and the shared write worker.
 * `orchestrator/shared_handles.rs`: `WriteOrders`, the settings that have a queue.
 * `crates/openlogi-hid/src/lighting.rs`: `LightingJob`, one mutex per device.
 
@@ -26,8 +27,9 @@ What the model assumes about the Rust code:
 * A future that waits for a lock is polled or dropped, never kept idle.
 
 The model lets any waiting request take a free mutex. Tokio hands the mutex to the request that has
-waited longest, so every execution of the Rust code is one of the model. The model leaves out the
-light write lock (`hardware/light.rs`): no request holds or takes another lock beside that lock.
+waited longest, so every execution of the Rust code is one of the model. Standalone light reapplies
+also take their setting mutex after their slot; no other request can reach that mutex before the
+slot ends, so that mutex never blocks and the model omits it.
 -/
 
 @[expose] public section
@@ -53,6 +55,7 @@ inductive InOrder
   | hostSwitch
   | followerCookies
   | disabledKeys
+  | standaloneLight
 
 variable (Device Transport : Type*)
 
@@ -69,7 +72,8 @@ inductive Mutex
 
 /-- One step of a request that can wait, or that lets a mutex go. -/
 inductive Op
-  /-- Wait until every earlier request for the setting on the device is gone. -/
+  /-- Wait until every earlier request for the setting on the device is gone.
+  `OpenLogi.WriteOrder.Finished.isTurn_iff` proves that the Rust code waits for exactly that. -/
   | awaitSlot (s : InOrder) (d : Device)
   /-- Take a mutex. -/
   | lock (m : Mutex Device Transport)
@@ -99,7 +103,7 @@ inductive Request
   /-- Reads and writes under one lease, one after the other. `none` stands for one that takes only
   the transport turn, `some s` for one that takes its turn in the queue of `s` first:
 
-  * `DeviceOp::run` and `DeviceOp::detach` are `[none]`;
+  * `DeviceOp::run` and `DeviceOp::spawn_write` are `[none]`;
   * `run_in_turn` and the `spawn_replay` writes are `[some s]`;
   * the reconnect reapply is a sublist of `[some wheel, none, some reportRate, none]`. -/
   | leased (d : Device) (writes : List (Option NewestWins))
@@ -109,6 +113,8 @@ inductive Request
   | disableKeys (d : Device)
   /-- `DeviceOp::lighting` and `DeviceOp::release_rgb_control`. -/
   | lighting (d : Device)
+  /-- `hardware/light.rs`: explicit commands and settings reapplies. -/
+  | standaloneLight (d : Device)
   /-- Pairing and unpairing take every device; a host transition and a Flow transfer take the
   devices that they move. -/
   | exclusive (ds : Set Device)
@@ -124,6 +130,7 @@ namespace Request
 def slot : Request Device → Option (InOrder × Device)
   | inOrder s d => some (s, d)
   | disableKeys d => some (.disabledKeys, d)
+  | standaloneLight d => some (.standaloneLight, d)
   | _ => none
 
 /-- The devices that the request has announced as exclusive, from its arrival to its end. -/
@@ -152,6 +159,7 @@ def steps (transport : Device → Transport) : Request Device → List (Op Devic
     [.awaitSlot .disabledKeys d, .lock (.disabledKeys d), .share d,
       .lock (.transport (transport d))]
   | lighting d => [.lock (.lighting d), .share d]
+  | standaloneLight d => [.awaitSlot .standaloneLight d]
   | exclusive ds => [.own ds]
   | session _ => []
 

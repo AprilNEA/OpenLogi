@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+use openlogi_core::device::{BatteryInfo, BatteryLevel};
 
 use super::events::{EventFeatureIndices, EventSubscriptionHandle};
 use super::features::{
@@ -110,11 +110,7 @@ fn hold_percentage_while_charging(
     prev: Option<&BatteryInfo>,
     probe: BatteryProbe,
 ) -> BatteryInfo {
-    let charging = matches!(
-        fresh.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    );
-    if !charging {
+    if !fresh.status.is_charging() {
         return fresh;
     }
     let held = |p: &BatteryInfo| BatteryInfo {

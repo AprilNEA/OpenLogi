@@ -4,18 +4,14 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
+use openlogi_core::brand::{APP_NAME, DeeplinkCommand};
 use plist::{Dictionary, Value};
 
 use crate::support::release_tag::BuildVersion;
 use crate::support::update_feed::MACOS_MINIMUM_OS_VERSION;
 
-const URL_SCHEME: &str = "openlogi";
-/// The bundle name, as cargo-bundle wrote it and the dev bundle's `Info.plist`
-/// declares it, so both register the type identically.
-const URL_TYPE_NAME: &str = "OpenLogi";
-
-/// cargo-bundle can't stamp `NSCameraUsageDescription`, and without it a camera
-/// request kills the app instead of prompting. Matches the dev plist.
+/// Without `NSCameraUsageDescription`, a camera request kills the app instead
+/// of prompting. Both bundle paths stamp it here.
 pub(crate) fn stamp_privacy_usage_descriptions(app: &Path) -> Result<()> {
     println!("==> privacy usage descriptions");
     stamp_plist_strings(
@@ -31,7 +27,10 @@ pub(crate) fn stamp_privacy_usage_descriptions(app: &Path) -> Result<()> {
 /// ignores the `[package.metadata.bundle.osx]` table that 0.12 requires,
 /// rejecting the flat keys, so `Cargo.toml` declares neither.
 pub(crate) fn stamp_launch_services_keys(app: &Path) -> Result<()> {
-    println!("==> Launch Services keys (macOS {MACOS_MINIMUM_OS_VERSION}+, {URL_SCHEME}://)");
+    println!(
+        "==> Launch Services keys (macOS {MACOS_MINIMUM_OS_VERSION}+, {}://)",
+        DeeplinkCommand::SCHEME
+    );
     let info_plist = app.join("Contents/Info.plist");
     let entries = launch_services_entries();
     stamp_plist_values(&info_plist, &entries)?;
@@ -50,11 +49,11 @@ pub(crate) fn stamp_launch_services_keys(app: &Path) -> Result<()> {
 /// and `osx_url_schemes`.
 fn launch_services_entries() -> [(&'static str, Value); 2] {
     let mut url_type = Dictionary::new();
-    url_type.insert("CFBundleURLName".into(), URL_TYPE_NAME.into());
+    url_type.insert("CFBundleURLName".into(), APP_NAME.into());
     url_type.insert("CFBundleTypeRole".into(), "Viewer".into());
     url_type.insert(
         "CFBundleURLSchemes".into(),
-        Value::Array(vec![URL_SCHEME.into()]),
+        Value::Array(vec![DeeplinkCommand::SCHEME.into()]),
     );
     [
         (
@@ -88,22 +87,13 @@ impl BundleVersions {
 
 /// Replaces cargo-bundle's build timestamp in `CFBundleVersion`.
 pub(crate) fn stamp_bundle_version(info_plist: &Path, versions: &BundleVersions) -> Result<()> {
-    let mut plist = Value::from_file(info_plist)
-        .with_context(|| format!("could not read {}", info_plist.display()))?;
-    let dict = plist
-        .as_dictionary_mut()
-        .with_context(|| format!("{} is not a plist dictionary", info_plist.display()))?;
-    dict.insert(
-        "CFBundleShortVersionString".into(),
-        Value::String(versions.short.clone()),
-    );
-    dict.insert(
-        "CFBundleVersion".into(),
-        Value::String(versions.build.clone()),
-    );
-    plist
-        .to_file_xml(info_plist)
-        .with_context(|| format!("could not write {}", info_plist.display()))
+    stamp_plist_strings(
+        info_plist,
+        &[
+            ("CFBundleShortVersionString", &versions.short),
+            ("CFBundleVersion", &versions.build),
+        ],
+    )
 }
 
 pub(crate) fn read_plist_string(info_plist: &Path, key: &str) -> Result<Option<String>> {

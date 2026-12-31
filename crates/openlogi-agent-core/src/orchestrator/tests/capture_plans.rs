@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
 
 use super::*;
 use crate::runtime::PointerSelection;
@@ -14,9 +14,23 @@ fn a_new_route_does_not_rearm_an_existing_capture() {
     let old = direct_inventory(Some("old"), [1, 2, 3, 4]);
     let mut new = direct_inventory(Some("new"), [5, 6, 7, 8]);
     new.receiver.product_id = 0xb042;
-    orch.refresh_inventory(std::slice::from_ref(&old), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&old)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = orch.shared.capture_plans.borrow().plans()[0].target.clone();
-    orch.refresh_inventory(&[old, new], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![old, new],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let plans = orch.shared.capture_plans.borrow();
     let retained = plans
         .plans()
@@ -33,10 +47,24 @@ fn a_new_route_does_not_rearm_an_existing_capture() {
 fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
     let mut orch = orchestrator(Config::default());
     let inventory = direct_inventory(Some("old"), [1, 2, 3, 4]);
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = orch.shared.capture_plans.borrow().clone();
-    orch.reapply_volatile_on_next_refresh();
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.reapply_reconnected_on_next_refresh();
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(
         orch.shared.capture_plans.borrow().as_ref(),
         before.as_ref(),
@@ -52,10 +80,24 @@ fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
         let mut other = direct_inventory(Some("other"), [5, 6, 7, 8]);
         other.receiver.product_id = 0xb042;
         let devices = [old, other];
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let before = orch.shared.capture_plans.borrow().clone();
         orch.reapply_reconnected_on_next_refresh();
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert_eq!(
             orch.shared.capture_plans.borrow().as_ref(),
             before.as_ref(),
@@ -68,7 +110,14 @@ fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
             orch.reapply_reconnected_on_next_refresh();
             orch.reapply_after_system_resume();
         }
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let resumed = orch.shared.capture_plans.borrow().clone();
         for (old, new) in before.plans().iter().zip(resumed.plans()) {
             assert_ne!(
@@ -76,7 +125,14 @@ fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
                 "a system wake must retain its request to rearm every online route"
             );
         }
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert_eq!(
             orch.shared.capture_plans.borrow().as_ref(),
             resumed.as_ref(),
@@ -722,8 +778,8 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
 
     let spec = sole_keyboard_spec(&orch).expect("the bound key publishes a spec");
     assert_eq!(
-        spec.wanted.keys().copied().collect::<Vec<_>>(),
-        [multiplatform_back]
+        spec.wanted.iter().copied().collect::<Vec<_>>(),
+        [ControlId(multiplatform_back)]
     );
     let published = orch.shared.capture_plans.borrow();
     let diverted: Vec<u16> = published.plans()[0]
@@ -790,7 +846,7 @@ fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     assert_eq!(in_editor.route, elsewhere.route);
     assert_eq!(
         in_editor.wanted.into_iter().collect::<Vec<_>>(),
-        [(KEY, ButtonId::control(KEY))]
+        [ControlId(KEY)]
     );
 }
 #[test]

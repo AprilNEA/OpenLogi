@@ -449,6 +449,7 @@ mod tests {
         PendingDelivery::for_test(transport, move |tx| {
             let _ = tx.send(GuiUpdate::FnLockWritten {
                 key: DeviceKey::from("keyboard"),
+                write: crate::state::WriteId::next(),
                 result,
             });
         })
@@ -461,6 +462,7 @@ mod tests {
         PendingDelivery::for_test(transport, move |tx| {
             let _ = tx.send(GuiUpdate::PointerSpeedWritten {
                 key: DeviceKey::from("mouse"),
+                write: crate::state::WriteId::next(),
                 result,
             });
         })
@@ -504,6 +506,7 @@ mod tests {
                     },
                     fn_lock: true,
                     key: DeviceKey::from("keyboard"),
+                    write: crate::state::WriteId::next(),
                 }
                 .into(),
                 &update_tx,

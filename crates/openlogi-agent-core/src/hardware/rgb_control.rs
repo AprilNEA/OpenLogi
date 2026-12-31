@@ -15,12 +15,11 @@ pub(crate) static SESSION: LazyLock<Leases<WeakSharedChannel, RgbControlLease>> 
 
 /// The gate lets the exit wait for writes still running.
 pub(crate) struct Leases<B, L> {
-    held: Mutex<HashMap<String, Held<B, L>>>,
+    held: Mutex<HashMap<DeviceRoute, Held<B, L>>>,
     gate: watch::Sender<Gate>,
 }
 
 struct Held<B, L> {
-    route: DeviceRoute,
     binding: B,
     lease: L,
 }
@@ -41,7 +40,7 @@ impl<B, L> Default for Leases<B, L> {
 }
 
 impl<B, L> Leases<B, L> {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Held<B, L>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<DeviceRoute, Held<B, L>>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -74,7 +73,7 @@ impl<B, L> Leases<B, L> {
         }
         self.lock()
             .drain()
-            .map(|(_, held)| (held.route, held.binding, held.lease))
+            .map(|(route, held)| (route, held.binding, held.lease))
             .collect()
     }
 }
@@ -110,19 +109,11 @@ impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
     /// The release checks the device instead.
     pub(crate) fn record(self, route: &DeviceRoute, binding: B, lease: L) {
         let mut held = self.leases.lock();
-        let key = route.to_string();
         if held
-            .get(&key)
+            .get(route)
             .is_none_or(|held| held.binding != binding || !lease.continues(&held.lease))
         {
-            held.insert(
-                key,
-                Held {
-                    route: route.clone(),
-                    binding,
-                    lease,
-                },
-            );
+            held.insert(route.clone(), Held { binding, lease });
         }
     }
 }

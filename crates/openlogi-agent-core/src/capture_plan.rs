@@ -18,7 +18,7 @@ use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshoo
 use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
-use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
+use openlogi_hid::reprog_controls::{ControlId, DPI_MODE_SHIFT_CIDS};
 use openlogi_hid::session::gesture::{
     CaptureSpec, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS, HostMode, OnboardTarget,
     SlotRoute,
@@ -137,20 +137,20 @@ impl DeviceCapturePlan {
 
     /// The dispatch map keeps resolving the released controls, so a press the other
     /// session forwards still finds its action.
-    pub(crate) fn release_controls(&mut self, owned: &BTreeMap<u16, ButtonId>) {
+    pub(crate) fn release_controls(&mut self, owned: &BTreeSet<ControlId>) {
         let spec = &mut self.target.spec;
         let before = spec.divert_buttons.len()
             + spec.divert_gesture_buttons.len()
             + spec.divert_gesture_sources.len()
             + spec.divert_wheel_buttons.len();
         spec.divert_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
+            .retain(|(cid, _)| !owned.contains(&ControlId(*cid)));
         spec.divert_gesture_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
+            .retain(|(cid, _)| !owned.contains(&ControlId(*cid)));
         spec.divert_gesture_sources
-            .retain(|cid| !owned.contains_key(cid));
+            .retain(|cid| !owned.contains(&ControlId(*cid)));
         spec.divert_wheel_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
+            .retain(|(cid, _)| !owned.contains(&ControlId(*cid)));
         let released = before
             - spec.divert_buttons.len()
             - spec.divert_gesture_buttons.len()
@@ -243,6 +243,12 @@ pub(crate) fn hidpp_side_gesture_maps_for(
                 button,
                 ButtonId::MiddleClick | ButtonId::Back | ButtonId::Forward
             )
+        })
+        .map(|(button, mut directions)| {
+            directions
+                .entry(GestureDirection::Click)
+                .or_insert_with(|| default_binding(button));
+            (button, directions)
         })
         .collect()
 }
@@ -930,13 +936,14 @@ mod tests {
     #[test]
     fn releasing_a_control_releases_its_wheel_hold_diversion() {
         let mut plan = plan_for_device(&wheel_hold_config(true), "2b01a", route(), None, 0, true);
-        let owned: BTreeMap<u16, ButtonId> = plan
+        let owned: BTreeSet<ControlId> = plan
             .target
             .spec
             .divert_wheel_buttons
             .iter()
             .copied()
             .filter(|&(_, button)| button == ButtonId::Back)
+            .map(|(cid, _)| ControlId(cid))
             .collect();
         plan.release_controls(&owned);
         assert!(!wheel_diverts(&plan, ButtonId::Back));
@@ -1226,6 +1233,26 @@ mod tests {
                 .any(|&(cid, _)| cid == GESTURE_BUTTON_CID),
             "an explicitly unbound gesture button must not be captured"
         );
+    }
+
+    #[test]
+    fn sparse_side_gestures_keep_the_native_click() {
+        let mut cfg = Config::default();
+        cfg.set_binding(
+            "2b042",
+            ButtonId::Back,
+            Binding::Gesture(BTreeMap::from([(GestureDirection::Up, Action::NextTab)])),
+        );
+        let maps = hidpp_side_gesture_maps_for(&cfg, "2b042", None);
+        assert_eq!(
+            maps[&ButtonId::Back][&GestureDirection::Click],
+            Action::MouseBack
+        );
+        assert_eq!(
+            maps[&ButtonId::Back][&GestureDirection::Up],
+            Action::NextTab
+        );
+        assert!(!maps[&ButtonId::Back].contains_key(&GestureDirection::Down));
     }
 
     #[test]

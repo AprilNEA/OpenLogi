@@ -15,7 +15,6 @@ publish = false
 [target.'cfg(target_os = "macos")'.dependencies]
 openlogi-camera = { path = "../openlogi-camera" }
 objc2 = { workspace = true }
-objc2-io-kit = { workspace = true, features = ["std", "hidsystem"] }
 opener = { workspace = true }
 tracing = { workspace = true }
 

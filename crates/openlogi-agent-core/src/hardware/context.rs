@@ -21,6 +21,7 @@ pub struct HardwareContext {
     channel_pool: ChannelPool,
     probe_cache: Option<Arc<dyn ProbeCacheStore>>,
     receiver_identities: ReceiverIdentityCache,
+    pub(super) light_order: super::WriteOrder,
 }
 
 impl HardwareContext {
@@ -43,13 +44,6 @@ impl HardwareContext {
         Self::from_parts(backend, device_io, None)
     }
 
-    /// Supply an explicit persistent probe-cache store.
-    #[must_use]
-    pub fn with_probe_cache(mut self, store: Arc<dyn ProbeCacheStore>) -> Self {
-        self.probe_cache = Some(store);
-        self
-    }
-
     /// A read capability for the shared host-lifecycle gate.
     #[must_use]
     pub fn device_io(&self) -> DeviceIoGate {
@@ -70,7 +64,6 @@ impl HardwareContext {
         route: &DeviceRoute,
         command: LightCommand,
     ) -> Result<(), WriteError> {
-        super::light::cancel_light_reapply(route);
         super::light::apply_light(self, route, command).await
     }
 
@@ -153,6 +146,7 @@ impl HardwareContext {
             channel_pool,
             probe_cache,
             receiver_identities: ReceiverIdentityCache::default(),
+            light_order: super::WriteOrder::default(),
         }
     }
 }

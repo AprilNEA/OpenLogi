@@ -12,9 +12,9 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use core_graphics::event::CGEventFlags;
-use openlogi_core::binding::{KeyCombo, KeyboardUsage};
+use openlogi_core::binding::{KeyCombo, KeyboardUsage, Modifiers};
 
-use super::super::{HeldKey, HeldModifiers, KeyPhase, with_held_modifiers};
+use super::super::{HeldKey, KeyPhase, with_held_modifiers};
 use super::event::SyntheticEvent;
 use super::keyboard_layout::layout_key;
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
@@ -32,21 +32,21 @@ pub(in crate::inject) fn press_combo(combo: &KeyCombo) {
         );
         return;
     };
-    post_key(vk, combo_flags(combo));
+    post_key(vk, cg_flags(combo.modifiers()));
 }
 
-fn combo_flags(combo: &KeyCombo) -> CGEventFlags {
+pub(super) fn cg_flags(modifiers: Modifiers) -> CGEventFlags {
     let mut flags = CGEventFlags::CGEventFlagNull;
-    if combo.has_command() || combo.has_super() {
+    if modifiers.intersects(Modifiers::COMMAND | Modifiers::SUPER) {
         flags |= CGEventFlags::CGEventFlagCommand;
     }
-    if combo.has_shift() {
+    if modifiers.contains(Modifiers::SHIFT) {
         flags |= CGEventFlags::CGEventFlagShift;
     }
-    if combo.has_control() {
+    if modifiers.contains(Modifiers::CONTROL) {
         flags |= CGEventFlags::CGEventFlagControl;
     }
-    if combo.has_option() {
+    if modifiers.contains(Modifiers::OPTION) {
         flags |= CGEventFlags::CGEventFlagAlternate;
     }
     flags
@@ -103,11 +103,11 @@ fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
 /// The modifiers a physical keyboard presses as keys of their own, in press
 /// order. Every other bit of a hotkey's mask (Fn, the numeric pad) is a flag
 /// the keyboard sets on the key's own events.
-const MODIFIER_KEYS: [(CGEventFlags, HeldKey); 4] = [
-    (CGEventFlags::CGEventFlagCommand, HeldKey::Command),
-    (CGEventFlags::CGEventFlagControl, HeldKey::Control),
-    (CGEventFlags::CGEventFlagShift, HeldKey::Shift),
-    (CGEventFlags::CGEventFlagAlternate, HeldKey::Alt),
+const MODIFIER_KEYS: [HeldKey; 4] = [
+    HeldKey::Command,
+    HeldKey::Control,
+    HeldKey::Shift,
+    HeldKey::Alt,
 ];
 
 /// `kVK_LeftArrow`…`kVK_UpArrow`.
@@ -142,21 +142,19 @@ impl KeyEdge {
 pub(super) fn keystroke(
     virtual_key: u16,
     flags: CGEventFlags,
-    held: HeldModifiers,
+    held: Modifiers,
 ) -> Option<Vec<KeyEdge>> {
     let pressed: Vec<HeldKey> = MODIFIER_KEYS
-        .iter()
-        .filter(|&&(flag, key)| flags.contains(flag) && !held.contains(key))
-        .map(|&(_, key)| key)
+        .into_iter()
+        .filter(|key| flags.contains(cg_flags(key.modifier())) && !held.contains(key.modifier()))
         .collect();
     let released: Vec<HeldKey> = MODIFIER_KEYS
-        .iter()
-        .filter(|&&(flag, key)| !flags.contains(flag) && held.contains(key))
-        .map(|&(_, key)| key)
+        .into_iter()
+        .filter(|key| !flags.contains(cg_flags(key.modifier())) && held.contains(key.modifier()))
         .collect();
     let mut key_flags = MODIFIER_KEYS
         .iter()
-        .fold(flags, |rest, &(flag, _)| rest.difference(flag));
+        .fold(flags, |rest, key| rest.difference(cg_flags(key.modifier())));
     if ARROW_KEYS.contains(&virtual_key) {
         key_flags |= CGEventFlags::CGEventFlagNumericPad | CGEventFlags::CGEventFlagSecondaryFn;
     }
@@ -171,7 +169,7 @@ pub(super) fn keystroke(
         let (vk, edge_flags) = held_key_event(key, KeyPhase::Down, &mut modifiers)?;
         edges.push(KeyEdge::new(vk, edge_flags, KeyPhase::Down)?);
     }
-    let chord = held_modifier_flags(modifiers) | key_flags;
+    let chord = cg_flags(modifiers) | key_flags;
     edges.push(KeyEdge::new(virtual_key, chord, KeyPhase::Down)?);
     edges.push(KeyEdge::new(virtual_key, chord, KeyPhase::Up)?);
     for &key in pressed.iter().rev() {
@@ -234,8 +232,8 @@ fn text_events(text: &str, vk: u16) -> Option<Vec<SyntheticEvent>> {
 pub(in crate::inject) fn hold_keys(
     keys: &[HeldKey],
     phase: KeyPhase,
-    mut modifiers: HeldModifiers,
-) -> HeldModifiers {
+    mut modifiers: Modifiers,
+) -> Modifiers {
     match phase {
         KeyPhase::Down => {
             for &key in keys {
@@ -251,7 +249,7 @@ pub(in crate::inject) fn hold_keys(
     modifiers
 }
 
-fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut HeldModifiers) {
+fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut Modifiers) {
     let Some((vk, flags)) = held_key_event(key, phase, modifiers) else {
         if let HeldKey::Key(usage) = key {
             tracing::warn!(
@@ -272,9 +270,9 @@ static HELD_KEY_PRESSES: LazyLock<Mutex<HashMap<KeyboardUsage, u16>>> =
 fn held_key_event(
     key: HeldKey,
     phase: KeyPhase,
-    modifiers: &mut HeldModifiers,
+    modifiers: &mut Modifiers,
 ) -> Option<(u16, CGEventFlags)> {
-    modifiers.set(key, phase == KeyPhase::Down);
+    modifiers.set(key.modifier(), phase == KeyPhase::Down);
     let vk = match key {
         HeldKey::Command => 0x37,
         HeldKey::Shift => 0x38,
@@ -282,15 +280,15 @@ fn held_key_event(
         HeldKey::Control => 0x3b,
         HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
     };
-    Some((vk, held_modifier_flags(*modifiers)))
+    Some((vk, cg_flags(*modifiers)))
 }
 
-fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> Option<u16> {
+fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: Modifiers) -> Option<u16> {
     // The map only caches posted keys; a panic elsewhere leaves it consistent.
     let mut presses = HELD_KEY_PRESSES
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let resolve = || key_for(usage, modifiers.contains(HeldKey::Command));
+    let resolve = || key_for(usage, modifiers.contains(Modifiers::COMMAND));
     match phase {
         KeyPhase::Down => {
             let vk = resolve()?;
@@ -308,23 +306,6 @@ pub(super) fn held_key_down(vk: u16) -> bool {
         .unwrap_or_else(PoisonError::into_inner)
         .values()
         .any(|&held| held == vk)
-}
-
-fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if modifiers.contains(HeldKey::Command) {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if modifiers.contains(HeldKey::Shift) {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if modifiers.contains(HeldKey::Control) {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if modifiers.contains(HeldKey::Alt) {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
 }
 
 /// The virtual keyboard ignores `flags`, because it already holds the modifier

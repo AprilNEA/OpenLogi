@@ -166,7 +166,7 @@ async fn a_wheel_without_0x2150_is_captured_through_gesture46() {
 #[tokio::test]
 async fn gesture46_is_diverted_again_after_a_wake() {
     let device = arm_gesture46().await;
-    assert!(device.armed.rearm().await);
+    device.armed.rearm().await.expect("rearm succeeds");
     assert_eq!(
         diversion_writes(&device.handle, ARMED_INDEX),
         vec![DIVERT, DIVERT]

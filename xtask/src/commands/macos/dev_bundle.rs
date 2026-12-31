@@ -14,12 +14,13 @@
 //! is a passthrough that must not pay for an interpreter start.
 
 mod processes;
-mod signing;
+pub(super) mod signing;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use clap::Parser;
+use openlogi_core::brand;
 use strum::VariantArray as _;
 use xshell::{Shell, cmd};
 
@@ -28,6 +29,7 @@ use super::bundle::{EmbeddedHelper, HELPERS, write_agent_launch_plist};
 use crate::icon::IconPipeline as _;
 use crate::icon::macos::AppBundle;
 use crate::support::fs::{ensure_file, repo_root};
+use crate::support::info_plist;
 
 const CHANNEL: Channel = Channel::Dev;
 
@@ -67,7 +69,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     fs_err::create_dir_all(app.join("Contents/Resources"))?;
     place_binary(
         &args.binary,
-        &app.join("Contents/MacOS/openlogi-desktop"),
+        &app.join("Contents/MacOS").join(brand::GUI_EXECUTABLE),
         &signing,
     )?;
     fs_err::copy(root.join(APP_PLIST), app.join("Contents/Info.plist"))
@@ -99,6 +101,8 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     identity::verify(&app, CHANNEL, components)?;
     identity::verify_icons(&app, CHANNEL, components)?;
     AppBundle.verify(&app)?;
+    info_plist::stamp_privacy_usage_descriptions(&app)?;
+    info_plist::stamp_launch_services_keys(&app)?;
     signing.run(&sign_order(&app, components))?;
     register_with_launch_services(&app)?;
 

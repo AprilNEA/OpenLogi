@@ -60,16 +60,25 @@ pub async fn run(args: DpiArgs) -> Result<()> {
     }
 
     println!("  writing DPI: {target}");
-    let after = match openlogi_hid::set_dpi(&route, target).await {
-        Ok(()) => openlogi_hid::get_dpi(&route)
-            .await
-            .context("read DPI after write")?,
-        // The write path already re-wrote once and reports the value the
-        // device kept; whether that is a fault is decided below, and a device
-        // that snapped to another supported value still gets restored.
-        Err(WriteError::DpiNotApplied { actual, .. }) => actual,
-        Err(error) => return Err(error).context("write DPI"),
+    let written = async {
+        match openlogi_hid::set_dpi(&route, target).await {
+            Ok(()) => openlogi_hid::get_dpi(&route)
+                .await
+                .context("read DPI after write"),
+            // The write path already re-wrote once and reports the value the
+            // device kept; whether that is a fault is decided below, and a device
+            // that snapped to another supported value still gets restored.
+            Err(WriteError::DpiNotApplied { actual, .. }) => Ok(actual),
+            Err(error) => Err(error).context("write DPI"),
+        }
     };
+    let after = super::restore_after(written, async {
+        println!("  restoring DPI: {before}");
+        openlogi_hid::set_dpi(&route, before)
+            .await
+            .context("restore DPI")
+    })
+    .await?;
     println!("  read-back DPI: {after}");
 
     // `target` is always a device-reported value, so a mismatch means the
@@ -89,11 +98,6 @@ pub async fn run(args: DpiArgs) -> Result<()> {
             );
         }
     }
-
-    println!("  restoring DPI: {before}");
-    openlogi_hid::set_dpi(&route, before)
-        .await
-        .context("restore DPI")?;
 
     println!("✓ DPI round-trip OK");
     Ok(())

@@ -1000,6 +1000,27 @@ fn the_key_panel_list_scrolls_under_a_scrollbar(cx: &mut gpui::TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn the_key_panel_only_offers_executable_power_user_actions(cx: &mut gpui::TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = keys_tab(cx);
+    view.update(cx, |view, cx| view.select_key(Some(1), cx));
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("panel-power-2").is_some(),
+        "Type Text stays available"
+    );
+    assert!(
+        cx.debug_bounds("panel-power-4").is_some(),
+        "shell commands stay available"
+    );
+    assert_eq!(
+        cx.debug_bounds("panel-power-3").is_some(),
+        cfg!(target_os = "macos")
+    );
+}
+
 /// The scroll viewport must keep the rows' height: collapsed, it clips every
 /// row and no pointer reaches them.
 #[gpui::test]

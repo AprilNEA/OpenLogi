@@ -77,8 +77,10 @@ fn only_a_rate_the_last_reading_lists_is_a_pick_target() {
     for unread in [
         Load::Unknown,
         Load::Loading,
-        Load::Failed("unreachable".to_string()),
-        Load::Unsupported("no report-rate feature".to_string()),
+        Load::Failed(WriteError::AgentUnavailable),
+        Load::Unsupported(WriteError::FeatureUnsupported {
+            feature_hex: 0x8061,
+        }),
     ] {
         assert!(pick_target(&unread, ReportRate::new(1000)).is_none());
     }
@@ -106,6 +108,7 @@ fn a_pick_persists_the_rate_and_writes_the_mouse() {
             route: written_route,
             rate,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -181,7 +184,8 @@ fn written(
 ) -> StateEvents {
     cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_report_rate_written(key, route, result)
+            let write = state.begin_device_write::<ReportRateInfo>(key);
+            state.apply_report_rate_written(key, route, write, result)
         })
     })
 }
@@ -223,14 +227,16 @@ fn an_answer_no_read_is_on_is_dropped() {
 
     // Nothing has subscribed to this mouse's report rate, so nothing shows
     // an answer for it.
+    let write = state.begin_device_write::<ReportRateInfo>(&key);
     assert!(
         state
-            .apply_report_rate_written(&key, &route, Ok(info(500, &[125, 500])))
+            .apply_report_rate_written(&key, &route, write, Ok(info(500, &[125, 500])))
             .is_empty()
     );
+    let write = state.begin_device_write::<ReportRateInfo>(&key);
     assert!(
         state
-            .apply_report_rate_written(&key, &route, Err(WriteError::AgentUnavailable))
+            .apply_report_rate_written(&key, &route, write, Err(WriteError::AgentUnavailable))
             .is_empty()
     );
 }
