@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::*;
-use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+use crate::channel::scripted::{ScriptedRawHidChannel, long_reply, scripted_channel};
 use crate::replay::ReplayChannelHandle;
 
 /// The feature index of `0x8370`.
@@ -108,17 +108,17 @@ impl GainMicrophone {
     }
 
     fn answer(&self, request: &[u8]) {
-        let payload: &[u8] = match (request[2], request[3] >> 4) {
+        let reply: &[u8] = match (request[2], request[3] >> 4) {
             (0, 1) => &[4],
             (0, 0) => &[SETTINGS],
             (SETTINGS, 2) => &[0, 1, 2, 62],
             _ => panic!("unexpected request {request:02x?}"),
         };
-        let mut response = vec![0; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..4 + payload.len()].copy_from_slice(payload);
-        self.replies.send(response).expect("the channel is open");
+        let mut payload = [0; 16];
+        payload[..reply.len()].copy_from_slice(reply);
+        self.replies
+            .send(long_reply(request, payload))
+            .expect("the channel is open");
     }
 }
 
