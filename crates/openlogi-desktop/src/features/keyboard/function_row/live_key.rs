@@ -17,7 +17,7 @@ use openlogi_core::config::{LiveKey, LiveSource};
 use super::FunctionRowView;
 use crate::features::binding_editor::editor_section;
 use crate::state::AppState;
-use crate::ui::components::{Pill, Toggle, control_input};
+use crate::ui::components::{Pill, Toggle, control_input, localize_placeholder};
 use crate::ui::theme::{Palette, Typography as _};
 
 /// Refresh intervals offered, in seconds.
@@ -33,8 +33,23 @@ pub(super) struct LiveDraft {
     device: Option<String>,
     seeded: Option<LiveKey>,
     /// The source command, then the press, decrement and increment commands.
-    fields: [Entity<InputState>; 4],
+    pub(super) fields: [Entity<InputState>; 4],
     _subscriptions: Vec<Subscription>,
+}
+
+impl LiveDraft {
+    /// Give the inputs their hints in the app's current language.
+    fn localize(&self, window: &mut Window, cx: &mut App) {
+        let hints = [
+            tr!("keyboard.live_command_placeholder"),
+            tr!("keyboard.live_press_placeholder"),
+            tr!("keyboard.live_decrement_placeholder"),
+            tr!("keyboard.live_increment_placeholder"),
+        ];
+        for (input, hint) in self.fields.iter().zip(hints) {
+            localize_placeholder(input, hint, window, cx);
+        }
+    }
 }
 
 /// Which field a [`LiveDraft`] input is.
@@ -77,9 +92,12 @@ impl FunctionRowView {
             .and_then(AppState::current_record)
             .map(|record| record.device_key().to_string());
         let live = state.and_then(|state| state.current_live_key(slot));
-        if self.live.as_ref().is_some_and(|draft| {
-            draft.slot == slot && draft.device == device && draft.seeded == live
-        }) {
+        if let Some(draft) = &self.live
+            && draft.slot == slot
+            && draft.device == device
+            && draft.seeded == live
+        {
+            draft.localize(window, cx);
             return;
         }
         let seeds = [
@@ -91,19 +109,12 @@ impl FunctionRowView {
             command_text(live.as_ref().and_then(|live| live.decrement.as_ref())),
             command_text(live.as_ref().and_then(|live| live.increment.as_ref())),
         ];
-        let placeholders = [
-            tr!("keyboard.live_command_placeholder"),
-            tr!("keyboard.live_press_placeholder"),
-            tr!("keyboard.live_decrement_placeholder"),
-            tr!("keyboard.live_increment_placeholder"),
-        ];
         let mut subscriptions = Vec::new();
         let fields = Field::ALL.map(|field| {
             let index = field as usize;
             let seed = seeds[index].clone();
-            let placeholder = placeholders[index].clone();
             let input = cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                let mut input = InputState::new(window, cx);
                 if !seed.is_empty() {
                     input.set_value(seed, window, cx);
                 }
@@ -118,13 +129,15 @@ impl FunctionRowView {
             );
             input
         });
-        self.live = Some(LiveDraft {
+        let draft = LiveDraft {
             slot,
             device,
             seeded: live,
             fields,
             _subscriptions: subscriptions,
-        });
+        };
+        draft.localize(window, cx);
+        self.live = Some(draft);
     }
 
     fn commit_live_field(&mut self, field: Field, cx: &mut Context<Self>) {

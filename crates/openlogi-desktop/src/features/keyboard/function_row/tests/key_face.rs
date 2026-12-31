@@ -748,3 +748,77 @@ fn profile_reset_does_not_restore_old_face_label(cx: &mut gpui::TestAppContext) 
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+/// The fields the open tab edits.
+fn fields(view: &FunctionRowView, tab: KeyPanelTab) -> Vec<Entity<InputState>> {
+    match tab {
+        KeyPanelTab::Appearance => {
+            let draft = view.appearance.draft().expect("the face is edited");
+            let named = draft.lines.iter().chain([&draft.search, &draft.emoji]);
+            named.chain(&draft.hex).cloned().collect()
+        }
+        KeyPanelTab::Live => {
+            let draft = view.live.as_ref().expect("the live key is edited");
+            draft.fields.to_vec()
+        }
+        KeyPanelTab::Action => {
+            let draft = view.shortcut.as_ref().expect("the shortcut is edited");
+            vec![draft.input.clone()]
+        }
+    }
+}
+
+/// Switching the app's language with a key open translates the hints of its
+/// fields, and keeps the key and the text typed but not yet saved.
+#[gpui::test]
+fn key_editor_hints_follow_language(cx: &mut gpui::TestAppContext) {
+    use openlogi_core::config::{LiveKey, LiveSource};
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = appearance_tab(cx, labelled(None));
+
+    for tab in [
+        KeyPanelTab::Appearance,
+        KeyPanelTab::Action,
+        KeyPanelTab::Live,
+    ] {
+        if tab == KeyPanelTab::Live {
+            let live = LiveKey::new(LiveSource::Command("date".into()));
+            cx.update(|_, cx| {
+                AppState::apply(cx, |state| state.commit_live_key(TOP_LEFT, Some(live)));
+            });
+        }
+        view.update(cx, |view, cx| view.set_panel_tab(tab, cx));
+        settle(cx);
+        let inputs = view.read_with(cx, |view, _| fields(view, tab));
+        let hints = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let hint = |input: &Entity<InputState>| {
+                    input.read(cx).presentation().placeholder().clone()
+                };
+                inputs.iter().map(hint).collect::<Vec<_>>()
+            })
+        };
+        let english = hints(cx);
+        cx.update(|window, cx| {
+            inputs[0].update(cx, |input, cx| input.set_value("typed", window, cx));
+        });
+
+        rust_i18n::set_locale("de");
+        view.update(cx, |_, cx| cx.notify());
+        settle(cx);
+        for (english, german) in english.iter().zip(hints(cx)) {
+            assert_ne!(*english, german, "a hint of {tab:?} kept the old language");
+        }
+        view.read_with(cx, |view, cx| {
+            assert_eq!(fields(view, tab), inputs, "the same fields are edited");
+            assert_eq!(inputs[0].read(cx).value(), "typed");
+        });
+        rust_i18n::set_locale("en");
+    }
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}

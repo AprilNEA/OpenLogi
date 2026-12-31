@@ -5,7 +5,7 @@
 //! and the roller's directions, and a keyboard's keys.
 
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement, ParentElement, Styled, Subscription,
+    App, AppContext as _, Context, Entity, InteractiveElement, ParentElement, Styled, Subscription,
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,18 +18,30 @@ use crate::features::binding_editor::{
     Recording, RecordsShortcut, ShortcutError, ShortcutMode, ShortcutRecorder, editor_section,
 };
 use crate::state::AppState;
-use crate::ui::components::{control_button, control_input};
+use crate::ui::components::{control_button, control_input, localize_placeholder};
 use crate::ui::theme::{Palette, Typography as _};
 
 /// The shortcut editor's state for the selected key: the chord field, the
 /// mode a new chord is bound with, the recording in progress, and the
 /// field's error. Dropped with the selection, which also stops a recording.
 pub(super) struct ShortcutDraft {
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     mode: ShortcutMode,
     recorder: Option<ShortcutRecorder>,
     error: Option<ShortcutError>,
     _input_changed: Subscription,
+}
+
+impl ShortcutDraft {
+    /// Give the input its hint in the app's current language.
+    fn localize(&self, window: &mut Window, cx: &mut App) {
+        localize_placeholder(
+            &self.input,
+            tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"),
+            window,
+            cx,
+        );
+    }
 }
 
 /// The modes the editor offers for `target`. A dial or roller direction
@@ -85,15 +97,15 @@ impl FunctionRowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shortcut.is_some() {
+        if let Some(draft) = &self.shortcut {
+            draft.localize(window, cx);
             return;
         }
         let seed = current
             .and_then(ShortcutMode::of)
             .map(|(_, combo)| combo.rendered_label());
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx)
-                .placeholder(tr!("action_ring.shortcut_e_g_cmd_plus_shift_plus_p"));
+            let mut input = InputState::new(window, cx);
             if let Some(seed) = seed {
                 input.set_value(seed, window, cx);
             }
@@ -107,13 +119,15 @@ impl FunctionRowView {
                 cx.notify();
             }
         });
-        self.shortcut = Some(ShortcutDraft {
+        let draft = ShortcutDraft {
             input,
             mode: shown_mode(target, current),
             recorder: None,
             error: None,
             _input_changed: input_changed,
-        });
+        };
+        draft.localize(window, cx);
+        self.shortcut = Some(draft);
     }
 
     /// Start recording the shortcut, or stop the recording in progress.

@@ -25,7 +25,7 @@ use super::key_colors::{ColorField, background_section, text_and_icon_colors};
 use super::key_symbol::{SymbolMode, symbol_section};
 use crate::features::binding_editor::editor_section;
 use crate::state::AppState;
-use crate::ui::components::{Toggle, control_input};
+use crate::ui::components::{Toggle, control_input, localize_placeholder};
 use crate::ui::theme::{Palette, SelectableStyle as _, Typography as _};
 
 /// The tallest the Appearance tab grows before it scrolls, in px.
@@ -68,6 +68,22 @@ impl FaceDraft {
     /// edited removes its faces while the profile stays open.
     fn is_outdated_by(&self, style: &KeyFaceStyle) -> bool {
         style.label != self.saved.label || (style.is_default() && !self.saved.is_default())
+    }
+
+    /// Give the inputs their hints in the app's current language.
+    fn localize(&self, window: &mut Window, cx: &mut App) {
+        let [first, second] = &self.lines;
+        let custom = tr!("keyboard.key_color_custom");
+        let fields = [
+            (first, tr!("keyboard.key_label_first_line")),
+            (second, tr!("keyboard.key_label_second_line")),
+            (&self.search, tr!("keyboard.key_symbol_search")),
+            (&self.emoji, tr!("keyboard.key_symbol_emoji_placeholder")),
+        ];
+        let hex = self.hex.iter().map(|input| (input, custom.clone()));
+        for (input, hint) in fields.into_iter().chain(hex) {
+            localize_placeholder(input, hint, window, cx);
+        }
     }
 }
 
@@ -267,15 +283,13 @@ impl FunctionRowView {
             && !draft.is_outdated_by(&style)
         {
             draft.saved = style;
+            draft.localize(window, cx);
             return;
         }
         let [first, second] = label_lines(&style);
-        let line = |seed: String,
-                    placeholder: SharedString,
-                    window: &mut Window,
-                    cx: &mut Context<Self>| {
+        let line = |seed: String, window: &mut Window, cx: &mut Context<Self>| {
             let input = cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(placeholder);
+                let mut input = InputState::new(window, cx);
                 if !seed.is_empty() {
                     input.set_value(seed, window, cx);
                 }
@@ -289,10 +303,9 @@ impl FunctionRowView {
             });
             (input, subscription)
         };
-        let (first, first_sub) = line(first, tr!("keyboard.key_label_first_line"), window, cx);
-        let (second, second_sub) = line(second, tr!("keyboard.key_label_second_line"), window, cx);
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("keyboard.key_symbol_search")));
+        let (first, first_sub) = line(first, window, cx);
+        let (second, second_sub) = line(second, window, cx);
+        let search = cx.new(|cx| InputState::new(window, cx));
         let search_sub = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -303,8 +316,7 @@ impl FunctionRowView {
             Some(KeySymbol::Lucide(_)) | None => String::new(),
         };
         let emoji = cx.new(|cx| {
-            let mut input = InputState::new(window, cx)
-                .placeholder(tr!("keyboard.key_symbol_emoji_placeholder"));
+            let mut input = InputState::new(window, cx);
             if !emoji_seed.is_empty() {
                 input.set_value(emoji_seed, window, cx);
             }
@@ -318,9 +330,7 @@ impl FunctionRowView {
         });
         let mut subscriptions = vec![first_sub, second_sub, search_sub, emoji_sub];
         let hex = ColorField::ALL.map(|field| {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder(tr!("keyboard.key_color_custom"))
-            });
+            let input = cx.new(|cx| InputState::new(window, cx));
             let mut saves = saves_typed_text();
             subscriptions.push(
                 cx.subscribe(&input, move |view, _, event: &InputEvent, cx| {
@@ -332,7 +342,7 @@ impl FunctionRowView {
             );
             input
         });
-        self.appearance.open(FaceDraft {
+        let draft = FaceDraft {
             slot,
             lines: [first, second],
             search,
@@ -341,7 +351,9 @@ impl FunctionRowView {
             saved: style,
             hex,
             _subscriptions: subscriptions,
-        });
+        };
+        draft.localize(window, cx);
+        self.appearance.open(draft);
     }
 
     /// Save the label the two line inputs hold.
