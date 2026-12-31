@@ -250,12 +250,6 @@ pub struct IncomingConnection {
 }
 
 impl IncomingConnection {
-    /// A hint, never identity.
-    #[must_use]
-    pub fn remote_address(&self) -> SocketAddr {
-        self.incoming.remote_address()
-    }
-
     /// Runs no TLS handshake.
     pub fn refuse(self) {
         self.incoming.refuse();

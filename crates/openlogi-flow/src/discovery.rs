@@ -229,22 +229,6 @@ impl MdnsRecord {
         ])
     }
 
-    /// Parses canonical TXT key/value pairs.
-    pub fn from_properties(properties: &HashMap<String, String>) -> Result<Self, DiscoveryError> {
-        let property = |key: &'static str| {
-            properties
-                .iter()
-                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
-                .map(|(_, value)| value.as_str())
-                .ok_or(DiscoveryError::MissingTxtProperty(key))
-        };
-        Self::from_values(
-            property(TXT_PUBLIC_KEY)?,
-            property(TXT_PROTO_MIN)?,
-            property(TXT_PROTO_MAX)?,
-        )
-    }
-
     fn from_txt(properties: &TxtProperties) -> Result<Self, DiscoveryError> {
         let property = |key: &'static str| {
             properties
@@ -497,12 +481,6 @@ impl MdnsAdvertiser {
             daemon,
             fullname: Some(fullname),
         })
-    }
-
-    /// Returns the registered DNS-SD service fullname.
-    #[must_use]
-    pub fn fullname(&self) -> Option<&str> {
-        self.fullname.as_deref()
     }
 }
 
@@ -824,12 +802,24 @@ mod tests {
         let record = MdnsRecord::new(PublicKey::new([0xab; 32]), 1, 3).unwrap();
         let properties = record.properties();
         assert_eq!(properties[TXT_PUBLIC_KEY], "ab".repeat(32));
-        assert_eq!(MdnsRecord::from_properties(&properties).unwrap(), record);
+        let parse = |properties| {
+            let service = ServiceInfo::new(
+                "_openlogi-flow._udp.local.",
+                "test",
+                "test.local.",
+                (),
+                24800,
+                properties,
+            )
+            .unwrap();
+            MdnsRecord::from_txt(service.get_properties())
+        };
+        assert_eq!(parse(properties.clone()).unwrap(), record);
 
         let mut uppercase = properties;
         uppercase.insert(TXT_PUBLIC_KEY.to_owned(), "AB".repeat(32));
         assert!(matches!(
-            MdnsRecord::from_properties(&uppercase),
+            parse(uppercase),
             Err(DiscoveryError::InvalidTxtProperty(TXT_PUBLIC_KEY))
         ));
     }

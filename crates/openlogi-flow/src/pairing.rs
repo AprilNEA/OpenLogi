@@ -74,15 +74,6 @@ impl From<PairingAbortReason> for proto::PairAbortReason {
     }
 }
 
-/// Which side of the ceremony a session plays.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PairingRole {
-    /// This side sent `PairStart` and committed to its nonce first.
-    Initiator,
-    /// This side answered `PairStart` with its own nonce.
-    Responder,
-}
-
 /// Externally observable pairing state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingState {
@@ -215,7 +206,6 @@ pub struct PairingSession {
     peer_key: PublicKey,
     local_hello: HelloDigest,
     peer_hello: HelloDigest,
-    role: Option<PairingRole>,
     phase: Phase,
 }
 
@@ -233,7 +223,6 @@ impl PairingSession {
             peer_key,
             local_hello,
             peer_hello,
-            role: None,
             phase: Phase::Idle,
         }
     }
@@ -260,18 +249,6 @@ impl PairingSession {
             Phase::TimedOut => PairingState::TimedOut,
             Phase::Aborted(reason) => PairingState::Aborted(reason),
         }
-    }
-
-    /// Returns the role this side took, once the ceremony started.
-    #[must_use]
-    pub const fn role(&self) -> Option<PairingRole> {
-        self.role
-    }
-
-    /// TLS-authenticated.
-    #[must_use]
-    pub const fn peer_key(&self) -> PublicKey {
-        self.peer_key
     }
 
     pub(crate) fn is_bound_to(
@@ -301,7 +278,6 @@ impl PairingSession {
     pub fn start(&mut self, nonce: PairingNonce) -> Result<proto::PairStart, PairingError> {
         self.ensure_idle()?;
         let commitment = NonceCommitment::commit(self.local_key, self.peer_key, nonce);
-        self.role = Some(PairingRole::Initiator);
         self.phase = Phase::AwaitingPrompt { nonce };
         Ok(proto::PairStart {
             nonce_commitment: commitment.as_bytes().to_vec(),
@@ -322,7 +298,6 @@ impl PairingSession {
         let commitment = NonceCommitment::try_from(start.nonce_commitment.as_slice())
             .map_err(|source| invalid_field("nonce_commitment", source))?;
         let deadline = Deadline::new(now, timeout.unwrap_or(DEFAULT_PAIRING_TIMEOUT));
-        self.role = Some(PairingRole::Responder);
         self.phase = Phase::AwaitingReveal {
             commitment,
             nonce,

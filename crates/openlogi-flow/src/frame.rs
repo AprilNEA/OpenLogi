@@ -167,21 +167,6 @@ impl From<u16> for FrameKind {
     }
 }
 
-impl From<proto::FrameKind> for FrameKind {
-    fn from(value: proto::FrameKind) -> Self {
-        Self::from(value as u16)
-    }
-}
-
-impl TryFrom<FrameKind> for proto::FrameKind {
-    type Error = u16;
-    fn try_from(value: FrameKind) -> Result<Self, Self::Error> {
-        use buffa::Enumeration;
-        let wire = value.wire_value();
-        proto::FrameKind::from_i32(i32::from(wire)).ok_or(wire)
-    }
-}
-
 /// An owned, validated envelope and its opaque payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Envelope {
@@ -191,17 +176,6 @@ pub struct Envelope {
     pub flags: u16,
     /// Protobuf payload bytes.
     pub payload: Vec<u8>,
-}
-
-/// A frame paired with its decoded protobuf message.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Frame<M> {
-    /// Frame discriminator.
-    pub kind: FrameKind,
-    /// Reserved.
-    pub flags: u16,
-    /// Decoded protobuf payload.
-    pub message: M,
 }
 
 /// Why an envelope could not be read or encoded.
@@ -224,17 +198,6 @@ pub enum FrameError {
     /// An asynchronous transport operation failed.
     #[error("frame transport failed: {0}")]
     Io(#[from] io::Error),
-}
-
-impl FrameError {
-    /// Returns the protocol action when this error represents an oversized frame.
-    #[must_use]
-    pub const fn too_large_decision(&self, role: InboundRole) -> Option<InvalidDecision> {
-        match self {
-            Self::TooLarge { .. } => Some(role.invalid(proto::ErrorCode::TooLarge)),
-            _ => None,
-        }
-    }
 }
 
 /// Protocol action for a malformed, unsupported, or oversized inbound frame.
@@ -349,27 +312,6 @@ impl Envelope {
     /// Decodes the payload, returning the spec's `INVALID` action on failure.
     pub fn decode<M: Message>(&self, role: InboundRole) -> Result<M, InvalidDecision> {
         M::decode_from_slice(&self.payload).map_err(|_| role.invalid(proto::ErrorCode::Invalid))
-    }
-}
-
-impl<M: Message> Frame<M> {
-    /// Encodes a typed protobuf frame while enforcing envelope limits.
-    pub fn encode(kind: FrameKind, message: M) -> Result<Self, FrameError> {
-        let mut payload = Vec::new();
-        message.try_encode(&mut payload)?;
-        check_len(kind, payload.len())?;
-        Ok(Self {
-            kind,
-            flags: 0,
-            message,
-        })
-    }
-
-    /// Converts this typed frame to an opaque envelope.
-    pub fn into_envelope(self) -> Result<Envelope, FrameError> {
-        let mut payload = Vec::new();
-        self.message.try_encode(&mut payload)?;
-        Envelope::new(self.kind, self.flags, payload)
     }
 }
 
