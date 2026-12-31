@@ -45,7 +45,7 @@ use hidpp::{
         },
         hosts_info::HostIndex,
     },
-    protocol::v20,
+    protocol::v20::{self, FeatureIndex},
 };
 use openlogi_core::device::UnitId;
 use openlogi_core::hid::{HidppOperation, WriteError};
@@ -333,7 +333,7 @@ pub async fn run_host_switch_session(
 #[derive(Default)]
 struct ArmedHostKeys {
     armed: Vec<ArmedControl>,
-    controls_index: Option<u8>,
+    controls_index: Option<FeatureIndex>,
     listener: Option<MessageListenerGuard>,
 }
 
@@ -437,7 +437,7 @@ async fn depart(
 fn listen_for_announcements(
     channel: &HidppChannel,
     keyboard_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
     channel.add_msg_listener_guarded(move |raw, matched| {
@@ -454,7 +454,7 @@ fn listen_for_announcements(
 fn listen_for_host_keys(
     channel: &HidppChannel,
     keyboard_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedControl>,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
@@ -477,7 +477,7 @@ fn listen_for_host_keys(
 fn listen_for_renames(
     channel: &HidppChannel,
     keyboard_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     triggers: mpsc::UnboundedSender<HostTrigger>,
 ) -> MessageListenerGuard {
     channel.add_msg_listener_guarded(move |raw, _| {
@@ -554,7 +554,7 @@ struct KeyboardPosition {
 }
 
 struct ChangeHostOnKeyboard {
-    index: u8,
+    index: FeatureIndex,
     version: u8,
     feature: Arc<ChangeHostFeature>,
 }

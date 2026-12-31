@@ -87,7 +87,7 @@ mod tests {
         channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
         feature::CreatableFeature,
         nibble::U4,
-        protocol::v20::{ErrorType, Hidpp20Error, Message, MessageHeader},
+        protocol::v20::{ErrorType, FeatureIndex, Hidpp20Error, Message, MessageHeader},
     };
 
     const DEVICE: u8 = 3;
@@ -96,7 +96,7 @@ mod tests {
     fn header(function: u8) -> MessageHeader {
         MessageHeader {
             device_index: DEVICE,
-            feature_index: FEATURE_INDEX,
+            feature_index: FeatureIndex::new(FEATURE_INDEX),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         }
@@ -106,7 +106,7 @@ mod tests {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
         (
-            ReportRateFeature::new(channel, DEVICE, FEATURE_INDEX),
+            ReportRateFeature::new(channel, DEVICE, FeatureIndex::new(FEATURE_INDEX)),
             handle,
         )
     }

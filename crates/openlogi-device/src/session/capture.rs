@@ -25,7 +25,10 @@ use hidpp::{
         root::RootFeature,
         wireless_device_status::{WirelessDeviceStatusEvent, WirelessDeviceStatusFeature},
     },
-    protocol::{determine_version, v20},
+    protocol::{
+        determine_version,
+        v20::{self, FeatureIndex},
+    },
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -236,7 +239,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     // reconnection broadcast on `0x1d4b` is the firmware asking the host to
     // reconfigure. Re-arm on every broadcast, or the captured controls
     // silently revert to their native functions after the first nap.
-    let root = RootFeature::new(Arc::clone(&chan), device_index, 0);
+    let root = RootFeature::new(Arc::clone(&chan), device_index, FeatureIndex::ROOT);
     let wake_feature = tokio::select! {
         biased;
         requested = &mut shutdown => Err(stop_as_requested(requested, registry, &shared)),

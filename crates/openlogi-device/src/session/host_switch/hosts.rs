@@ -10,7 +10,7 @@ use hidpp::{
         CreatableFeature,
         hosts_info::{HostIndex, HostsInfoFeature},
     },
-    protocol::v20::{self, Hidpp20Error},
+    protocol::v20::{self, FeatureIndex, Hidpp20Error},
 };
 use tokio::time::timeout;
 use tracing::debug;
@@ -57,7 +57,9 @@ impl HostTable {
 
 const SET_HOST_FRIENDLY_NAME: u8 = 4;
 
-pub(super) async fn locate_hosts_info(device: &mut Device) -> Option<(u8, Arc<HostsInfoFeature>)> {
+pub(super) async fn locate_hosts_info(
+    device: &mut Device,
+) -> Option<(FeatureIndex, Arc<HostsInfoFeature>)> {
     match timed_hidpp(
         "locating hosts-info feature",
         device.root().get_feature(HostsInfoFeature::ID),
@@ -100,7 +102,7 @@ async fn read_table(feature: &HostsInfoFeature) -> Option<HostTable> {
 /// keyboard is still on this host.
 #[derive(Default)]
 pub(super) struct KeyboardHosts {
-    feature: Option<(u8, Arc<HostsInfoFeature>)>,
+    feature: Option<(FeatureIndex, Arc<HostsInfoFeature>)>,
     table: Option<HostTable>,
 }
 
@@ -112,7 +114,7 @@ impl KeyboardHosts {
         }
     }
 
-    pub(super) fn feature_index(&self) -> Option<u8> {
+    pub(super) fn feature_index(&self) -> Option<FeatureIndex> {
         self.feature.as_ref().map(|(index, _)| *index)
     }
 
@@ -143,7 +145,11 @@ impl KeyboardHosts {
 }
 
 /// An error reply uses feature index `0xff` and does not match.
-pub(super) fn renames_host(message: &v20::Message, device_index: u8, feature_index: u8) -> bool {
+pub(super) fn renames_host(
+    message: &v20::Message,
+    device_index: u8,
+    feature_index: FeatureIndex,
+) -> bool {
     let header = message.header();
     header.device_index == device_index
         && header.feature_index == feature_index

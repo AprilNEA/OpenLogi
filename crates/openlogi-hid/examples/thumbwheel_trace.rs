@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    println!("0x2150 resolved at feature index {}", feature.index);
+    println!("0x2150 resolved at feature index {}", feature.index.get());
     let feature_index = feature.index;
     let listener = chan.add_msg_listener_guarded(move |raw, matched| {
         let msg = hidpp::protocol::v20::Message::from(raw);
@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "   other: dev={} feat={} fn={} sw={} matched={matched}",
                 header.device_index,
-                header.feature_index,
+                header.feature_index.get(),
                 header.function_id.to_lo(),
                 header.software_id.to_lo(),
             );

@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use crate::{
     channel::{AbandonedReply, ChannelError, HidppChannel, SEND_RESPONSE_TIMEOUT},
     nibble::{self, U4},
+    protocol::v20::FeatureIndex,
 };
 
 pub mod v10;
@@ -82,7 +83,7 @@ async fn determine_version_with(
     let msg = v20::Message::Short(
         v20::MessageHeader {
             device_index,
-            feature_index: 0x00,
+            feature_index: FeatureIndex::ROOT,
             function_id: U4::from_lo(0x1),
             software_id: sw_id,
         },

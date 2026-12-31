@@ -14,7 +14,7 @@ use hidpp::{
     feature::root::RootFeature,
     feature::unified_battery::{BatteryInfo as UnifiedBatteryInfo, UnifiedBatteryFeature},
     nibble::U4,
-    protocol::v20::{self, ErrorType, Hidpp20Error},
+    protocol::v20::{self, ErrorType, FeatureIndex, Hidpp20Error},
 };
 
 use crate::SharedChannel;
@@ -30,7 +30,7 @@ use crate::write::{HidppOperation, WriteError, classify_hidpp_error, with_route}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeatureEntry {
     /// Position of the entry in the device's feature table.
-    pub index: u8,
+    pub index: FeatureIndex,
     /// HID++ feature ID.
     pub id: u16,
     /// Feature version reported by the device.
@@ -133,9 +133,12 @@ pub(crate) async fn dump_features_on(
     })?;
     let mut entries = Vec::with_capacity(usize::from(count) + 1);
     for i in 0..=count {
+        let i = FeatureIndex::new(i);
         let info = match feature_set.get_feature(i).await {
             Ok(info) => info,
-            Err(Hidpp20Error::Feature(ErrorType::InvalidArgument)) if i == 0 => continue,
+            Err(Hidpp20Error::Feature(ErrorType::InvalidArgument)) if i == FeatureIndex::ROOT => {
+                continue;
+            }
             Err(e) => {
                 return Err(classify_hidpp_error(
                     e,
@@ -201,7 +204,7 @@ pub enum RawFeatureReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawFeatureAnswers {
     /// The feature's index in the device's feature table.
-    pub index: u8,
+    pub index: FeatureIndex,
     /// One reply per call, up to the first call that got none.
     pub replies: Vec<RawFeatureReply>,
     /// Why the call after the last reply got no answer; the calls after it were
@@ -239,7 +242,7 @@ pub(crate) async fn raw_feature_calls_on(
     // The root answers a lookup of itself with index 0, which reads as
     // absent, but it lives at index 0 on every HID++ 2.0 device.
     let feature_index = if feature_id == RootFeature::ID {
-        0
+        FeatureIndex::ROOT
     } else {
         let Some(info) = device
             .root()

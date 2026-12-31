@@ -16,7 +16,7 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::{SharedChannel, WeakSharedChannel};
+use crate::{FeatureIndex, SharedChannel, WeakSharedChannel};
 
 use super::unit_id::unit_id;
 use super::{HidppOperation, WriteError, classify_hidpp_error};
@@ -31,7 +31,7 @@ const STATUS_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct Haptics {
     feature: Arc<HapticFeedbackFeature>,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     waveforms: SupportedWaveforms,
     /// `None` when the device did not answer within [`STATUS_READ_TIMEOUT`].
     status: Option<HapticStatus>,
@@ -46,7 +46,7 @@ impl Haptics {
 
 async fn resolve_feature(
     device: &mut Device,
-) -> Result<(Arc<HapticFeedbackFeature>, u8), WriteError> {
+) -> Result<(Arc<HapticFeedbackFeature>, FeatureIndex), WriteError> {
     let info = device
         .root()
         .get_feature(HapticFeedbackFeature::ID)
@@ -136,7 +136,7 @@ fn ensure_ready(status: Option<HapticStatus>) -> Result<(), WriteError> {
 /// recycled into a false match) and the feature is re-resolved.
 struct FeatureLocation {
     channel: WeakSharedChannel,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     waveforms: SupportedWaveforms,
     status: Option<HapticStatus>,
 }
@@ -765,9 +765,9 @@ mod tests {
             feature: Arc::new(HapticFeedbackFeature::new(
                 Arc::clone(channel.channel()),
                 2,
-                7,
+                FeatureIndex::new(7),
             )),
-            feature_index: 7,
+            feature_index: FeatureIndex::new(7),
             waveforms: SupportedWaveforms::empty(),
             status: None,
         };

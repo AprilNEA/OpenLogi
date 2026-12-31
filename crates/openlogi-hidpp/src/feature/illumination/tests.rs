@@ -7,7 +7,7 @@ use super::types::{
     BrightnessClampedSource, BrightnessEffectiveMax, ControlCapabilities, ControlInfo,
     IlluminationState, LevelConfig, SetLevels,
 };
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
+use crate::protocol::v20::{ErrorType, FeatureIndex, Hidpp20Error};
 
 #[test]
 fn parses_control_info() {
@@ -183,10 +183,10 @@ fn writes_every_page_of_a_non_linear_table() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = IlluminationFeature::new(channel, 3, 8);
+        let feature = IlluminationFeature::new(channel, 3, FeatureIndex::new(8));
         let header = MessageHeader {
             device_index: 3,
-            feature_index: 8,
+            feature_index: FeatureIndex::new(8),
             function_id: U4::from_lo(FN_SET_BRIGHTNESS_LEVELS),
             software_id: U4::from_lo(1),
         };
@@ -299,11 +299,15 @@ where
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let mut pending = Box::pin(read(super::IlluminationFeature::new(channel, 3, 8)));
+        let mut pending = Box::pin(read(super::IlluminationFeature::new(
+            channel,
+            3,
+            FeatureIndex::new(8),
+        )));
         assert!(futures::poll!(pending.as_mut()).is_pending());
         let header = MessageHeader {
             device_index: 3,
-            feature_index: 8,
+            feature_index: FeatureIndex::new(8),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         };
@@ -424,11 +428,11 @@ fn the_effective_maximum_needs_version_one_and_the_dynamic_maximum_flag() {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = IlluminationFeature::new(channel, 3, 8);
+            let feature = IlluminationFeature::new(channel, 3, FeatureIndex::new(8));
             if let Some(lumens) = answer {
                 let header = MessageHeader {
                     device_index: 3,
-                    feature_index: 8,
+                    feature_index: FeatureIndex::new(8),
                     function_id: U4::from_lo(FN_GET_BRIGHTNESS_EFFECTIVE_MAX),
                     software_id: U4::from_lo(1),
                 };

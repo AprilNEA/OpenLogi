@@ -9,7 +9,7 @@ use openlogi_hidpp_derive::Feature;
 use crate::{
     feature::{DecodeEvent, EventSource, FeatureEndpoint},
     nibble::U4,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::v20::{self, FeatureIndex, Hidpp20Error},
 };
 
 /// Implements the `HiResWheel` / `0x2121` feature.
@@ -68,7 +68,7 @@ const MOVEMENT_PAYLOAD_LEN: usize = 5;
 pub fn decode_event(
     msg: &v20::Message,
     device_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
 ) -> Option<HiResWheelEvent> {
     let header = msg.header();
     if header.device_index != device_index
@@ -308,8 +308,11 @@ mod tests {
         HiResWheelEvent, WheelCapabilities, WheelEventTarget, WheelMode, WheelMovementData,
         WheelRatchetState, WheelResolution, decode_event,
     };
-    use crate::protocol::v20::{Message, MessageHeader};
-    use crate::{feature::DecodeEvent, nibble::U4};
+    use crate::{
+        feature::DecodeEvent,
+        nibble::U4,
+        protocol::v20::{FeatureIndex, Message, MessageHeader},
+    };
 
     fn payload(mode: [u8; 3]) -> [u8; 16] {
         let mut payload = [0; 16];
@@ -389,7 +392,7 @@ mod tests {
         Message::Long(
             MessageHeader {
                 device_index,
-                feature_index,
+                feature_index: FeatureIndex::new(feature_index),
                 function_id: U4::from_lo(function),
                 software_id: U4::from_lo(software_id),
             },
@@ -401,7 +404,11 @@ mod tests {
     fn decode_event_reads_only_events_from_its_device_and_feature() {
         let movement = [1, 0xff, 0xff];
         assert_eq!(
-            decode_event(&message(2, 0x0e, 0, 0, &movement), 2, 0x0e),
+            decode_event(
+                &message(2, 0x0e, 0, 0, &movement),
+                2,
+                FeatureIndex::new(0x0e)
+            ),
             Some(HiResWheelEvent::WheelMovement(WheelMovementData {
                 resolution: WheelResolution::Low,
                 periods: U4::from_lo(1),
@@ -410,19 +417,31 @@ mod tests {
             }))
         );
         assert_eq!(
-            decode_event(&message(2, 0x0e, 1, 0, &[1]), 2, 0x0e),
+            decode_event(&message(2, 0x0e, 1, 0, &[1]), 2, FeatureIndex::new(0x0e)),
             Some(HiResWheelEvent::RatchetSwitch(WheelRatchetState::Ratchet))
         );
         assert_eq!(
-            decode_event(&message(3, 0x0e, 0, 0, &movement), 2, 0x0e),
+            decode_event(
+                &message(3, 0x0e, 0, 0, &movement),
+                2,
+                FeatureIndex::new(0x0e)
+            ),
             None
         );
         assert_eq!(
-            decode_event(&message(2, 0x0f, 0, 0, &movement), 2, 0x0e),
+            decode_event(
+                &message(2, 0x0f, 0, 0, &movement),
+                2,
+                FeatureIndex::new(0x0e)
+            ),
             None
         );
         assert_eq!(
-            decode_event(&message(2, 0x0e, 0, 1, &movement), 2, 0x0e),
+            decode_event(
+                &message(2, 0x0e, 0, 1, &movement),
+                2,
+                FeatureIndex::new(0x0e)
+            ),
             None
         );
     }
@@ -434,7 +453,7 @@ mod tests {
             Message::Short(
                 MessageHeader {
                     device_index: 2,
-                    feature_index: 0x0e,
+                    feature_index: FeatureIndex::new(0x0e),
                     function_id: U4::from_lo(function),
                     software_id: U4::from_lo(0),
                 },
@@ -442,17 +461,24 @@ mod tests {
             )
         };
         // Low resolution, 1 period, deltaV = -1: a complete vertical move.
-        assert_eq!(decode_event(&short(0, [1, 0xff, 0xff]), 2, 0x0e), None);
+        assert_eq!(
+            decode_event(&short(0, [1, 0xff, 0xff]), 2, FeatureIndex::new(0x0e)),
+            None
+        );
         assert_eq!(
             HiResWheelEvent::decode_message(&short(0, [1, 0xff, 0xff])),
             None
         );
         assert_eq!(
-            decode_event(&short(1, [1, 0, 0]), 2, 0x0e),
+            decode_event(&short(1, [1, 0, 0]), 2, FeatureIndex::new(0x0e)),
             Some(HiResWheelEvent::RatchetSwitch(WheelRatchetState::Ratchet))
         );
         assert!(matches!(
-            decode_event(&message(2, 0x0e, 0, 0, &[1, 0xff, 0xff]), 2, 0x0e),
+            decode_event(
+                &message(2, 0x0e, 0, 0, &[1, 0xff, 0xff]),
+                2,
+                FeatureIndex::new(0x0e)
+            ),
             Some(HiResWheelEvent::WheelMovement(_))
         ));
     }

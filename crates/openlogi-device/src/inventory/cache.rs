@@ -431,6 +431,7 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
 
 #[cfg(test)]
 mod hold_tests {
+    use hidpp::protocol::v20::FeatureIndex;
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
     use super::{BatteryProbe, hold_percentage_while_charging};
@@ -454,14 +455,17 @@ mod hold_tests {
     }
 
     const UNIFIED: BatteryProbe = BatteryProbe::Unified {
-        index: 0,
+        index: FeatureIndex::new(0),
         state_of_charge: true,
     };
 
     #[test]
     fn charging_without_a_percentage_holds_last_known_percentage() {
         for mileage in [true, false] {
-            let legacy = BatteryProbe::Legacy { index: 0, mileage };
+            let legacy = BatteryProbe::Legacy {
+                index: FeatureIndex::new(0),
+                mileage,
+            };
             let held = hold_percentage_while_charging(
                 no_reading(BatteryStatus::Charging),
                 Some(&battery(Some(85), BatteryStatus::Discharging)),
@@ -471,7 +475,7 @@ mod hold_tests {
             assert_eq!(held.status, BatteryStatus::Charging, "mileage {mileage}");
         }
         let legacy = BatteryProbe::Legacy {
-            index: 0,
+            index: FeatureIndex::new(0),
             mileage: true,
         };
 
@@ -497,7 +501,7 @@ mod hold_tests {
     #[test]
     fn a_legacy_device_without_mileage_holds_its_last_level_while_charging() {
         let legacy = BatteryProbe::Legacy {
-            index: 0,
+            index: FeatureIndex::new(0),
             mileage: false,
         };
         let good = battery(None, BatteryStatus::Discharging);
@@ -536,7 +540,10 @@ mod hold_tests {
 
     #[test]
     fn voltage_estimates_hold_the_last_reading_while_charging() {
-        for probe in [BatteryProbe::Voltage(0), BatteryProbe::Adc(0)] {
+        for probe in [
+            BatteryProbe::Voltage(FeatureIndex::new(0)),
+            BatteryProbe::Adc(FeatureIndex::new(0)),
+        ] {
             // G733: 3890 mV on battery estimates 65%; plugged in, the charge
             // current lifts the reading to 4134 mV, which would estimate 96%.
             let held = hold_percentage_while_charging(
@@ -572,7 +579,10 @@ mod hold_tests {
 
     #[test]
     fn voltage_estimate_charging_from_cold_start_has_no_reading() {
-        for probe in [BatteryProbe::Voltage(0), BatteryProbe::Adc(0)] {
+        for probe in [
+            BatteryProbe::Voltage(FeatureIndex::new(0)),
+            BatteryProbe::Adc(FeatureIndex::new(0)),
+        ] {
             let cold = hold_percentage_while_charging(
                 battery(Some(96), BatteryStatus::Charging),
                 None,
@@ -599,7 +609,7 @@ mod hold_tests {
         // `0x1004` without state of charge and the HID++ 1.0 `0x07` register
         // report a level and never a percentage, so there is none to hold.
         let level_only = BatteryProbe::Unified {
-            index: 0,
+            index: FeatureIndex::new(0),
             state_of_charge: false,
         };
         for probe in [level_only, BatteryProbe::StatusRegister] {

@@ -288,7 +288,7 @@ mod tests {
             audit: HidCassetteAudit::default(),
         };
         let captured = SemanticObservation::FeatureTable(Ok(vec![FeatureEntry {
-            index: 0,
+            index: openlogi_device::FeatureIndex::ROOT,
             id: 0,
             version: 0,
             typ: FeatureType::empty(),

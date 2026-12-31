@@ -7,6 +7,7 @@ use num_enum::{FromPrimitive, IntoPrimitive};
 use crate::{
     channel::HidppChannel,
     feature::{CreatableFeature, DecodeEvent, EmittingFeature, EventSource, Feature},
+    protocol::v20::FeatureIndex,
 };
 
 /// Implements the `WirelessDeviceStatus` / `0x1d4b` feature.
@@ -18,7 +19,7 @@ impl CreatableFeature for WirelessDeviceStatusFeature {
     const ID: u16 = 0x1d4b;
     const STARTING_VERSION: u8 = 0;
 
-    fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: FeatureIndex) -> Self {
         Self {
             events: EventSource::attach(&chan, device_index, feature_index),
         }

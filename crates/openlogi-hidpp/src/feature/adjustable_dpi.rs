@@ -118,7 +118,7 @@ mod tests {
     use std::assert_matches;
 
     use super::{DefaultDpiQuery, parse_dpi_list_payload};
-    use crate::protocol::v20::Hidpp20Error;
+    use crate::protocol::v20::{FeatureIndex, Hidpp20Error};
 
     fn answer<T, F>(
         function: u8,
@@ -215,10 +215,10 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = super::AdjustableDpiFeature::new(channel, 3, 8);
+            let feature = super::AdjustableDpiFeature::new(channel, 3, FeatureIndex::new(8));
             let header = MessageHeader {
                 device_index: 3,
-                feature_index: 8,
+                feature_index: FeatureIndex::new(8),
                 function_id: U4::from_lo(2),
                 software_id: U4::from_lo(1),
             };

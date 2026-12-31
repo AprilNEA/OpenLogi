@@ -15,7 +15,7 @@ use hidpp::feature::{
         ThumbwheelReportingMode, ThumbwheelStatus,
     },
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::v20::{FeatureIndex, Hidpp20Error};
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tokio::sync::oneshot;
@@ -62,7 +62,7 @@ impl ArmedThumb {
         }
     }
 
-    pub(super) fn gesture46_index(&self) -> Option<u8> {
+    pub(super) fn gesture46_index(&self) -> Option<FeatureIndex> {
         match self {
             Self::Thumbwheel(_) => None,
             Self::Gesture46(gesture) => Some(gesture.feature_index),
@@ -99,7 +99,7 @@ impl ArmedThumb {
 
 pub(super) struct ArmedThumbwheel {
     feature: ThumbwheelFeature,
-    pub(super) feature_index: u8,
+    pub(super) feature_index: FeatureIndex,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
     original: Option<ThumbwheelStatus>,
@@ -117,7 +117,7 @@ impl ArmedThumbwheel {
 pub(super) struct ArmedGestureThumbwheel {
     feature: Gestures2Feature,
     /// The `0x6501` index reports arrive under.
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl ArmedControls {
@@ -429,7 +429,7 @@ async fn arm_gesture_thumbwheel(
 async fn arm_thumbwheel(
     channel: &Arc<HidppChannel>,
     slot: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
     let feature = ThumbwheelFeature::new(Arc::clone(channel), slot, feature_index);
@@ -483,7 +483,7 @@ async fn arm_thumbwheel(
 async fn arm_main_wheel(
     chan: &Arc<HidppChannel>,
     slot: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     requested: MainWheelDivert,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {

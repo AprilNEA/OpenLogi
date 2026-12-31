@@ -5,7 +5,7 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{
     feature::{DecodeEvent, EventSource, FeatureEndpoint},
-    protocol::v20::{self, Hidpp20Error},
+    protocol::v20::{self, FeatureIndex, Hidpp20Error},
 };
 
 /// Implements the `Thumbwheel` / `0x2150` feature.
@@ -41,7 +41,7 @@ impl DecodeEvent for ThumbwheelEvent {
 pub fn decode_event(
     msg: &v20::Message,
     device_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
 ) -> Option<ThumbwheelEvent> {
     let header = msg.header();
     if header.device_index != device_index
@@ -257,7 +257,7 @@ mod tests {
         v20::Message::Long(
             v20::MessageHeader {
                 device_index: device,
-                feature_index: feature,
+                feature_index: FeatureIndex::new(feature),
                 function_id: U4::from_lo(function),
                 software_id: U4::from_lo(software),
             },
@@ -282,7 +282,7 @@ mod tests {
             p[4] = status;
             p[5] = 0x0a;
             let Some(ThumbwheelEvent::StatusUpdate(decoded)) =
-                decode_event(&event(2, 6, 0, 0, p), 2, 6)
+                decode_event(&event(2, 6, 0, 0, p), 2, FeatureIndex::new(6))
             else {
                 panic!("a thumbwheel event is decoded");
             };
@@ -301,7 +301,11 @@ mod tests {
             [(3, 6, 0, 0), (2, 9, 0, 0), (2, 6, 1, 0), (2, 6, 0, 5)]
         {
             assert_eq!(
-                decode_event(&event(device, feature, function, software, [0; 16]), 2, 6),
+                decode_event(
+                    &event(device, feature, function, software, [0; 16]),
+                    2,
+                    FeatureIndex::new(6)
+                ),
                 None
             );
         }

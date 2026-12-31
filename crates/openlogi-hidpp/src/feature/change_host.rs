@@ -10,7 +10,7 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{
     feature::FeatureEndpoint,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::v20::{self, FeatureIndex, Hidpp20Error},
 };
 
 bitflags::bitflags! {
@@ -68,7 +68,7 @@ pub struct HostChangeRequest {
 pub fn decode_host_change_request(
     message: &v20::Message,
     device_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
 ) -> Option<HostChangeRequest> {
     let header = message.header();
     if header.device_index != device_index
@@ -153,12 +153,12 @@ impl ChangeHostFeature {
 mod tests {
     use super::{HostChangeRequest, decode_host_change_request};
     use crate::nibble::U4;
-    use crate::protocol::v20::{Message, MessageHeader};
+    use crate::protocol::v20::{FeatureIndex, Message, MessageHeader};
 
     fn report(device_index: u8, feature_index: u8, function: u8, software: u8) -> Message {
         let header = MessageHeader {
             device_index,
-            feature_index,
+            feature_index: FeatureIndex::new(feature_index),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(software),
         };
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn decodes_the_source_host_then_the_destination_host() {
         assert_eq!(
-            decode_host_change_request(&report(1, 4, 0, 0), 1, 4),
+            decode_host_change_request(&report(1, 4, 0, 0), 1, FeatureIndex::new(4)),
             Some(HostChangeRequest { from: 1, to: 0 })
         );
     }
@@ -184,7 +184,11 @@ mod tests {
             (report(1, 5, 0, 0), "another feature"),
             (report(2, 4, 0, 0), "another device on the receiver"),
         ] {
-            assert_eq!(decode_host_change_request(&message, 1, 4), None, "{why}");
+            assert_eq!(
+                decode_host_change_request(&message, 1, FeatureIndex::new(4)),
+                None,
+                "{why}"
+            );
         }
     }
 }

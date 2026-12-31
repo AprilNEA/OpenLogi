@@ -30,9 +30,10 @@ where
     Call: Future<Output = T>,
 {
     use crate::nibble::U4;
-    use crate::protocol::v20::MessageHeader;
+    use crate::protocol::v20::{FeatureIndex, MessageHeader};
 
     futures::executor::block_on(async {
+        let feature_index = FeatureIndex::new(feature_index);
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
         let header = MessageHeader {
@@ -49,7 +50,7 @@ where
             &written[0][1..4],
             &[
                 header.device_index,
-                feature_index,
+                feature_index.get(),
                 header.function_id.to_hi() | header.software_id.to_lo()
             ],
             "the request names the expected device, feature and function"

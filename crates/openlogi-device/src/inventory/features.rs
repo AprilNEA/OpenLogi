@@ -21,7 +21,7 @@ use hidpp::{
     },
     protocol::{
         v10::Hidpp10Error,
-        v20::{ErrorType, Hidpp20Error},
+        v20::{ErrorType, FeatureIndex, Hidpp20Error},
     },
     register::battery::{self as register_battery, BatteryRegister},
 };
@@ -170,7 +170,7 @@ pub(super) enum BatteryProbe {
     /// for a percentage: without it the status reply's percentage byte is not a
     /// reading (always zero) and the device reports only a coarse level.
     Unified {
-        index: u8,
+        index: FeatureIndex,
         state_of_charge: bool,
     },
     /// `0x1000` at `index`. `mileage` is the device's capability for a gauge
@@ -178,11 +178,11 @@ pub(super) enum BatteryProbe {
     /// levels, which take the Linux driver's ranges instead of the display
     /// buckets.
     Legacy {
-        index: u8,
+        index: FeatureIndex,
         mileage: bool,
     },
-    Voltage(u8),
-    Adc(u8),
+    Voltage(FeatureIndex),
+    Adc(FeatureIndex),
     /// HID++ 1.0 register `0x07`: a coarse level, no percentage.
     StatusRegister,
     /// HID++ 1.0 register `0x0D`: a percentage.
@@ -283,6 +283,7 @@ pub(super) fn battery_feature_index(ids: impl IntoIterator<Item = u16>) -> Optio
         let Ok(index) = u8::try_from(pos + 1) else {
             break;
         };
+        let index = FeatureIndex::new(index);
         if id == UnifiedBatteryFeature::ID {
             return Some(BatteryProbe::Unified {
                 index,
@@ -817,6 +818,7 @@ mod tests {
         battery_status::BatteryStatusFeature, battery_voltage::BatteryVoltageFeature,
         disable_keys::DisableKeysFeature, unified_battery::UnifiedBatteryFeature,
     };
+    use hidpp::protocol::v20::FeatureIndex;
 
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
@@ -1313,7 +1315,7 @@ mod tests {
     /// capability.
     const fn unified(index: u8) -> BatteryProbe {
         BatteryProbe::Unified {
-            index,
+            index: FeatureIndex::new(index),
             state_of_charge: true,
         }
     }
@@ -1371,7 +1373,7 @@ mod tests {
         assert_eq!(
             battery_probe,
             Some(BatteryProbe::Unified {
-                index: 2,
+                index: FeatureIndex::new(2),
                 state_of_charge: false,
             })
         );
@@ -1406,7 +1408,7 @@ mod tests {
     /// capability.
     const fn legacy(index: u8) -> BatteryProbe {
         BatteryProbe::Legacy {
-            index,
+            index: FeatureIndex::new(index),
             mileage: true,
         }
     }
@@ -1464,7 +1466,7 @@ mod tests {
         assert_eq!(
             battery_probe,
             Some(BatteryProbe::Legacy {
-                index: 2,
+                index: FeatureIndex::new(2),
                 mileage: false,
             })
         );
@@ -1481,7 +1483,7 @@ mod tests {
         assert_eq!(
             battery_probe,
             Some(BatteryProbe::Legacy {
-                index: 2,
+                index: FeatureIndex::new(2),
                 mileage: false,
             })
         );
@@ -1539,7 +1541,10 @@ mod tests {
     fn voltage_battery_is_found_when_it_is_the_only_source() {
         // The G915 / G903 LS case: 0x1001 with neither 0x1000 nor 0x1004.
         let table = [0x0001, BatteryVoltageFeature::ID, 0x2201];
-        assert_eq!(battery_feature_index(table), Some(BatteryProbe::Voltage(2)));
+        assert_eq!(
+            battery_feature_index(table),
+            Some(BatteryProbe::Voltage(FeatureIndex::new(2)))
+        );
     }
 
     #[test]
@@ -1557,7 +1562,10 @@ mod tests {
             0x0001, 0x0003, 0x0005, 0x8070, 0x8010, 0x8310, 0x8300, 0x1f20,
         ];
         assert_eq!(AdcMeasurementFeature::ID, 0x1f20);
-        assert_eq!(battery_feature_index(table), Some(BatteryProbe::Adc(8)));
+        assert_eq!(
+            battery_feature_index(table),
+            Some(BatteryProbe::Adc(FeatureIndex::new(8)))
+        );
     }
 
     /// `0x1F20` sits at index 8. `wire` is the `getAdcMeasurement` reply, or
@@ -1579,7 +1587,13 @@ mod tests {
             Some(response)
         });
         let channel = scripted_channel(raw).await;
-        read_battery(&channel, 0xff, BatteryProbe::Adc(8), None).await
+        read_battery(
+            &channel,
+            0xff,
+            BatteryProbe::Adc(FeatureIndex::new(8)),
+            None,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -1674,7 +1688,10 @@ mod tests {
         for (other, expected) in [
             (UnifiedBatteryFeature::ID, unified(2)),
             (BatteryStatusFeature::ID, legacy(2)),
-            (BatteryVoltageFeature::ID, BatteryProbe::Voltage(2)),
+            (
+                BatteryVoltageFeature::ID,
+                BatteryProbe::Voltage(FeatureIndex::new(2)),
+            ),
         ] {
             let table = [AdcMeasurementFeature::ID, other];
             assert_eq!(battery_feature_index(table), Some(expected), "{other:#06x}");

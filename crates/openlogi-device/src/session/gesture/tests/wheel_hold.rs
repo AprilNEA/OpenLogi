@@ -3,6 +3,7 @@
 
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
@@ -173,7 +174,7 @@ fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
     v20::Message::Long(
         v20::MessageHeader {
             device_index: 0xff,
-            feature_index: REPROG,
+            feature_index: FeatureIndex::new(REPROG),
             function_id: U4::from_lo(event),
             software_id: U4::from_lo(0),
         },

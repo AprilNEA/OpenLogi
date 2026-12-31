@@ -45,7 +45,10 @@ use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
 use hidpp::feature::unified_battery::BatteryEvent;
 use hidpp::feature::wireless_device_status::WirelessDeviceStatusEvent;
-use hidpp::protocol::{v10, v20};
+use hidpp::protocol::{
+    v10,
+    v20::{self, FeatureIndex},
+};
 use hidpp::receiver::{bolt, unifying};
 use openlogi_core::device::LockKey;
 use openlogi_core::hid::BacklightLevel;
@@ -332,20 +335,20 @@ pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventOb
 /// on-screen indicator only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct EventFeatureIndices {
-    pub(super) wireless_status: Option<u8>,
-    pub(super) unified_battery: Option<u8>,
-    pub(super) battery_status: Option<u8>,
-    pub(super) battery_voltage: Option<u8>,
-    pub(super) adc_measurement: Option<u8>,
-    pub(super) fn_inversion: Option<u8>,
-    pub(super) fn_inversion_multi_host: Option<u8>,
-    pub(super) extended_dpi: Option<u8>,
-    pub(super) multi_platform: Option<u8>,
-    pub(super) disable_keys: Option<u8>,
-    pub(super) extended_report_rate: Option<u8>,
-    pub(super) backlight: Option<u8>,
-    pub(super) lock_key_state: Option<u8>,
-    pub(super) hires_wheel: Option<u8>,
+    pub(super) wireless_status: Option<FeatureIndex>,
+    pub(super) unified_battery: Option<FeatureIndex>,
+    pub(super) battery_status: Option<FeatureIndex>,
+    pub(super) battery_voltage: Option<FeatureIndex>,
+    pub(super) adc_measurement: Option<FeatureIndex>,
+    pub(super) fn_inversion: Option<FeatureIndex>,
+    pub(super) fn_inversion_multi_host: Option<FeatureIndex>,
+    pub(super) extended_dpi: Option<FeatureIndex>,
+    pub(super) multi_platform: Option<FeatureIndex>,
+    pub(super) disable_keys: Option<FeatureIndex>,
+    pub(super) extended_report_rate: Option<FeatureIndex>,
+    pub(super) backlight: Option<FeatureIndex>,
+    pub(super) lock_key_state: Option<FeatureIndex>,
+    pub(super) hires_wheel: Option<FeatureIndex>,
 }
 
 impl EventFeatureIndices {
@@ -355,6 +358,7 @@ impl EventFeatureIndices {
             let Ok(index) = u8::try_from(position + 1) else {
                 break;
             };
+            let index = FeatureIndex::new(index);
             match id {
                 0x1d4b => indices.wireless_status = Some(index),
                 0x1004 => indices.unified_battery = Some(index),
@@ -479,7 +483,7 @@ struct DeviceEvents {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LockKeyRead {
     device_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     connection: ReadConnection,
 }
 
@@ -784,7 +788,7 @@ mod tests {
     ) -> v20::MessageHeader {
         v20::MessageHeader {
             device_index,
-            feature_index,
+            feature_index: FeatureIndex::new(feature_index),
             function_id: U4::from_lo(function_id),
             software_id: U4::from_lo(software_id),
         }
@@ -805,8 +809,8 @@ mod tests {
         assert_eq!(
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x1d4b, 0x1004]),
             EventFeatureIndices {
-                wireless_status: Some(2),
-                unified_battery: Some(3),
+                wireless_status: Some(FeatureIndex::new(2)),
+                unified_battery: Some(FeatureIndex::new(3)),
                 ..EventFeatureIndices::default()
             }
         );
@@ -840,7 +844,7 @@ mod tests {
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
-                wireless_status: Some(5),
+                wireless_status: Some(FeatureIndex::new(5)),
                 ..EventFeatureIndices::default()
             },
         });
@@ -861,8 +865,8 @@ mod tests {
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
-                wireless_status: Some(5),
-                unified_battery: Some(7),
+                wireless_status: Some(FeatureIndex::new(5)),
+                unified_battery: Some(FeatureIndex::new(7)),
                 ..EventFeatureIndices::default()
             },
         });
@@ -891,7 +895,7 @@ mod tests {
         ];
         assert_eq!(
             EventFeatureIndices::from_feature_ids(&table).adc_measurement,
-            Some(8)
+            Some(FeatureIndex::new(8))
         );
     }
 
@@ -903,7 +907,7 @@ mod tests {
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
-                adc_measurement: Some(8),
+                adc_measurement: Some(FeatureIndex::new(8)),
                 ..EventFeatureIndices::default()
             },
         });
@@ -940,12 +944,12 @@ mod tests {
         // An MX Master 2S-shaped table: 0x1000 instead of 0x1004.
         let legacy =
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x0005, 0x1000, 0x1d4b]);
-        assert_eq!(legacy.battery_status, Some(4));
+        assert_eq!(legacy.battery_status, Some(FeatureIndex::new(4)));
         assert_eq!(legacy.battery_voltage, None);
         assert_eq!(legacy.unified_battery, None);
         // A G-series-shaped table: 0x1001 and no other battery source.
         let voltage = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x1001, 0x8070]);
-        assert_eq!(voltage.battery_voltage, Some(3));
+        assert_eq!(voltage.battery_voltage, Some(FeatureIndex::new(3)));
         assert_eq!(voltage.battery_status, None);
     }
 
@@ -957,8 +961,8 @@ mod tests {
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
-                battery_status: Some(4),
-                battery_voltage: Some(6),
+                battery_status: Some(FeatureIndex::new(4)),
+                battery_voltage: Some(FeatureIndex::new(6)),
                 ..EventFeatureIndices::default()
             },
         });
@@ -1014,13 +1018,13 @@ mod tests {
         // An MX Keys-shaped table with 0x40a3, and a G502-shaped one with
         // 0x2202; 0x40a2 is the single-host keyboards' predecessor.
         let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x1d4b, 0x40a3]);
-        assert_eq!(keyboard.fn_inversion_multi_host, Some(4));
+        assert_eq!(keyboard.fn_inversion_multi_host, Some(FeatureIndex::new(4)));
         assert_eq!(keyboard.fn_inversion, None);
         let single_host = EventFeatureIndices::from_feature_ids(&[0x0001, 0x40a2]);
-        assert_eq!(single_host.fn_inversion, Some(2));
+        assert_eq!(single_host.fn_inversion, Some(FeatureIndex::new(2)));
         let mouse = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x2202, 0x1001]);
-        assert_eq!(mouse.extended_dpi, Some(3));
-        assert_eq!(mouse.battery_voltage, Some(4));
+        assert_eq!(mouse.extended_dpi, Some(FeatureIndex::new(3)));
+        assert_eq!(mouse.battery_voltage, Some(FeatureIndex::new(4)));
     }
 
     #[test]
@@ -1030,10 +1034,10 @@ mod tests {
             state: Arc::clone(&state),
         };
         let features = EventFeatureIndices {
-            fn_inversion: Some(4),
-            fn_inversion_multi_host: Some(5),
-            extended_dpi: Some(6),
-            battery_status: Some(7),
+            fn_inversion: Some(FeatureIndex::new(4)),
+            fn_inversion_multi_host: Some(FeatureIndex::new(5)),
+            extended_dpi: Some(FeatureIndex::new(6)),
+            battery_status: Some(FeatureIndex::new(7)),
             ..EventFeatureIndices::default()
         };
         handle.register_device(1, features);
@@ -1100,7 +1104,7 @@ mod tests {
     #[test]
     fn a_wheel_ratchet_switch_bumps_the_revision() {
         let mouse = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x2121]);
-        assert_eq!(mouse.hires_wheel, Some(3));
+        assert_eq!(mouse.hires_wheel, Some(FeatureIndex::new(3)));
         let state = state(Some(ReceiverProtocol::Bolt));
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
@@ -1142,7 +1146,7 @@ mod tests {
     #[test]
     fn platform_change_reports_bump_the_revision() {
         let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x40a3, 0x4531]);
-        assert_eq!(keyboard.multi_platform, Some(4));
+        assert_eq!(keyboard.multi_platform, Some(FeatureIndex::new(4)));
 
         let state = state(Some(ReceiverProtocol::Bolt));
         let handle = EventSubscriptionHandle {
@@ -1170,8 +1174,8 @@ mod tests {
     #[test]
     fn disabled_key_reports_are_change_hints_that_bump_the_revision() {
         let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4531, 0x4521]);
-        assert_eq!(keyboard.disable_keys, Some(4));
-        assert_eq!(keyboard.multi_platform, Some(3));
+        assert_eq!(keyboard.disable_keys, Some(FeatureIndex::new(4)));
+        assert_eq!(keyboard.multi_platform, Some(FeatureIndex::new(3)));
 
         let state = state(Some(ReceiverProtocol::Bolt));
         let handle = EventSubscriptionHandle {
@@ -1227,7 +1231,7 @@ mod tests {
         // An MX Keys S-shaped table: Fn lock, backlight, multi-platform.
         let keyboard =
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x40a3, 0x1982, 0x4531]);
-        assert_eq!(keyboard.backlight, Some(4));
+        assert_eq!(keyboard.backlight, Some(FeatureIndex::new(4)));
 
         let state = state(Some(ReceiverProtocol::Bolt));
         let handle = EventSubscriptionHandle {
@@ -1329,7 +1333,7 @@ mod tests {
         mpsc::Receiver<LockKeyUpdate>,
     ) {
         let keyboard = EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4220]);
-        assert_eq!(keyboard.lock_key_state, Some(3));
+        assert_eq!(keyboard.lock_key_state, Some(FeatureIndex::new(3)));
         let (notifier, mut receiver) = event_channel();
         let state = Arc::new(SubscriptionState {
             protocol: Some(ReceiverProtocol::Bolt),
@@ -1417,7 +1421,7 @@ mod tests {
         let (state, handle, mut updates) = lock_keyboard();
 
         let read = handle.lock_keys_to_read(1, true).expect("a first read");
-        assert_eq!(read.feature_index, 3);
+        assert_eq!(read.feature_index, FeatureIndex::new(3));
         assert_eq!(handle.lock_keys_to_read(1, true), None);
         handle.register_device(3, EventFeatureIndices::default());
         assert_eq!(handle.lock_keys_to_read(3, true), None);
@@ -1576,7 +1580,7 @@ mod tests {
         // A G502 X-shaped table: 0x8061 and, as the newer mice keep it, 0x8060.
         let mouse =
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x2202, 0x8060, 0x8061]);
-        assert_eq!(mouse.extended_report_rate, Some(5));
+        assert_eq!(mouse.extended_report_rate, Some(FeatureIndex::new(5)));
 
         let state = state(Some(ReceiverProtocol::Bolt));
         let handle = EventSubscriptionHandle {

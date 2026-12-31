@@ -16,7 +16,7 @@ use hidpp::{
         },
         root::FeatureInformation,
     },
-    protocol::v20::{ErrorType, Hidpp20Error},
+    protocol::v20::{ErrorType, FeatureIndex, Hidpp20Error},
 };
 use tracing::debug;
 
@@ -50,11 +50,11 @@ const CACHE_IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy)]
 enum CachedDpiKind {
     Adjustable {
-        feature_index: u8,
+        feature_index: FeatureIndex,
         version: u8,
     },
     Extended {
-        feature_index: u8,
+        feature_index: FeatureIndex,
         sensor_capabilities: Option<SensorCapabilities>,
     },
 }
@@ -71,7 +71,7 @@ enum CachedDpiIdentity {
     /// pairing changes. Every cache hit verifies this `0x0003` unit ID before
     /// reusing the cached feature index or supported-DPI table.
     ReceiverUnit {
-        info_feature_index: u8,
+        info_feature_index: FeatureIndex,
         unit_id: UnitId,
     },
 }
@@ -147,7 +147,7 @@ enum DpiFeature {
     /// `0x2201` — one DPI per sensor, described as a flat list of values.
     Adjustable {
         feature: Arc<AdjustableDpiFeature>,
-        feature_index: u8,
+        feature_index: FeatureIndex,
         version: u8,
     },
 
@@ -155,7 +155,7 @@ enum DpiFeature {
     /// mix of fixed values and stepped ranges.
     Extended {
         feature: Arc<ExtendedDpiFeature>,
-        feature_index: u8,
+        feature_index: FeatureIndex,
         sensor_capabilities: Option<SensorCapabilities>,
     },
 }

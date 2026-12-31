@@ -11,7 +11,7 @@ use hidpp::{
         mouse_button_spy::{MouseButtonSpyEvent, MouseButtonSpyFeature},
         onboard_profiles::{OnboardMode, OnboardProfilesFeature},
     },
-    protocol::v20::{self, Hidpp20Error},
+    protocol::v20::{self, FeatureIndex, Hidpp20Error},
 };
 use openlogi_core::binding::ButtonId;
 use openlogi_core::hid::{ProfileIndex, ReportRate, WriteError};
@@ -86,7 +86,7 @@ fn native_hid_button(button: ButtonId) -> u8 {
 
 pub(super) struct ArmedOnboard {
     shared: SharedChannel,
-    onboard_index: u8,
+    onboard_index: FeatureIndex,
     mode: ArmedMode,
 }
 
@@ -101,7 +101,7 @@ enum ArmedMode {
 }
 
 struct ArmedSpy {
-    index: u8,
+    index: FeatureIndex,
     captured: Vec<(u8, ButtonId)>,
     /// Behind a `Mutex` because a rearm, which takes `&self`, replaces it when a
     /// power cycle put the mouse back onboard.
@@ -122,7 +122,7 @@ impl ArmedSpy {
 }
 
 impl ArmedOnboard {
-    pub(super) fn spy(&self) -> Option<(u8, Vec<(u8, ButtonId)>)> {
+    pub(super) fn spy(&self) -> Option<(FeatureIndex, Vec<(u8, ButtonId)>)> {
         match &self.mode {
             ArmedMode::Host { spy: Some(spy), .. } => Some((spy.index, spy.captured.clone())),
             ArmedMode::Host { spy: None, .. } | ArmedMode::Profile(_) => None,
@@ -377,14 +377,14 @@ pub(super) async fn arm_onboard(
 
 #[derive(Debug)]
 pub(crate) struct HostRestore {
-    onboard_index: u8,
+    onboard_index: FeatureIndex,
     /// `None` for a session that captured no buttons.
     spy: Option<SpyRestore>,
 }
 
 #[derive(Debug)]
 struct SpyRestore {
-    index: u8,
+    index: FeatureIndex,
     baseline: Baseline,
 }
 
@@ -420,7 +420,11 @@ impl HostRestore {
     }
 }
 
-pub(super) fn decode_mask(msg: &v20::Message, device_index: u8, spy_index: u8) -> Option<u16> {
+pub(super) fn decode_mask(
+    msg: &v20::Message,
+    device_index: u8,
+    spy_index: FeatureIndex,
+) -> Option<u16> {
     let header = msg.header();
     if header.device_index != device_index
         || header.feature_index != spy_index
@@ -582,16 +586,19 @@ mod tests {
             v20::Message::Long(
                 v20::MessageHeader {
                     device_index,
-                    feature_index,
+                    feature_index: FeatureIndex::new(feature_index),
                     function_id: U4::from_lo(0),
                     software_id: U4::from_lo(software_id),
                 },
                 payload,
             )
         };
-        assert_eq!(decode_mask(&msg(1, 10, 0), 1, 10), Some(0x0100));
-        assert_eq!(decode_mask(&msg(2, 10, 0), 1, 10), None);
-        assert_eq!(decode_mask(&msg(1, 9, 0), 1, 10), None);
-        assert_eq!(decode_mask(&msg(1, 10, 3), 1, 10), None);
+        assert_eq!(
+            decode_mask(&msg(1, 10, 0), 1, FeatureIndex::new(10)),
+            Some(0x0100)
+        );
+        assert_eq!(decode_mask(&msg(2, 10, 0), 1, FeatureIndex::new(10)), None);
+        assert_eq!(decode_mask(&msg(1, 9, 0), 1, FeatureIndex::new(10)), None);
+        assert_eq!(decode_mask(&msg(1, 10, 3), 1, FeatureIndex::new(10)), None);
     }
 }

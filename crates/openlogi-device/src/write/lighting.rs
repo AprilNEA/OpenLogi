@@ -14,7 +14,7 @@ use hidpp::{
         root::RootFeature,
     },
     nibble::U4,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::v20::{self, FeatureIndex, Hidpp20Error},
 };
 use tracing::debug;
 
@@ -357,7 +357,7 @@ impl<C: Fn() -> bool, A: Fn() -> bool> WriteScope<C, A> {
 async fn resolve_feature_index(
     shared: &SharedChannel,
     feature_id: u16,
-) -> Result<Option<u8>, WriteError> {
+) -> Result<Option<FeatureIndex>, WriteError> {
     let device = shared.open().await?;
     let info = device
         .root()
@@ -696,7 +696,7 @@ async fn set_color_per_key(
         write_whole_raw_report(channel, &report, HidppOperation::Lighting).await?;
     }
 
-    RootFeature::new(Arc::clone(channel), device_index, 0)
+    RootFeature::new(Arc::clone(channel), device_index, FeatureIndex::ROOT)
         .ping(0)
         .await
         .map_err(classify_per_key_error)?;
@@ -707,7 +707,7 @@ async fn set_color_per_key(
     if let Some(error) = rejected {
         debug!(
             device_index,
-            feature_index,
+            feature_index = feature_index.get(),
             ?error,
             "0x8080 rejected a frame; not committing"
         );
@@ -720,7 +720,7 @@ async fn set_color_per_key(
         .map_err(classify_per_key_error)?;
     debug!(
         device_index,
-        feature_index,
+        feature_index = feature_index.get(),
         ?color,
         "set keyboard colour via 0x8080"
     );
@@ -729,7 +729,7 @@ async fn set_color_per_key(
 
 pub(super) fn per_key_frames(
     device_index: u8,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     color: openlogi_core::color::Rgb,
 ) -> Vec<Vec<u8>> {
     let (r, g, b) = color.components();
@@ -742,7 +742,7 @@ pub(super) fn per_key_frames(
         let mut rep = vec![0u8; 64];
         rep[0] = REPORT_SET_KEYS;
         rep[1] = device_index;
-        rep[2] = feature_index;
+        rep[2] = feature_index.get();
         rep[3] = (FN_SET_KEY_RANGE << 4) | SW_ID;
         rep[5] = SET_RANGE_MODE;
         // Only the last frame is short (233 keys = 16 × 14 + 9). Declaring 14
@@ -760,14 +760,18 @@ pub(super) fn per_key_frames(
     reports
 }
 
-pub(super) fn per_key_commit(device_index: u8, feature_index: u8) -> v20::Message {
+pub(super) fn per_key_commit(device_index: u8, feature_index: FeatureIndex) -> v20::Message {
     v20::Message::Long(
         per_key_header(device_index, feature_index, FN_FRAME_END),
         [0; 16],
     )
 }
 
-fn per_key_header(device_index: u8, feature_index: u8, function: u8) -> v20::MessageHeader {
+fn per_key_header(
+    device_index: u8,
+    feature_index: FeatureIndex,
+    function: u8,
+) -> v20::MessageHeader {
     v20::MessageHeader {
         device_index,
         feature_index,

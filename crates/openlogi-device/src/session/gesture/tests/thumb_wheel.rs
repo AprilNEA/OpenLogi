@@ -1,4 +1,5 @@
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
@@ -17,7 +18,7 @@ fn thumb_event(
     let Some(ThumbwheelEvent::StatusUpdate(event)) = thumbwheel_feature::decode_event(
         &wheel_report(rotation, rotation_status.into(), single_tap),
         0xff,
-        3,
+        FeatureIndex::new(3),
     ) else {
         panic!("a thumbwheel event is decoded");
     };
@@ -173,7 +174,7 @@ fn wheel_report(rotation: i16, status: u8, single_tap: bool) -> v20::Message {
     v20::Message::Long(
         v20::MessageHeader {
             device_index: 0xff,
-            feature_index: 3,
+            feature_index: FeatureIndex::new(3),
             function_id: U4::from_lo(0),
             software_id: U4::from_lo(0),
         },

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gestures2::{Gestures2Feature, THUMBWHEEL_GESTURE_ID};
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
@@ -122,7 +123,7 @@ fn gesture46_report(head: [u8; 4]) -> v20::Message {
     v20::Message::Long(
         v20::MessageHeader {
             device_index: 0xff,
-            feature_index: ARMED_INDEX,
+            feature_index: FeatureIndex::new(ARMED_INDEX),
             function_id: U4::from_lo(0),
             software_id: U4::from_lo(0),
         },

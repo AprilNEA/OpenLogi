@@ -24,7 +24,7 @@ use crate::replay::ReplayChannelHandle;
 use crate::reprog_controls::{
     self, AnalyticsKeyEvent, CidInfo, CidReporting, ControlId, ReprogControlsEvent,
 };
-use crate::{ChannelRegistry, DeviceRoute, SharedChannel, device_io_channel};
+use crate::{ChannelRegistry, DeviceRoute, FeatureIndex, SharedChannel, device_io_channel};
 
 const CHANGE_HOST_INDEX: u8 = 0x04;
 const HOSTS_INFO_INDEX: u8 = 0x05;
@@ -539,8 +539,9 @@ async fn pending_restore_recovers_only_through_a_new_current_publication() {
     let retired_channel = raw_scripted_channel(retired_raw).await;
     let retired = SharedChannel::new(retired_channel.clone(), route.clone());
     registry.replace_node(node.clone(), [route.clone()], retired_channel);
-    let pending = PendingHostSwitchRestore::new(&retired, 0x22, vec![armed_control()])
-        .expect("one armed control must require restoration");
+    let pending =
+        PendingHostSwitchRestore::new(&retired, FeatureIndex::new(0x22), vec![armed_control()])
+            .expect("one armed control must require restoration");
 
     let pending = match pending.retry(&registry).await {
         HostSwitchRestoreOutcome::RestorePending(pending) => pending,
@@ -580,7 +581,8 @@ async fn suspended_partial_arm_rollback_returns_pending_without_writes() {
     let channel = raw_scripted_channel(raw).await;
     let shared = SharedChannel::new(channel.clone(), route.clone());
     registry.replace_node(node, [route], channel);
-    let pending = PendingHostSwitchRestore::new(&shared, 0x22, vec![armed_control()]);
+    let pending =
+        PendingHostSwitchRestore::new(&shared, FeatureIndex::new(0x22), vec![armed_control()]);
     let (signal, gate) = device_io_channel();
     assert!(signal.suspend());
 
@@ -1748,8 +1750,9 @@ async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_sam
     let shared = SharedChannel::new(Arc::clone(&channel), route.clone());
     let node = NodeId::from("receiver-node".to_owned());
     registry.replace_node(node.clone(), [route.clone()], Arc::clone(&channel));
-    let pending = PendingHostSwitchRestore::new(&shared, 0x22, vec![armed_control()])
-        .expect("armed host control requires restoration");
+    let pending =
+        PendingHostSwitchRestore::new(&shared, FeatureIndex::new(0x22), vec![armed_control()])
+            .expect("armed host control requires restoration");
     registry.replace_node(node.clone(), [], Arc::clone(&channel));
     let (_signal, gate) = device_io_channel();
     let pool = ChannelPool::with_backend(ScriptedBackend::new(Vec::new()));

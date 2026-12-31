@@ -8,6 +8,7 @@ use crate::channel::scripted::{
 };
 use hidpp::channel::HidppChannel;
 use hidpp::feature::CreatableFeature as _;
+use hidpp::protocol::v20::FeatureIndex;
 use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
 
@@ -396,7 +397,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
         &retired,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -483,7 +484,7 @@ fn diverted_gesture(
         &retired,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -697,7 +698,7 @@ async fn replace_mid_restore(replies: bool) {
         &retired,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -768,7 +769,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
         &shared,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),
@@ -825,7 +826,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
         &shared,
         crate::session::capture_restore::CaptureRestorePlan {
             reprog: ReprogRestore::new(
-                0x22,
+                FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
                     reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
                     reporting(false, None),

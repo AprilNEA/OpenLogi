@@ -24,7 +24,7 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
     channel::HidppChannel,
     feature::{CreatableFeature, EmittingFeature as _, reprog_controls as hidpp_reprog},
-    protocol::v20::Hidpp20Error,
+    protocol::v20::{FeatureIndex, Hidpp20Error},
 };
 
 mod event;
@@ -96,13 +96,13 @@ pub const FORWARD_CIDS: [u16; 2] = [0x0056, 0x00CF];
 #[derive(Clone)]
 pub struct ReprogControlsV4 {
     inner: Arc<hidpp_reprog::ReprogControlsFeature>,
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl ReprogControlsV4 {
     /// Bind the feature to `(device_index, feature_index)` on `chan`.
     #[must_use]
-    pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: FeatureIndex) -> Self {
         Self {
             inner: Arc::new(hidpp_reprog::ReprogControlsFeature::new(
                 chan,
@@ -115,7 +115,7 @@ impl ReprogControlsV4 {
 
     /// The feature index this accessor talks to.
     #[must_use]
-    pub fn feature_index(&self) -> u8 {
+    pub fn feature_index(&self) -> FeatureIndex {
         self.feature_index
     }
 
