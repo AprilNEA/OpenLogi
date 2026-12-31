@@ -13,12 +13,15 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 | `Leaders/Spread` | Cards that would overlap move apart to the positions with the smallest sum of squared distances from where they would like to be | The cards fit |
 | `ReplyMatching` | A HID++ reply that comes late never answers another request | The device answers a request at most once, within `STALE_REPLY_GRACE` after its requester gave up |
 | `WriteOrder` | A setting write gets its turn once every earlier one is gone, and the device ends with the newest choice unless that write failed | A write that ended changes the device no more |
+| `FlowPresence` | Computers that tell each other which devices they hold stop doing so after finitely many messages, and then each one knows which devices are here | The inventories are right by then, and no hold is left that the peer never confirmed |
 | `ClipboardSync` | A text that comes through Flow never replaces something that the user copied after it was announced, the clipboard refuses the newest text for no other reason, and an older text never lands after a newer one | The check of the clipboard's counter, the write, and the next look at the counter are one step; anything else that raises the counter counts as a copy |
 | `PairingCode` | An attacker between two pairing computers gets the same code on both with a chance of at most 1.00001 in a million | Commitments hide and bind, and the hash spreads evenly over the nonces |
 | `GlideCurve` | A momentum glide covers `startSpeed * length`, for every shape and frame rate | Always, up to rounding |
 | `CursorEntry` | A cursor that arrives through Flow lands on a display, away from every exposed edge | Displays do not overlap and are more than 3 units wide and high; every exposed edge on the entry side is longer than 2 units |
 
 `CursorEntry.sliver_touches_edge` shows that the last condition is needed: when two displays are 2 units out of line, a cursor can enter through the sliver between them and touch the edge around the corner.
+
+`FlowPresence.unconfirmed_hold_can_stay` shows the same for its last condition: a device that goes to the other computer and comes straight back can count as away until it, or the other computer, connects again. The sender still offers such a device in the next handoff (`OutgoingDevice::claimed`).
 
 A leader that only touches another one does not count as a crossing, in the models as in `routes_cross`.
 
