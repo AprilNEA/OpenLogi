@@ -277,8 +277,8 @@ fn ignores_unknown_event_sub_id() {
     }
 }
 
-/// A `setRgbPowerMode` response another client, or the firmware, caused. Reads
-/// of the mode and responses of other functions stay dropped.
+/// A `setRgbPowerMode` response another client caused. Reads of the mode and
+/// responses of other functions stay dropped.
 #[test]
 fn decodes_only_a_foreign_power_mode_write() {
     use super::RgbEffectsEvent::PowerModeSetElsewhere;

@@ -5,9 +5,10 @@
 //! events, so the firmware dims and turns off the lighting by itself after its
 //! idle timeouts. With power modes held, it does not wake the lighting again:
 //! the host must send full power. [`RgbWakeListener`] reports when, and
-//! [`wake_rgb`] sends it. Some firmware sets full power again by itself some
-//! seconds after a wake and shows its onboard effect; the listener reports
-//! that too, so the caller can write its lighting again.
+//! [`wake_rgb`] sends it. Another client can set the power mode again after a
+//! wake, as Logitech's LampArray service does on Windows, and the onboard
+//! effect can then replace the lighting. The listener reports that too, so the
+//! caller can write its lighting again.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,9 +40,9 @@ pub enum RgbWake {
     PowerReset,
 }
 
-/// The most [`RgbWake::PowerReset`]s after one wake. A wired PRO X TKL
-/// LIGHTSPEED needs one or two. The limit ends the exchange with a device or
-/// another client that answers each lighting write with full power.
+/// The most [`RgbWake::PowerReset`]s after one wake. Logitech's LampArray
+/// service on Windows causes one or two. The limit ends the exchange with a
+/// client that answers each lighting write with full power.
 const MAX_POWER_RESETS: u8 = 4;
 
 /// What a device's `0x8071` events say about its lighting so far.

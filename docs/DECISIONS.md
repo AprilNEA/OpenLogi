@@ -652,14 +652,21 @@ able to take it until a power cycle.
   says that it repeats the event for a new claim. Subscribing before the
   claim would cover only the first case. The cost is one extra wake when the
   keyboard was not idle.
-- **Full power set elsewhere after a wake repeats the paint.** A PRO X TKL
-  LIGHTSPEED on its cable sends a `setRgbPowerMode` response nobody asked for
-  (software id `0xf`) when it wakes, and again about 4 s later, and then shows
-  its onboard effect. The listener treats that response as a request to write
-  the lighting again, without another full-power write. It does so at most
-  four times per wake and not after the next idle event, so a device or
-  another client that answers each paint with full power cannot keep the
-  agent painting. A timer would have to guess the 4 s.
+- **Full power set elsewhere after a wake repeats the paint.** On Windows,
+  Logitech's LampArray service (`logi_lamparray_service`) writes the power
+  mode when the keyboard wakes, and again about 4 s later. The agent sees each
+  write as a `setRgbPowerMode` response it did not ask for (software id
+  `0xf`). A PRO X TKL LIGHTSPEED on its cable then shows its onboard effect.
+  With the service stopped, neither that keyboard nor a G915 TKL sent such a
+  response on a wake, and the colour stayed. The service starts with Windows,
+  so the agent has to work beside it. The listener treats that response as a
+  request to write the lighting again, without another full-power write. It
+  does so at most four times per wake and not after the next idle event, so a
+  client that answers each paint with full power cannot keep the agent
+  painting. A timer would have to guess the 4 s.
+  The response does not say which mode was set: its payload is `01 00`, and a
+  G915 TKL answers the agent's own full-power write the same way. So an
+  unknown mode repeats the paint too.
 - **The standalone CLI keeps the colour, not power control.** Leaving a
   colour set is the point of `openlogi diag lighting`, so only the agent's
   exit consumes the leases. Its claim takes `ALL_CLUSTERS` and keeps the found

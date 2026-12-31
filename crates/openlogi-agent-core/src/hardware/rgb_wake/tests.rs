@@ -199,8 +199,8 @@ impl Link {
         self.send_activity();
     }
 
-    /// Report full power with software id `0xf`, as a wired PRO X TKL
-    /// LIGHTSPEED does about 4 s after a wake.
+    /// Report a power-mode write with software id `0xf`, as a keyboard does
+    /// about 4 s after a wake while Logitech's LampArray service runs.
     fn send_power_reset(&self) {
         let mut report = vec![0; 20];
         report[..5].copy_from_slice(&[0x11, self.index, RGB, 0x8f, 1]);

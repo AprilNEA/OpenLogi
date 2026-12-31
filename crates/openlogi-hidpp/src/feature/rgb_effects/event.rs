@@ -75,16 +75,19 @@ pub enum RgbEffectsEvent {
         payload: [u8; 16],
     },
     /// The device reported a `setRgbPowerMode` response that this channel did
-    /// not ask for: another client set the mode, or the firmware did.
+    /// not ask for: another client set the mode.
     ///
-    /// REVERSE-ENGINEERED: a wired PRO X TKL LIGHTSPEED (`046d:c352`) sends
-    /// such a response with software id `0xf` and a payload that starts with
-    /// `01` when it wakes, and again about 4 s later (#2751). It shows its
-    /// onboard effect after the second one.
+    /// REVERSE-ENGINEERED: on Windows, Logitech's LampArray service
+    /// (`logi_lamparray_service`) causes such a response, with software id
+    /// `0xf` and the payload `01 00`, when the keyboard wakes and again about
+    /// 4 s later. A G915 TKL and a PRO X TKL LIGHTSPEED send none on a wake
+    /// while the service is stopped (#2751). With the service running, a wired
+    /// PRO X TKL LIGHTSPEED (`046d:c352`) shows its onboard effect after the
+    /// second one.
     PowerModeSetElsewhere {
         /// The mode, or `None` when the second payload byte names no mode this
-        /// crate models. Whether the firmware's own report carries the mode
-        /// there, as the response to a request does, is not known.
+        /// crate models. `None` does not rule out full power: a G915 TKL
+        /// answers a full-power write with `01 00` too.
         mode: Option<RgbPowerMode>,
     },
 }
