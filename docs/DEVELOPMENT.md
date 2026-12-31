@@ -509,10 +509,11 @@ does not install an update on quit (see
 [Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
-  the running bundle, distinguishing `openlogi` from `openlogi@latest`. It
-  checks both standard prefixes, `HOMEBREW_PREFIX`, and prefixes discoverable
-  from `PATH`, without executing brew. An undiscoverable custom prefix cannot
-  be recognized. Other macOS bundles report `MacAppBundle`, not "DMG".
+  the running bundle, distinguishing `openlogi`, `openlogi@latest` and
+  `openlogi@beta`. It checks both standard prefixes, `HOMEBREW_PREFIX`, and
+  prefixes discoverable from `PATH`, without executing brew. An undiscoverable
+  custom prefix cannot be recognized. Other macOS bundles report
+  `MacAppBundle`, not "DMG".
 - **Linux:** recognizes a resolved `/nix/store/` executable, or queries dpkg,
   rpm, and pacman for ownership of the exact executable by `openlogi`.
   Package queries are read-only, with a two-second timeout per command.
