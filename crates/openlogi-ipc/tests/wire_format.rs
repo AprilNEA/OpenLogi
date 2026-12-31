@@ -519,12 +519,12 @@ fn microphone_mute_action() {
 }
 
 /// The system panel actions are unit variants appended after
-/// `MuteMicrophone`, so every earlier index is unchanged.
+/// `MouseButton9`, so every earlier index is unchanged.
 #[test]
 fn system_panel_actions() {
     use openlogi_core::binding::Action;
-    assert_wire(&Action::EmojiPicker, "42");
-    assert_wire(&Action::QuickSettings, "43");
+    assert_wire(&Action::EmojiPicker, "46");
+    assert_wire(&Action::QuickSettings, "47");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
@@ -1456,6 +1456,15 @@ fn pointer_speed_and_precision_mode() {
     );
     // Appended at the end of `Action`, so every earlier index is unchanged.
     assert_wire(&Action::TogglePrecisionMode, "36");
+}
+
+#[test]
+fn extra_mouse_button_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::MouseButton6, "42");
+    assert_wire(&Action::MouseButton7, "43");
+    assert_wire(&Action::MouseButton8, "44");
+    assert_wire(&Action::MouseButton9, "45");
 }
 
 /// Raw device values as varints, all of them past one byte.

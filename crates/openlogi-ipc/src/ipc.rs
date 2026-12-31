@@ -40,7 +40,9 @@ pub use succession::Identity;
 ///
 /// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
 ///      the default input mute action and indicator, including its display
-///      options.
+///      options. `Action::{MouseButton6, MouseButton7, MouseButton8,
+///      MouseButton9}` appended after them — extra mouse buttons 6-9 as
+///      bindable output.
 ///      `Action::EmojiPicker` and `Action::QuickSettings` appended.
 pub const PROTOCOL_VERSION: u32 = 48;
 

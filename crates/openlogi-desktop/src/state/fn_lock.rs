@@ -117,6 +117,11 @@ impl AppState {
         StateEvent::FnLockChanged(key.clone()).into()
     }
 
+    pub(crate) fn retry_fn_lock_read(&mut self, key: &DeviceKey) -> StateEvents {
+        self.pointer.reads.retry::<FnLockState>(key);
+        StateEvent::FnLockChanged(key.clone()).into()
+    }
+
     pub(super) fn load_current_fn_lock(&mut self, cx: &mut gpui::Context<Self>) {
         let Some((key, route)) = self
             .current_record()

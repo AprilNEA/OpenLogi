@@ -134,6 +134,10 @@ fn dispatch_click(button: MouseButton) {
         MouseButton::Middle => ([OtherMouseDown, OtherMouseUp], 2),
         MouseButton::Back => ([OtherMouseDown, OtherMouseUp], 3),
         MouseButton::Forward => ([OtherMouseDown, OtherMouseUp], 4),
+        MouseButton::Button6 => ([OtherMouseDown, OtherMouseUp], 5),
+        MouseButton::Button7 => ([OtherMouseDown, OtherMouseUp], 6),
+        MouseButton::Button8 => ([OtherMouseDown, OtherMouseUp], 7),
+        MouseButton::Button9 => ([OtherMouseDown, OtherMouseUp], 8),
     };
     for edge in SyntheticEvent::click(edges, number).into_iter().flatten() {
         edge.post();

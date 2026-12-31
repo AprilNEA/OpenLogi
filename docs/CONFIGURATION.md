@@ -658,6 +658,20 @@ the default input device’s mute on macOS and Windows. Linux sends the native
 microphone mute key, which the desktop environment handles. The optional mute
 indicator is available on macOS only; see `[app_settings]` above.
 
+`MouseButton6` to `MouseButton9` press an extra mouse button, for apps that bind
+one, such as CAD programs, Blender, and games. The desktop app lists them as
+**Button 6** to **Button 9**. An app may count them differently:
+
+| Action | macOS button number, from 0 | Linux evdev code | X11 button |
+| --- | --- | --- | --- |
+| `MouseButton6` | 5 | `BTN_FORWARD` | 10 |
+| `MouseButton7` | 6 | `BTN_BACK` | 11 |
+| `MouseButton8` | 7 | `BTN_TASK` | 12 |
+| `MouseButton9` | 8 | `0x118` | 13 |
+
+Windows cannot synthesize a button past 5. The desktop app leaves these actions
+out there, and one written into the file by hand does nothing when pressed.
+
 On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
 the player in use: the first one playing, else the only paused one, else the
 only player on the bus. When several players are paused or stopped, the bus

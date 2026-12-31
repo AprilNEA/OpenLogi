@@ -225,6 +225,16 @@ pub enum Action {
     EasySwitchChannel3,
     /// Toggle mute on the default microphone.
     MuteMicrophone,
+    /// Emitted as the real button event for apps that bind it (CAD, games,
+    /// Blender). macOS and Linux only: Windows `SendInput` has no flag for a
+    /// button past 5, so the picker hides these there.
+    MouseButton6,
+    /// Extra mouse button 7; see [`Action::MouseButton6`].
+    MouseButton7,
+    /// Extra mouse button 8; see [`Action::MouseButton6`].
+    MouseButton8,
+    /// Extra mouse button 9; see [`Action::MouseButton6`].
+    MouseButton9,
     /// Open the system's emoji picker: Win+. on Windows, the Character Viewer
     /// (⌃⌘Space) on macOS, and KDE's emoji selector (Meta+.) on Linux. Other
     /// Linux desktops have no shared shortcut for one, so it is skipped there.
@@ -266,7 +276,8 @@ pub enum WorkflowStep {
 }
 
 /// Each row is `Variant "Label" "i18n.key" Category Icon`, optionally followed
-/// by `not_pickable` for a row [`Action::catalog`] must omit.
+/// by `not_pickable` for a row [`Action::catalog`] must omit, or
+/// `not_on_windows` for a row it omits on Windows only.
 ///
 /// `macro_rules!` can only emit items into the module it is invoked from, so
 /// this table doesn't generate code itself — it forwards its rows verbatim to
@@ -281,6 +292,10 @@ macro_rules! for_each_unit_action {
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            MouseButton6 "Button 6" "actions.button_6" Mouse Mouse not_on_windows,
+            MouseButton7 "Button 7" "actions.button_7" Mouse Mouse not_on_windows,
+            MouseButton8 "Button 8" "actions.button_8" Mouse Mouse not_on_windows,
+            MouseButton9 "Button 9" "actions.button_9" Mouse Mouse not_on_windows,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             Copy "Copy" "common.copy" Editing Copy,
             Paste "Paste" "common.paste" Editing Paste,
@@ -437,6 +452,9 @@ macro_rules! derive_action_core {
     };
     (@item $variant:ident not_pickable) => {
         None
+    };
+    (@item $variant:ident not_on_windows) => {
+        (!cfg!(target_os = "windows")).then_some(Action::$variant)
     };
 }
 
