@@ -1,7 +1,7 @@
 use openlogi_core::hid::PointerSpeed;
 use openlogi_hid::DpiTarget;
 
-use super::super::{assignments_changed, saved_speed};
+use super::super::devices::{assignments_changed, saved_speed};
 use super::*;
 use crate::pointer_speed::{PrecisionPress, SavedSpeed, SpeedTarget};
 
