@@ -1,0 +1,23 @@
+id: core-receiver-display-name-owner
+language: rust
+severity: error
+message: Use openlogi_core::hid::route::receiver_display_name for receiver display names.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/hid/route.rs
+  - '**/tests.rs'
+  - '**/tests/**'
+  - '**/*_tests.rs'
+  - '**/*_test_support.rs'
+rule:
+  all:
+    - kind: string_literal
+    - regex: '^"(Logi Bolt|Unifying|Nano|Lightspeed) Receiver"$'
+    - not:
+        inside:
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'
+          stopBy: end

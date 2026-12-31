@@ -92,7 +92,7 @@ pub(super) async fn probe_bolt_receiver(
         .await;
 
     let receiver = ReceiverInfo {
-        name: "Logi Bolt Receiver".to_string(),
+        name: crate::receiver_display_name(info.product_id).to_string(),
         vendor_id: info.vendor_id,
         product_id: info.product_id,
         unique_id,

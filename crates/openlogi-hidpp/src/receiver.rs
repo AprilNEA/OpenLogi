@@ -144,16 +144,6 @@ pub enum Receiver {
 }
 
 impl Receiver {
-    /// Provides a human-readable name for the receiver.
-    #[must_use]
-    pub fn name(&self) -> String {
-        match self {
-            Self::Bolt(_) => "Logi Bolt Receiver",
-            Self::Unifying(_) => "Unifying Receiver",
-        }
-        .to_string()
-    }
-
     /// This MAY be the serial number or any other value that is defined as unique.
     pub async fn get_unique_id(&self) -> Result<String, ReceiverError> {
         match self {
