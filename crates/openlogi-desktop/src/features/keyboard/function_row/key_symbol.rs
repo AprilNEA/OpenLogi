@@ -462,7 +462,8 @@ fn emoji_chooser(draft: &FaceDraft, symbol: Option<&KeySymbol>, pal: Palette) ->
 /// One choosable symbol: a square cell, outlined in the accent when it is
 /// the key's.
 fn symbol_cell(id: SharedString, selected: bool, label: SharedString, pal: Palette) -> BaseButton {
-    BaseButton::new(id)
+    BaseButton::new(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::RadioButton)
         .selected(selected)
         .accessibility_label(label.clone())

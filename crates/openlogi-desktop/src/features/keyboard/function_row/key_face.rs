@@ -212,6 +212,26 @@ impl FacePick {
     }
 }
 
+/// Which events of a field beside a set of presets save its text: Enter
+/// always, leaving the field only when it was typed in since the last save.
+/// A preset picked meanwhile leaves the field's text as it was, so an
+/// untouched field must not save that older value over it.
+fn saves_typed_text() -> impl FnMut(&InputEvent) -> bool {
+    let mut typed = false;
+    move |event| match event {
+        InputEvent::Change => {
+            typed = true;
+            false
+        }
+        InputEvent::PressEnter { .. } => {
+            typed = false;
+            true
+        }
+        InputEvent::Blur => std::mem::take(&mut typed),
+        InputEvent::Focus => false,
+    }
+}
+
 /// Where a key face edit saves to now: the device
 /// ([`AppState::key_face_device`]) and the profile open on it.
 fn selected_target(cx: &App) -> Option<FaceTarget> {
@@ -273,8 +293,9 @@ impl FunctionRowView {
             }
             input
         });
-        let emoji_sub = cx.subscribe(&emoji, |view, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+        let mut saves = saves_typed_text();
+        let emoji_sub = cx.subscribe(&emoji, move |view, _, event: &InputEvent, cx| {
+            if saves(event) {
                 view.commit_face_emoji(cx);
             }
         });
@@ -283,9 +304,10 @@ impl FunctionRowView {
             let input = cx.new(|cx| {
                 InputState::new(window, cx).placeholder(tr!("keyboard.key_color_custom"))
             });
+            let mut saves = saves_typed_text();
             subscriptions.push(
                 cx.subscribe(&input, move |view, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    if saves(event) {
                         view.commit_face_hex(field, cx);
                         cx.notify();
                     }

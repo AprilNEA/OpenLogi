@@ -519,7 +519,8 @@ fn swatch_button(
     label: SharedString,
     pal: Palette,
 ) -> BaseButton {
-    BaseButton::new(id)
+    BaseButton::new(id.clone())
+        .debug_selector(move || id.to_string())
         .role(Role::RadioButton)
         .selected(selected)
         .accessibility_label(label.clone())

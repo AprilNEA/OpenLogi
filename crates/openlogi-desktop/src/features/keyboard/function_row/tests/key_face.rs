@@ -9,6 +9,7 @@ use super::super::key_face::{
     AppearanceFeedback, FacePick, KeyPanelTab, is_key_face_image, joined_label, label_lines,
 };
 use super::*;
+use gpui_kit::component::input::InputState;
 use openlogi_core::binding::{GridSlot, KeypadPage};
 use openlogi_core::config::KeyFaceStyle;
 
@@ -168,6 +169,143 @@ fn a_key_with_a_lucide_symbol_opens_the_icon_picker(cx: &mut gpui::TestAppContex
     assert!(cx.debug_bounds("key-symbol-emoji-presets").is_none());
 
     drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// The Appearance tab of the top-left key, whose saved face is `face`.
+fn appearance_tab(
+    cx: &mut gpui::TestAppContext,
+    face: KeyFaceStyle,
+) -> (Entity<FunctionRowView>, &mut gpui::VisualTestContext) {
+    let (mut state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    let _ = state.commit_key_face(TOP_LEFT, face);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+    view.update(cx, |view, cx| {
+        view.select_key(Some(0), cx);
+        view.set_panel_tab(KeyPanelTab::Appearance, cx);
+    });
+    // Only an active window reports focus changes.
+    cx.update(|window, _| window.activate_window());
+    settle(cx);
+    (view, cx)
+}
+
+const TOP_LEFT: GridSlot = GridSlot {
+    page: KeypadPage::FIRST,
+    key: GridKey::TopLeft,
+};
+
+fn saved_face(cx: &mut gpui::VisualTestContext) -> KeyFaceStyle {
+    cx.read(|cx| AppState::try_read(cx).unwrap().current_key_face(TOP_LEFT))
+}
+
+fn click_on(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} shows"));
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn focus_field(cx: &mut gpui::VisualTestContext, input: &Entity<InputState>) {
+    cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+    settle(cx);
+}
+
+fn leave_field(cx: &mut gpui::VisualTestContext) {
+    cx.update(gpui::Window::blur);
+    settle(cx);
+}
+
+/// Focus changes are reported when the next frame is drawn.
+fn settle(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+/// Visiting the emoji field without typing saves nothing, so a preset picked
+/// after the field was filled stays the key's symbol.
+#[gpui::test]
+fn emoji_preset_survives_untouched_field_blur(cx: &mut gpui::TestAppContext) {
+    use super::super::key_symbol::emoji_presets;
+    use openlogi_core::config::KeySymbol;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let picked = KeySymbol::Emoji(emoji_presets().next().unwrap().to_owned());
+    let (view, cx) = appearance_tab(
+        cx,
+        KeyFaceStyle {
+            symbol: Some(KeySymbol::Emoji("🎨".into())),
+            ..KeyFaceStyle::default()
+        },
+    );
+    let field = view.read_with(cx, |view, _| view.appearance.draft().unwrap().emoji.clone());
+
+    click_on(cx, "key-symbol-emoji-0");
+    assert_eq!(saved_face(cx).symbol, Some(picked.clone()));
+    focus_field(cx, &field);
+    leave_field(cx);
+    assert_eq!(saved_face(cx).symbol, Some(picked.clone()));
+
+    // Typing still saves when the field is left.
+    cx.update(|window, cx| field.update(cx, |input, cx| input.set_value("", window, cx)));
+    focus_field(cx, &field);
+    cx.simulate_input("🚀");
+    leave_field(cx);
+    assert_eq!(
+        saved_face(cx).symbol,
+        Some(KeySymbol::Emoji("🚀".into())),
+        "typed text is saved"
+    );
+
+    // Typed text does not replace a preset clicked straight after it.
+    focus_field(cx, &field);
+    cx.simulate_input("🌙");
+    click_on(cx, "key-symbol-emoji-0");
+    leave_field(cx);
+    assert_eq!(saved_face(cx).symbol, Some(picked), "the click came last");
+
+    drop((view, field));
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// The same for a custom colour: the text of an earlier one does not replace
+/// a swatch picked since.
+#[gpui::test]
+fn colour_swatch_survives_untouched_hex_blur(cx: &mut gpui::TestAppContext) {
+    use openlogi_core::color::Rgb;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = appearance_tab(cx, KeyFaceStyle::default());
+    let field = view.read_with(cx, |view, _| {
+        view.appearance.draft().unwrap().hex[ColorField::Background.index()].clone()
+    });
+
+    focus_field(cx, &field);
+    cx.simulate_input("#ff8800");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(saved_face(cx).background, Some(Rgb::new(0xff, 0x88, 0)));
+
+    click_on(cx, "key-face-background-ffffff");
+    assert_eq!(saved_face(cx).background, Some(Rgb::WHITE));
+    focus_field(cx, &field);
+    leave_field(cx);
+    assert_eq!(saved_face(cx).background, Some(Rgb::WHITE));
+
+    drop((view, field));
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
