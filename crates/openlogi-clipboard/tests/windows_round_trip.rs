@@ -202,7 +202,7 @@ fn on_a_separate_clipboard(test: impl FnOnce() + Send + 'static) -> io::Result<(
 }
 
 fn write_text(text: &str) -> Result<(), ClipboardError> {
-    replace_text(text, change_count()).map(|_| ())
+    replace_text(text, change_count(), &|| true).map(|_| ())
 }
 
 /// Another program that holds the clipboard open until dropped.
@@ -329,11 +329,14 @@ fn a_later_copy_is_not_replaced() {
         let before = change_count();
         read_text(64).expect("read text");
         assert_eq!(change_count(), before, "reading changes nothing");
-        let after = replace_text("from a peer", before).expect("replace the text");
+        let after = replace_text("from a peer", before, &|| true).expect("replace the text");
         assert_eq!(after, Some(change_count()));
         assert_ne!(after, Some(before));
 
-        assert_eq!(replace_text("late", before).expect("compare"), None);
+        let late = replace_text("late", before, &|| true).expect("compare");
+        assert_eq!(late, None);
+        let unwanted = replace_text("unwanted", change_count(), &|| false).expect("compare");
+        assert_eq!(unwanted, None);
         assert_eq!(
             read_text(64).expect("read text"),
             ClipboardText::Text("from a peer".to_owned())
@@ -370,7 +373,7 @@ fn a_copy_that_finishes_while_the_replacement_waits_is_kept() {
         let desktop = ThreadDesktop::current();
         let replacing = thread::spawn(move || {
             desktop.join().expect("join the test's desktop");
-            replace_text("from a peer", before)
+            replace_text("from a peer", before, &|| true)
         });
         // Long enough to try, and shorter than the tries go on.
         thread::sleep(Duration::from_millis(40));

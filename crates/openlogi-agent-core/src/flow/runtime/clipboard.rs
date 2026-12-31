@@ -10,10 +10,10 @@
 //! here, and no text is ever logged.
 //!
 //! [`Ledger`] decides what to send and what to keep. One worker runs every
-//! clipboard read, fetch and write in the order they were asked for, so text
-//! from an earlier crossing cannot land after text from a later one. Answering
-//! a peer's fetch never waits behind it. Whatever is copied here after a peer's
-//! announce arrived wins over the announced text.
+//! clipboard read, fetch and write, so text from an earlier crossing cannot land
+//! after text from a later one. Only the newest announce and the newest offer
+//! wait for it. Answering a peer's fetch never waits behind it. Whatever is
+//! copied here after a peer's announce arrived wins over the announced text.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -27,7 +27,7 @@ use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::transport::{FlowConnection, IncomingRpc, TransportError, message_envelope};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -46,16 +46,18 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest use of the OS clipboard. A program that renders its text on demand
 /// can hang, and must not hold up every later text.
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
-/// Offers and fetches waiting for the worker.
-const JOB_QUEUE: usize = 8;
 
 pub(in crate::flow) trait Clipboard: Send + Sync {
     fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError>;
     /// Put `text` in place of the contents and return the change count with it,
-    /// or `None` when they changed since `unchanged_since`. Contents that are
-    /// this text already stay.
-    fn replace_text(&self, text: &str, unchanged_since: u32)
-    -> Result<Option<u32>, ClipboardError>;
+    /// or `None` when they changed since `unchanged_since` or `still_wanted`
+    /// says no. Contents that are this text already stay.
+    fn replace_text(
+        &self,
+        text: &str,
+        unchanged_since: u32,
+        still_wanted: &dyn Fn() -> bool,
+    ) -> Result<Option<u32>, ClipboardError>;
     /// A number that differs whenever the contents changed in between. Does not
     /// block.
     fn change_count(&self) -> u32;
@@ -72,8 +74,9 @@ impl Clipboard for SystemClipboard {
         &self,
         text: &str,
         unchanged_since: u32,
+        still_wanted: &dyn Fn() -> bool,
     ) -> Result<Option<u32>, ClipboardError> {
-        openlogi_clipboard::replace_text(text, unchanged_since)
+        openlogi_clipboard::replace_text(text, unchanged_since, still_wanted)
     }
 
     fn change_count(&self) -> u32 {
@@ -88,22 +91,36 @@ pub(super) fn system() -> Option<Arc<dyn Clipboard>> {
 /// Clipboard sync of one Flow generation. Clones share it; the default is off.
 #[derive(Clone, Default)]
 pub(super) struct ClipboardSync {
-    running: Option<Running>,
+    running: Option<Arc<Shared>>,
 }
 
-#[derive(Clone)]
-struct Running {
-    shared: Arc<Shared>,
-    jobs: mpsc::Sender<Job>,
+struct Fetch {
+    connection: Arc<FlowConnection>,
+    announced: AnnouncedText,
+    ticket: Ticket,
 }
 
 enum Job {
+    Fetch(Fetch),
     Offer(Arc<FlowConnection>),
-    Fetch {
-        connection: Arc<FlowConnection>,
-        announced: AnnouncedText,
-        ticket: Ticket,
-    },
+}
+
+/// The worker's next jobs. A newer one replaces the waiting one of its kind:
+/// only the text announced last is written here, and only the text offered last
+/// can be fetched.
+#[derive(Default)]
+struct Waiting {
+    fetch: Option<Fetch>,
+    offer: Option<Arc<FlowConnection>>,
+}
+
+impl Waiting {
+    /// A fetch goes first. The text it brings is newer than the one here, which
+    /// an offer would otherwise send back over it.
+    fn next(&mut self) -> Option<Job> {
+        let fetch = self.fetch.take().map(Job::Fetch);
+        fetch.or_else(|| self.offer.take().map(Job::Offer))
+    }
 }
 
 impl ClipboardSync {
@@ -111,10 +128,11 @@ impl ClipboardSync {
         let shared = Arc::new(Shared {
             clipboard,
             ledger: Mutex::default(),
+            waiting: Mutex::default(),
+            added: Notify::new(),
         });
-        let (jobs, queue) = mpsc::channel(JOB_QUEUE);
-        let worker = tokio::spawn(work(Arc::clone(&shared), queue));
-        let running = Some(Running { shared, jobs });
+        let worker = tokio::spawn(work(Arc::clone(&shared)));
+        let running = Some(shared);
         (Self { running }, worker)
     }
 
@@ -134,19 +152,14 @@ impl ClipboardSync {
         if !text_sync_enabled(connection) {
             return;
         }
-        if running
-            .jobs
-            .try_send(Job::Offer(Arc::clone(connection)))
-            .is_err()
-        {
-            debug!("clipboard sync is behind; Flow clipboard text not offered");
-        }
+        running.waiting().offer = Some(Arc::clone(connection));
+        running.added.notify_one();
     }
 
     /// Call it before handling anything the connection carries.
     pub(super) fn connection_started(&self, peer: PublicKey) {
         if let Some(running) = &self.running {
-            running.shared.ledger().connection_started(peer);
+            running.ledger().connection_started(peer);
         }
     }
 
@@ -163,12 +176,11 @@ impl ClipboardSync {
             debug!("malformed Flow clipboard announce");
             return;
         };
-        let change = running.shared.clipboard.change_count();
-        let ticket =
-            running
-                .shared
-                .ledger()
-                .announced(connection.peer_key(), announce.sequence, change);
+        let change = running.clipboard.change_count();
+        // Held until the fetch waits. Announces are read in parallel, and the
+        // older of two must not replace the newer one there.
+        let mut ledger = running.ledger();
+        let ticket = ledger.announced(connection.peer_key(), announce.sequence, change);
         let Some(ticket) = ticket else {
             debug!(
                 sequence = announce.sequence,
@@ -176,20 +188,21 @@ impl ClipboardSync {
             );
             return;
         };
-        match Announced::from_announce(&announce) {
-            Announced::Text(announced) => {
-                let job = Job::Fetch {
-                    connection,
-                    announced,
-                    ticket,
-                };
-                if running.jobs.try_send(job).is_err() {
-                    debug!("clipboard sync is behind; Flow clipboard text not fetched");
-                }
+        let fetch = match Announced::from_announce(&announce) {
+            Announced::Text(announced) => Some(Fetch {
+                connection,
+                announced,
+                ticket,
+            }),
+            Announced::TooLarge => {
+                debug!("Flow clipboard text over the size limit skipped");
+                None
             }
-            Announced::TooLarge => debug!("Flow clipboard text over the size limit skipped"),
-            Announced::NoText => {}
-        }
+            Announced::NoText => None,
+        };
+        running.waiting().fetch = fetch;
+        drop(ledger);
+        running.added.notify_one();
     }
 
     pub(super) async fn serve(&self, peer: PublicKey, rpc: IncomingRpc) {
@@ -197,12 +210,12 @@ impl ClipboardSync {
         let Some(running) = &self.running else {
             return;
         };
-        let offer = running.shared.ledger().offered_to(peer);
+        let offer = running.ledger().offered_to(peer);
         let served =
             tokio::time::timeout(TRANSFER_TIMEOUT, serve_fetch(rpc, offer.as_deref())).await;
         match served.unwrap_or(Err(TransportError::StreamTimeout)) {
             Ok(Served::Sent { sequence }) => {
-                running.shared.ledger().served(peer, sequence);
+                running.ledger().served(peer, sequence);
                 debug!(sequence, "Flow clipboard text sent");
             }
             Ok(Served::Refused) => debug!("refused a fetch of Flow clipboard text not offered"),
@@ -211,15 +224,13 @@ impl ClipboardSync {
     }
 }
 
-async fn work(shared: Arc<Shared>, mut jobs: mpsc::Receiver<Job>) {
-    while let Some(job) = jobs.recv().await {
-        match job {
-            Job::Offer(connection) => shared.offer(&connection).await,
-            Job::Fetch {
-                connection,
-                announced,
-                ticket,
-            } => shared.fetch(&connection, &announced, ticket).await,
+async fn work(shared: Arc<Shared>) {
+    loop {
+        let next = shared.waiting().next();
+        match next {
+            Some(Job::Fetch(fetch)) => shared.fetch(fetch).await,
+            Some(Job::Offer(connection)) => shared.offer(&connection).await,
+            None => shared.added.notified().await,
         }
     }
 }
@@ -227,11 +238,17 @@ async fn work(shared: Arc<Shared>, mut jobs: mpsc::Receiver<Job>) {
 struct Shared {
     clipboard: Arc<dyn Clipboard>,
     ledger: Mutex<Ledger>,
+    waiting: Mutex<Waiting>,
+    added: Notify,
 }
 
 impl Shared {
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
         self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn offer(&self, connection: &FlowConnection) {
@@ -270,15 +287,20 @@ impl Shared {
         }
     }
 
-    /// Put the text the peer on `connection` announced on this clipboard, unless
-    /// something newer came in since. Text that is here already is fetched too:
-    /// that is how the peer learns that both have it.
-    async fn fetch(&self, connection: &FlowConnection, announced: &AnnouncedText, ticket: Ticket) {
+    /// Put the announced text on this clipboard, unless something newer came in
+    /// since. Text that is here already is fetched too: that is how the peer
+    /// learns that both have it.
+    async fn fetch(&self, fetch: Fetch) {
+        let Fetch {
+            connection,
+            announced,
+            ticket,
+        } = fetch;
         if self.ledger().unchanged_since(ticket).is_none() {
             return;
         }
         let fetched =
-            tokio::time::timeout(TRANSFER_TIMEOUT, fetch_text(connection, announced)).await;
+            tokio::time::timeout(TRANSFER_TIMEOUT, fetch_text(&connection, &announced)).await;
         let text = match fetched {
             Ok(Ok(text)) => text,
             Ok(Err(error)) => {
@@ -296,7 +318,9 @@ impl Shared {
         };
         let digest = TextDigest::of(&text);
         let replaced = self
-            .access(move |clipboard| clipboard.replace_text(&text, before))
+            .access(move |clipboard, still_wanted| {
+                clipboard.replace_text(&text, before, still_wanted)
+            })
             .await;
         match replaced {
             Some(Some(after)) => {
@@ -310,7 +334,7 @@ impl Shared {
     }
 
     async fn read(&self) -> Option<(ClipboardText, u32)> {
-        self.access(|clipboard| {
+        self.access(|clipboard, _| {
             let text = clipboard.read_text(MAX_TEXT_BYTES)?;
             // After the read, which can itself count as a change.
             Ok((text, clipboard.change_count()))
@@ -319,14 +343,22 @@ impl Shared {
     }
 
     /// Use the clipboard on a thread that may block. `None` when that fails or
-    /// takes too long; it then ends on its own and its outcome is dropped.
+    /// takes too long. Nothing can interrupt the thread, so `access` is also
+    /// given a check whether anyone still waits for its outcome: no longer after
+    /// the timeout, nor once this sync has stopped.
     async fn access<T: Send + 'static>(
         &self,
-        access: impl FnOnce(&dyn Clipboard) -> Result<T, ClipboardError> + Send + 'static,
+        access: impl FnOnce(&dyn Clipboard, &dyn Fn() -> bool) -> Result<T, ClipboardError>
+        + Send
+        + 'static,
     ) -> Option<T> {
         let clipboard = Arc::clone(&self.clipboard);
-        let access = tokio::task::spawn_blocking(move || access(clipboard.as_ref()));
-        match tokio::time::timeout(ACCESS_TIMEOUT, access).await {
+        let (outcome, answer) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let result = access(clipboard.as_ref(), &|| !outcome.is_closed());
+            let _ = outcome.send(result);
+        });
+        match tokio::time::timeout(ACCESS_TIMEOUT, answer).await {
             Ok(Ok(Ok(outcome))) => Some(outcome),
             Ok(Ok(Err(error))) => {
                 warn!(%error, "Flow could not use the clipboard");

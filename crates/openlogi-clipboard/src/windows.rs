@@ -75,6 +75,7 @@ pub(crate) fn change_count() -> u32 {
 pub(crate) fn replace_text(
     text: &str,
     unchanged_since: u32,
+    still_wanted: &dyn Fn() -> bool,
 ) -> Result<Option<u32>, ClipboardError> {
     let units = encode_units(text);
     // Filled before the clipboard is taken, so it is held open only for the
@@ -91,6 +92,9 @@ pub(crate) fn replace_text(
     }
     let held = clipboard_data(&open, format)?.is_some_and(|held| held.units().starts_with(&units));
     if !held {
+        if !still_wanted() {
+            return Ok(None);
+        }
         // SAFETY: this thread holds the clipboard open.
         if unsafe { EmptyClipboard() } == 0 {
             return Err(os_error("empty"));

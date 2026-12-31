@@ -101,10 +101,17 @@ pub fn change_count() -> u32 {
 /// anything between that check and the replacement. Contents that are this text
 /// already stay, with the formats they have.
 ///
+/// Comparing the contents can take as long as their program needs to render
+/// them. `still_wanted` is asked after that, right before the replacement.
+///
 /// Returns the change count with `text` on the clipboard, or `None` when the
-/// contents had changed.
-pub fn replace_text(text: &str, unchanged_since: u32) -> Result<Option<u32>, ClipboardError> {
-    platform::replace_text(text, unchanged_since)
+/// contents had changed or `text` was no longer wanted.
+pub fn replace_text(
+    text: &str,
+    unchanged_since: u32,
+    still_wanted: &dyn Fn() -> bool,
+) -> Result<Option<u32>, ClipboardError> {
+    platform::replace_text(text, unchanged_since, still_wanted)
 }
 
 #[cfg(test)]

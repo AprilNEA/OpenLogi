@@ -137,8 +137,9 @@ async fn the_peer_fetches_the_text_it_was_offered_once() {
         .expect("the peer gets the text in time");
     assert_eq!(fetched.unwrap(), "copied");
 
-    // The next announce is for the next copy: the peer has this text.
     sync.offer(&link.ours);
+    let again = tokio::time::timeout(QUIET, link.peer.accept_notification()).await;
+    assert!(again.is_err(), "the peer has this text: {again:?}");
     clipboard.copy(text("copied later"));
     sync.offer(&link.ours);
     assert_eq!(
@@ -232,6 +233,54 @@ async fn text_copied_here_while_a_fetch_waits_its_turn_is_kept() {
     answer(fetch, &first).await;
     answer(link.next_fetch().await, &second).await;
     assert_kept(&clipboard, &sync, &link, "copied here").await;
+}
+
+/// The pointer crossed and came back with text while the first fetch went on.
+#[tokio::test]
+async fn an_offer_that_waited_does_not_send_older_text_back() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let (first, second) = (offer(1, "first"), offer(2, "second"));
+
+    link.announce(&sync, &first);
+    let fetch = link.next_fetch().await;
+    sync.offer(&link.ours);
+    link.announce(&sync, &second);
+    answer(fetch, &first).await;
+    answer(link.next_fetch().await, &second).await;
+    clipboard.wait_for("second").await;
+    let announce = tokio::time::timeout(QUIET, link.peer.accept_notification()).await;
+    assert!(announce.is_err(), "nothing is announced: {announce:?}");
+}
+
+#[tokio::test]
+async fn a_replacement_that_outlives_the_sync_writes_nothing() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let link = connect(&[proto::Capability::ClipboardText]).await;
+    let (sync, worker) = ClipboardSync::start(Arc::clone(&clipboard) as _);
+    let offered = offer(1, "from the peer");
+
+    let (paused, go_on) = clipboard.pause_replacement();
+    link.announce(&sync, &offered);
+    answer(link.next_fetch().await, &offered).await;
+    tokio::time::timeout(WAIT, paused)
+        .await
+        .expect("the text is about to be written in time")
+        .unwrap();
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    drop(sync);
+    go_on.send(()).unwrap();
+
+    // Only the replacement still holds the clipboard besides this test.
+    tokio::time::timeout(WAIT, async {
+        while Arc::strong_count(&clipboard) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the replacement ends in time");
+    assert_eq!(clipboard.writes(), 0);
 }
 
 #[tokio::test]

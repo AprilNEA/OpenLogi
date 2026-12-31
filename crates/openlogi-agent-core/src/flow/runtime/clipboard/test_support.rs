@@ -1,15 +1,24 @@
 //! A clipboard for tests.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 use openlogi_clipboard::{ClipboardError, ClipboardText};
+use tokio::sync::oneshot;
 
 use super::Clipboard;
 
 /// An in-memory clipboard. Like a program that renders on demand, each copy
 /// counts as another change when it is first read.
-pub(in crate::flow::runtime) struct FakeClipboard(Mutex<State>);
+pub(in crate::flow::runtime) struct FakeClipboard {
+    state: Mutex<State>,
+    pause: Mutex<Option<Pause>>,
+}
+
+struct Pause {
+    reached: oneshot::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
 
 struct State {
     content: ClipboardText,
@@ -20,12 +29,15 @@ struct State {
 
 impl FakeClipboard {
     pub(in crate::flow::runtime) fn holding(content: ClipboardText) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(State {
-            content,
-            rendered: false,
-            changes: 1,
-            writes: 0,
-        })))
+        Arc::new(Self {
+            state: Mutex::new(State {
+                content,
+                rendered: false,
+                changes: 1,
+                writes: 0,
+            }),
+            pause: Mutex::default(),
+        })
     }
 
     pub(in crate::flow::runtime) fn holding_text(text: &str) -> Arc<Self> {
@@ -33,7 +45,7 @@ impl FakeClipboard {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap()
+        self.state.lock().unwrap()
     }
 
     pub(in crate::flow::runtime) fn copy(&self, content: ClipboardText) {
@@ -43,23 +55,37 @@ impl FakeClipboard {
         state.changes += 1;
     }
 
-    fn content(&self) -> ClipboardText {
-        self.state().content.clone()
-    }
-
     pub(in crate::flow::runtime) fn writes(&self) -> usize {
         self.state().writes
     }
 
     pub(in crate::flow::runtime) async fn wait_for(&self, text: &str) {
         let expected = ClipboardText::Text(text.to_owned());
+        self.wait_until(|state| state.content == expected).await;
+    }
+
+    /// Until what was copied last is read, also just to compare it.
+    pub(in crate::flow::runtime) async fn wait_for_read(&self) {
+        self.wait_until(|state| state.rendered).await;
+    }
+
+    async fn wait_until(&self, done: impl Fn(&State) -> bool) {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while self.content() != expected {
+            while !done(&self.state()) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("the text arrives in time");
+        .expect("the clipboard is used in time");
+    }
+
+    /// The next replacement waits, as for a program that is slow to render what
+    /// it compares with. Returns when it got there, and what lets it go on.
+    pub(super) fn pause_replacement(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (reached, wait) = oneshot::channel();
+        let (go_on, resume) = mpsc::channel();
+        *self.pause.lock().unwrap() = Some(Pause { reached, resume });
+        (wait, go_on)
     }
 }
 
@@ -80,7 +106,13 @@ impl Clipboard for FakeClipboard {
         &self,
         text: &str,
         unchanged_since: u32,
+        still_wanted: &dyn Fn() -> bool,
     ) -> Result<Option<u32>, ClipboardError> {
+        let pause = self.pause.lock().unwrap().take();
+        if let Some(Pause { reached, resume }) = pause {
+            reached.send(()).unwrap();
+            resume.recv().unwrap();
+        }
         let mut state = self.state();
         if state.changes != unchanged_since {
             return Ok(None);
@@ -91,6 +123,9 @@ impl Clipboard for FakeClipboard {
         }
         let text = ClipboardText::Text(text.to_owned());
         if state.content != text {
+            if !still_wanted() {
+                return Ok(None);
+            }
             state.content = text;
             state.changes += 1;
             state.writes += 1;

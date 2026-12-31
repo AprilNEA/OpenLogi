@@ -17,6 +17,7 @@ pub(crate) const fn change_count() -> u32 {
 pub(crate) fn replace_text(
     _text: &str,
     _unchanged_since: u32,
+    _still_wanted: &dyn Fn() -> bool,
 ) -> Result<Option<u32>, ClipboardError> {
     Err(ClipboardError::Unsupported)
 }

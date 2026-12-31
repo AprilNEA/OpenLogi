@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openlogi_clipboard::ClipboardText;
-use openlogi_flow::clipboard::TextOffer;
+use openlogi_flow::clipboard::{Served, TextOffer, serve_fetch};
 use openlogi_flow::frame::FrameKind;
-use openlogi_flow::transport::message_envelope;
+use openlogi_flow::transport::{RpcEvent, message_envelope};
 
 use super::bolt_round_trip::{
     KEYBOARD_UNIT, LEFT, MOUSE_UNIT, NOWHERE, Pair, RIGHT, cross, listed, wait_for_local_hold,
@@ -96,6 +96,7 @@ async fn text_both_had_from_the_start_does_not_replace_a_later_copy() {
     let right = FakeClipboard::holding_text("on both");
     let mut pair = start(&left, &right).await;
     cross_with_the_mouse(&mut pair, LEFT).await;
+    right.wait_for_read().await;
 
     right.copy(ClipboardText::Absent);
     cross_with_the_mouse(&mut pair, RIGHT).await;
@@ -132,22 +133,22 @@ async fn a_keyboard_that_follows_brings_no_text() {
     pair.stop().await;
 }
 
-/// The peer never answers the first fetch and announces more than can wait for
-/// the clipboard. Its handoff request still gets an answer before the peer gives
-/// up on it, which it does after 2 s.
+/// The peer does not answer the first fetch and goes on announcing. Its handoff
+/// request still gets an answer before the peer gives up on it, which it does
+/// after 2 s. The text it announced last arrives once that fetch is over.
 #[tokio::test]
 async fn a_handoff_does_not_wait_for_the_clipboard() {
     let clipboard = FakeClipboard::holding_text("older");
-    let rig = rig_syncing(false, Some(clipboard)).await;
+    let rig = rig_syncing(false, Some(Arc::clone(&clipboard) as _)).await;
+    let offer = |sequence| TextOffer::new(sequence, format!("text {sequence}")).unwrap();
     let announce = |sequence| {
-        let offer = TextOffer::new(sequence, format!("text {sequence}")).unwrap();
-        message_envelope(FrameKind::ClipboardAnnounce, &offer.announce()).unwrap()
+        message_envelope(FrameKind::ClipboardAnnounce, &offer(sequence).announce()).unwrap()
     };
     tokio::time::timeout(WAIT, rig.connection.notify(announce(1)))
         .await
         .expect("the announce is sent in time")
         .unwrap();
-    let _unanswered = tokio::time::timeout(WAIT, rig.connection.accept_rpc())
+    let unanswered = tokio::time::timeout(WAIT, rig.connection.accept_rpc())
         .await
         .expect("the text is fetched in time")
         .unwrap();
@@ -164,5 +165,21 @@ async fn a_handoff_does_not_wait_for_the_clipboard() {
         .await
         .expect("the handoff is answered while the fetch waits");
     assert_eq!(accept.transfer_id, 41);
+
+    drop(unanswered);
+    let last = offer(40);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let RpcEvent::Request(fetch) = rig.connection.accept_rpc().await.unwrap() else {
+                panic!("the fetch was rejected");
+            };
+            if let Served::Sent { .. } = serve_fetch(fetch, Some(&last)).await.unwrap() {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the last text is fetched in time");
+    clipboard.wait_for("text 40").await;
     rig.host.stop().await;
 }
