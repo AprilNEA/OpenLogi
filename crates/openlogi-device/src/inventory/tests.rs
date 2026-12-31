@@ -20,7 +20,7 @@ use super::features::{ProbedFeatures, ProbedProtocol};
 use super::ledger;
 use super::probe::{
     NodeProbe, PassContext, ProbeResult, assemble_bolt_probe, assemble_unifying_device,
-    parse_codename, preferred_direct_codename, probe_one, probe_unifying_slot,
+    parse_codename, preferred_direct_codename, probe_hidpp20_slot, probe_one, probe_unifying_slot,
     retry_arrival_trigger, unifying_probe_budget,
 };
 use super::{

@@ -58,11 +58,21 @@ pub(super) enum CacheKey {
     /// between two receivers whose serials share a common prefix (e.g.
     /// "DA2699E1" and "DA2604F2" share "DA2").
     UnifyingSlot { receiver_uid: String, slot: u8 },
+    /// Receiver unit id + pairing slot. Slot-keyed like [`Self::UnifyingSlot`],
+    /// so it is not persisted either.
+    Hidpp20Slot { receiver_uid: String, slot: u8 },
     /// The OS-assigned HID node id (macOS registry-entry id, Linux dev path,
     /// Windows interface path) is unique *per node*, so two units of the same
     /// model never collide, and stable while connected so the cache still hits
     /// across ticks.
     Direct(NodeId),
+}
+
+impl CacheKey {
+    /// Whether another device can be paired in under the same key.
+    fn is_reusable_slot(&self) -> bool {
+        matches!(self, Self::UnifyingSlot { .. } | Self::Hidpp20Slot { .. })
+    }
 }
 
 /// In enumeration ticks. A small grace rides out a transient receiver timeout
@@ -85,7 +95,8 @@ pub(super) struct Cached {
     /// - the entry was restored from disk, so its walk is as old as the file;
     /// - the walk lost an identity or marketing read, so what the cache filled
     ///   in for it is unverified;
-    /// - the key is a Unifying slot, which another device can be paired into;
+    /// - the key is a Unifying or HID++ 2.0 receiver slot, which another device
+    ///   can be paired into;
     /// - the key is a direct node whose channel was opened after the walk,
     ///   possibly to another device that took over the node id.
     pub(super) walked_at: Option<Instant>,
@@ -326,7 +337,7 @@ async fn probe_or_reuse_registered(
             }
             return match id {
                 Some(key) => {
-                    let trusted = !lost_a_read && !matches!(key, CacheKey::UnifyingSlot { .. });
+                    let trusted = !lost_a_read && !key.is_reusable_slot();
                     let value = Cached {
                         probe: fresh.clone(),
                         battery,

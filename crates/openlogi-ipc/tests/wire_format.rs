@@ -234,6 +234,20 @@ fn request_variant_order() {
 }
 
 #[test]
+fn hidpp20_receiver_route() {
+    assert_wire(
+        &AgentRequest::SetDpi {
+            route: DeviceRoute::Hidpp20Receiver {
+                receiver_uid: "F00DCAFE".into(),
+                slot: 1,
+            },
+            dpi: Dpi::new(1600),
+        },
+        "040408463030444341464501fb4006",
+    );
+}
+
+#[test]
 fn semantic_read_requests() {
     assert_wire(
         &AgentRequest::ReadWheel {

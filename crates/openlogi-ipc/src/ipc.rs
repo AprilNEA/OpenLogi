@@ -40,6 +40,8 @@ pub use succession::Identity;
 ///
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
+///      Also `DeviceRoute::Hidpp20Receiver` appended — a device paired to a
+///      receiver that speaks HID++ 2.0, such as the PRO X3's `c54f`.
 pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The agent hands a supervised helper the run token it will serve, so the

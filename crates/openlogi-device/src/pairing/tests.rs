@@ -46,7 +46,8 @@ fn session_state_keeps_bolt_phases_separate_from_unifying() {
         name: "Test Keyboard".into(),
     };
 
-    let mut bolt = SessionState::from(ReceiverProtocol::Bolt);
+    let mut bolt =
+        SessionState::try_from(ReceiverProtocol::Bolt).expect("a pairing-capable family");
     let SessionState::BoltDiscovery(discovery) = &bolt else {
         panic!("Bolt must start in discovery");
     };
@@ -67,7 +68,8 @@ fn session_state_keeps_bolt_phases_separate_from_unifying() {
     };
     assert_eq!(pairing.authentication, 0x00);
 
-    let mut unifying = SessionState::from(ReceiverProtocol::Unifying);
+    let mut unifying =
+        SessionState::try_from(ReceiverProtocol::Unifying).expect("a pairing-capable family");
     assert!(matches!(
         unifying.select_bolt_device(&device),
         Err(PairingError::UnsupportedCommand)
@@ -731,4 +733,25 @@ impl RawHidChannel for EchoRawHidChannel {
 
 fn mock_error() -> Box<dyn Error + Sync + Send> {
     Box::new(io::Error::other("mock channel closed"))
+}
+
+#[tokio::test]
+async fn unpair_refuses_a_hidpp20_receiver_slot_without_touching_hardware() {
+    let backend = crate::replay::ReplayBackend::new(
+        crate::replay::ReplayTopology {
+            nodes: Vec::new(),
+            channels: Vec::new(),
+        },
+        Vec::new(),
+    )
+    .expect("empty replay");
+    let route = DeviceRoute::Hidpp20Receiver {
+        receiver_uid: "695A8298".into(),
+        slot: 1,
+    };
+
+    let result = tokio::time::timeout(Duration::from_secs(30), unpair(&backend, &route))
+        .await
+        .expect("unpair answers before the test deadline");
+    assert!(matches!(result, Err(PairingError::UnsupportedCommand)));
 }
