@@ -3,7 +3,7 @@ use gpui::{
 };
 use tracing::warn;
 
-use crate::notice::{bottom_centre, notice_window_options};
+use crate::notice::{BOTTOM_MARGIN, bottom_centre, notice_window_options};
 use crate::ring::{Placement, clamp_window_origin, ring_window_options};
 
 pub(crate) struct RingPlacement {
@@ -276,7 +276,9 @@ fn positioned_notice(cx: &gpui::App, size: Size<Pixels>) -> WindowOptions {
     let origin = screen
         .usable
         .or(screen.bounds)
-        .map_or_else(Point::default, |area| bottom_centre(area, size));
+        .map_or_else(Point::default, |area| {
+            bottom_centre(area, size, px(BOTTOM_MARGIN))
+        });
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
         display_id: screen.display_id,
@@ -294,18 +296,25 @@ fn wayland_notice_windows(size: Size<Pixels>) -> Vec<WindowOptions> {
         window_bounds: bounds,
         ..notice_window_options()
     };
-    super::IndicatorBackend::current().windows(plain)
+    super::IndicatorBackend::current(px(BOTTOM_MARGIN)).windows(plain)
 }
 
 /// The ordinary window is for compositors that reject layer-shell.
 #[cfg(target_os = "linux")]
-pub(super) fn wayland_indicator_windows(plain: WindowOptions) -> Vec<WindowOptions> {
-    let layer = layer_shell_indicator(plain.window_bounds, plain.app_id.as_deref());
+pub(super) fn wayland_indicator_windows(
+    plain: WindowOptions,
+    bottom_margin: Pixels,
+) -> Vec<WindowOptions> {
+    let layer = layer_shell_indicator(plain.window_bounds, plain.app_id.as_deref(), bottom_margin);
     vec![layer, plain]
 }
 
 #[cfg(target_os = "linux")]
-fn layer_shell_indicator(bounds: Option<WindowBounds>, app_id: Option<&str>) -> WindowOptions {
+fn layer_shell_indicator(
+    bounds: Option<WindowBounds>,
+    app_id: Option<&str>,
+    bottom_margin: Pixels,
+) -> WindowOptions {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 
     WindowOptions {
@@ -313,7 +322,7 @@ fn layer_shell_indicator(bounds: Option<WindowBounds>, app_id: Option<&str>) -> 
             namespace: app_id.unwrap_or(crate::notice::NOTICE_APP_ID).to_string(),
             layer: Layer::Overlay,
             anchor: Anchor::BOTTOM,
-            margin: Some((px(0.0), px(0.0), px(crate::notice::BOTTOM_MARGIN), px(0.0))),
+            margin: Some((px(0.0), px(0.0), bottom_margin, px(0.0))),
             keyboard_interactivity: KeyboardInteractivity::None,
             ..LayerShellOptions::default()
         }),
@@ -486,7 +495,11 @@ mod tests {
 
         let size = crate::notice::stack_size(3);
         let bounds = Some(WindowBounds::Windowed(Bounds::new(Point::default(), size)));
-        let options = layer_shell_indicator(bounds, Some(crate::notice::NOTICE_APP_ID));
+        let options = layer_shell_indicator(
+            bounds,
+            Some(crate::notice::NOTICE_APP_ID),
+            px(BOTTOM_MARGIN),
+        );
         let gpui::WindowKind::LayerShell(layer) = options.kind else {
             panic!("notices still use layer shell");
         };
