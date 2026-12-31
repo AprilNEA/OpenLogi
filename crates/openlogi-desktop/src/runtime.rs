@@ -214,7 +214,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                 // between downloads. A manual command need not wait for one:
                 // per-key in-flight state makes the exclusion the cache's job.
                 Some(()) = sync_done.recv() => {
-                    assets::refresh_scaled_image_cache();
+                    assets::refresh_render_caches();
                     resolver_load = Some(
                         cx.background_executor()
                             .spawn(async { assets::AssetResolver::new() }),

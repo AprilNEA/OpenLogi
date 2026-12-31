@@ -25,12 +25,13 @@ mod paths;
 pub(crate) mod queries;
 pub mod sync;
 
-pub(crate) use self::glow::GlowGeometry;
+#[cfg(test)]
+pub(crate) use self::glow::measured_aspect;
+pub(crate) use self::glow::request_glow_geometry;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use openlogi_assets::http::safe_component_path;
 use openlogi_assets::{
@@ -41,11 +42,12 @@ use openlogi_core::device::{DeviceKind, DeviceModelInfo};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
-pub(crate) use self::images::{ScaledImage, contain_fit_bounds, refresh_scaled_image_cache};
+use self::glow::clear_glow_geometry_cache;
+pub(crate) use self::images::{ScaledImage, contain_fit_bounds};
 use self::images::{
     buttons_image_for, clear_scaled_image_cache, find_front_in_manifest, find_variant_in_manifest,
-    is_drawable_image, load_manifest, metadata_for, read_image_dimensions, side_image_for,
-    variant_image_for,
+    is_drawable_image, load_manifest, metadata_for, read_image_dimensions,
+    refresh_scaled_image_cache, side_image_for, variant_image_for,
 };
 pub(crate) use self::paths::user_cache_root;
 use self::paths::{bundle_assets_root, load_index};
@@ -66,10 +68,18 @@ pub fn cache_size_bytes() -> u64 {
 /// the bundled art keeps serving in the meantime.
 pub fn clear_cache() -> std::io::Result<()> {
     clear_scaled_image_cache();
+    clear_glow_geometry_cache();
     match std::fs::remove_dir_all(user_cache_root()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
+}
+
+/// Rechecks everything derived from a render's pixels after a download may have
+/// replaced the file under the same path.
+pub(crate) fn refresh_render_caches() {
+    refresh_scaled_image_cache();
+    clear_glow_geometry_cache();
 }
 
 /// The old overlay path baked `glow-<hex>.png` (plus any `.tmp` left by an
@@ -114,6 +124,29 @@ fn open_in_file_manager(path: &Path) {
 
 pub const SIDE_VIEW_KEY: &str = "device_side";
 
+/// Which render the device gallery draws, relative to
+/// [`ResolvedAsset::image_path`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum GalleryRender {
+    /// The depot ships no front render.
+    Missing,
+    SameAsDetail,
+    Distinct {
+        path: PathBuf,
+    },
+}
+
+impl GalleryRender {
+    /// Classifies the depot's front render against the one the detail view draws.
+    fn new(detail: &Path, front: Option<PathBuf>) -> Self {
+        match front {
+            None => Self::Missing,
+            Some(path) if path == detail => Self::SameAsDetail,
+            Some(path) => Self::Distinct { path },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedAsset {
     pub depot: String,
@@ -124,12 +157,9 @@ pub struct ResolvedAsset {
     /// missing/unmodelled: no asset opinion.
     pub kind: Option<DeviceKind>,
     pub image_path: PathBuf,
-    /// Distinct from [`Self::image_path`], which is the side/buttons view the mouse
-    /// model aligns hotspots against.
-    pub hero_image_path: Option<PathBuf>,
-    /// `None` unless this is a keyboard with a baked mask or enclosed see-through
-    /// gaps in its render.
-    pub glow: Option<Arc<GlowGeometry>>,
+    /// The front render, where [`Self::image_path`] is the side/buttons view the
+    /// mouse model aligns hotspots against.
+    pub gallery: GalleryRender,
     pub metadata: Metadata,
     /// Logi's `core_metadata.json` `origin` field tracks the *bbox of the mouse
     /// silhouette inside* the PNG — the PNG ships with extra transparent padding on
@@ -139,6 +169,17 @@ pub struct ResolvedAsset {
     pub png_height: u32,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
+}
+
+impl ResolvedAsset {
+    /// The file the device gallery draws.
+    pub fn gallery_path(&self) -> Option<&Path> {
+        match &self.gallery {
+            GalleryRender::Missing => None,
+            GalleryRender::SameAsDetail => Some(&self.image_path),
+            GalleryRender::Distinct { path } => Some(path),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,7 +262,7 @@ impl AssetResolver {
             read_roots: vec![root.to_path_buf()],
             write_root: root.to_path_buf(),
             has_bundle: false,
-            index: None,
+            index: load_index(&[root.to_path_buf()]),
             resolved: RefCell::default(),
         }
     }
@@ -442,20 +483,12 @@ impl AssetResolver {
                 png_height,
                 "asset hit"
             );
-            let kind = DeviceKind::from_registry_type(&entry.kind);
-            // Only keyboards paint the inter-key glow, and the runtime
-            // fallback decodes the full render — don't pay that for mice.
-            let glow = (kind == Some(DeviceKind::Keyboard))
-                .then(|| self::glow::resolve_glow_geometry(&dir, &image_path))
-                .flatten()
-                .map(Arc::new);
             return Some(ResolvedAsset {
                 depot: depot.to_string(),
                 display_name: entry.display_name.clone(),
-                kind,
+                kind: DeviceKind::from_registry_type(&entry.kind),
+                gallery: GalleryRender::new(&image_path, hero_image_path),
                 image_path,
-                hero_image_path,
-                glow,
                 metadata,
                 png_width,
                 png_height,
@@ -503,9 +536,8 @@ impl AssetResolver {
                 depot: depot.to_owned(),
                 display_name: entry.display_name.clone(),
                 kind: DeviceKind::from_registry_type(&entry.kind),
-                image_path: image_path.clone(),
-                hero_image_path: Some(image_path),
-                glow: None,
+                gallery: GalleryRender::new(&image_path, Some(image_path.clone())),
+                image_path,
                 // Standalone-light rendering intentionally consumes only the
                 // verified front image; shared metadata remains for HID++
                 // button hotspots in `load_files`.

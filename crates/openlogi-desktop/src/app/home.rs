@@ -8,12 +8,13 @@ pub(super) use views::device_gallery;
 #[cfg(test)]
 pub(super) use views::ordered_device_indices;
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    Anchor, AnyElement, App, AppContext as _, Context, Div, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Svg,
-    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, rems, rgb, svg,
+    Anchor, AnyElement, App, AppContext as _, Context, Corners, Div, ElementId, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Rems, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Svg, Window, canvas, div, fill, point,
+    prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -37,7 +38,9 @@ use super::widgets::{
     kind_label, receiver_slot_label, settings_button, top_bar,
 };
 use crate::features::lighting::visual as light_visual;
-use crate::services::assets::GlowGeometry;
+use crate::services::assets::{
+    ResolvedAsset, ScaledImage, contain_fit_bounds, request_glow_geometry,
+};
 use crate::state::{AppState, DeviceRecord, ObservedConnection};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
@@ -89,19 +92,24 @@ pub(super) fn home_header(cx: &mut Context<AppView>) -> impl IntoElement {
         )
 }
 
-const GLOW_OPACITY: f32 = 0.6;
+/// Each pixel is painted once; two overlapping 0.6 quads used to add up to this.
+const GLOW_OPACITY: f32 = 0.84;
+/// Master's glow opacity. Gallery thumbnails keep it so overlapping segment
+/// quads add up to the same brightness as before.
+const MASTER_GLOW_OPACITY: f32 = 0.6;
 
+/// The glow behind `image_path`, the render the caller draws for `record`.
 pub(crate) fn keyboard_glow(
     state: &AppState,
     record: &DeviceRecord,
-) -> Option<(Arc<GlowGeometry>, Hsla)> {
+    image_path: &Path,
+) -> Option<KeyboardGlow> {
     if record.kind != DeviceKind::Keyboard {
         return None;
     }
     let lighting = state
         .lighting_for(&record.config_key, &record.route_key)
         .filter(|l| l.enabled)?;
-    let geom = record.asset.as_ref()?.glow.clone()?;
     let (r, g, b) = lighting.color.components();
     let color = gpui::Rgba {
         r: f32::from(r) / 255.,
@@ -109,38 +117,102 @@ pub(crate) fn keyboard_glow(
         b: f32::from(b) / 255.,
         a: GLOW_OPACITY,
     };
-    Some((geom, color.into()))
+    Some(KeyboardGlow {
+        image_path: image_path.to_path_buf(),
+        color: color.into(),
+        rgb: [r, g, b],
+    })
 }
 
-/// Tinted quads — no pre-rendered PNG and no per-colour texture, so the runtime
-/// footprint is just the depot's small segment list (#272).
-pub(crate) fn glow_canvas(geom: Arc<GlowGeometry>, color: Hsla) -> impl IntoElement {
-    canvas(
-        move |_, _, _| (geom, color),
-        move |bounds, (geom, color), window, _| {
-            // Shares the exact helper with `ScaledImage::fill_stage` so the inter-key holes
-            // and the keyboard image register at any card width up to GALLERY_CARD_MAX_W.
-            let fit = crate::services::assets::contain_fit_bounds(bounds, geom.aspect);
-            let rw = f32::from(fit.size.width);
-            let rh = f32::from(fit.size.height);
-            if rw <= 0. || rh <= 0. {
-                return;
-            }
-            let ox = f32::from(fit.origin.x);
-            let oy = f32::from(fit.origin.y);
-            for s in &geom.segments {
-                let quad = gpui::Bounds {
-                    origin: point(px(ox + s.x * rw), px(oy + s.y * rh)),
-                    size: gpui::size(px((s.w * rw).max(1.)), px((s.h * rh).max(1.))),
+/// Light for the enclosed holes of one keyboard render, painted *behind* that
+/// render so its opaque keys mask it. Tinted quads — no pre-rendered PNG and no
+/// per-colour texture (#272).
+#[derive(IntoElement)]
+pub(crate) struct KeyboardGlow {
+    image_path: PathBuf,
+    color: Hsla,
+    rgb: [u8; 3],
+}
+
+impl RenderOnce for KeyboardGlow {
+    /// Paints nothing until the render has been measured in the background.
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let Self {
+            image_path,
+            color,
+            rgb,
+        } = self;
+        canvas(
+            move |_, _, cx| request_glow_geometry(&image_path, cx),
+            move |bounds, geometry, window, _| {
+                let Some(geometry) = geometry else {
+                    return;
                 };
-                window.paint_quad(fill(quad, color));
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+                // Shares the exact helper with `ScaledImage::fill_stage`, and gpui's own edge
+                // snapping, so the holes and the image register at any size.
+                let fit = contain_fit_bounds(bounds, geometry.aspect);
+                let (left, top) = (window.pixel_snap(fit.left()), window.pixel_snap(fit.top()));
+                let scale = window.scale_factor();
+                let width = (window.pixel_snap(fit.right()) - left) * scale;
+                let height = (window.pixel_snap(fit.bottom()) - top) * scale;
+                let dw = f32::from(width).round().max(1.);
+                let dh = f32::from(height).round().max(1.);
+                // Gallery thumbnails are small. Paint their segments the way
+                // master did, at 0.6 with each quad at least one pixel, so
+                // neighbouring rows overlap and the legends stay as bright as
+                // before. The soft edge bleed is for the larger detail view.
+                let thumbnail = f32::from(height) < 210. * scale;
+                if thumbnail {
+                    let rw = f32::from(fit.size.width);
+                    let rh = f32::from(fit.size.height);
+                    let ox = f32::from(fit.origin.x);
+                    let oy = f32::from(fit.origin.y);
+                    let thumb_color = Hsla {
+                        a: MASTER_GLOW_OPACITY,
+                        ..color
+                    };
+                    for seg in &geometry.segments {
+                        let quad = gpui::Bounds {
+                            origin: point(px(ox + seg.x * rw), px(oy + seg.y * rh)),
+                            size: gpui::size(px((seg.w * rw).max(1.)), px((seg.h * rh).max(1.))),
+                        };
+                        window.paint_quad(fill(quad, thumb_color));
+                    }
+                    return;
+                }
+                if let Some(image) = geometry.soft_image(dw, dh, rgb, GLOW_OPACITY) {
+                    let drawn = gpui::Bounds {
+                        origin: point(left, top),
+                        size: gpui::size(px(dw / scale), px(dh / scale)),
+                    };
+                    let _ = window.paint_image(drawn, drawn, Corners::default(), image, 0, false);
+                    let legend_color = color;
+                    for span in geometry.legend_spans(dw, dh) {
+                        let quad = gpui::Bounds {
+                            origin: point(left + px(span.x / scale), top + px(span.y / scale)),
+                            size: gpui::size(px(span.len / scale), px(1. / scale)),
+                        };
+                        window.paint_quad(fill(quad, legend_color));
+                    }
+                    return;
+                }
+                for span in geometry
+                    .lit_spans(f32::from(width).round(), f32::from(height).round())
+                    .iter()
+                {
+                    let quad = gpui::Bounds {
+                        origin: point(left + px(span.x / scale), top + px(span.y / scale)),
+                        size: gpui::size(px(span.len / scale), px(1. / scale)),
+                    };
+                    window.paint_quad(fill(quad, color));
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
 }
 
 /// Returns an unstyled semantic button so the gallery can add its activation
@@ -543,6 +615,7 @@ pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette
         record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
     let light_settings = state.light_for(&record.device_key());
     div()
+        .relative()
         .size_full()
         .flex()
         .items_center()
@@ -553,10 +626,29 @@ pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette
         // for an offline device without generating a second asset that edits
         // the manufacturer's artwork.
         .opacity(if record.is_online() { 1. } else { 0.38 })
-        .when_some(keyboard_glow(state, record), |this, (geom, color)| {
-            this.child(glow_canvas(geom, color))
-        })
-        .child(device_image(record, light_enabled, light_settings, pal))
+        .when_some(
+            gallery_path(record).and_then(|path| keyboard_glow(state, record, path)),
+            |this, glow| {
+                this.child(
+                    div()
+                        .debug_selector(|| "device-photo-glow".into())
+                        .absolute()
+                        .inset_0()
+                        .child(glow),
+                )
+            },
+        )
+        .child(
+            div()
+                .debug_selector(|| "device-photo-render".into())
+                .size_full()
+                .child(device_image(record, light_enabled, light_settings, pal)),
+        )
+}
+
+/// The render the gallery draws for `record`.
+fn gallery_path(record: &DeviceRecord) -> Option<&Path> {
+    record.asset.as_ref().and_then(ResolvedAsset::gallery_path)
 }
 
 /// Sized with `max_*` rather than `size_full` so the image is bounded by the
@@ -582,12 +674,8 @@ fn device_image(
         )
         .into_any_element();
     }
-    if let Some(path) = record
-        .asset
-        .as_ref()
-        .and_then(|a| a.hero_image_path.clone())
-    {
-        return crate::services::assets::ScaledImage::fill_stage(path).into_any_element();
+    if let Some(path) = gallery_path(record) {
+        return ScaledImage::fill_stage(path.to_path_buf()).into_any_element();
     }
     // Cameras carry no depot asset, so give them a recognisable glyph on their
     // gallery card instead of the generic chip fallback.
