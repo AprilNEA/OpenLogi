@@ -11,7 +11,10 @@ use objc2_core_graphics::{
 };
 use tracing::debug;
 
-use crate::{DesktopPoint, DisplayBounds, HookBackend, KeyModifiers, PointerState, WarpError};
+use crate::{
+    DesktopPoint, DisplayBounds, HookBackend, KeyModifiers, PointerProbe, PointerState, Sighting,
+    WarpError,
+};
 
 /// macOS supports far fewer.
 const MAX_DISPLAYS: u32 = 32;
@@ -19,36 +22,20 @@ const MAX_DISPLAYS: u32 = 32;
 /// Core Graphics needs no connection, so it holds nothing.
 pub(crate) struct Probe;
 
-impl Probe {
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the probe API is the same on every platform; X11 can fail to connect"
-    )]
-    pub(crate) fn connect() -> Option<Self> {
-        Some(Self)
-    }
-
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
-    pub(crate) fn state(&mut self) -> Option<PointerState> {
+impl PointerProbe for Probe {
+    fn observe(&mut self) -> Option<Sighting> {
         let position = <super::Backend as HookBackend>::cursor_position()?;
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
-        Some(PointerState {
+        Some(Sighting::At(PointerState {
             position: DesktopPoint {
                 x: position.x,
                 y: position.y,
             },
-            modifiers: modifiers(flags),
-        })
+            modifiers: Some(modifiers(flags)),
+        }))
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
-    pub(crate) fn displays(&mut self) -> Vec<DisplayBounds> {
+    fn displays(&mut self) -> Vec<DisplayBounds> {
         let mut ids = [CGDirectDisplayID::default(); MAX_DISPLAYS as usize];
         let mut count = 0_u32;
         // SAFETY: `ids` has room for `MAX_DISPLAYS` ids and `count` is a live
@@ -65,11 +52,7 @@ impl Probe {
             .collect()
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "the probe API is the same on every platform; X11 needs its connection here"
-    )]
-    pub(crate) fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
+    fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
         check(CGWarpMouseCursorPosition(CGPoint::new(to.x, to.y)))?;
         // Re-associate the mouse with the cursor so the next hardware motion
         // moves the cursor from the new position. Whether a warp alone ever

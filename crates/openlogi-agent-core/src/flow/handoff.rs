@@ -33,13 +33,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+use openlogi_core::config::FlowEdge;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
 use super::devices::{LocalDevices, names_pointing_device};
-use super::edge::{EdgeCrossing, EdgeSide};
+use super::edge::EdgeCrossing;
 
 pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
 /// Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358, #2546). Much
@@ -440,10 +441,10 @@ pub(crate) fn after_switch(
 /// by.
 pub(crate) fn entry_point(crossing: &EdgeCrossing) -> proto::EntryPoint {
     let side = match crossing.side {
-        EdgeSide::Left => proto::Side::Right,
-        EdgeSide::Right => proto::Side::Left,
-        EdgeSide::Top => proto::Side::Bottom,
-        EdgeSide::Bottom => proto::Side::Top,
+        FlowEdge::Left => proto::Side::Right,
+        FlowEdge::Right => proto::Side::Left,
+        FlowEdge::Top => proto::Side::Bottom,
+        FlowEdge::Bottom => proto::Side::Top,
     };
     let mut entry = proto::EntryPoint {
         side: side.into(),

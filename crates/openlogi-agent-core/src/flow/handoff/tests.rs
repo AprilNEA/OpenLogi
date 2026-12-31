@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use openlogi_core::config::FlowEdge;
 use openlogi_core::device::DeviceKind;
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
@@ -10,7 +11,7 @@ use super::{
     LATE_ARRIVAL, SwitchOutcome, SwitchSchedule, after_switch, entry_point,
 };
 use crate::flow::devices::{LocalDevices, Presence};
-use crate::flow::edge::{EdgeCrossing, EdgeSide, Velocity};
+use crate::flow::edge::{EdgeCrossing, Velocity};
 use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, key, record, unit_identity};
 
 const SENDER: PublicKey = PublicKey::new([1; 32]);
@@ -442,10 +443,10 @@ fn sender_cancels_only_when_no_write_started() {
 #[test]
 fn entry_point_enters_the_receiver_through_the_opposite_side() {
     let cases = [
-        (EdgeSide::Left, proto::Side::Right),
-        (EdgeSide::Right, proto::Side::Left),
-        (EdgeSide::Top, proto::Side::Bottom),
-        (EdgeSide::Bottom, proto::Side::Top),
+        (FlowEdge::Left, proto::Side::Right),
+        (FlowEdge::Right, proto::Side::Left),
+        (FlowEdge::Top, proto::Side::Bottom),
+        (FlowEdge::Bottom, proto::Side::Top),
     ];
     for (exit, enter) in cases {
         let entry = entry_point(&EdgeCrossing {
