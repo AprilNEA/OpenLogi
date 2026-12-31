@@ -36,10 +36,11 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
-use crate::state::{AppState, BindingLayer, DeviceRecord, Load};
+use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, FnLockLoad, Load};
 use crate::ui::battery::BatteryIndicator;
 use crate::ui::components::{PanelCard, Toggle, divided_rows, setting_text, toggle_row};
 use crate::ui::section::section_label;
+use crate::ui::status::retry_line;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
     SelectableStyle as _, Typography as _,
@@ -959,7 +960,7 @@ fn dealt_columns(cards: impl Iterator<Item = AnyElement>) -> gpui::Div {
         )
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "four independent facts the card renders, not a state machine"
@@ -967,6 +968,8 @@ fn dealt_columns(cards: impl Iterator<Item = AnyElement>) -> gpui::Div {
 struct KeyboardFacts {
     fn_lock_supported: bool,
     fn_lock: bool,
+    /// The keyboard whose Fn lock could not be read.
+    fn_lock_unread: Option<DeviceKey>,
     os_layout_supported: bool,
     keep_os_layout: bool,
 }
@@ -977,6 +980,9 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
     let facts = AppState::try_read(cx).map_or_else(KeyboardFacts::default, |state| KeyboardFacts {
         fn_lock_supported: state.current_fn_lock_supported(),
         fn_lock: state.current_fn_lock_shown(),
+        fn_lock_unread: matches!(state.current_fn_lock_load(), FnLockLoad::Failed(_))
+            .then(|| state.current_record().map(DeviceRecord::device_key))
+            .flatten(),
         os_layout_supported: state.current_os_layout_supported(),
         keep_os_layout: state.current_keep_os_layout(),
     });
@@ -998,6 +1004,16 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
                 AppState::apply(cx, |state| state.commit_fn_lock(*fn_lock));
             }),
     );
+    let fn_lock_row = v_flex()
+        .items_start()
+        .child(div().w_full().child(fn_lock_row))
+        .children(facts.fn_lock_unread.map(|key| {
+            retry_line(
+                "fn-lock-retry",
+                tr!("device.couldnt_read_fn_lock_click_to_retry"),
+                move |cx| AppState::apply(cx, |state| state.retry_fn_lock_read(&key)),
+            )
+        }));
     let os_layout_description = if facts.os_layout_supported {
         tr!("device.keep_os_layout_description")
     } else {
