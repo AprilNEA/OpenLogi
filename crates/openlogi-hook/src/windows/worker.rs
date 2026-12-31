@@ -2,8 +2,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
 use std::sync::{Mutex, PoisonError};
 
-use crate::ForegroundApp;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkerPhase {
     Starting,
@@ -63,36 +61,6 @@ impl NotificationLatch {
     }
 }
 
-pub(super) struct ForegroundChanges {
-    published: PublishedForeground,
-}
-
-enum PublishedForeground {
-    NotYet,
-    Value(Option<ForegroundApp>),
-}
-
-impl Default for ForegroundChanges {
-    fn default() -> Self {
-        Self {
-            published: PublishedForeground::NotYet,
-        }
-    }
-}
-
-impl ForegroundChanges {
-    pub(super) fn observe(&mut self, current: Option<&ForegroundApp>) -> bool {
-        if matches!(
-            &self.published,
-            PublishedForeground::Value(published) if published.as_ref() == current
-        ) {
-            return false;
-        }
-        self.published = PublishedForeground::Value(current.cloned());
-        true
-    }
-}
-
 #[cfg(target_os = "windows")]
 pub(super) struct WorkerStatus {
     phase: Mutex<WorkerPhase>,
@@ -121,10 +89,6 @@ impl WorkerStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn app(id: &str) -> ForegroundApp {
-        ForegroundApp::unnamed(id.to_owned())
-    }
 
     #[test]
     fn worker_stop_has_an_explicit_terminal_path() {
@@ -164,19 +128,5 @@ mod tests {
         assert!(!latch.claim());
         latch.delivered();
         assert!(latch.claim());
-    }
-
-    #[test]
-    fn foreground_changes_publish_the_initial_snapshot_and_semantic_changes() {
-        let mut changes = ForegroundChanges::default();
-
-        assert!(changes.observe(None));
-        assert!(!changes.observe(None));
-        let one = app("c:\\apps\\one.exe");
-        assert!(changes.observe(Some(&one)));
-        assert!(!changes.observe(Some(&one)));
-        let two = app("c:\\apps\\two.exe");
-        assert!(changes.observe(Some(&two)));
-        assert!(changes.observe(None));
     }
 }

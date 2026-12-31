@@ -761,19 +761,19 @@ pub fn watch_frontmost_application_changes(
     #[cfg(target_os = "macos")]
     {
         let native_callback = Arc::clone(&on_change);
-        let platform = macos::watch_frontmost_application_activations(move |_| native_callback());
+        let platform = macos::watch_frontmost_application_activations(move || native_callback());
         on_change();
         Ok(ForegroundApplicationObserver { platform })
     }
     #[cfg(target_os = "linux")]
     {
-        let platform = linux::watch_frontmost_application_activations(move |_| on_change())
+        let platform = linux::watch_frontmost_application_activations(move || on_change())
             .map_err(|error| ForegroundApplicationObserverError::Platform(error.to_string()))?;
         Ok(ForegroundApplicationObserver { platform })
     }
     #[cfg(target_os = "windows")]
     {
-        let platform = windows::foreground::watch_frontmost_application_activations(move |_| {
+        let platform = windows::foreground::watch_frontmost_application_activations(move || {
             on_change();
         })
         .map_err(|error| ForegroundApplicationObserverError::Platform(error.to_string()))?;
@@ -783,16 +783,6 @@ pub fn watch_frontmost_application_changes(
     {
         let _ = on_change;
         Err(ForegroundApplicationObserverError::Unsupported)
-    }
-}
-
-/// The callback may run on any thread and must return quickly.
-#[cfg(target_os = "macos")]
-pub fn watch_frontmost_application_activations(
-    on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
-) -> ForegroundApplicationObserver {
-    ForegroundApplicationObserver {
-        platform: macos::watch_frontmost_application_activations(on_activation),
     }
 }
 

@@ -4,8 +4,7 @@
 )]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError, mpsc};
 use std::thread;
 
 use thiserror::Error;
@@ -17,16 +16,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_USER,
 };
 
-use super::hook::{Backend, MessageLoopExit, message_loop};
-use super::worker::{ForegroundChanges, NotificationLatch, WorkerEvent, WorkerPhase, WorkerStatus};
+use super::hook::{MessageLoopExit, message_loop};
+use super::worker::{NotificationLatch, WorkerEvent, WorkerPhase, WorkerStatus};
 use crate::pointer::note_activity;
-use crate::{ForegroundApp, HookBackend};
 
 /// No `HWND` is carried: events queued before the initial snapshot must not
 /// replay stale window identities after it.
 const WM_FOREGROUND_CHANGED: u32 = WM_APP + 1;
 
-type ActivationCallback = Box<dyn Fn(Option<ForegroundApp>) + Send + Sync + 'static>;
+type ActivationCallback = Box<dyn Fn() + Send + Sync + 'static>;
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum ForegroundApplicationObserverError {
@@ -54,9 +52,7 @@ pub(crate) enum ForegroundApplicationObserverError {
 struct CallbackTarget {
     thread_id: u32,
     pending: NotificationLatch,
-    /// Zero means no failure. A set bit above the Win32 error-code range makes
-    /// even GetLastError=0 representable as a recorded failure.
-    delivery_failure: AtomicU64,
+    delivery_failure: OnceLock<u32>,
 }
 
 impl CallbackTarget {
@@ -64,7 +60,7 @@ impl CallbackTarget {
         Self {
             thread_id,
             pending: NotificationLatch::new(),
-            delivery_failure: AtomicU64::new(0),
+            delivery_failure: OnceLock::new(),
         }
     }
 
@@ -82,10 +78,7 @@ impl CallbackTarget {
         // SAFETY: GetLastError immediately follows the failed Win32 call and
         // has no preconditions.
         let code = unsafe { GetLastError() };
-        let encoded = (1_u64 << 32) | u64::from(code);
-        let _ =
-            self.delivery_failure
-                .compare_exchange(0, encoded, Ordering::AcqRel, Ordering::Acquire);
+        let _ = self.delivery_failure.set(code);
         self.pending.delivered();
 
         // Out-of-context WinEvents are delivered on the SetWinEventHook caller
@@ -101,9 +94,7 @@ impl CallbackTarget {
     }
 
     fn delivery_failure(&self) -> Option<u32> {
-        let encoded = self.delivery_failure.load(Ordering::Acquire);
-        let bytes = encoded.to_le_bytes();
-        (encoded != 0).then_some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        self.delivery_failure.get().copied()
     }
 }
 
@@ -203,13 +194,10 @@ impl Drop for ForegroundApplicationObserver {
     }
 }
 
-/// Registration happens before the initial authoritative read. Native bursts
-/// are coalesced into a fresh [`Backend::frontmost_app`] read on the owning
-/// message-pump thread, so startup events cannot replay a stale HWND after the
-/// initial snapshot. `on_activation` runs on that worker and must return
-/// quickly.
+/// Registration precedes the initial invalidation. Native bursts coalesce on
+/// the owning message pump; the consumer reads the current application.
 pub(crate) fn watch_frontmost_application_activations(
-    on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+    on_activation: impl Fn() + Send + Sync + 'static,
 ) -> Result<ForegroundApplicationObserver, ForegroundApplicationObserverError> {
     let (ready_tx, ready_rx) = mpsc::channel();
     let worker = Arc::new(WorkerStatus::new());
@@ -298,8 +286,7 @@ fn observer_thread(
     };
 
     worker.transition(WorkerEvent::Started);
-    let mut changes = ForegroundChanges::default();
-    publish_current(callback, &mut changes);
+    publish_current(callback);
     if ready
         .send(Ok(Ready {
             thread_id,
@@ -318,7 +305,7 @@ fn observer_thread(
             return false;
         }
         target.delivered();
-        publish_current(callback, &mut changes);
+        publish_current(callback);
         true
     });
 
@@ -340,12 +327,8 @@ fn observer_thread(
     drop(registration);
 }
 
-fn publish_current(callback: &ActivationCallback, changes: &mut ForegroundChanges) {
-    let current = Backend::frontmost_app();
-    if !changes.observe(current.as_ref()) {
-        return;
-    }
-    if catch_unwind(AssertUnwindSafe(|| callback(current))).is_err() {
+fn publish_current(callback: &ActivationCallback) {
+    if catch_unwind(AssertUnwindSafe(callback)).is_err() {
         tracing::error!("Windows foreground-application callback panicked");
     }
 }
@@ -375,8 +358,8 @@ fn clear_callback_target(target: &Arc<CallbackTarget>) {
     }
 }
 
-/// Process lookup, deduplication, and user delivery stay outside this native
-/// boundary on the owning pump. A new foreground window can also surface under
+/// User delivery stays outside this native boundary on the owning pump.
+/// A new foreground window can also surface under
 /// a resting pointer, so this wakes the pointer-context watcher too.
 unsafe extern "system" fn foreground_event_proc(
     _hook: HWINEVENTHOOK,
