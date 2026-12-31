@@ -1,3 +1,5 @@
+//! Controls for standalone lights.
+
 use crate::state::{AppState, DeviceKey, DeviceRecord, LightCommandStatus, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::Toggle;

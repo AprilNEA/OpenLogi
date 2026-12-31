@@ -1,3 +1,5 @@
+//! Validated, canonical identifiers used for cross-transport device correlation.
+
 use crate::proto::openlogi::flow::v1::{
     DeviceIdentifier as WireDeviceIdentifier, DeviceIdentity, IdentifierKind,
 };

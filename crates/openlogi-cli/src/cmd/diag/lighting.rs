@@ -1,3 +1,6 @@
+//! `openlogi diag lighting <RRGGBB>` — set an online RGB device to a solid
+//! colour via the same HID++ lighting write path the GUI uses.
+
 use anyhow::Result;
 use clap::{Args, ValueEnum};
 use openlogi_core::color::Rgb;

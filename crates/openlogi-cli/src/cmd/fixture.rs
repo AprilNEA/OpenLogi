@@ -1,3 +1,5 @@
+//! Privacy-safe mock-device fixture commands.
+
 use anyhow::Result;
 use clap::Subcommand;
 

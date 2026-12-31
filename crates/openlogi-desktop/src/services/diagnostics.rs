@@ -1,3 +1,5 @@
+//! Builds platform-free diagnostics reports from live GUI state.
+
 use std::path::Path;
 
 use gpui::App;

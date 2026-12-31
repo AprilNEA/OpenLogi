@@ -1,3 +1,5 @@
+//! Pure protocol-version, identity, and capability negotiation.
+
 use std::collections::BTreeSet;
 
 use buffa::EnumValue;

@@ -1,3 +1,5 @@
+//! Pointer sensitivity and wheel controls.
+
 pub mod dpi;
 mod glide_shape;
 pub mod momentum;

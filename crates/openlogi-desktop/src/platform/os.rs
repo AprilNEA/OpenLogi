@@ -1,3 +1,6 @@
+//! Best-effort host OS version string for the diagnostics report, plus syncing
+//! the native window chrome (titlebar) to the in-app appearance preference.
+
 use openlogi_core::config::Appearance;
 
 /// The OS product version (e.g. `"15.5"` on macOS), or `None` when unavailable.

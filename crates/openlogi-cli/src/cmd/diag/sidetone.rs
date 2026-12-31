@@ -1,3 +1,5 @@
+//! `openlogi diag sidetone` — read or set a headset's HID++ 0x8300 sidetone.
+
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use openlogi_hid::SidetoneLevel;

@@ -1,3 +1,6 @@
+//! `openlogi diag controls` — dump HID++ reprogrammable controls, and with
+//! `--reset` land every one of them on native reporting.
+
 use std::fmt;
 
 use anyhow::{Context, Result};

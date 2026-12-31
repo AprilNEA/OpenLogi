@@ -1,3 +1,5 @@
+//! Off-tap pointer-window discovery with a coalescing publication.
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::{self, Thread};

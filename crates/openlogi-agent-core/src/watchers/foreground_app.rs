@@ -1,3 +1,5 @@
+//! Foreground application watcher.
+
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};

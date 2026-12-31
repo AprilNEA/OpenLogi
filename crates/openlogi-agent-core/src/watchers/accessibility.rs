@@ -1,3 +1,5 @@
+//! Accessibility permission watcher.
+
 use std::time::Duration;
 
 use openlogi_hook::Hook;

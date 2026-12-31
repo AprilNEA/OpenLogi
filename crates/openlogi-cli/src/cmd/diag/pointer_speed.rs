@@ -1,3 +1,5 @@
+//! `openlogi diag pointer-speed` — PointerMotionScaling (`0x2205`) round-trip.
+
 use std::{fmt, future::Future};
 
 use anyhow::{Context, Result};

@@ -1,3 +1,5 @@
+//! `openlogi diag wheel` — inspect or set the HiResWheel reporting mode.
+
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use openlogi_hid::{ScrollReportingTarget, ScrollResolution, ScrollWheelMode};

@@ -1,3 +1,5 @@
+//! Per-application profiles shared by device feature editors.
+
 mod catalog;
 mod picker;
 mod shell;
