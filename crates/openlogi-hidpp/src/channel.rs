@@ -49,7 +49,7 @@ pub use message::{
     is_hidpp_report_id,
 };
 pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, RequestOutcome};
-pub use raw::RawHidChannel;
+pub use raw::{HidppReportSupport, RawHidChannel};
 
 use observation::{RequestObservation, emit_report};
 use pending::{PendingQueue, PendingRequest, PendingRequestCompletion, Resolution, finish_request};
@@ -234,11 +234,8 @@ impl RequestSwIds {
 
 /// Represents a HID communication channel supporting HID++.
 pub struct HidppChannel {
-    /// Whether the channel supports short (7 bytes) HID++ messages.
-    pub supports_short: bool,
-
-    /// Whether the channel supports long (20 bytes) HID++ messages.
-    pub supports_long: bool,
+    /// Supported HID++ report widths.
+    pub report_support: HidppReportSupport,
 
     /// The vendor ID of the connected HID device.
     pub vendor_id: u16,
@@ -317,11 +314,7 @@ impl HidppChannel {
         raw: impl RawHidChannel,
         observer: Option<Arc<dyn ChannelObserver>>,
     ) -> Result<Self, ChannelError> {
-        let (supports_short, supports_long) = supports_short_long_hidpp(&raw).await?;
-
-        if !supports_short && !supports_long {
-            return Err(ChannelError::HidppNotSupported);
-        }
+        let report_support = supports_short_long_hidpp(&raw).await?;
 
         let raw_channel_rc = Arc::new(raw);
         let pending_messages_rc = Arc::new(Mutex::new(PendingQueue::default()));
@@ -350,8 +343,7 @@ impl HidppChannel {
         });
 
         Ok(Self {
-            supports_short,
-            supports_long,
+            report_support,
             vendor_id: raw_channel_rc.vendor_id(),
             product_id: raw_channel_rc.product_id(),
             raw_channel: raw_channel_rc,
@@ -399,8 +391,8 @@ impl HidppChannel {
     /// Checks whether the channel supports the given HID++ message.
     pub fn supports_msg(&self, msg: &HidppMessage) -> bool {
         match msg {
-            HidppMessage::Short(_) => self.supports_short,
-            HidppMessage::Long(_) => self.supports_long,
+            HidppMessage::Short(_) => self.report_support.supports_short(),
+            HidppMessage::Long(_) => self.report_support.supports_long(),
         }
     }
 
@@ -412,7 +404,9 @@ impl HidppChannel {
     /// (OpenLogi local addition — candidate for upstreaming.)
     fn normalize_outgoing(&self, msg: HidppMessage) -> HidppMessage {
         match msg {
-            HidppMessage::Short(_) if !self.supports_short && self.supports_long => msg.widened(),
+            HidppMessage::Short(_) if self.report_support == HidppReportSupport::Long => {
+                msg.widened()
+            }
             other => other,
         }
     }

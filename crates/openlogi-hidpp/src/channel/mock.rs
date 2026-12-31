@@ -11,7 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 
-use super::{HidppChannel, HidppMessage, LONG_REPORT_LENGTH, RawHidChannel};
+use super::{HidppChannel, HidppMessage, HidppReportSupport, LONG_REPORT_LENGTH, RawHidChannel};
 
 pub(crate) async fn channel_with_reader(raw: MockRawHidChannel) -> HidppChannel {
     HidppChannel::from_raw_channel(raw)
@@ -68,7 +68,7 @@ pub(crate) struct MockRawHidChannel {
     responses_on_write: Arc<Mutex<VecDeque<Vec<u8>>>>,
     park_writes: Arc<AtomicBool>,
     fail_writes: Arc<AtomicBool>,
-    report_support: (bool, bool),
+    report_support: HidppReportSupport,
     drop_flag: Option<&'static AtomicBool>,
 }
 
@@ -78,18 +78,18 @@ impl MockRawHidChannel {
     }
 
     pub(crate) fn long_only() -> (Self, MockRawHidHandle) {
-        Self::with_configuration(None, (false, true))
+        Self::with_configuration(None, HidppReportSupport::Long)
     }
 
     pub(super) fn with_drop_flag(
         drop_flag: Option<&'static AtomicBool>,
     ) -> (Self, MockRawHidHandle) {
-        Self::with_configuration(drop_flag, (true, true))
+        Self::with_configuration(drop_flag, HidppReportSupport::ShortAndLong)
     }
 
     fn with_configuration(
         drop_flag: Option<&'static AtomicBool>,
-        report_support: (bool, bool),
+        report_support: HidppReportSupport,
     ) -> (Self, MockRawHidHandle) {
         let (incoming_tx, incoming_rx) = async_channel::unbounded();
         let written_reports = Arc::new(Mutex::new(Vec::new()));
@@ -162,7 +162,7 @@ impl RawHidChannel for MockRawHidChannel {
         Ok(len)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
+    fn supports_short_long_hidpp(&self) -> Option<HidppReportSupport> {
         Some(self.report_support)
     }
 

@@ -22,11 +22,11 @@ pub const fn is_hidpp_report_id(report_id: u8) -> bool {
 /// Represents an unversioned HID++ message.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HidppMessage {
-    /// Check [`HidppChannel::supports_short`](super::HidppChannel::supports_short)
+    /// Check [`HidppChannel::supports_msg`](super::HidppChannel::supports_msg)
     /// before sending this kind of message.
     Short([u8; SHORT_REPORT_LENGTH - 1]),
 
-    /// Check [`HidppChannel::supports_long`](super::HidppChannel::supports_long)
+    /// Check [`HidppChannel::supports_msg`](super::HidppChannel::supports_msg)
     /// before sending this kind of message.
     Long([u8; LONG_REPORT_LENGTH - 1]),
 }

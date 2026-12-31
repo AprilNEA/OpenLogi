@@ -200,8 +200,8 @@ impl HidBackend for NativeBackend {
         };
         let outcome = match &result {
             Ok(Some(channel)) => RecordedChannelOpenOutcome::Opened {
-                supports_short: channel.supports_short,
-                supports_long: channel.supports_long,
+                supports_short: channel.report_support.supports_short(),
+                supports_long: channel.report_support.supports_long(),
             },
             Ok(None) => RecordedChannelOpenOutcome::NotHidpp,
             Err(error) => RecordedChannelOpenOutcome::Failed(error.to_string()),
