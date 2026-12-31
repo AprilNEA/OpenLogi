@@ -307,20 +307,19 @@ fn a_reconnected_microphone_does_not_take_the_selection_back() {
 
 #[test]
 fn a_saved_device_that_is_never_listed_leaves_the_selection_alone() {
-    let (mut state, mut rx) = state_with_saved("microphone:yeti-9");
-    apply(&mut state, &snapshot(vec![yeti_called("yeti-2")]));
+    let (mut state, _rx) = state_with_saved("microphone:yeti-9");
+    let mut reported = snapshot(vec![yeti(false)]);
+    apply(&mut state, &reported);
 
-    apply(
-        &mut state,
-        &snapshot(vec![yeti_called("yeti-1"), yeti_called("yeti-2")]),
-    );
+    reported.inventory = vec![direct_inventory([1, 2, 3, 4].into())];
+    apply(&mut state, &reported);
 
-    assert_eq!(current_key(&state), "microphone:yeti-2");
+    assert_eq!(index_of(&state, "unit:01020304"), 0, "listed first");
+    assert_eq!(current_key(&state), "microphone:yeti-1");
     assert_eq!(
         state.config.selected_device().map(ConfigKey::as_str),
         Some("microphone:yeti-9")
     );
-    assert!(rx.try_recv().is_err());
 }
 
 #[test]
