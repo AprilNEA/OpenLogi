@@ -1,7 +1,4 @@
-//! Easy-Switch host slots — pure data, no I/O.
-//!
-//! The HID++ `0x1815 HostsInfo` reads and the rename that produce and change
-//! an [`EasySwitchHosts`] live in `openlogi_device::write::easy_switch`.
+//! Easy-Switch host slots.
 
 use std::fmt;
 
@@ -9,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use super::error::WriteError;
 
-/// How a host slot reaches its computer.
-///
 /// Logi Options+ 2.8 shows Bluetooth classic and Bluetooth Low Energy alike,
 /// so they share one variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,8 +22,6 @@ pub enum HostConnection {
     Bolt,
 }
 
-/// An operating system a host slot can record.
-///
 /// The values Logi Options+ 2.8 writes to and reads from `0x1815`. "No OS
 /// recorded" is the absence of a [`HostOsInfo`], not a variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,8 +76,7 @@ pub struct HostOsInfo {
 }
 
 impl fmt::Display for HostOsInfo {
-    /// The OS and `major.minor`, as Logi Options+ shows it; a version of
-    /// `0.0` is left out.
+    /// As Logi Options+ shows it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.major == 0 && self.minor == 0 {
             write!(f, "{}", self.kind)
@@ -103,14 +95,13 @@ pub struct EasySwitchSlot {
     pub paired: bool,
     /// How the slot reaches its computer.
     pub connection: HostConnection,
-    /// The friendly name the device stores for the slot's computer. `None`
-    /// when the slot is empty, stores no name, or the device cannot report
-    /// names.
+    /// `None` when the slot is empty, stores no name, or the device cannot
+    /// report names.
     pub name: Option<String>,
     /// The longest name, in UTF-8 bytes, the device stores for the slot.
     pub name_max_len: u8,
-    /// The OS the slot's computer recorded. `None` when the slot is empty,
-    /// records none, or the device cannot report it.
+    /// `None` when the slot is empty, records none, or the device cannot report
+    /// it.
     pub os: Option<HostOsInfo>,
 }
 
@@ -132,13 +123,7 @@ impl EasySwitchHosts {
         self.slots.iter().find(|slot| slot.index == index)
     }
 
-    /// The name to write when `name` is asked for slot `index`: `name`
-    /// without surrounding whitespace, checked the way the device layer
-    /// checks it before writing. A device that cannot rename fails with
-    /// [`WriteError::HostRenameUnsupported`], an empty or missing slot with
-    /// [`WriteError::HostSlotEmpty`], and a name that is empty, holds a NUL
-    /// or is longer than the slot stores with
-    /// [`WriteError::HostNameRejected`].
+    /// The trimmed `name`, checked the way the device layer checks it.
     pub fn name_for<'a>(&self, index: u8, name: &'a str) -> Result<&'a str, WriteError> {
         if !self.can_rename {
             return Err(WriteError::HostRenameUnsupported);

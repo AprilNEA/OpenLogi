@@ -24,14 +24,13 @@ use super::{BUILTIN_PROFILES, CameraControlsPanel, ControlSlider};
 const LABEL_W: Rems = rems(9.5);
 /// Fits a four-digit reading such as a white-balance temperature.
 const VALUE_W: Rems = rems(3.);
-/// One row of a group, whatever control it holds.
 const ROW_H: Rems = rems(2.5);
 /// Two wrapped rows of preset tabs. A longer list scrolls inside the bar
 /// instead of growing it until the camera controls leave the window.
 const PRESET_TABS_MAX_H: Rems = rems(4.5);
 
-/// The groups the controls read in. Lens sits under the preview because it
-/// changes what the preview frames; the other two shape the light and colour.
+/// Lens sits under the preview because it changes what the preview frames; the
+/// other two shape the light and colour.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlGroup {
     Lens,
@@ -69,9 +68,8 @@ impl ControlGroup {
     }
 }
 
-/// The preset bar: the same chrome as the device profile bar, because a preset
-/// is the same idea as a profile. Built-ins, saved customs, then New, with the
-/// reset that undoes them on the far edge. Empty until the panel has rows.
+/// The same chrome as the device profile bar, because a preset is the same idea
+/// as a profile.
 pub(super) fn presets_bar(
     panel: &mut CameraControlsPanel,
     cx: &mut Context<CameraControlsPanel>,
@@ -150,8 +148,6 @@ pub(super) fn presets_bar(
         .child(reset_button(cx))
 }
 
-/// The lens group on its own, for the column under the preview. Empty until
-/// the panel has a camera's rows, or when the camera has no lens controls.
 pub(super) fn lens_section(
     panel: &mut CameraControlsPanel,
     cx: &mut Context<CameraControlsPanel>,
@@ -159,8 +155,6 @@ pub(super) fn lens_section(
     control_section(panel, ControlGroup::Lens, cx).unwrap_or_else(div)
 }
 
-/// One titled group of control rows, the title on the rows' inset; `None` when
-/// the camera reports no control in the group.
 pub(super) fn control_section(
     panel: &CameraControlsPanel,
     group: ControlGroup,
@@ -184,16 +178,24 @@ pub(super) fn control_section(
     for (position, ix) in indices.into_iter().enumerate() {
         rows = rows.child(control_row(panel, ix, position == 0, cx));
     }
+    let lock_hint = (group == ControlGroup::Lens && panel.pan_tilt_locked_now(cx)).then(|| {
+        div()
+            .debug_selector(|| "camera-pan-tilt-hint".into())
+            .px_4()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("camera.pan_tilt_needs_zoom"))
+    });
     Some(
         v_flex()
             .w_full()
             .gap_2()
             .child(section_label(group.title(), pal).px_4())
-            .child(rows),
+            .child(rows)
+            .children(lock_hint),
     )
 }
 
-/// Whether the control is a choice rather than a position along a range.
 fn is_discrete(slider: &ControlSlider) -> bool {
     is_frequency_choice(slider) || is_binary(slider)
 }
@@ -209,8 +211,6 @@ fn is_binary(slider: &ControlSlider) -> bool {
     slider.range.min == 0 && slider.range.max == 1
 }
 
-/// One compact control line: label · slider · live value (· Auto chip when the
-/// device pairs one). Double-click anywhere on the line resets that control.
 fn control_row(
     panel: &CameraControlsPanel,
     ix: usize,
@@ -226,8 +226,10 @@ fn control_row(
         return binary_control_row(panel, ix, first, cx, pal);
     }
     let value = slider.value(cx);
-    let auto_on = panel.auto_state_for(slider.control);
-    let dimmed = auto_on == Some(true);
+    let control = slider.control;
+    let auto_on = panel.auto_state_for(control);
+    let locked = panel.pan_tilt_locked(control, cx);
+    let dimmed = auto_on == Some(true) || locked;
 
     // Auto qualifies the control's name, so it rides the label rather than
     // taking a lane that would strand every value from its slider.
@@ -265,17 +267,23 @@ fn control_row(
         // handlers: the thumb's mouse-down stops propagation (a bubbled click
         // never fires), and a track click would jump the value and then
         // re-commit it from its deferred Release event after the reset ran.
-        .capture_any_mouse_down(cx.listener(
-            move |panel, event: &MouseDownEvent, window, cx| {
-                if event.button == MouseButton::Left && event.click_count == 2 {
+        .capture_any_mouse_down(
+            cx.listener(move |panel, event: &MouseDownEvent, window, cx| {
+                // A locked control takes no reset either: it would store a
+                // value the picture shows only once zoom goes up.
+                if event.button == MouseButton::Left
+                    && event.click_count == 2
+                    && !panel.pan_tilt_locked(control, cx)
+                {
                     cx.stop_propagation();
                     panel.reset_control(ix, window, cx);
                 }
-            },
-        ))
+            }),
+        )
         .child(label_cell)
         .child(
             div()
+                .debug_selector(move || format!("camera-control-slider-{ix}"))
                 .flex_1()
                 // The thumb overhangs the track ends by its radius; the inset
                 // keeps it clear of the lanes on either side.
@@ -283,7 +291,11 @@ fn control_row(
                 // Dimmed while auto owns the value, but still draggable —
                 // grabbing the slider takes the control over to manual.
                 .when(dimmed, |s| s.opacity(0.55))
-                .child(Slider::new(slider.slider.slider()).horizontal()),
+                .child(
+                    Slider::new(slider.slider.slider())
+                        .horizontal()
+                        .disabled(locked),
+                ),
         );
 
     let value_button = BaseButton::new(("camera-control-value", ix))
@@ -293,6 +305,7 @@ fn control_row(
         .rounded_md()
         .text_body()
         .when(dimmed, |s| s.opacity(0.55))
+        .disabled(locked)
         .text_color(pal.text_muted)
         .pressable_fill(false, pal)
         .focus_visible(move |s| s.focus_ring(pal))
@@ -305,8 +318,8 @@ fn control_row(
     row.child(value_button)
 }
 
-/// One row's outer box: every kind of row shares its height and inset, so a
-/// group keeps one rhythm whichever controls a camera reports.
+/// Every kind of row shares its height and inset, so a group keeps one rhythm
+/// whichever controls a camera reports.
 fn row_shell(ix: usize, first: bool, pal: Palette) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(("camera-control-row", ix))
@@ -326,8 +339,8 @@ fn row_label(slider: &ControlSlider, pal: Palette) -> gpui::Div {
         .child(slider.label.clone())
 }
 
-/// Anti-flicker as its discrete modes. UVC numbers them 0 = off, 1 = 50 Hz,
-/// 2 = 60 Hz, 3 = auto; a camera offers a subset.
+/// UVC numbers the modes 0 = off, 1 = 50 Hz, 2 = 60 Hz, 3 = auto; a camera
+/// offers a subset.
 fn frequency_row(
     panel: &CameraControlsPanel,
     ix: usize,
@@ -370,7 +383,6 @@ fn frequency_row(
         .child(choices)
 }
 
-/// A control the camera reports as 0 or 1 is a switch, not a two-stop slider.
 fn binary_control_row(
     panel: &CameraControlsPanel,
     ix: usize,
@@ -397,8 +409,7 @@ fn binary_control_row(
 }
 
 impl CameraControlsPanel {
-    /// Commit a value picked from a discrete row, which has no slider release
-    /// to do it.
+    /// A discrete row has no slider release to commit its value.
     fn commit_choice(
         &mut self,
         ix: usize,
@@ -455,7 +466,6 @@ pub(super) fn control_label(control: CameraControl) -> SharedString {
     }
 }
 
-/// A UVC control value as the GPUI slider wants it.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a UVC control range is far below f32's exact integer range"
@@ -464,7 +474,6 @@ pub(super) fn to_slider(value: i32) -> f32 {
     value as f32
 }
 
-/// Inverse of [`to_slider`].
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the slider steps by 1 over the control's own i32 range"

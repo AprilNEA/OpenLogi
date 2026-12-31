@@ -42,10 +42,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// Dispatch the parsed subcommand and report the process exit status.
-    ///
     /// `list` distinguishes nothing connected; `api` emits its own JSON errors.
-    /// Other subcommands either succeed or fail outright.
     pub async fn run(self) -> Result<ExitCode> {
         match self {
             Self::Api(command) => return api::run(command).await,

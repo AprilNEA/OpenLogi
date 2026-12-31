@@ -11,7 +11,6 @@ const SET_RATCHET_CONTROL_MODE: u8 = 2;
 /// HID++ 2.0 `InvalidFunctionId`, a permanent (non-retried) feature error.
 const INVALID_FUNCTION_ID: u8 = 0x07;
 
-/// The firmware-side state of a scripted `0x2111` wheel.
 #[derive(Clone, Copy)]
 struct Wheel {
     capabilities: SmartShiftEnhancedCapabilities,
@@ -19,10 +18,8 @@ struct Wheel {
     auto_disengage: u8,
     torque: u8,
     fail_capabilities: bool,
-    /// Answer as a `0x2110` legacy wheel instead of `0x2111`.
     legacy: bool,
-    /// Applied after each `setRatchetControlMode`, before the reply: how
-    /// the firmware settles the requested state.
+    /// Applied after each `setRatchetControlMode`, before the reply.
     firmware: fn(&mut Wheel),
 }
 
@@ -39,7 +36,7 @@ impl Wheel {
         }
     }
 
-    /// A `0x2110` wheel; its third status byte is the threshold default.
+    /// The third status byte of a `0x2110` wheel is the threshold default.
     fn legacy() -> Self {
         Self {
             legacy: true,
@@ -52,7 +49,6 @@ impl Wheel {
         [u8::from(self.mode), self.auto_disengage, self.torque]
     }
 
-    /// The function numbers of the getter and the setter.
     fn functions(self) -> (u8, u8) {
         if self.legacy {
             (0, 1)
@@ -61,8 +57,7 @@ impl Wheel {
         }
     }
 
-    /// Answer one request, applying a `setRatchetControlMode` the way the
-    /// firmware does: a zero parameter leaves that field unchanged.
+    /// As in the firmware, a zero parameter leaves that field unchanged.
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
         let function = request[3] >> 4;
         let (get, set) = self.functions();
@@ -153,7 +148,6 @@ impl Harness {
             .collect()
     }
 
-    /// The parameter bytes of every `setRatchetControlMode` request.
     fn writes(&self) -> Vec<[u8; 3]> {
         self.requests_to(self.wheel().functions().1)
     }
@@ -374,8 +368,6 @@ async fn status_read_rejects_a_torque_above_one_hundred_percent() {
     );
 }
 
-/// Write `status` to a wheel whose firmware settles each write with
-/// `firmware`, returning the result and the writes sent.
 async fn write_through(
     wheel: Wheel,
     firmware: fn(&mut Wheel),
@@ -444,7 +436,6 @@ async fn a_write_holds_when_the_reply_carries_what_it_wrote() -> Result<(), Writ
     Ok(())
 }
 
-/// Open the scripted wheel the way the route-based writes do.
 async fn open_wheel(harness: &Harness) -> Result<SmartShift, WriteError> {
     let mut device = Device::new(
         Arc::clone(harness.shared.channel()),

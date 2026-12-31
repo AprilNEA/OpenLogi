@@ -5,9 +5,9 @@ build instructions, see the [README](../README.md).
 
 ## Toolchain
 
-- Stable Rust (Edition 2024, MSRV 1.99 — the floor tracks current stable)
+- Stable Rust (Edition 2024, MSRV 1.100 — the floor tracks current stable)
 - macOS: Xcode 26+ with the optional **Metal Toolchain** component. The Metal
-  Toolchain is what GPUI's `gpui_macos` build script compiles shaders with; the
+  Toolchain is what GPUI's `gpui_platform_apple` build script compiles shaders with; the
   version floor is `actool`, which packaging uses to compile the app icon from
   its Icon Composer document. `OPENLOGI_DEVELOPER_DIR` overrides which Xcode is
   used when several are installed.
@@ -59,7 +59,7 @@ After a `devenv.nix` change, reload direnv so the new env takes effect:
 direnv reload    # or: exit your shell and `cd` back in
 ```
 
-Without that, GPUI's `gpui_macos` build script can't find Apple's `metal`
+Without that, GPUI's `gpui_platform_apple` build script can't find Apple's `metal`
 shader compiler, and link errors about missing `_write` / `_sysconf` /
 `_waitpid` symbols show up because the Nix `apple-sdk-14.4` stub doesn't
 expose `libSystem` the way Apple's real linker wants.
@@ -183,6 +183,8 @@ fail 3 error         # the keyboard stays online, but every request fails
 lock caps on         # the overlay shows the Caps Lock indicator
 backlight 2 4        # the overlay shows backlight level 2 of 4
 flow link Work PC unstable  # a saved Flow peer's link: connected, unstable, or lost
+flow edge no-pointer # why no edge can switch from here: no-pointer, capture-off,
+                     # no-hook, or on
 flow incoming        # with Flow pairing open, a computer pairs with this one
 flow confirm         # the other computer's user confirms the code first
 flow fail timeout    # the attempt fails: cancel, mismatch, timeout, unreachable,
@@ -499,8 +501,10 @@ The desktop app probes once in the background and publishes the typed
 Settings → Updates displays the result as **Installation source**, separately
 from the update download source. An open window refreshes when detection
 completes or the interface language changes.
-This is an ownership snapshot, not download provenance or an update policy;
-the updater does not yet change behavior based on it.
+This is an ownership snapshot, not download provenance. The updater uses it for
+one decision: a portable Windows copy, or any copy while detection is pending,
+does not install an update on quit (see
+[Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
   the running bundle, distinguishing `openlogi` from `openlogi@latest`. It
@@ -589,6 +593,22 @@ Sparkle that fails to load fall back to the engine and `latest.json`.
 `latest.json` and the DMG minisigs keep being published: bundles from before
 Sparkle read only that manifest, and they update into a Sparkle bundle through
 it.
+
+### Windows: the MSI installs on quit
+
+The engine downloads the MSI and installs it when the user closes OpenLogi or
+picks **Restart to Update**. msiexec can replace the files only after the GUI
+has exited, so gpui-updater starts it from a hidden process that waits for the
+exit, and msiexec logs to `<package>.log` beside the download. Only a normal
+quit installs. The tray's Quit terminates the GUI, and gpui-updater skips the
+install while Windows shuts down or logs off, because an interrupted upgrade
+could leave no version installed. Either way the next check downloads the
+update again. A portable copy also gets the MSI, which installs a second copy
+(#2298), so it installs only through **Restart to Update**.
+
+The MSI has to stop the agent to replace it. After an upgrade at reduced UI (an
+in-app update, or msiexec with `/passive` or `/qn`) its `StartAgent` action
+starts the new agent, because no GUI may be left to do it.
 
 ### Release secrets: 1Password Environments and the `release` environment
 

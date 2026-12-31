@@ -1,5 +1,3 @@
-//! The USB link each Logitech camera runs at, as enumeration sees it.
-//!
 //! Enumeration is the one place this crate already scans USB off the UI
 //! thread, so it records every camera's link speed and what the camera says it
 //! supports ([`observe_links`]); the UI asks later ([`crate::usb_link()`]) and
@@ -17,25 +15,21 @@ use super::{location_hint, service_location};
 use crate::Camera;
 use crate::usb_link::{UsbLink, UsbSpeed, declared_speed};
 
-/// A camera enumeration found, with the speed its link runs at.
 struct Attached {
     unique_id: String,
     location: u32,
     speed: UsbSpeed,
 }
 
-/// What scans have learned about what cameras support.
 #[derive(Default)]
 struct Observed {
-    /// What each camera declared it supports, by `unique_id`, for every camera
-    /// that has been asked. `None` is an answer — the camera declares nothing
-    /// beyond high speed — so it is not asked again; a camera that could not
-    /// be asked has no entry and is.
+    /// By `unique_id`. `None` is an answer — the camera declares nothing beyond
+    /// high speed — so it is not asked again; a camera that could not be asked has
+    /// no entry and is.
     declared: HashMap<String, Option<UsbSpeed>>,
 }
 
 impl Observed {
-    /// The cameras in `attached` that have not been asked what they support.
     fn unasked<'a>(&self, attached: &'a [Attached]) -> Vec<&'a Attached> {
         attached
             .iter()
@@ -43,9 +37,7 @@ impl Observed {
             .collect()
     }
 
-    /// Take one scan's findings: remember what was `learned` about cameras'
-    /// declared speeds, and return the links of `attached` as they stand now.
-    /// Only the cameras in `attached` have one, so a camera that has gone is no
+    /// Only the cameras in `attached` get a link, so a camera that has gone is no
     /// longer reported.
     fn links(
         &mut self,
@@ -75,8 +67,6 @@ fn observed() -> MutexGuard<'static, Observed> {
     OBSERVED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Record the link of every Logitech camera in `cameras`.
-///
 /// Enumeration calls this with [`crate::USB_QUIESCE`] held, so reading a
 /// device here cannot land inside a control seize. A camera whose link cannot
 /// be read is left out, and so reports no link rather than a wrong one.
@@ -108,8 +98,6 @@ pub(crate) fn observe_links(cameras: &[Camera]) {
     crate::usb_link::remember_links(links);
 }
 
-/// The speed every attached USB device's link runs at, by location id.
-///
 /// Registry only — no device open. The registry's `UsbLinkSpeed` is the
 /// negotiated rate in bits per second.
 fn link_speeds_by_location() -> HashMap<u32, UsbSpeed> {
@@ -130,14 +118,11 @@ fn link_speeds_by_location() -> HashMap<u32, UsbSpeed> {
         .collect()
 }
 
-/// A device that could not be asked what it supports, so a later attempt may
-/// still get an answer.
+/// A later attempt may still get an answer.
 struct Unreachable;
 
-/// What the Logitech device at `location` says it supports.
-///
-/// `Ok(None)` means it answered and declares nothing beyond high speed, which
-/// is an answer: only [`Unreachable`] is worth asking again.
+/// `Ok(None)` means the device answered and declares nothing beyond high speed,
+/// which is an answer: only [`Unreachable`] is worth asking again.
 fn declared_speed_at(location: u32) -> Result<Option<UsbSpeed>, Unreachable> {
     for service in iokit::usb_devices().map_err(|_| Unreachable)? {
         let Some(interface) = UsbInterface::open(&service) else {
@@ -179,7 +164,6 @@ mod tests {
         let cameras = [attached("a", UsbSpeed::High)];
         assert_eq!(observed.unasked(&cameras).len(), 1);
 
-        // It could not be asked: no answer is recorded, so it is asked again.
         observed.links(vec![attached("a", UsbSpeed::High)], []);
         assert_eq!(observed.unasked(&cameras).len(), 1);
 

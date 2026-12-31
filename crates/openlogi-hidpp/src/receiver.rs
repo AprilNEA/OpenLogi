@@ -2,10 +2,7 @@
 //!
 //! Because of the lack of public documentation about the different receivers
 //! and their capabilities, and because I currently only own a single Bolt
-//! receiver, this module is largely incomplete. I would be more than happy for
-//! anyone who owns a different receiver, with Unifying having the highest
-//! priority, and who is willing to actively support its implementation by
-//! providing information and testing.
+//! receiver, this module is largely incomplete.
 //!
 //! Receivers can generally only be differentiated by their USB vendor and
 //! product IDs, so [`detect`] dispatches through the shared
@@ -24,15 +21,12 @@ pub mod unifying;
 /// The index to use when communicating with the receiver on any HID++ channel.
 pub const RECEIVER_DEVICE_INDEX: u8 = 0xff;
 
-/// HID++ 1.0 receiver register holding [`NotificationFlags`].
 const NOTIFICATIONS_REGISTER: u8 = 0x00;
 
 /// The protocol byte (byte 3 of a `0x41` device-connection notification) of
 /// a Logi Bolt link.
 const BOLT_PROTOCOL: u8 = 0x10;
 
-/// Whether a `0x41` device-connection notification reports an encrypted link.
-///
 /// Bit 5 of the device-info byte is the link encryption flag. A link whose
 /// protocol byte is Bolt is encrypted even when that bit is clear: Solaar's
 /// `notification_information`, which decodes every Unifying-style receiver,
@@ -42,8 +36,7 @@ pub(crate) const fn connection_encrypted(protocol: u8, device_info: u8) -> bool 
 }
 
 bitflags::bitflags! {
-    /// Which notifications a Bolt or Unifying receiver sends: register `0x00`,
-    /// a 24-bit big-endian word.
+    /// Register `0x00`, a 24-bit big-endian word.
     ///
     /// Other host software (Options+, Solaar) sets bits this crate does not
     /// name, so values are built from a register read (unknown bits retained)
@@ -78,8 +71,8 @@ pub async fn read_notification_flags(
         .map(NotificationFlags::from_register)
 }
 
-/// Write a receiver's notification flags. `flags` must derive from
-/// [`read_notification_flags`]: the write replaces every bit.
+/// `flags` must derive from [`read_notification_flags`]: the write replaces
+/// every bit.
 pub async fn write_notification_flags(
     chan: &HidppChannel,
     flags: NotificationFlags,
@@ -121,10 +114,7 @@ impl Receiver {
         .to_string()
     }
 
-    /// Provides a string that uniquely identifies the specific receiver.
-    ///
-    /// This MAY be the serial number, but it may also be any other value that
-    /// is defined as unique.
+    /// This MAY be the serial number or any other value that is defined as unique.
     pub async fn get_unique_id(&self) -> Result<String, ReceiverError> {
         match self {
             Self::Bolt(bolt) => bolt.get_unique_id().await,
@@ -137,8 +127,7 @@ impl Receiver {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ReceiverError {
-    /// Indicates that no supported receiver could be identified on a HID++
-    /// channel.
+    /// Indicates that no supported receiver could be identified.
     #[error("no (supported) receiver could be found")]
     UnknownReceiver,
 

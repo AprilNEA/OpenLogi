@@ -1,5 +1,3 @@
-//! Typed Windows cursor normalization, independent of native DPI queries.
-
 use std::num::{NonZeroU32, TryFromIntError};
 
 use crate::CursorPosition;
@@ -24,7 +22,6 @@ impl PhysicalCursorPosition {
     }
 }
 
-/// Effective monitor DPI with neither axis allowed to be zero.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MonitorDpi {
     x: NonZeroU32,

@@ -23,14 +23,14 @@ use openlogi_ipc::{
 };
 use succession::Standing;
 use tarpc::context;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 use crate::session::allegiance;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OverlayCommand {
-    /// The pointer moved onto `slot`, or off every slot when `None`.
+    /// `None` is off every slot.
     Hover {
         session_id: u64,
         slot: Option<ActionRingSlot>,
@@ -50,26 +50,19 @@ impl OverlayCommand {
     }
 }
 
-/// What the view holds to talk to the agent.
 pub(crate) struct Handle {
-    /// The ring the agent says should be showing, each time that changes.
-    /// `None` is no ring — including a dismissal, which is why there is no
-    /// separate "close" message to recognise.
+    /// `None` is no ring — including a dismissal, which is why there is no separate
+    /// "close" message to recognise.
     pub(crate) invocations: mpsc::UnboundedReceiver<Option<ActionRingInvocation>>,
-    /// Transient keyboard-backlight indicator state.
     pub(crate) backlights: mpsc::UnboundedReceiver<BacklightObservation>,
-    /// The notices the agent says should be showing, each time that changes.
     /// An empty list is no notice, which is also how the last one ends.
     pub(crate) notices: mpsc::UnboundedReceiver<NoticeObservation>,
-    /// The lock-key change the agent says should be showing, each time that
-    /// changes. `None` is no indicator, which is also how one ends.
+    /// `shown` is `None` for no indicator, which is also how one ends.
     pub(crate) lock_keys: mpsc::UnboundedReceiver<LockKeyObservation>,
-    /// Where the view reports hover, activation, and cancellation.
     pub(crate) commands: mpsc::UnboundedSender<OverlayCommand>,
 }
 
-/// Spawn the IPC client thread. Returns immediately; the thread connects (and
-/// reconnects) on its own.
+/// Returns immediately; the thread connects (and reconnects) on its own.
 pub(crate) fn spawn() -> Handle {
     let (invocation_tx, invocations) = mpsc::unbounded_channel();
     let (backlight_tx, backlights) = mpsc::unbounded_channel();
@@ -78,20 +71,28 @@ pub(crate) fn spawn() -> Handle {
     let (commands, mut command_rx) = mpsc::unbounded_channel();
     let started = openlogi_core::worker::spawn("openlogi-overlay-ipc", move |runtime| {
         runtime.block_on(async {
+            let (link_tx, disconnect_rx, link) = shared_link();
+            let ring_link = link.clone();
+            let backlight_link = link.clone();
+            let notice_link = link.clone();
+            let lock_key_link = link.clone();
             tokio::join!(
-                observe(connect, RING, |ring| invocation_tx
+                drive_connection(connect, link_tx, disconnect_rx, |because| stand_down(
+                    because
+                )),
+                observe(ring_link, RING, |ring| invocation_tx
                     .send(ring.invocation)
                     .is_ok()),
-                observe(connect, BACKLIGHT, |observed| backlight_tx
+                observe(backlight_link, BACKLIGHT, |observed| backlight_tx
                     .send(observed)
                     .is_ok()),
-                observe(connect, NOTICES, |observed| notice_tx
+                observe(notice_link, NOTICES, |observed| notice_tx
                     .send(observed)
                     .is_ok()),
-                observe(connect, LOCK_KEYS, |observed| lock_key_tx
+                observe(lock_key_link, LOCK_KEYS, |observed| lock_key_tx
                     .send(observed)
                     .is_ok()),
-                send_commands(&mut command_rx)
+                send_commands(link, &mut command_rx),
             );
         });
     });
@@ -107,51 +108,41 @@ pub(crate) fn spawn() -> Handle {
     }
 }
 
-/// One of the agent's observed cells, as the overlay follows it.
 struct Cell<T: Stamped> {
-    /// Start observing it over a fresh connection.
     open: fn(AgentClient) -> Observer<T>,
-    /// What to call it in the log.
     what: &'static str,
-    /// What to show once the agent is gone, for a cell whose agent also ends
-    /// what it shows: the agent's timer went with it, so nothing else would
-    /// ever end what is on screen.
+    /// For a cell whose agent also ends what it shows: the agent's timer went with
+    /// it, so nothing else would ever end what is on screen.
     lost: Option<fn() -> T>,
 }
 
-/// The Actions Ring. It needs no `lost` value: the overlay owns how long a
-/// ring shows ([`DISPLAY_LIFETIME`]).
+/// No `lost` value: the overlay owns how long a ring shows
+/// ([`DISPLAY_LIFETIME`]).
 const RING: Cell<RingObservation> = Cell {
     open: Observer::action_ring,
     what: "Actions Ring state",
     lost: None,
 };
 
-/// The keyboard-backlight indicator, which the agent hides when its time is
-/// up.
 const BACKLIGHT: Cell<BacklightObservation> = Cell {
     open: Observer::backlight,
     what: "backlight",
     lost: Some(backlight_lost),
 };
 
-/// The notices, which the agent ends when their time is up.
 const NOTICES: Cell<NoticeObservation> = Cell {
     open: Observer::notices,
     what: "notice",
     lost: Some(no_notices),
 };
 
-/// The lock-key indicator, which the agent hides when its time is up.
 const LOCK_KEYS: Cell<LockKeyObservation> = Cell {
     open: Observer::lock_keys,
     what: "lock-key",
     lost: Some(no_lock_key),
 };
 
-/// The observation that closes the indicator when the agent that was driving
-/// it is gone. The generation is meaningless to the window, which only reads
-/// `visible`.
+/// The generation is meaningless to the window, which only reads `visible`.
 const fn backlight_lost() -> BacklightObservation {
     BacklightObservation {
         generation: 0,
@@ -161,8 +152,7 @@ const fn backlight_lost() -> BacklightObservation {
     }
 }
 
-/// The observation that clears the notices of an agent that is gone. The
-/// window reads only the list.
+/// The window reads only the list.
 const fn no_notices() -> NoticeObservation {
     NoticeObservation {
         generation: 0,
@@ -171,8 +161,7 @@ const fn no_notices() -> NoticeObservation {
     }
 }
 
-/// The observation that closes the lock-key indicator of an agent that is
-/// gone. The window reads only `shown`.
+/// The window reads only `shown`.
 const fn no_lock_key() -> LockKeyObservation {
     LockKeyObservation {
         generation: 0,
@@ -200,8 +189,6 @@ async fn connect() -> Option<AgentClient> {
     Some(client)
 }
 
-/// Exit, releasing the overlay role.
-///
 /// Staying alive is worse than useless in every case that reaches here. A
 /// superseded helper cannot serve a ring it can no longer be asked about, and
 /// its claim on the role is exactly what stops the agent's supervisor from
@@ -215,8 +202,6 @@ pub(crate) fn stand_down(because: &str) -> ! {
     std::process::exit(0)
 }
 
-/// How long to keep reaching for an agent before giving up and exiting.
-///
 /// Nothing else bounds this process's life. The agent starts it detached and
 /// never kills it — the menu-bar Quit is a `process::exit`, which runs no
 /// destructors — and every other exit path here needs a *replacement* agent to
@@ -228,21 +213,67 @@ pub(crate) fn stand_down(because: &str) -> ! {
 /// back.
 const GIVE_UP_AFTER: Duration = Duration::from_mins(1);
 
-/// How long to wait between attempts to reach an agent.
 const RETRY_PERIOD: Duration = Duration::from_secs(1);
 
-/// The connection that carries one observed cell: its phase, and the state
-/// meaningful within each phase.
-///
-/// A successful connection owns its [`Observer`], and with it the generation
-/// cursor; a reconnect episode owns its give-up clock. Transitioning between
-/// them resets the fact from the previous phase by construction.
-enum ObservationLink<T: Stamped> {
-    Reconnecting { unreachable_since: Option<Instant> },
-    Observing(Observer<T>),
+/// The monotonic generation keeps a stale disconnect report from an earlier
+/// connection from dropping its replacement.
+#[derive(Clone)]
+struct LiveConnection {
+    id: u64,
+    client: AgentClient,
 }
 
-impl<T: Stamped> Default for ObservationLink<T> {
+#[derive(Clone)]
+struct SharedLink {
+    rx: watch::Receiver<Option<LiveConnection>>,
+    disconnected: mpsc::UnboundedSender<u64>,
+}
+
+impl SharedLink {
+    /// Waits past the connection `avoid_id` names. `None` once the coordinator
+    /// stops.
+    async fn wait_after(&mut self, avoid_id: Option<u64>) -> Option<LiveConnection> {
+        loop {
+            if let Some(conn) = self.rx.borrow_and_update().clone()
+                && Some(conn.id) != avoid_id
+            {
+                return Some(conn);
+            }
+            self.rx.changed().await.ok()?;
+        }
+    }
+
+    async fn changed(&mut self) -> bool {
+        self.rx.changed().await.is_ok()
+    }
+
+    fn current_id(&self) -> Option<u64> {
+        self.rx.borrow().as_ref().map(|conn| conn.id)
+    }
+
+    fn report_disconnected(&self, id: u64) {
+        let _ = self.disconnected.send(id);
+    }
+}
+
+fn shared_link() -> (
+    watch::Sender<Option<LiveConnection>>,
+    mpsc::UnboundedReceiver<u64>,
+    SharedLink,
+) {
+    let (link_tx, rx) = watch::channel(None);
+    let (disconnected, disconnect_rx) = mpsc::unbounded_channel();
+    (link_tx, disconnect_rx, SharedLink { rx, disconnected })
+}
+
+/// A reconnect episode owns the give-up clock. Transitioning between phases
+/// resets the fact from the previous phase by construction.
+enum ConnectionPhase {
+    Reconnecting { unreachable_since: Option<Instant> },
+    Connected { id: u64 },
+}
+
+impl Default for ConnectionPhase {
     fn default() -> Self {
         Self::Reconnecting {
             unreachable_since: None,
@@ -250,9 +281,9 @@ impl<T: Stamped> Default for ObservationLink<T> {
     }
 }
 
-impl<T: Stamped> ObservationLink<T> {
-    fn connected(&mut self, observer: Observer<T>) {
-        *self = Self::Observing(observer);
+impl ConnectionPhase {
+    fn connected(&mut self, id: u64) {
+        *self = Self::Connected { id };
     }
 
     fn connect_failed(&mut self, now: Instant) -> bool {
@@ -270,64 +301,118 @@ impl<T: Stamped> ObservationLink<T> {
     }
 }
 
-/// Follow one of the agent's observed cells for as long as this process runs,
-/// handing each new value to `deliver` until it reports that nobody is
-/// listening any more. A lost connection hands over the cell's `lost` value
-/// first, if it has one.
-///
-/// Every cell runs one of these. Each keeps its own connection and give-up
-/// clock, so they reach the same verdict about an agent that has gone, and a
-/// failure on one does not interrupt the others. `connect` is [`connect`] in
-/// production.
-async fn observe<T: Stamped, C: Future<Output = Option<AgentClient>>>(
+/// Exits once every consumer drops its [`SharedLink`].
+async fn drive_connection<C: Future<Output = Option<AgentClient>>>(
     mut connect: impl FnMut() -> C,
-    cell: Cell<T>,
-    mut deliver: impl FnMut(T) -> bool,
+    link_tx: watch::Sender<Option<LiveConnection>>,
+    mut disconnect_rx: mpsc::UnboundedReceiver<u64>,
+    mut on_give_up: impl FnMut(&str),
 ) {
-    let mut link = ObservationLink::<T>::default();
+    let mut phase = ConnectionPhase::default();
+    let mut next_id = 0_u64;
     loop {
-        if matches!(&link, ObservationLink::Reconnecting { .. }) {
-            if let Some(client) = connect().await {
-                // Generation 0 says "I have seen nothing", so the first
-                // answer is whatever is showing right now. A replacement
-                // agent numbers its own generations, so every connection
-                // starts there independently.
-                link.connected((cell.open)(client));
-            } else {
-                if link.connect_failed(Instant::now()) {
-                    stand_down(&format!("no agent has answered for {GIVE_UP_AFTER:?}"));
+        match phase {
+            ConnectionPhase::Reconnecting { .. } => {
+                let connected = tokio::select! {
+                    () = link_tx.closed() => return,
+                    client = connect() => client,
+                };
+                if let Some(client) = connected {
+                    next_id += 1;
+                    phase.connected(next_id);
+                    if link_tx
+                        .send(Some(LiveConnection {
+                            id: next_id,
+                            client,
+                        }))
+                        .is_err()
+                    {
+                        return;
+                    }
+                } else {
+                    if phase.connect_failed(Instant::now()) {
+                        on_give_up(&format!("no agent has answered for {GIVE_UP_AFTER:?}"));
+                        return;
+                    }
+                    tokio::select! {
+                        () = link_tx.closed() => return,
+                        () = tokio::time::sleep(RETRY_PERIOD) => {}
+                    }
                 }
-                tokio::time::sleep(RETRY_PERIOD).await;
-                continue;
             }
-        }
-        let ObservationLink::Observing(observer) = &mut link else {
-            continue;
-        };
-        match observer.next().await {
-            // The hold elapsing with nothing new, or a stale reply: still
-            // alive, nothing to show.
-            Ok(None) => {}
-            Ok(Some(latest)) => {
-                if !deliver(latest) {
-                    return;
-                }
-            }
-            Err(error) => {
-                debug!(?error, "{} channel disconnected", cell.what);
-                link.disconnected();
-                if let Some(lost) = cell.lost
-                    && !deliver(lost())
-                {
-                    return;
+            ConnectionPhase::Connected { id } => {
+                tokio::select! {
+                    () = link_tx.closed() => return,
+                    failed_id = disconnect_rx.recv() => {
+                        let Some(failed_id) = failed_id else {
+                            return;
+                        };
+                        if failed_id == id {
+                            phase.disconnected();
+                            if link_tx.send(None).is_err() {
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/// Fold a newly-produced command into the one still waiting to be sent.
-///
+/// `deliver` returns `false` once nobody is listening any more.
+async fn observe<T: Stamped>(
+    mut link: SharedLink,
+    cell: Cell<T>,
+    mut deliver: impl FnMut(T) -> bool,
+) {
+    let mut last_connection_id: Option<u64> = None;
+    loop {
+        let Some(connection) = link.wait_after(last_connection_id).await else {
+            return;
+        };
+        last_connection_id = Some(connection.id);
+        // Generation 0 says "I have seen nothing", so the first answer is
+        // whatever is showing right now. A replacement agent numbers its own
+        // generations, so every connection starts there independently.
+        let mut observer = (cell.open)(connection.client);
+        let lost_connection = loop {
+            tokio::select! {
+                result = observer.next() => match result {
+                    // The hold elapsing with nothing new, or a stale reply:
+                    // still alive, nothing to show.
+                    Ok(None) => {}
+                    Ok(Some(latest)) => {
+                        if !deliver(latest) {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        debug!(?error, "{} channel disconnected", cell.what);
+                        link.report_disconnected(connection.id);
+                        break true;
+                    }
+                },
+                changed = link.changed() => {
+                    if !changed {
+                        return;
+                    }
+                    if link.current_id() != Some(connection.id) {
+                        debug!("{} channel reset after shared connection loss", cell.what);
+                        break true;
+                    }
+                }
+            }
+        };
+        if lost_connection
+            && let Some(lost) = cell.lost
+            && !deliver(lost())
+        {
+            return;
+        }
+    }
+}
+
 /// A hover is dropped once its own session has already been activated or
 /// cancelled — the buzz would be for a ring that is closing. It must be the
 /// *same* session though: rings open back to back, and the view only emits a
@@ -375,10 +460,19 @@ async fn send_command(client: &AgentClient, command: OverlayCommand) -> bool {
     }
 }
 
-async fn send_commands(rx: &mut mpsc::UnboundedReceiver<OverlayCommand>) {
+async fn send_commands(link: SharedLink, rx: &mut mpsc::UnboundedReceiver<OverlayCommand>) {
+    let report = link.clone();
     send_commands_with(
         rx,
-        || Box::pin(connect()),
+        move |failed_id| {
+            let mut link = link.clone();
+            Box::pin(async move {
+                link.wait_after(failed_id)
+                    .await
+                    .map(|conn| (conn.id, conn.client))
+            })
+        },
+        move |failed_id| report.report_disconnected(failed_id),
         |client, command| Box::pin(send_command(client, command)),
     )
     .await;
@@ -386,10 +480,11 @@ async fn send_commands(rx: &mut mpsc::UnboundedReceiver<OverlayCommand>) {
 
 async fn send_commands_with<C>(
     rx: &mut mpsc::UnboundedReceiver<OverlayCommand>,
-    mut connect_client: impl FnMut() -> CommandFuture<'static, Option<C>>,
+    mut acquire_client: impl FnMut(Option<u64>) -> CommandFuture<'static, Option<(u64, C)>>,
+    mut on_failed: impl FnMut(u64),
     mut send: impl for<'a> FnMut(&'a C, OverlayCommand) -> CommandFuture<'a, bool>,
 ) {
-    let mut client = None;
+    let mut failed_id = None;
     while let Some(mut command) = rx.recv().await {
         while let Ok(next) = rx.try_recv() {
             command = coalesce_command(command, next);
@@ -399,29 +494,26 @@ async fn send_commands_with<C>(
             while let Ok(next) = rx.try_recv() {
                 (command, deadline) = merge_pending(command, deadline, next);
             }
-            if client.is_none() {
-                match await_command_attempt(rx, command, deadline, connect_client()).await {
-                    CommandAttempt::Completed(connected) => client = connected,
+            let (conn_id, active) =
+                match await_command_attempt(rx, command, deadline, acquire_client(failed_id)).await
+                {
+                    CommandAttempt::Completed(Some(connected)) => {
+                        failed_id = None;
+                        connected
+                    }
+                    CommandAttempt::Completed(None) | CommandAttempt::Closed => return,
                     CommandAttempt::Superseded(next, next_deadline) => {
                         command = next;
                         deadline = next_deadline;
                         continue;
                     }
                     CommandAttempt::Expired => break,
-                    CommandAttempt::Closed => return,
-                }
-            }
-            let Some(active) = client.as_ref() else {
-                let Some((next, next_deadline)) = wait_for_retry(rx, command, deadline).await
-                else {
-                    break;
                 };
-                command = next;
-                deadline = next_deadline;
-                continue;
-            };
-            match await_command_attempt(rx, command, deadline, send(active, command)).await {
-                CommandAttempt::Completed(false) => client = None,
+            match await_command_attempt(rx, command, deadline, send(&active, command)).await {
+                CommandAttempt::Completed(false) => {
+                    on_failed(conn_id);
+                    failed_id = Some(conn_id);
+                }
                 CommandAttempt::Superseded(next, next_deadline) => {
                     command = next;
                     deadline = next_deadline;

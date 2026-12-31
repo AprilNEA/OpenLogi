@@ -13,15 +13,14 @@
 //! simply abandons any write in flight.
 //!
 //! A keypad whose write fails is left alone until its own retry deadline,
-//! which doubles with each further failure up to `MAX_RETRY_DELAY`: a node
-//! that refuses the image report outright (one that does not declare it)
+//! which doubles with each further failure up to a cap (`RetryBackoff`): a
+//! node that refuses the image report outright (one that does not declare it)
 //! fails the same way every time, so neither the timer nor a respec — an app
 //! switch, a rebind — may hammer it. A reconnect or a wake (a moved
 //! generation) clears its failure and retries at once.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Duration;
 
 use openlogi_core::binding::GridKey;
 use openlogi_hid::{DeviceRoute, HidppOperation, KeyDisplay, KeyImageJpeg, write_key_image_on};
@@ -29,9 +28,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-use backon::{BackoffBuilder as _, ExponentialBackoff, ExponentialBuilder};
-
-use super::retry::{RETRY_DELAY, wait_for_deadline};
+use super::retry::{RetryBackoff, wait_for_deadline};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 
@@ -47,10 +44,9 @@ pub struct KeyDisplaySpec {
     pub route: DeviceRoute,
     /// Where its keys sit on its panel.
     pub display: KeyDisplay,
-    /// The panel generation: it moves whenever the keypad's volatile
-    /// settings re-apply — it came online or reconnected, or the system woke
-    /// — and a moved generation means the panel must be assumed to have lost
-    /// what was painted on it.
+    /// Moves whenever the keypad's volatile settings re-apply — it came online
+    /// or reconnected, or the system woke — and a moved generation means the
+    /// panel must be assumed to have lost what was painted on it.
     pub generation: u64,
     /// Every key's face.
     pub faces: BTreeMap<GridKey, KeyFace>,
@@ -59,10 +55,6 @@ pub struct KeyDisplaySpec {
 /// Read-only, coalescing view of the published key-display specs.
 pub type SharedKeyDisplaySpecs = watch::Receiver<Arc<Vec<KeyDisplaySpec>>>;
 
-/// The longest a failing keypad waits between write attempts.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
-
-/// One key to paint, on the panel `spec` describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Paint<'a> {
     spec: &'a KeyDisplaySpec,
@@ -70,7 +62,6 @@ struct Paint<'a> {
     face: KeyFace,
 }
 
-/// What the watcher believes is on one panel.
 #[derive(Debug)]
 struct PaintedPanel {
     route: DeviceRoute,
@@ -78,13 +69,6 @@ struct PaintedPanel {
     faces: BTreeMap<GridKey, KeyFace>,
 }
 
-/// The next delay `backoff` yields. It is built without a retry limit, so it
-/// never runs out; the cap stands in if it somehow did.
-fn next_delay(backoff: &mut ExponentialBackoff) -> Duration {
-    backoff.next().unwrap_or(MAX_RETRY_DELAY)
-}
-
-/// The keys of `spec` not known, from `panels`, to be showing their face.
 fn unpainted<'a>(
     panels: &[PaintedPanel],
     spec: &'a KeyDisplaySpec,
@@ -103,22 +87,18 @@ fn unpainted<'a>(
         })
 }
 
-/// A keypad whose image writes keep failing, and when to try it again.
 #[derive(Debug)]
 struct FailingPanel {
     route: DeviceRoute,
     /// The generation the failures happened in: a moved one clears them.
     generation: u64,
-    /// Doubling delays from [`RETRY_DELAY`] up to `MAX_RETRY_DELAY`.
-    backoff: ExponentialBackoff,
+    backoff: RetryBackoff,
     retry_at: Instant,
 }
 
-/// What the watcher believes is on every panel it has painted, and which
-/// panels are refusing writes — the sans-I/O half of the watcher. Only
-/// [`Self::record`] adds a painted face, and only for a write the device
-/// acknowledged; [`Self::failed`] forgets the face of a key whose write
-/// failed, since a lost acknowledgement may hide a write the device took.
+/// Only [`Self::record`] adds a painted face, and only for a write the device
+/// acknowledged; [`Self::failed`] forgets the face of a key whose write failed,
+/// since a lost acknowledgement may hide a write the device took.
 #[derive(Debug, Default)]
 struct Painted {
     panels: Vec<PaintedPanel>,
@@ -126,8 +106,6 @@ struct Painted {
 }
 
 impl Painted {
-    /// The keys `specs` wants that are not known to be showing their face.
-    ///
     /// Forgets a panel that left `specs` (it may come back showing anything)
     /// and one whose generation moved (it may have reset), so both are
     /// repainted in full.
@@ -164,8 +142,6 @@ impl Painted {
             .collect()
     }
 
-    /// Note that the device acknowledged `paint`, so its panel is not
-    /// failing.
     fn record(&mut self, paint: &Paint) {
         let spec = paint.spec;
         self.failing.retain(|failing| failing.route != spec.route);
@@ -188,9 +164,8 @@ impl Painted {
         }
     }
 
-    /// Note at `now` that `paint`'s write failed, and push its panel's retry
-    /// deadline out by its backoff. `true` when the panel was not already
-    /// failing, so the failure is news worth a `warn`.
+    /// `true` when the panel was not already failing, so the failure is news
+    /// worth a `warn`.
     ///
     /// Forgets the face recorded for `paint`'s key: a write whose
     /// acknowledgement was lost may still have landed, so the key may show
@@ -210,15 +185,11 @@ impl Painted {
             .iter_mut()
             .find(|failing| failing.route == spec.route)
         {
-            failing.retry_at = now + next_delay(&mut failing.backoff);
+            failing.retry_at = now + failing.backoff.next_delay();
             return false;
         }
-        let mut backoff = ExponentialBuilder::new()
-            .with_min_delay(RETRY_DELAY)
-            .with_max_delay(MAX_RETRY_DELAY)
-            .without_max_times()
-            .build();
-        let retry_at = now + next_delay(&mut backoff);
+        let mut backoff = RetryBackoff::new();
+        let retry_at = now + backoff.next_delay();
         self.failing.push(FailingPanel {
             route: spec.route.clone(),
             generation: spec.generation,
@@ -228,15 +199,13 @@ impl Painted {
         true
     }
 
-    /// The earliest retry deadline of a failing panel, or `None` when none
-    /// is failing.
     fn next_retry(&self) -> Option<Instant> {
         self.failing.iter().map(|failing| failing.retry_at).min()
     }
 }
 
-/// Rendered tiles, by face and tile size: the same icon on two keys, or
-/// again after a rebind, is encoded once.
+/// A cache, so the same icon on two keys, or again after a rebind, is encoded
+/// once.
 #[derive(Default)]
 struct Tiles {
     rendered: HashMap<(KeyFace, u16), Arc<KeyImageJpeg>>,
@@ -252,9 +221,9 @@ impl Tiles {
         Ok(tile)
     }
 
-    /// The tile for `face`, or a blank one when `face` cannot be rendered —
-    /// so the key never keeps showing the glyph of an action it is no longer
-    /// bound to. `None` only when not even a blank tile renders.
+    /// A blank tile stands in when `face` cannot be rendered, so the key never
+    /// keeps showing the glyph of an action it is no longer bound to. `None`
+    /// only when not even a blank tile renders.
     ///
     /// A render failure is a defect in the artwork, not the device: rendering
     /// again cannot fix it, so the blank stands in for `face` until the
@@ -308,9 +277,6 @@ async fn manage(
     }
 }
 
-/// Paint every key in `pending`, recording each acknowledged one and each
-/// keypad whose write failed.
-///
 /// The first failed write on a keypad skips that keypad's remaining keys: a
 /// device that did not answer one tile will not answer the next, and each
 /// would wait out its own acknowledgement timeout.

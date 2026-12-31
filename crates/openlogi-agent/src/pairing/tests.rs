@@ -2,7 +2,7 @@ use super::*;
 
 use openlogi_agent_core::orchestrator::Orchestrator;
 use openlogi_core::config::Config;
-use openlogi_hid::{DiscoveredDevice, PairingError, PairingEvent};
+use openlogi_hid::{DeviceRoute, DiscoveredDevice, PairingError, PairingEvent};
 use openlogi_ipc::{FoundDevice, PairingPhase};
 
 fn shared_handles() -> SharedHandles {
@@ -27,6 +27,11 @@ fn published_session() -> PublishedSession {
     PublishedSession::new(Arc::new(ObservableState::new("test".to_string())))
 }
 
+fn receiver_requested(manager: &PairingManager) -> bool {
+    let requests = manager.shared.receiver_access.subscribe_requests();
+    requests.borrow().any()
+}
+
 fn published(manager: &PairingManager) -> Option<PairingPhase> {
     manager.session.observable.snapshot().pairing
 }
@@ -42,6 +47,13 @@ async fn start_session(
     match ctrl_rx.recv().await.expect("start control") {
         PairingControl::Start { session, .. } => session,
         control => panic!("expected start control, got {control:?}"),
+    }
+}
+
+fn device_route() -> DeviceRoute {
+    DeviceRoute::Bolt {
+        receiver_uid: "cafe".to_owned(),
+        slot: 1,
     }
 }
 
@@ -76,7 +88,7 @@ async fn cancellation_acknowledges_only_after_terminal_cleanup() {
         &manager.session,
     );
     cancel.await.unwrap();
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
     manager
         .start(ReceiverSelector::First)
         .await
@@ -149,12 +161,12 @@ async fn start_rolls_back_pause_when_watcher_send_fails() {
 
     assert_eq!(result, Err(PairingCommandError::WatcherUnavailable));
     assert_eq!(published(&manager), None);
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
     assert!(
         manager
             .shared
             .receiver_access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[device_route()])
             .is_some()
     );
     assert_eq!(
@@ -332,7 +344,7 @@ async fn queued_discovery_cannot_revert_passkey() {
         );
         assert!(matches!(terminal, Some(PairingUpdate::Paired { slot: 2 })));
         assert_eq!(published(&manager), Some(PairingPhase::Paired { slot: 2 }));
-        assert!(!manager.shared.receiver_access.exclusive_requested());
+        assert!(!receiver_requested(&manager));
     }
 }
 
@@ -411,7 +423,7 @@ async fn initial_discovery_keeps_devices_available_for_repeat_selection() {
         published(&manager),
         Some(PairingPhase::Failed(PairingFailure::Timeout))
     );
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
 }
 
 #[tokio::test]
@@ -528,12 +540,7 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
         matches!(ctrl_rx.try_recv().unwrap(), PairingControl::Cancel { session } if session == first)
     );
     assert_eq!(published(&manager), Some(PairingPhase::Pairing));
-    assert!(
-        manager
-            .shared
-            .receiver_access
-            .requested(ExclusiveAccessReason::Pairing)
-    );
+    assert!(receiver_requested(&manager));
 
     assert!(matches!(
         apply_session_event(
@@ -547,12 +554,12 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
     ));
     cancel.await.unwrap();
     assert_eq!(published(&manager), None);
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
     assert!(
         manager
             .shared
             .receiver_access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[device_route()])
             .is_some()
     );
 
@@ -583,7 +590,7 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
             .transition(|owner| owner.subscribe_completion().map(|(id, _)| id)),
         Some(second)
     );
-    assert!(manager.shared.receiver_access.exclusive_requested());
+    assert!(receiver_requested(&manager));
     assert_eq!(published(&manager), Some(PairingPhase::Searching));
 
     let second_terminal = apply_session_event(
@@ -597,7 +604,7 @@ async fn terminal_cleanup_is_exactly_once_and_releases_receiver_lease() {
         second_terminal,
         Some(PairingUpdate::Paired { slot: 4 })
     ));
-    assert!(!manager.shared.receiver_access.exclusive_requested());
+    assert!(!receiver_requested(&manager));
 }
 
 #[tokio::test(start_paused = true)]

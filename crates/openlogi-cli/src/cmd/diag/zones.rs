@@ -1,16 +1,14 @@
-//! `openlogi diag zones` — light each HID++ `0x8081` zone of a keyboard alone
-//! and record which key it drives, the map per-key colours need.
+//! Per-key colours need a map of which key each HID++ `0x8081` zone drives.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 use openlogi_core::color::Rgb;
 use openlogi_hid::write::{LitZone, ZoneWalkStep};
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -30,14 +28,11 @@ pub struct ZonesArgs {
     pub output: PathBuf,
 }
 
-/// What one answer at the prompt asks the walk to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// The key the lit zone drives, or `None` when nothing visible lit.
+    /// `None` when nothing visible lit.
     Key(Option<String>),
-    /// Go back one zone.
     Back,
-    /// End the walk.
     Quit,
 }
 
@@ -54,12 +49,7 @@ fn parse_answer(line: Option<&str>) -> Answer {
 pub async fn run(args: ZonesArgs) -> Result<()> {
     // The agent writes lighting whenever a device arrives; the walk does not
     // take its lighting lock, so they must not run together.
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    let _agent_lock = crate::agent::exclude().await?;
     let lit: Rgb = args.color.trim_start_matches('#').parse()?;
     let (route, name) = select_device(args.device.as_deref(), &[0x8081]).await?;
     println!("device: {name} ({route})");
@@ -106,7 +96,6 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     Ok(())
 }
 
-/// Ask which key `zone` lit, reading the answer off the async runtime.
 /// `None` at the end of input.
 async fn prompt(zone: LitZone) -> Result<Option<String>> {
     print!(
@@ -126,8 +115,7 @@ async fn prompt(zone: LitZone) -> Result<Option<String>> {
     Ok(line)
 }
 
-/// The zone map as tab-separated `zone_id` (hex) and `key`; an empty key means
-/// nothing visible lit.
+/// An empty key means nothing visible lit.
 fn render(keys: &BTreeMap<u8, Option<String>>) -> String {
     let mut out = String::from("zone_id\tkey\n");
     for (zone_id, key) in keys {

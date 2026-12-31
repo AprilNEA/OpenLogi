@@ -32,33 +32,26 @@ impl Direction {
     }
 }
 
-/// The phase one frame of a slide reports to the Dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SlidePhase {
-    /// The first frame: the Dock starts moving the neighbouring Space in.
+    /// The Dock starts moving the neighbouring Space in.
     Began,
-    /// A later frame: the Dock follows to its progress.
+    /// The Dock follows to the frame's progress.
     Changed,
-    /// The release: the Dock finishes the switch.
+    /// The Dock finishes the switch.
     Ended,
 }
 
-/// One frame of a slide to the neighbouring Space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct SlideFrame {
     pub phase: SlidePhase,
     /// Travel since the slide began, in desktop widths, signed like
     /// [`Direction::sign`].
     pub progress: f64,
-    /// When to post the frame, counted from the first one.
+    /// Counted from the first frame.
     pub at: Duration,
 }
 
-/// The frames that slide one Space over in `direction`, in posting order.
-///
-/// One frame per [`SLIDE_PERIOD`], each covering [`SLIDE_STEP`] of the
-/// distance left, until less than [`SLIDE_RELEASE`] of it remains. The
-/// release then follows one period later at the same progress.
 pub(super) fn slide(direction: Direction) -> Vec<SlideFrame> {
     let mut frames = Vec::new();
     let mut remaining = 1.0;
@@ -85,21 +78,16 @@ pub(super) fn slide(direction: Direction) -> Vec<SlideFrame> {
     frames
 }
 
-/// The clock a slide is paced by and the sink its frames go to.
 pub(super) trait Pace<T> {
     /// Time since a fixed point of this clock.
     fn now(&self) -> Duration;
-    /// Block for `duration`. A sleep can end late.
+    /// A sleep can end late.
     fn sleep(&mut self, duration: Duration);
-    /// Post one frame.
     fn post(&mut self, frame: &T);
 }
 
-/// Post `frames` in order, each at its time from the start of the call.
-///
-/// The wait targets a frame's time from the start, not from the frame
-/// before, so a late wakeup does not delay the frames after it. A frame
-/// that is already due goes out at once.
+/// The wait targets a frame's time from the start, not from the frame before,
+/// so a late wakeup does not delay the frames after it.
 pub(super) fn pace<T>(frames: &[(Duration, T)], out: &mut impl Pace<T>) {
     let start = out.now();
     for (at, frame) in frames {

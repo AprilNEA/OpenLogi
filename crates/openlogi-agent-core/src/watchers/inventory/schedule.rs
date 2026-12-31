@@ -1,12 +1,10 @@
-//! Deterministic scheduling policy for event-first inventory reconciliation.
-
 use std::time::{Duration, Instant, SystemTime};
 
 use openlogi_hid::inventory::PROBE_CACHE_FRESHNESS;
 use openlogi_hid::inventory::events::HidppEventSource;
 
-/// A bounded repair/confirmation retry delay. This keeps the old two-second
-/// cadence only while an explicit lifecycle contract still needs it.
+/// For repair and confirmation passes, only while an explicit lifecycle contract
+/// needs them.
 pub(super) const FAST_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// Pause after an OS node event while the HID interface set settles.
@@ -21,18 +19,16 @@ pub(super) const SYSTEM_RESUME_SETTLE: Duration = Duration::from_millis(400);
 /// Spare time inside [`PROBE_CACHE_FRESHNESS`] for a late timer wake.
 ///
 /// The cache stays fresh through that window and is stale after it. A recovery
-/// scan that waits the whole window, or wakes a moment later, re-walks the
-/// feature table (#1774).
+/// scan that waits the whole window, or wakes a moment later, finds every
+/// device due for a refresh on every scan (#1774).
 const RECOVERY_WAKE_MARGIN: Duration = Duration::from_secs(1);
 
-/// Authoritative recovery cadence when no trustworthy event arrives.
-///
 /// Receiver notifications and OS hotplug can be disabled, unsupported, or
 /// missed across firmware/host transitions. Unified battery has an event, but
 /// legacy `0x1000` and voltage `0x1001` batteries do not. The period sits
 /// [`RECOVERY_WAKE_MARGIN`] inside the probe-cache window so a slightly late
-/// wake still reuses the feature table, keeps those readings on the same
-/// cadence, and does not return to constant full HID scans.
+/// wake still hits the cache, keeps those readings on the same cadence, and
+/// does not return to constant full HID scans.
 pub(super) const RECOVERY_SCAN_PERIOD: Duration =
     PROBE_CACHE_FRESHNESS.saturating_sub(RECOVERY_WAKE_MARGIN);
 
@@ -47,28 +43,18 @@ const WAKE_GAP: Duration = Duration::from_mins(1);
 /// following recovery scans reach; that spacing is intended.
 const FAST_RETRY_LIMIT: u8 = 4;
 
-/// One explicit reason for an authoritative reconciliation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReconcileTrigger {
-    /// First inventory after the agent arms.
     Initial,
-    /// Bounded repair of a failed open/probe or pending miss grace.
     RepairRetry,
-    /// A capture session found a published channel dead.
     DeadChannel,
-    /// A persistent HID++ channel reported lifecycle state.
     HidEvent(HidppEventSource),
-    /// The host HID node set changed.
     Hotplug,
-    /// Native notification or wall/monotonic gap reported system resume.
     SystemResume,
-    /// Volatile setting writes still need their bounded confirmation pass.
     SettingsConfirmation,
-    /// Low-frequency authority for unsupported or missed event paths.
     RecoveryScan,
 }
 
-/// A deadline owned by the inventory worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DeadlinePurpose {
     RepairRetry,
@@ -76,7 +62,6 @@ pub(super) enum DeadlinePurpose {
     RecoveryScan,
 }
 
-/// Scan-start and scan-end clocks for one reconciliation.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ScanClock {
     pub(super) started: Instant,
@@ -117,8 +102,6 @@ impl Schedule {
         }
     }
 
-    /// Next deadline and its purpose.
-    ///
     /// A pending repair retry outranks recovery. The retry is anchored at scan
     /// completion, so a pass that outlasts the recovery period must not look
     /// due first and skip the pause.
@@ -196,9 +179,9 @@ impl Schedule {
         }
     }
 
-    /// Request one delayed settings-confirmation pass. Repeated requests
-    /// coalesce without postponing the deadline or restarting an exhausted
-    /// enumeration budget. Only a delivered confirmation satisfies the request.
+    /// Repeated requests coalesce without postponing the deadline or restarting
+    /// an exhausted enumeration budget. Only a delivered confirmation satisfies
+    /// the request.
     pub(super) fn request_settings_confirmation(&mut self, now: Instant) {
         self.confirmation.get_or_insert(Confirmation::Scheduled {
             due: now + FAST_RETRY_DELAY,
@@ -207,7 +190,6 @@ impl Schedule {
     }
 }
 
-/// Detects suspend by comparing wall and monotonic elapsed time.
 pub(super) struct WakeDetector {
     wall: SystemTime,
     monotonic: Instant,

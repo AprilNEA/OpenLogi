@@ -4,8 +4,7 @@ use openlogi_ipc::{Notice, NoticeKind};
 
 use super::*;
 
-/// The drawn bounds of the card, the device name, and the charge of a
-/// low-battery notice for a device called `name`, in a window sized for it.
+/// The bounds of the card, the device name, and the charge.
 fn drawn_card(cx: &mut TestAppContext, name: &str) -> [Bounds<Pixels>; 3] {
     let view = NoticeView {
         cards: vec![low_battery(1, Some(name), Some(15))],
@@ -130,6 +129,46 @@ fn a_dismissed_card_makes_room_for_one_that_was_waiting() {
     assert_eq!(ids(&shelf.dismiss(4)), vec![1, 2]);
 }
 
+#[cfg(not(target_os = "windows"))]
+fn on_screen(cx: &mut TestAppContext) -> Vec<Vec<u64>> {
+    cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<NoticeView>())
+            .filter_map(|window| window.read(cx).ok().map(|view| ids(&view.cards)))
+            .collect()
+    })
+}
+
+/// GPUI opens a window after `present` returns, so newer cards can arrive
+/// while the window for the older ones is still on its way.
+///
+/// Placing a notice on Windows needs an HWND, which a test window does not
+/// have, so `present` would close every window there.
+#[cfg(not(target_os = "windows"))]
+#[gpui::test]
+fn newer_cards_replace_a_window_that_is_still_opening(cx: &mut TestAppContext) {
+    let _locale = crate::tests::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shelf = Rc::new(RefCell::new(NoticeShelf::default()));
+    let [older, newer] = [1, 2].map(|id| vec![low_battery(id, None, Some(15))]);
+
+    cx.update(|cx| present(cx, &shelf, older.clone()));
+    assert!(
+        on_screen(cx).is_empty(),
+        "the older window is still opening"
+    );
+    cx.update(|cx| present(cx, &shelf, newer));
+    cx.run_until_parked();
+    assert_eq!(on_screen(cx), [[2]], "only the newer cards show");
+
+    cx.update(|cx| present(cx, &shelf, older));
+    cx.update(|cx| present(cx, &shelf, Vec::new()));
+    cx.run_until_parked();
+    assert!(on_screen(cx).is_empty(), "no cards leave no window behind");
+}
+
 #[test]
 fn the_window_fits_its_cards_and_their_shadow() {
     assert_eq!(stack_size(1), size(px(344.0), px(88.0)));
@@ -179,8 +218,6 @@ fn a_low_battery_card_names_the_device_and_its_charge() {
     );
 }
 
-/// A name wider than the card gives way; the charge keeps its size and its
-/// place inside the card.
 #[gpui::test]
 fn a_name_wider_than_the_card_gives_way_to_the_charge(cx: &mut TestAppContext) {
     let _locale = crate::tests::LOCALE_LOCK

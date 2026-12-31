@@ -28,27 +28,23 @@ use tracing::{error, info, warn};
 
 use crate::{EventDisposition, HookError, HookEvent};
 
-/// How long a re-created node can wait to be hooked when neither inotify nor
-/// a device-thread exit announces it.
+/// How long a re-created node can wait to be hooked when neither inotify nor a
+/// device-thread exit announces it.
 const RESCAN_HEARTBEAT: Duration = Duration::from_secs(30);
 
 type Callback = Arc<dyn Fn(HookEvent) -> EventDisposition + Send + Sync>;
 
-/// The handle [`super::Backend`] keeps while the hook runs.
 pub(super) struct Running {
     stop: Arc<AtomicBool>,
-    /// Write end of the supervisor's wake pipe.
     wake_tx: Arc<OwnedFd>,
     thread: thread::JoinHandle<()>,
 }
 
 impl Running {
-    /// Whether the supervisor thread has not exited.
     pub(super) fn is_running(&self) -> bool {
         !self.thread.is_finished()
     }
 
-    /// Stop the supervisor, which stops and joins every device thread.
     pub(super) fn stop(self) {
         self.stop.store(true, Ordering::Relaxed);
         super::signal_pipe(&self.wake_tx);
@@ -58,8 +54,6 @@ impl Running {
     }
 }
 
-/// Hook every mouse present now, then supervise.
-///
 /// Returns [`HookError::NoDeviceFound`] when no hookable mouse is present, as
 /// before supervision existed: on Linux that is also how a missing `input`
 /// group shows up, and callers rely on it to fall back. The agent starts the
@@ -98,16 +92,12 @@ pub(super) fn start(cb: Callback) -> Result<Running, HookError> {
     })
 }
 
-/// Whether a device thread is still reading its node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkerState {
     Running,
     Exited,
 }
 
-/// Whether a worker's claim on its path is over, so the path may be hooked
-/// again.
-///
 /// A running worker keeps its claim even when its node was re-created: it
 /// exits on the hang-up and wakes the supervisor. An exited worker whose node
 /// is unchanged keeps its claim too. That device failed its grab or broke its
@@ -117,14 +107,11 @@ fn claim_is_stale(claimed_node: u64, state: WorkerState, current_node: Option<u6
     state == WorkerState::Exited && current_node != Some(claimed_node)
 }
 
-/// The inode of the node at `path`, or `None` when the node is gone. devtmpfs
-/// gives a re-created node a new inode even when it reuses the path.
+/// devtmpfs gives a re-created node a new inode even when it reuses the path.
 fn node_inode(path: &Path) -> Option<u64> {
     fs::metadata(path).ok().map(|metadata| metadata.ino())
 }
 
-/// The inode of the node `device` was opened from.
-///
 /// Read from the open descriptor, not the path: the node at the path can
 /// already be a re-created one, and recording its inode would make the claim
 /// outlive the node it was taken for.
@@ -133,10 +120,8 @@ fn opened_inode(device: &Device) -> io::Result<u64> {
     Ok(fs::File::from(fd).metadata()?.ino())
 }
 
-/// One device thread and the event node it was started for.
 struct Worker {
     path: PathBuf,
-    /// The inode of the node the worker's device was opened from.
     node: u64,
     /// Set by the worker's [`ExitNotice`] before it wakes the supervisor.
     exited: Arc<AtomicBool>,
@@ -179,7 +164,6 @@ fn join(worker: Worker) {
     }
 }
 
-/// Why [`Supervisor::wait`] returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wake {
     Rescan,
@@ -190,8 +174,6 @@ struct Supervisor {
     cb: Callback,
     stop: Arc<AtomicBool>,
     wake_rx: OwnedFd,
-    /// Shared with [`Running`] and every device thread, which writes to it
-    /// when it exits.
     wake_tx: Arc<OwnedFd>,
     watch: Option<InputDirWatch>,
     workers: Vec<Worker>,
@@ -205,7 +187,6 @@ impl Supervisor {
         // Dropping `self` stops the device threads.
     }
 
-    /// Block until something may have changed, and drain what fired.
     fn wait(&mut self) -> Wake {
         const ERR_FLAGS: libc::c_short = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
         let watch_fd = self.watch.as_ref().map_or(-1, |watch| watch.0.as_raw_fd());
@@ -258,8 +239,6 @@ impl Supervisor {
         Wake::Rescan
     }
 
-    /// Join the workers whose claim is over, then hook every hookable mouse
-    /// that has no worker.
     fn reconcile(&mut self) {
         let stale: Vec<Worker> = self
             .workers
@@ -286,7 +265,6 @@ impl Supervisor {
         }
     }
 
-    /// Start a device thread for `device` and record its claim on `path`.
     fn spawn(&mut self, path: PathBuf, device: Device) -> io::Result<()> {
         let node = opened_inode(&device)?;
         let virtual_device = super::build_virtual_device(&device)?;
@@ -319,8 +297,7 @@ impl Supervisor {
 }
 
 impl Drop for Supervisor {
-    /// Stop and join every device thread. Each one releases its grab when it
-    /// drops its `Device`.
+    /// Each device thread releases its grab when it drops its `Device`.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         for worker in &self.workers {
@@ -332,13 +309,11 @@ impl Drop for Supervisor {
     }
 }
 
-/// An inotify watch on `/dev/input` for new event nodes and for permission
-/// changes on them.
 struct InputDirWatch(OwnedFd);
 
 impl InputDirWatch {
-    /// Watch `/dev/input`, or return `None` (logged) when inotify is
-    /// unavailable. The heartbeat still rescans without it.
+    /// `None` (logged) when inotify is unavailable. The heartbeat still rescans
+    /// without it.
     fn open() -> Option<Self> {
         // SAFETY: inotify_init1 takes only flags and returns a new descriptor
         // or -1.
@@ -371,7 +346,7 @@ impl InputDirWatch {
         Some(Self(fd))
     }
 
-    /// Discard the queued events: every wake rescans all of `/dev/input`.
+    /// Every wake rescans all of `/dev/input`.
     fn drain(&self) {
         let mut buf = [0u8; 4096];
         loop {
@@ -395,9 +370,7 @@ mod tests {
     const NODE: u64 = 41;
     const RECREATED: u64 = 42;
 
-    /// The notice marks the worker exited before it wakes the supervisor, on
-    /// a normal return and on a panic, so the rescan the wake triggers never
-    /// sees the worker as still running.
+    /// The rescan the wake triggers never sees the worker as still running.
     #[test]
     fn exit_notice_marks_exited_before_waking() {
         for panics in [false, true] {
@@ -421,20 +394,16 @@ mod tests {
         }
     }
 
-    /// Every combination of worker state and what is at the path now.
     #[test]
     fn claim_is_stale_truth_table() {
         let cases = [
-            // A running worker keeps its node, whatever is at the path.
             (WorkerState::Running, Some(NODE), false),
             (WorkerState::Running, Some(RECREATED), false),
             (WorkerState::Running, None, false),
             // An exited worker on an unchanged node: a failed grab, not
             // retried on every rescan.
             (WorkerState::Exited, Some(NODE), false),
-            // The node was re-created at the same path: hook it again.
             (WorkerState::Exited, Some(RECREATED), true),
-            // The node is gone: drop the claim.
             (WorkerState::Exited, None, true),
         ];
         for (state, current, stale) in cases {

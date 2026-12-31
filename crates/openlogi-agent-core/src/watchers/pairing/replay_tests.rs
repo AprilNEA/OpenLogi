@@ -1,5 +1,3 @@
-//! Replay-backed proof that the watcher uses its injected hardware context.
-
 use std::sync::Arc;
 use std::time::Duration;
 

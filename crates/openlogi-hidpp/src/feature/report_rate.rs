@@ -9,8 +9,7 @@ use crate::{
     protocol::v20::{ErrorType, Hidpp20Error},
 };
 
-/// The report intervals `0x8060` can express, in milliseconds: one bit each
-/// in [`ReportRateList`].
+/// In milliseconds: one bit each in [`ReportRateList`].
 const REPORT_RATE_MS: RangeInclusive<u8> = 1..=8;
 
 bitflags::bitflags! {
@@ -41,7 +40,6 @@ bitflags::bitflags! {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8060, version = 0)]
 pub struct ReportRateFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -113,7 +111,6 @@ mod tests {
         )
     }
 
-    /// `getReportRate` answering `reply_ms`.
     fn read_rate(reply_ms: u8) -> Result<u8, Hidpp20Error> {
         futures::executor::block_on(async {
             let (feature, handle) = feature().await;

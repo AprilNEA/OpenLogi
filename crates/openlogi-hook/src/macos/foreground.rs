@@ -1,8 +1,4 @@
-//! Frontmost-application tracking on macOS: the `NSWorkspace` activation
-//! observer, the conversion of an `NSRunningApplication` into a
-//! [`ForegroundApp`], and the Safari process snapshot every such read refreshes.
-//!
-//! None of it runs on the tap thread, and all of it runs under an explicit
+//! None of this runs on the tap thread, and all of it runs under an explicit
 //! autorelease pool: its callers have no run loop to drain one.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,8 +17,6 @@ use tracing::error;
 
 use crate::ForegroundApp;
 
-/// Owner of an `NSWorkspace` activation observer.
-///
 /// The notification center retains the registration block. The returned token
 /// identifies that registration; removing it releases the center's block
 /// reference, and dropping the token releases the caller's final reference.
@@ -68,7 +62,6 @@ impl Drop for ForegroundApplicationObserver {
     }
 }
 
-/// Register for `NSWorkspaceDidActivateApplicationNotification`.
 pub(crate) fn watch_frontmost_application_activations(
     on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
 ) -> ForegroundApplicationObserver {
@@ -93,6 +86,7 @@ pub(crate) fn watch_frontmost_application_activations(
                         observe_frontmost_application(app.as_deref(), pool)
                     });
                     on_activation(activation);
+                    crate::pointer::note_activity();
                 }));
                 if result.is_err() {
                     error!("foreground-application activation callback panicked");

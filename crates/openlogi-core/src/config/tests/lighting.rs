@@ -1,5 +1,3 @@
-//! Keyboard RGB and standalone light settings, including colour parsing and its legacy form.
-
 use super::*;
 
 #[test]
@@ -132,10 +130,9 @@ fn hash_prefixed_lighting_color_migrates_to_canonical_hex() {
     assert!(!saved.contains("color = \"#"));
 }
 
-/// A light that takes a command outside the settings app keeps it in the
-/// settings saved for it. A light with none stays without: the agent writes
-/// nothing to it when it reconnects, so saving defaults alongside the one
-/// command would change the controls the user left alone.
+/// A light with no saved settings stays without: the agent writes nothing to it
+/// when it reconnects, so saving defaults alongside the one command would
+/// change the controls the user left alone.
 #[test]
 fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
     use crate::device_order::{DeviceIdentity as Identity, DeviceStableId};

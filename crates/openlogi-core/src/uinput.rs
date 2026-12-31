@@ -1,11 +1,7 @@
-//! The names of the Linux uinput devices OpenLogi creates, and how to
-//! recognize them.
-//!
-//! Pure string data, so it lives here rather than beside the uinput creators
-//! in `openlogi-inject`: the hook must never grab these devices, the
-//! permissions probe must never count them as nodes the user needs access to,
-//! and the probe's crate should not link evdev and zbus to know that.
-//! `openlogi_inject::uinput::builder` creates the devices under these names.
+//! Pure string data, so it lives here rather than beside the uinput creators in
+//! `openlogi-inject`: the hook must never grab these devices, the permissions
+//! probe must never count them as nodes the user needs access to, and the
+//! probe's crate should not link evdev and zbus to know that.
 //!
 //! The name is the one identity a pass-through mouse does not mirror from the
 //! physical device it re-injects — bus, vendor, product, version, and the
@@ -21,11 +17,10 @@
 //! " pad", and "touchpad" select other tablet or touchpad types. "OpenLogi"
 //! contains "pen", so no device name can carry the product name.
 
-/// Prefix of every uinput device name OpenLogi creates.
 const PREFIX: &str = "OL ";
 
-/// Prefix the same devices carried in earlier releases. A development agent
-/// can run next to an older installed agent and must not grab its devices.
+/// From earlier releases. A development agent can run next to an older
+/// installed agent and must not grab its devices.
 const LEGACY_PREFIX: &str = "OpenLogi ";
 
 /// A uinput device OpenLogi creates.
@@ -33,8 +28,7 @@ const LEGACY_PREFIX: &str = "OpenLogi ";
 pub enum Device {
     /// The pass-through mouse that re-injects the events of one grabbed mouse.
     PassThroughMouse,
-    /// The device that synthesizes the keys, clicks, and scrolls of bound
-    /// actions.
+    /// The device that synthesizes the keys, clicks, and scrolls of actions.
     ActionInjector,
 }
 
@@ -43,8 +37,7 @@ impl Device {
     #[cfg(test)]
     const ALL: [Self; 2] = [Self::PassThroughMouse, Self::ActionInjector];
 
-    /// The name the device registers with the kernel, and that libinput, the
-    /// display server, and `xinput` show.
+    /// What libinput, the display server, and `xinput` show.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -54,8 +47,7 @@ impl Device {
     }
 }
 
-/// Whether `name` belongs to a uinput device that OpenLogi created, in this
-/// release or an earlier one.
+/// Whether OpenLogi, in this release or an earlier one, created the device.
 #[must_use]
 pub fn is_own_device(name: &str) -> bool {
     name.starts_with(PREFIX) || name.starts_with(LEGACY_PREFIX)
@@ -65,8 +57,7 @@ pub fn is_own_device(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The substrings mutter 48's X11 backend looks for in a lowercased
-    /// device name to choose a tablet or touchpad type.
+    /// What mutter 48's X11 backend looks for in a lowercased device name.
     const MUTTER_TYPE_WORDS: [&str; 6] = ["eraser", "cursor", " pad", "wacom", "pen", "touchpad"];
 
     #[test]

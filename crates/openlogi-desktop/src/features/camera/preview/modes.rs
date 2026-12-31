@@ -1,15 +1,9 @@
-//! The resolution and frame-rate dropdowns under the live preview.
-//!
-//! One dropdown lists every frame size the camera offers, the other every rate
-//! it offers at the selected size, so neither presents a mode the camera would
-//! refuse. A pick is saved through [`AppState::commit_camera_stream_mode`]; the
-//! preview hears the change and reopens its stream at the new mode.
+//! The rate dropdown lists only what the camera offers at the selected size, so
+//! neither dropdown presents a mode the camera would refuse.
 //!
 //! [`ModePicker`] owns the two [`SelectState`]s, which need a window to exist
 //! and keep their own selection and open/closed state. The preview owns the
-//! facts they show — the camera's modes and the saved choice — and hands them
-//! over each render through [`ModePicker::show`], which only touches a select
-//! whose contents actually differ.
+//! facts they show.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
@@ -27,20 +21,15 @@ use crate::state::AppState;
 use crate::ui::components::control_select;
 use crate::ui::theme::{self, Typography as _};
 
-/// What the dropdowns show for the selected camera.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ModeChoice {
-    /// Where the camera's choice is saved.
     pub(super) config_key: String,
-    /// Every mode the camera offers.
     pub(super) modes: StreamModes,
-    /// The mode the stream resolves to. Always one of `modes`
-    /// ([`StreamModes::resolve`] guarantees it), so a stale saved choice shows
-    /// the default it fell back to.
+    /// Always one of `modes` ([`StreamModes::resolve`] guarantees it), so a
+    /// stale saved choice shows the default it fell back to.
     pub(super) selected: StreamMode,
 }
 
-/// A frame size in the resolution dropdown.
 #[derive(Clone)]
 pub(super) struct ResolutionOption((u32, u32));
 
@@ -56,7 +45,6 @@ impl SelectItem for ResolutionOption {
     }
 }
 
-/// A frame rate in the rate dropdown.
 #[derive(Clone)]
 pub(super) struct RateOption(u32);
 
@@ -74,7 +62,6 @@ impl SelectItem for RateOption {
     }
 }
 
-/// The frame sizes on offer, largest first.
 fn resolution_options(modes: &StreamModes) -> Vec<ResolutionOption> {
     modes
         .resolutions()
@@ -83,7 +70,6 @@ fn resolution_options(modes: &StreamModes) -> Vec<ResolutionOption> {
         .collect()
 }
 
-/// The rates on offer at `resolution`, fastest first.
 fn rate_options(modes: &StreamModes, resolution: (u32, u32)) -> Vec<RateOption> {
     modes
         .rates_at(resolution)
@@ -92,12 +78,11 @@ fn rate_options(modes: &StreamModes, resolution: (u32, u32)) -> Vec<RateOption> 
         .collect()
 }
 
-/// The two dropdowns and the line that says a pick applies to the preview only.
 pub(super) struct ModePicker {
     pub(super) resolution: Entity<SelectState<Vec<ResolutionOption>>>,
     pub(super) rate: Entity<SelectState<Vec<RateOption>>>,
-    /// What was last shown, for the pick handlers: the key to save under and
-    /// the modes to resolve a pick against.
+    /// Kept for the pick handlers: the key to save under and the modes to
+    /// resolve a pick against.
     shown: Option<ModeChoice>,
     _subscriptions: [Subscription; 2],
 }
@@ -118,8 +103,6 @@ impl ModePicker {
         }
     }
 
-    /// Make the dropdowns show `choice`.
-    ///
     /// Called from the preview's render, so it only writes to a select whose
     /// list or selection is not already what it should be: a write notifies,
     /// and rewriting an unchanged select every frame would repaint forever. The
@@ -165,7 +148,6 @@ impl ModePicker {
         }
     }
 
-    /// Save `mode` for the camera the dropdowns are showing.
     fn save(&self, mode: StreamMode, cx: &mut Context<Self>) {
         let Some(shown) = &self.shown else {
             return;
@@ -174,8 +156,6 @@ impl ModePicker {
         AppState::apply(cx, |state| state.commit_camera_stream_mode(&key, mode));
     }
 
-    /// A new size keeps the frame rate when it offers it, and takes the nearest
-    /// one it does offer otherwise ([`StreamModes::with_resolution`]).
     fn on_resolution(
         &mut self,
         _: Entity<SelectState<Vec<ResolutionOption>>>,
@@ -223,19 +203,9 @@ impl Render for ModePicker {
                 .flex_1()
                 .min_w_0()
                 .gap_1()
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(label),
-                )
+                .child(div().text_caption().text_color(pal.text_muted).child(label))
                 // A select's root fills its parent, so give it a control's height.
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(theme::CONTROL_H))
-                        .child(select),
-                )
+                .child(div().w_full().h(px(theme::CONTROL_H)).child(select))
         };
 
         v_flex()

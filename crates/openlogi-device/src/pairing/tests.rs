@@ -398,8 +398,6 @@ async fn failed_bolt_pair_write_cancels_bolt_pairing() {
     assert!(reports[3][5..].iter().all(|byte| *byte == 0));
 }
 
-/// The register writes a Unifying session makes: notification flags, then the
-/// lock-open request.
 fn unifying_setup_reports() -> Vec<Vec<u8>> {
     vec![
         vec![
@@ -423,7 +421,6 @@ fn unifying_setup_reports() -> Vec<Vec<u8>> {
     ]
 }
 
-/// The Unifying lock-close write a failed session ends with.
 fn unifying_close_report() -> Vec<u8> {
     vec![
         SHORT_REPORT_ID,
@@ -436,9 +433,7 @@ fn unifying_close_report() -> Vec<u8> {
     ]
 }
 
-/// Runs a Unifying session against notifications already queued, returning
-/// its result, the events it sent, every register write it made, and how long
-/// it ran. `HidppChannel` reads on an OS thread, so a paused tokio clock would
+/// `HidppChannel` reads on an OS thread, so a paused tokio clock would
 /// auto-advance past its reply timeouts; these tests use the real clock.
 async fn run_unifying_session(
     queued: Vec<HidppMessage>,
@@ -500,8 +495,6 @@ async fn unifying_reports_searching_only_once_the_receiver_confirms_the_lock() {
                     .await
                     .expect("notification setup and lock-open writes");
             }
-            // The lock-open write is acknowledged; the receiver has not said the
-            // lock is open yet, so the UI must not be told to start searching.
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert!(
                 events.try_recv().is_err(),
@@ -575,7 +568,6 @@ async fn a_refused_unifying_lock_fails_the_session_at_once() {
     assert_eq!(reports.last(), Some(&unifying_close_report()));
     assert!(elapsed < LOCK_CONFIRMATION_TIMEOUT, "{elapsed:?}");
 
-    // Closed without ever opening and without a code.
     let (result, events, reports, elapsed) =
         run_unifying_session(vec![unifying_lock(false, 0)]).await;
     assert!(
@@ -604,7 +596,6 @@ async fn a_lock_confirmation_that_beat_the_write_ack_still_counts() {
     assert_eq!(reports, unifying_setup_reports());
 }
 
-/// A Unifying `0x4a` lock-state notification.
 fn unifying_lock(open: bool, error: u8) -> HidppMessage {
     let mut data = [0u8; SHORT_REPORT_LENGTH - 1];
     data[0] = RECEIVER_INDEX;
@@ -614,7 +605,6 @@ fn unifying_lock(open: bool, error: u8) -> HidppMessage {
     HidppMessage::Short(data)
 }
 
-/// A `0x41` device-connection notification for `slot`.
 fn device_connection(slot: u8, established: bool) -> HidppMessage {
     let mut data = [0u8; SHORT_REPORT_LENGTH - 1];
     data[0] = slot;

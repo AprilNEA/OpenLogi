@@ -28,8 +28,6 @@ pub async fn enumerate_standalone(
     Ok(devices)
 }
 
-/// Classifies one enumerated HID node against every standalone driver family
-/// OpenLogi recognizes, in precedence order. `None` when no family claims it.
 pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<StandaloneDevice> {
     if let Some(descriptor) = find_litra(
         device.vendor_id,
@@ -117,8 +115,6 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
     None
 }
 
-/// Reject multiple nodes that the route cannot distinguish safely.
-///
 /// A serial-bearing pair is distinguishable even when two identical lights
 /// share the same VID/PID/usage tuple. An OS-node identity (`id:…`) is only a
 /// transient re-find hint, so two such nodes with the same tuple are

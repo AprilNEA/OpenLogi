@@ -1,6 +1,3 @@
-//! Camera settings: the legacy-key migration, the preview's stream mode, and
-//! camera-triggered automation.
-
 use super::*;
 
 fn camera_controls(brightness: i32) -> openlogi_core::config::CameraControls {
@@ -83,7 +80,6 @@ fn a_chosen_stream_mode_is_saved_and_announced() {
 
     assert_eq!(events, [StateEvent::CameraChanged]);
     assert_eq!(state.camera_stream_mode(STREAM_KEY), Some(mode));
-    // Another camera's choice is its own.
     assert_eq!(state.camera_stream_mode("camera:046d:085e"), None);
 }
 

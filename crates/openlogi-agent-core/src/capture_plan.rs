@@ -27,33 +27,28 @@ use tokio::sync::watch;
 
 use crate::runtime::PointerSelection;
 
-/// Hardware identity of one HID++ capture session.
-///
 /// Equality is the rearm contract: changing any field requires restoring the
 /// old firmware diversion before a replacement session may start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureTarget {
-    /// Physical identity used to serialize firmware ownership even when the
-    /// config entry carrying this device's settings is adopted or renamed.
+    /// Serializes firmware ownership even when the config entry carrying this
+    /// device's settings is adopted or renamed.
     pub physical_key: PhysicalDeviceKey,
     /// HID++ route the session opens.
     pub route: DeviceRoute,
     /// Exact controls and reporting modes the session owns in firmware.
     pub spec: CaptureSpec,
-    /// Orchestrator generation bumped after reconnect or system wake, forcing
-    /// a rearm even when route and diversion still compare equal.
+    /// Bumped after reconnect or system wake, forcing a rearm even when route and
+    /// diversion still compare equal.
     pub rearm_generation: u64,
 }
 
-/// Action resolution and stateful dispatch configuration for captured input.
-///
 /// This may be hot-replaced while [`CaptureTarget`] stays armed. The manager
 /// cancels input lifecycles admitted under the previous value before using the
 /// replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchPlan {
-    /// Current config namespace for actions from this physical device. Unlike
-    /// [`CaptureTarget::physical_key`], this may change when settings are
+    /// Unlike [`CaptureTarget::physical_key`], this may change when settings are
     /// adopted and therefore hot-refreshes without touching firmware.
     pub config_key: String,
     /// Per-button immediate or threshold bindings for this device (per-app effective).
@@ -63,27 +58,22 @@ pub struct DispatchPlan {
     /// keyed by the button its captured swipes dispatch as; empty when none
     /// gestures.
     pub gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
-    /// Back/Forward gesture maps resolved from device-owned HID++ raw XY.
-    /// On Windows the OS hook remains a passive fallback; these maps also
+    /// On Windows and Linux the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// This device's effective thumb-wheel sensitivity (device override or the
     /// app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
-    /// Whether this device's wheel scrolls inverted, so the scrolling the
-    /// agent posts for it — a wheel-hold button's horizontal scroll, and the
-    /// diverted smooth wheel, whose native invert bit has no effect — follows
-    /// it as Logi Options+ does. Read from the
-    /// inversion source the main wheel uses on the device's current link,
-    /// which [`plan_for_device`] cannot see: the orchestrator fills it in,
-    /// as it does `pointer`.
+    /// Applies to the scrolling the agent posts, because the native invert bit has
+    /// no effect on it. The inversion source depends on the device's current link,
+    /// which [`plan_for_device`] cannot see: the orchestrator fills it in, as it
+    /// does `pointer`.
     pub invert_wheel: bool,
     /// This device's effective momentum-scrolling settings (device override
     /// or the app-wide default), carried with each report of its diverted
     /// main wheel.
     pub momentum: MomentumScrolling,
-    /// Pointer context used to select these mouse bindings; absent for the
-    /// explicitly focused policy and keyboard input.
+    /// Absent for the explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
     /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
@@ -145,10 +135,8 @@ impl DeviceCapturePlan {
         self
     }
 
-    /// Hand the `0x1b04` controls in `owned` to another session on the same
-    /// device: they leave every divert set of this plan, and the dispatch map
-    /// keeps resolving them so a press the other session forwards still finds
-    /// its action.
+    /// The dispatch map keeps resolving the released controls, so a press the other
+    /// session forwards still finds its action.
     pub(crate) fn release_controls(&mut self, owned: &BTreeMap<u16, ButtonId>) {
         let spec = &mut self.target.spec;
         let before = spec.divert_buttons.len()
@@ -178,8 +166,6 @@ impl DeviceCapturePlan {
     }
 }
 
-/// Armed capture plans plus the latest route of every online physical device.
-///
 /// Plans omit a disabled device so capture leaves it native. Its route stays
 /// here so a pending restore can follow the mouse onto another receiver.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -189,7 +175,6 @@ pub struct CapturePublication {
 }
 
 impl CapturePublication {
-    /// Plans to arm and the routes restoration may follow.
     #[must_use]
     pub(crate) fn new(
         plans: Vec<DeviceCapturePlan>,
@@ -198,7 +183,6 @@ impl CapturePublication {
         Self { plans, routes }
     }
 
-    /// A publication whose routes are the routes of `plans`.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn from_plans(plans: Vec<DeviceCapturePlan>) -> Self {
@@ -211,20 +195,17 @@ impl CapturePublication {
         Self { plans, routes }
     }
 
-    /// Capture sessions the watcher may arm.
     #[must_use]
     pub(crate) fn plans(&self) -> &[DeviceCapturePlan] {
         &self.plans
     }
 
-    /// Latest route of `key`, including when that device is not being captured.
     #[must_use]
     pub(crate) fn restore_route(&self, key: &PhysicalDeviceKey) -> Option<&DeviceRoute> {
         self.routes.get(key)
     }
 
-    /// Whether a plan here hands the main wheel at `route` to its capture
-    /// session, which then owns that wheel's reporting mode.
+    /// The capture session then owns that wheel's reporting mode.
     #[must_use]
     pub(crate) fn diverts_main_wheel(&self, route: &DeviceRoute) -> bool {
         self.plans
@@ -236,19 +217,22 @@ impl CapturePublication {
 /// Read-only, lossless, coalescing view of the latest capture publication.
 pub type SharedCapturePlans = watch::Receiver<Arc<CapturePublication>>;
 
-/// Middle/Back/Forward gesture maps eligible for device-specific HID++ capture.
-///
 /// macOS gives these controls exclusively to HID++ because Bluetooth-direct
-/// CGEvents may carry no sender identity. Windows requests the same raw-XY
-/// capture opportunistically while retaining its native hook map as fallback.
+/// CGEvents may carry no sender identity. Windows and Linux request the same
+/// raw-XY capture opportunistically while retaining their native hook map as
+/// fallback. Raw XY also keeps the cursor still during the hold, which the hook
+/// cannot: it passes motion through.
 #[must_use]
 pub(crate) fn hidpp_side_gesture_maps_for(
     config: &Config,
     config_key: &str,
     app: Option<&str>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
-    if !cfg!(any(target_os = "macos", target_os = "windows"))
-        || !config.app_settings.capture_mouse_events
+    if !cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )) || !config.app_settings.capture_mouse_events
     {
         return BTreeMap::new();
     }
@@ -263,9 +247,6 @@ pub(crate) fn hidpp_side_gesture_maps_for(
         .collect()
 }
 
-/// Buttons that `config_key` binds unlike the `focused` application while
-/// the pointer selects the bindings of `hovered`.
-///
 /// A per-app override replaces a whole button
 /// ([`Config::effective_bindings`]). Every action that another button
 /// resolves to, whether tap, hold, or swipe, is therefore the one that the
@@ -289,7 +270,6 @@ pub(crate) fn buttons_unlike_focus(
         .collect()
 }
 
-/// `config_key`'s G-Shift layer as bindings.
 pub(crate) fn shift_bindings_for(config: &Config, config_key: &str) -> BTreeMap<ButtonId, Binding> {
     config
         .gshift_overrides(config_key)
@@ -329,12 +309,10 @@ pub fn plan_for_device(
     let bindings = button_bindings_for(config, Some(config_key), app, layout);
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
-    // macOS uses it exclusively, while Windows keeps the hook as fallback.
+    // macOS uses it exclusively, while Windows and Linux keep the hook as
+    // fallback.
     let oshook = oshook_gestures_for(config, Some(config_key), app);
     let side_gesture_bindings = hidpp_side_gesture_maps_for(config, config_key, app);
-    // One direction map per HID++ source in gesture mode — several may
-    // gesture at once, each armed with its own raw-XY divert (the capture
-    // target below derives the CIDs to divert from this map's keys).
     let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), app);
     let mut divert_gesture_buttons = Vec::new();
     if os_mouse_hook_available {
@@ -394,7 +372,7 @@ pub fn plan_for_device(
                 let action = binding.click_action();
                 // Gesture sources have no host-visible firmware action, so any
                 // single binding needs the divert. `None` leaves them native.
-                if GESTURE_SOURCE_BUTTONS.iter().any(|(_, source)| source == button) {
+                if GESTURE_SOURCE_BUTTONS.map(|(_, b)| b).contains(button) {
                     action != Action::None
                 } else {
                     action != default_binding(*button)
@@ -433,6 +411,9 @@ pub fn plan_for_device(
                 // its current link, so the orchestrator fills it in.
                 divert_main_wheel: None,
                 onboard: None,
+                // Needs to know which sessions the device gets, so the
+                // orchestrator fills it in.
+                release_leaks: false,
             },
             rearm_generation,
         },
@@ -467,8 +448,6 @@ mod tests {
         }
     }
 
-    /// Only a plan that hands its main wheel to capture marks that wheel as
-    /// owned, and only for its own route.
     #[test]
     fn a_publication_diverts_only_the_wheel_its_plan_hands_to_capture() {
         let other = DeviceRoute::Bolt {
@@ -489,8 +468,6 @@ mod tests {
         assert!(!CapturePublication::default().diverts_main_wheel(&route()));
     }
 
-    /// A device's dispatch carries its own momentum-scrolling settings, and
-    /// a device without them the app-wide default.
     #[test]
     fn the_dispatch_carries_the_devices_momentum_settings() {
         let mut config = Config::default();
@@ -532,8 +509,6 @@ mod tests {
         )
     }
 
-    /// The plan the orchestrator builds for a G502 LIGHTSPEED: its bindings
-    /// and its onboard target see the same layout.
     fn g502_plan(config: &Config) -> DeviceCapturePlan {
         let layout = &openlogi_core::binding::G502_LIGHTSPEED;
         super::plan_for_device(
@@ -1165,7 +1140,11 @@ mod tests {
         cfg.set_gesture_mode("2b042", ButtonId::MiddleClick, true);
 
         let plan = plan_for_device(&cfg, "2b042", route(), None, 0, true);
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert_eq!(
                 plan.dispatch
                     .side_gesture_bindings
@@ -1341,7 +1320,11 @@ mod tests {
 
         let plan = plan_for_device(&cfg, "2b042", route(), None, 0, false);
         assert!(plan.target.spec.divert_gesture_buttons.is_empty());
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
+        if cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )) {
             assert!(
                 plan.dispatch
                     .side_gesture_bindings

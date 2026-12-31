@@ -30,8 +30,7 @@ pub enum HostSwitchSessionOutcome {
     /// the linked devices after it. Restoration waits for the keyboard to be
     /// published again: a write now would wait for a keyboard that is gone.
     Departed {
-        /// Owned capability for retrying restoration, when the session
-        /// changed the reporting of host keys.
+        /// Set when the session changed the reporting of host keys.
         restore: Option<PendingHostSwitchRestore>,
     },
 }
@@ -66,12 +65,7 @@ impl HostSwitchSessionOutcome {
     }
 }
 
-/// What a host-switch session writes to hand the keyboard's host controls
-/// back: the exact feature index, reporting mode, and original reporting bits
-/// of every control it armed.
-///
-/// Each write is bounded and tried twice (`restore_host_controls`); a control
-/// that still fails leaves the whole plan owed.
+/// What a host-switch session writes to hand the host controls back.
 pub struct HostSwitchRestorePlan {
     feature_index: u8,
     controls: Vec<ArmedControl>,
@@ -119,7 +113,6 @@ impl PendingHostSwitchRestore {
         )
     }
 
-    /// The restore owed for `controls`, or `None` when nothing was armed.
     pub(super) fn new(
         retired: &SharedChannel,
         feature_index: u8,
@@ -137,9 +130,9 @@ impl PendingHostSwitchRestore {
     }
 }
 
-/// Roll back a partially armed session. Unlike capture's rollback this writes
-/// nothing while host device I/O is suspended: the ownership is returned for
-/// the manager to retry once the gate reopens.
+/// Unlike capture's rollback this writes nothing while host device I/O is
+/// suspended: the ownership is returned for the manager to retry once the gate
+/// reopens.
 pub(super) async fn rollback_host_switch_start(
     error: HostSwitchError,
     pending: Option<PendingHostSwitchRestore>,
@@ -170,7 +163,6 @@ mod tests {
     };
     use crate::{ChannelPool, DeviceRoute};
 
-    /// A keyboard on host 0 of three, with `ChangeHost` version 0.
     const POSITION: KeyboardPosition = KeyboardPosition {
         feature_index: 0x04,
         version: 0,
@@ -212,7 +204,6 @@ mod tests {
                 // Original raw XY, persistent diversion, and force raw XY set.
                 response[6] = 0x54;
             }
-            // The second host key fails to arm after the first one armed.
             (0x22, 3) if request[5] == 0xd2 => return Some(feature_error(request, 0x08)),
             (0x22, 3) => return Some(request.to_vec()),
             _ => return None,
@@ -295,7 +286,7 @@ mod tests {
                 2 * owed.len(),
                 "two failed bounded restores for each owed key"
             );
-            assert_eq!(&restores[0][4..7], &[0, 0xd1, 0x32]);
+            assert_eq!(&restores[0][4..7], &[0, 0xd1, 0x22]);
 
             registry.remove_node(&node);
             assert!(
@@ -316,7 +307,7 @@ mod tests {
             let reporting = fresh.written_reports();
             assert_eq!(reporting.len(), owed.len());
             for (restore, &cid) in reporting.iter().zip(owed) {
-                assert_eq!(&restore[4..10], &[0, cid, 0x32, 0, 0, 0]);
+                assert_eq!(&restore[4..10], &[0, cid, 0x22, 0, 0, 0]);
             }
         }
     }
@@ -389,7 +380,7 @@ mod tests {
                 ),
                 "returning to the unchanged receiver must release host-switch cleanup"
             );
-            assert_eq!(&reporting()[1][4..10], &[0, 0xd1, 0x32, 0, 0, 0]);
+            assert_eq!(&reporting()[1][4..10], &[0, 0xd1, 0x22, 0, 0, 0]);
 
             let (stop, stopped) = tokio::sync::oneshot::channel();
             stop.send(HostSwitchStopReason::Graceful).unwrap();

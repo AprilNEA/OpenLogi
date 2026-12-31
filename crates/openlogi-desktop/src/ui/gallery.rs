@@ -26,8 +26,7 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, segment_track, stacked_row,
-    toggle_row,
+    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows, stacked_row, toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
@@ -38,7 +37,6 @@ use super::theme::{
 
 const TITLE: &str = "OpenLogi Component Gallery";
 
-/// Run the isolated development gallery application.
 pub(crate) fn run() {
     let app = gpui_kit::application().with_assets(crate::app_assets::AppAssets);
     app.run(|cx| {
@@ -69,16 +67,20 @@ pub(crate) fn run() {
             cx.new(|cx| Root::new(view, window, cx).bg(cx.theme().background))
         });
 
-        match opened {
-            Ok(handle) => {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-                cx.activate(true);
-            }
-            Err(error) => {
-                tracing::error!(%error, "could not open component gallery");
-                cx.quit();
-            }
-        }
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| match opened {
+                Ok(handle) => {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    cx.activate(true);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "could not open component gallery");
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -120,7 +122,6 @@ struct ComponentGallery {
     entry_auto: bool,
 }
 
-/// Where the gallery's slider row starts, and what it marks as the default.
 const ROW_DEFAULT: u8 = 14;
 
 impl ComponentGallery {
@@ -247,6 +248,7 @@ impl ComponentGallery {
             .child(self.slider_panel(pal))
             .child(self.slider_row_panel(pal, cx))
             .child(Self::battery_panel(pal))
+            .child(Self::divided_rows_panel(pal))
             .child(gallery_panel(
                 "Status and retry",
                 IconName::Settings,
@@ -403,7 +405,8 @@ impl ComponentGallery {
         gallery_panel(
             "ProfileTab",
             IconName::Eye,
-            segment_track(pal)
+            h_flex()
+                .gap_1()
                 .child(
                     ProfileTab::new("gallery-profile-default", "Default")
                         .selected(self.profile_selected == 0)
@@ -550,8 +553,6 @@ impl ComponentGallery {
         )
     }
 
-    /// A value typed in exactly, with a chip before it that hands the value
-    /// to the device, as on the camera page.
     fn entry_row(&self, pal: Palette, cx: &mut Context<Self>) -> SliderRow {
         let auto = self.entry_auto;
         SliderRow::new(
@@ -593,6 +594,19 @@ impl ComponentGallery {
         .disabled(auto)
     }
 
+    fn divided_rows_panel(pal: Palette) -> gpui::Div {
+        gallery_panel(
+            "divided_rows",
+            IconName::Menu,
+            divided_rows(
+                ["First row", "Second row", "Third row"]
+                    .map(|label| div().text_body().child(label)),
+                pal,
+            ),
+            pal,
+        )
+    }
+
     fn battery_panel(pal: Palette) -> gpui::Div {
         let battery = |percentage, level, status| BatteryInfo {
             percentage,
@@ -604,11 +618,10 @@ impl ComponentGallery {
             IconName::Battery,
             v_flex()
                 .gap_3()
-                .child(BatteryIndicator::summary(&battery(
-                    Some(78),
-                    BatteryLevel::Good,
-                    BatteryStatus::Discharging,
-                )))
+                .child(BatteryIndicator::status(
+                    &battery(Some(78), BatteryLevel::Good, BatteryStatus::Discharging),
+                    true,
+                ))
                 .child(BatteryIndicator::status(
                     &battery(Some(100), BatteryLevel::Full, BatteryStatus::Full),
                     true,
@@ -629,11 +642,10 @@ impl ComponentGallery {
                     &battery(None, BatteryLevel::Good, BatteryStatus::Discharging),
                     true,
                 ))
-                .child(BatteryIndicator::summary(&battery(
-                    Some(35),
-                    BatteryLevel::Unknown,
-                    BatteryStatus::Error,
-                ))),
+                .child(BatteryIndicator::status(
+                    &battery(Some(35), BatteryLevel::Unknown, BatteryStatus::Error),
+                    true,
+                )),
             pal,
         )
     }
@@ -643,53 +655,51 @@ impl ComponentGallery {
         let view = cx.entity();
         div().w_full().child(
             PanelCard::new(
-            "Carousel",
-            Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
-            // Enough cards to overflow, so the faded edge shows on the panel.
-            div().w_full().child(
-                Carousel::new("gallery-carousel", rems(12.))
-                    .len(6)
-                    .selected(selected)
-                    .surface(pal.panel)
-                    .render_item(move |index, selected, _, cx| {
-                        let pal = theme::palette(cx);
-                        let view = view.clone();
-                        ChoiceCard::new(
-                            ("gallery-carousel-card", index),
-                            format!("Card {}", index + 1),
-                        )
+                "Carousel",
+                Icon::new(IconName::GalleryVerticalEnd).text_color(pal.text_muted),
+                // Enough cards to overflow, so the faded edge shows on the panel.
+                div().w_full().child(
+                    Carousel::new("gallery-carousel", rems(12.))
+                        .len(6)
                         .selected(selected)
-                        .size_full()
-                        .p_3()
-                        .rounded(pal.card_radius)
-                        .border_1()
-                        .border_color(if selected {
-                            theme::accent()
-                        } else {
-                            pal.border
+                        .surface(pal.panel)
+                        .render_item(move |index, selected, _, cx| {
+                            let pal = theme::palette(cx);
+                            let view = view.clone();
+                            ChoiceCard::new(
+                                ("gallery-carousel-card", index),
+                                format!("Card {}", index + 1),
+                            )
+                            .selected(selected)
+                            .size_full()
+                            .p_3()
+                            .rounded(pal.card_radius)
+                            .border_1()
+                            .border_color(if selected {
+                                theme::accent()
+                            } else {
+                                pal.border
+                            })
+                            .bg(pal.control)
+                            .items_center()
+                            .justify_center()
+                            .text_body()
+                            .child(format!("Card {}", index + 1))
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.carousel_selected = index;
+                                    cx.notify();
+                                });
+                            })
+                            .into_any_element()
                         })
-                        .bg(pal.control)
-                        .items_center()
-                        .justify_center()
-                        .text_body()
-                        .child(format!("Card {}", index + 1))
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.carousel_selected = index;
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element()
-                    })
-                    .on_select(cx.listener(|this, index: &usize, _, cx| {
-                        this.carousel_selected = *index;
-                        cx.notify();
-                    })),
-            ),
-        )
-        // A title suffix, as the Pointer tab's momentum-scrolling card shows
-        // its platform notice.
-        .title_suffix(Tag::secondary().small().child("Tag")),
+                        .on_select(cx.listener(|this, index: &usize, _, cx| {
+                            this.carousel_selected = *index;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .title_suffix(Tag::secondary().small().child("Tag")),
         )
     }
 }
@@ -756,8 +766,6 @@ fn choice_card(id: &'static str, label: &'static str, selected: bool, pal: Palet
         .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .gap_1()
-        // A preview strip above the label: the stacked shape the settings
-        // pickers rely on.
         .child(div().h(px(6.)).rounded_full().bg(pal.border))
         .child(div().text_body().child(label))
 }

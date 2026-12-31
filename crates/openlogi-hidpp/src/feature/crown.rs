@@ -56,8 +56,6 @@ bitflags::bitflags! {
     }
 }
 
-/// How crown events are reported.
-///
 /// The wire's `0` is the write-side "leave unchanged" sentinel, kept out of
 /// this enum: [`SetCrownMode`] says "unchanged" with `None`, and a response
 /// answering `0` for the current mode is [`Hidpp20Error::UnsupportedResponse`]
@@ -73,8 +71,8 @@ pub enum ReportingMode {
     Diverted = 2,
 }
 
-/// The crown's ratchet mode. The wire's `0` sentinel is kept out of the enum
-/// for the same reason as [`ReportingMode`]'s.
+/// The wire's `0` sentinel is kept out of the enum for the same reason as
+/// [`ReportingMode`]'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -132,8 +130,6 @@ impl CrownMode {
     }
 }
 
-/// Mode settings to write with [`set_mode`](CrownFeature::set_mode).
-///
 /// `None` leaves a setting unchanged — encoded as the wire's `0` sentinel, so
 /// "set it to 0" is unrepresentable rather than a silent no-op. The rotation
 /// timeout is clipped to `0x40` by the device.
@@ -156,10 +152,8 @@ pub struct SetCrownMode {
 #[derive(Feature)]
 #[creatable(id = 0x4600, version = 0)]
 pub struct CrownFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<CrownEvent>,
 }
 
@@ -181,11 +175,6 @@ impl CrownFeature {
         CrownMode::from_payload(&payload)
     }
 
-    /// Sets the crown's mode.
-    ///
-    /// Divert the crown ([`ReportingMode::Diverted`]) for [`CrownEvent`]s to be
-    /// emitted.
-    ///
     /// The spec's `SetMode` response merely echoes the request bytes — `None`
     /// sentinels included — so it carries no statement about the device's
     /// resulting mode and is deliberately not decoded (a `None` field's echo

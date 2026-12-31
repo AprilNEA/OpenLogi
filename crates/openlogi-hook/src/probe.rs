@@ -1,10 +1,7 @@
-//! Pointer and display-geometry queries for Flow's pointer thread.
-//!
-//! [`PointerProbe`] reads the cursor, the held modifier keys and the display
-//! bounds, and moves the cursor. All of them share the platform's native
-//! desktop coordinate space, in which the displays tile without overlap:
-//! global display points on macOS, root-window pixels on X11, and the
-//! virtual-screen coordinates that Win32 reports to this process on Windows.
+//! All queries share the platform's native desktop coordinate space, in which
+//! the displays tile without overlap: global display points on macOS,
+//! root-window pixels on X11, and the virtual-screen coordinates that Win32
+//! reports to this process on Windows.
 //!
 //! On Windows this space differs from [`CursorPosition`](crate::CursorPosition),
 //! which divides by each monitor's DPI scale to match GPUI. Two displays with
@@ -27,7 +24,7 @@ use crate::windows::probe as platform;
 pub struct DesktopPoint {
     /// Horizontal coordinate, increasing rightward.
     pub x: f64,
-    /// Vertical coordinate, increasing downward.
+    /// Increasing downward.
     pub y: f64,
 }
 
@@ -45,8 +42,8 @@ pub struct DisplayBounds {
 }
 
 impl DisplayBounds {
-    /// Whether `point` lies on this display. The left and top edges are
-    /// inside; the right and bottom edges belong to the next display.
+    /// The left and top edges are inside; the right and bottom edges belong to the
+    /// next display.
     #[must_use]
     pub fn contains(&self, point: DesktopPoint) -> bool {
         point.x >= self.x
@@ -77,8 +74,6 @@ pub enum WarpError {
     Rejected(#[source] std::io::Error),
 }
 
-/// Blocking pointer and display queries, owned by one thread.
-///
 /// A call can wait for a window-server round trip. Call it from a dedicated
 /// thread, never from a [`Hook`](crate::Hook) callback or an async task.
 pub struct PointerProbe {
@@ -89,8 +84,6 @@ pub struct PointerProbe {
 }
 
 impl PointerProbe {
-    /// Open the probe for the current desktop session.
-    ///
     /// `None` when this session cannot report or move the cursor: a native
     /// Wayland session, an X11 session whose display is unreachable, or a
     /// platform without a backend.
@@ -106,8 +99,7 @@ impl PointerProbe {
         }
     }
 
-    /// Read the cursor position and the held modifiers. `None` when the window
-    /// system does not answer.
+    /// `None` when the window system does not answer.
     pub fn state(&mut self) -> Option<PointerState> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
@@ -119,8 +111,7 @@ impl PointerProbe {
         }
     }
 
-    /// Read the bounds of every active display. Empty when the window system
-    /// does not answer.
+    /// Empty when the window system does not answer.
     pub fn displays(&mut self) -> Vec<DisplayBounds> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
@@ -132,8 +123,6 @@ impl PointerProbe {
         }
     }
 
-    /// Move the cursor to `to`, which must lie on an active display.
-    ///
     /// # Errors
     ///
     /// [`WarpError::OutsideDisplays`] when no active display contains `to`, and

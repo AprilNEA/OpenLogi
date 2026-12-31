@@ -17,7 +17,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 
-/// The window-system choice captured before opening a transient indicator.
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {
     #[cfg(target_os = "linux")]
@@ -26,7 +25,6 @@ pub(crate) enum IndicatorBackend {
 }
 
 impl IndicatorBackend {
-    /// Prefer layer-shell only on Wayland and until the compositor refuses it.
     pub(crate) fn current() -> Self {
         #[cfg(target_os = "linux")]
         if placement::on_wayland() && !layer_shell_refused() {
@@ -35,7 +33,7 @@ impl IndicatorBackend {
         Self::Plain
     }
 
-    /// Window options in preference order, retaining the original as fallback.
+    /// In preference order, retaining the original as fallback.
     pub(crate) fn windows(self, plain: gpui::WindowOptions) -> Vec<gpui::WindowOptions> {
         match self {
             #[cfg(target_os = "linux")]
@@ -45,30 +43,27 @@ impl IndicatorBackend {
     }
 }
 
-/// Open the first of `alternatives` that shows a window, returning the first
-/// window it opened.
-///
 /// Each alternative is a whole set of windows, best first. Within a set, one
 /// window that fails to open must not sink the others; a set that opens none
 /// gives way to the next. A refusal the compositor repeats for the rest of the
 /// process ends its set at once.
-pub(crate) fn open_first<W, H>(
+pub(crate) async fn open_first<W, H>(
     alternatives: Vec<Vec<W>>,
-    open: impl FnMut(W) -> anyhow::Result<H>,
+    open: impl AsyncFnMut(W) -> anyhow::Result<H>,
 ) -> Option<H> {
-    open_first_with(alternatives, open, refused_for_good)
+    open_first_with(alternatives, open, refused_for_good).await
 }
 
-fn open_first_with<W, H>(
+async fn open_first_with<W, H>(
     alternatives: Vec<Vec<W>>,
-    mut open: impl FnMut(W) -> anyhow::Result<H>,
+    mut open: impl AsyncFnMut(W) -> anyhow::Result<H>,
     refused_for_good: impl Fn(&anyhow::Error) -> bool,
 ) -> Option<H> {
     let last = alternatives.len().saturating_sub(1);
     for (index, windows) in alternatives.into_iter().enumerate() {
         let mut first = None;
         for window in windows {
-            match open(window) {
+            match open(window).await {
                 Ok(handle) => {
                     first.get_or_insert(handle);
                 }
@@ -87,8 +82,6 @@ fn open_first_with<W, H>(
     None
 }
 
-/// Set once the compositor has refused a layer-shell surface.
-///
 /// GPUI binds the compositor's globals once, when it connects, so a refusal
 /// holds for the life of the process. Asking again would only be refused
 /// again, and each refused request leaves behind the `wl_surface` GPUI
@@ -96,8 +89,8 @@ fn open_first_with<W, H>(
 #[cfg(target_os = "linux")]
 static LAYER_SHELL_REFUSED: AtomicBool = AtomicBool::new(false);
 
-/// Whether `error` is the compositor refusing a layer-shell surface, which
-/// it then does for the rest of the process. A refusal is remembered.
+/// The compositor then refuses for the rest of the process, so a refusal is
+/// remembered.
 #[cfg(target_os = "linux")]
 fn refused_for_good(error: &anyhow::Error) -> bool {
     let refused = error
@@ -115,8 +108,6 @@ const fn refused_for_good(_error: &anyhow::Error) -> bool {
     false
 }
 
-/// Whether the compositor has refused a layer-shell surface, so asking for
-/// another is pointless.
 #[cfg(target_os = "linux")]
 pub(crate) fn layer_shell_refused() -> bool {
     LAYER_SHELL_REFUSED.load(Ordering::Relaxed)
@@ -134,9 +125,36 @@ pub fn configure_application() {
     }
 }
 
-/// Make the transparent ring panel borderless, remove its native shadow, and
-/// keep a click on it from making it the key window.
-///
+#[cfg(target_os = "macos")]
+fn configure_ns_window(window: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::{NSPanel, NSWindowStyleMask};
+
+    // Only write styleMask when it differs: rewriting an identical style mask
+    // forces AppKit to rebuild window chrome/backing state on reused panels.
+    if window.styleMask() != NSWindowStyleMask::NonactivatingPanel {
+        window.setStyleMask(NSWindowStyleMask::NonactivatingPanel);
+    }
+    if window.hasShadow() {
+        window.setHasShadow(false);
+    }
+    if let Some(panel) = window.downcast_ref::<NSPanel>() {
+        panel.setBecomesKeyOnlyIfNeeded(true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn configure_ring_ns_window(window: &objc2_app_kit::NSWindow) {
+    use objc2_app_kit::NSWindowAnimationBehavior;
+
+    configure_ns_window(window);
+    // Disable AppKit's utility-window fade on orderOut/orderFront so hiding
+    // clears NSWindowOcclusionState::Visible immediately (stopping GPUI's
+    // CVDisplayLink) and rapid re-invocations never collide with a fade-out.
+    if window.animationBehavior() != NSWindowAnimationBehavior::None {
+        window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    }
+}
+
 /// A panel becomes key when it is clicked unless it becomes key only if
 /// needed, and a key non-activating panel takes the keyboard from the
 /// frontmost app. The agent posts a slot's shortcut while the clicked ring is
@@ -146,16 +164,106 @@ pub fn configure_application() {
 #[cfg(target_os = "macos")]
 pub fn configure_windows() {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSPanel, NSWindowStyleMask};
+    use objc2_app_kit::NSApplication;
 
     if let Some(marker) = MainThreadMarker::new() {
         for window in NSApplication::sharedApplication(marker).windows() {
-            window.setStyleMask(NSWindowStyleMask::NonactivatingPanel);
-            window.setHasShadow(false);
-            if let Some(panel) = window.downcast_ref::<NSPanel>() {
-                panel.setBecomesKeyOnlyIfNeeded(true);
-            }
+            configure_ns_window(&window);
         }
+    }
+}
+
+/// In AppKit points. Converts CoreGraphics' global top-left coordinates to
+/// AppKit's global bottom-left space.
+#[cfg(target_os = "macos")]
+pub(crate) fn primary_screen_height() -> Option<f64> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    screens
+        .firstObject()
+        .map(|screen| screen.frame().size.height)
+}
+
+/// Operations that trigger AppKit resize/move/display delegate callbacks
+/// (`setFrame:display:`, `display`) run on this handle **outside** `App::update`
+/// so GPUI's synchronous callbacks can borrow `App` cleanly to resync scale
+/// factor, viewport size, and paint the new frame before `orderFront:`.
+#[cfg(target_os = "macos")]
+pub(crate) struct MacRingWindow {
+    window: objc2::rc::Retained<objc2_app_kit::NSWindow>,
+    view: objc2::rc::Retained<objc2_app_kit::NSView>,
+}
+
+#[cfg(target_os = "macos")]
+impl MacRingWindow {
+    /// Draws once while ordered out so Metal pipelines and SVG assets are warm
+    /// before the first invocation.
+    pub(crate) fn warm_up(&self) {
+        configure_ring_ns_window(&self.window);
+        self.view.setNeedsDisplay(true);
+        self.view.display();
+        self.window.orderOut(None);
+    }
+
+    pub(crate) fn place_and_show(&self, rect: placement::CocoaRect) {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+        // If replacing an already-visible ring, order out first so the prior
+        // session cannot flash at the new coordinates before the redraw lands.
+        if self.window.isVisible() {
+            self.window.orderOut(None);
+        }
+        configure_ring_ns_window(&self.window);
+        let frame = NSRect::new(
+            NSPoint::new(rect.x, rect.y),
+            NSSize::new(rect.width, rect.height),
+        );
+        if self.window.frame() != frame {
+            self.window.setFrame_display(frame, false);
+        }
+        self.view.setNeedsDisplay(true);
+        self.view.display();
+        self.window.orderFront(None);
+    }
+}
+
+/// `None` for headless test windows or off the main thread.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "borrow GPUI's live NSView from AppKitWindowHandle on the main thread"
+)]
+pub(crate) fn mac_ring_window(window: &gpui::Window) -> Option<MacRingWindow> {
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let _mtm = MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    // SAFETY: `window` is borrowed on the main thread, so its `GPUIView`
+    // (`NSView`) is alive for the duration of this call; `retain` extends
+    // ownership safely via `Retained<NSView>`.
+    let view_ref = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let ns_window = view_ref.window()?;
+    let view = Retained::from(view_ref);
+    Some(MacRingWindow {
+        window: ns_window,
+        view,
+    })
+}
+
+/// AppKit notifies GPUI's `windowDidChangeOcclusionState:` without `Visible`,
+/// which stops `CVDisplayLink` until the panel is ordered front again.
+#[cfg(target_os = "macos")]
+pub(crate) fn hide_ring_window(window: &gpui::Window) {
+    if let Some(mac_window) = mac_ring_window(window) {
+        mac_window.window.orderOut(None);
     }
 }
 
@@ -167,8 +275,7 @@ pub fn configure_application() {}
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn configure_windows() {}
 
-/// Owner of the native click-away event monitor; dropping it removes the
-/// monitor. Create and drop on the main thread.
+/// Create and drop on the main thread.
 #[cfg(target_os = "macos")]
 pub struct ClickAwayMonitor(objc2::rc::Retained<objc2::runtime::AnyObject>);
 
@@ -185,9 +292,6 @@ impl Drop for ClickAwayMonitor {
     }
 }
 
-/// Invoke `on_mouse_down` for every mouse-down that macOS delivers to *other*
-/// applications, for as long as the returned monitor is held.
-///
 /// Global `NSEvent` monitors never see events routed to this process's own
 /// windows and cannot consume the events they observe — together exactly the
 /// ring's click-away contract: clicks on the ring keep hitting the GPUI
@@ -219,12 +323,12 @@ pub fn watch_clicks_outside(_on_mouse_down: impl Fn() + 'static) -> Option<Click
     None
 }
 
-/// One display's global geometry, in the same top-left-origin global point
-/// space that `openlogi_hook::cursor_position()` reports.
+/// In the same top-left-origin global point space that
+/// `openlogi_hook::cursor_position()` reports.
 #[cfg(not(target_os = "windows"))]
 pub struct CursorDisplay {
-    /// Native display id; on macOS the `CGDirectDisplayID`, numerically equal
-    /// to GPUI's `DisplayId` for the same display.
+    /// On macOS the `CGDirectDisplayID`, numerically equal to GPUI's `DisplayId`
+    /// for the same display.
     pub id: u64,
     /// Global origin (top-left corner) of the display, in points.
     pub origin: (f64, f64),
@@ -232,8 +336,6 @@ pub struct CursorDisplay {
     pub size: (f64, f64),
 }
 
-/// Find the display whose global bounds contain the point `(x, y)`.
-///
 /// GPUI's `PlatformDisplay::bounds()` zeroes every display's origin (window
 /// bounds are display-relative), so mapping a global cursor position to its
 /// display has to go through CoreGraphics.
@@ -276,12 +378,9 @@ pub fn display_containing(_x: f64, _y: f64) -> Option<CursorDisplay> {
     None
 }
 
-/// The part of `display` that windows may use — without the menu bar and the
-/// Dock — in the display's own top-left-origin points.
-///
-/// AppKit reports this per `NSScreen`, in its own bottom-left-origin global
-/// space; [`placement::usable_in_display`] finds the screen that is `display`
-/// and translates.
+/// Without the menu bar and the Dock, in the display's own top-left-origin
+/// points. AppKit reports this per `NSScreen`, in its own bottom-left-origin
+/// global space.
 #[cfg(target_os = "macos")]
 pub fn usable_area(display: &CursorDisplay) -> Option<gpui::Bounds<gpui::Pixels>> {
     use objc2::MainThreadMarker;
@@ -320,26 +419,26 @@ pub fn usable_area(_display: &CursorDisplay) -> Option<gpui::Bounds<gpui::Pixels
 mod tests {
     use std::cell::RefCell;
 
+    use futures_lite::future::block_on;
+
     use super::*;
 
-    /// A window that opens as `name`, or fails to with `reason`.
     type Attempt = (&'static str, Result<(), &'static str>);
 
-    /// Open `alternatives`, recording each window tried; `refusal` is the one
-    /// failure the compositor repeats for good.
+    /// `refusal` is the one failure the compositor repeats for good.
     fn open(
         alternatives: Vec<Vec<Attempt>>,
         refusal: &'static str,
     ) -> (Option<&'static str>, Vec<&'static str>) {
         let tried = RefCell::new(Vec::new());
-        let opened = open_first_with(
+        let opened = block_on(open_first_with(
             alternatives,
-            |(name, outcome)| {
+            async |(name, outcome)| {
                 tried.borrow_mut().push(name);
                 outcome.map(|()| name).map_err(anyhow::Error::msg)
             },
             |error| error.to_string() == refusal,
-        );
+        ));
         (opened, tried.into_inner())
     }
 
@@ -417,16 +516,19 @@ mod tests {
     fn a_layer_shell_refusal_ends_its_set_and_is_remembered() {
         assert!(!refused_for_good(&anyhow::anyhow!("lost its output")));
         let mut tried = Vec::new();
-        let opened = open_first(vec![vec!["left", "right"], vec!["fallback"]], |name| {
-            tried.push(name);
-            if name == "fallback" {
-                Ok(name)
-            } else {
-                Err(anyhow::Error::from(
-                    gpui::layer_shell::LayerShellNotSupportedError,
-                ))
-            }
-        });
+        let opened = block_on(open_first(
+            vec![vec!["left", "right"], vec!["fallback"]],
+            async |name| {
+                tried.push(name);
+                if name == "fallback" {
+                    Ok(name)
+                } else {
+                    Err(anyhow::Error::from(
+                        gpui::layer_shell::LayerShellNotSupportedError,
+                    ))
+                }
+            },
+        ));
         assert_eq!(opened, Some("fallback"));
         assert_eq!(tried, ["left", "fallback"]);
         assert!(layer_shell_refused());

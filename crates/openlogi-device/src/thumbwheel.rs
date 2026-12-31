@@ -6,14 +6,10 @@
 //! (HID++ events) — there is no "report taps but keep scrolling" mode. So the
 //! capture session diverts the wheel whenever the user's thumbwheel config
 //! leaves its defaults (click bound, rotation rebound, or sensitivity changed),
-//! and re-synthesises horizontal scroll from the rotation deltas to keep
-//! scrolling working.
+//! and the agent re-synthesises horizontal scroll from the rotation deltas to
+//! keep scrolling working.
 //!
-//! `hidpp 0.2` ships no typed wrapper, so we re-implement the functions
-//! OpenLogi needs: `getThumbwheelInfo` (capabilities — notably whether the wheel
-//! reports a single tap), `getThumbwheelStatus` (the reporting state to hand
-//! back), `setThumbwheelReporting` (enter/leave diverted mode), and decode the
-//! unsolicited `thumbwheelEvent`. Wire format from `x2150_thumbwheel_v0.pdf`.
+//! Wire format from `x2150_thumbwheel_v0.pdf`.
 
 use std::sync::Arc;
 
@@ -27,16 +23,11 @@ use serde::{Deserialize, Serialize};
 /// `Thumbwheel` HID++ feature ID.
 pub const FEATURE_ID: u16 = 0x2150;
 
-/// `getThumbwheelInfo` function ID.
 const FN_GET_INFO: u8 = 0;
-/// `getThumbwheelStatus` function ID.
 const FN_GET_STATUS: u8 = 1;
-/// `setThumbwheelReporting` function ID.
 const FN_SET_REPORTING: u8 = 2;
 
-/// Reporting-mode value: native HID scroll.
 const MODE_NATIVE: u8 = 0;
-/// Reporting-mode value: diverted to HID++ events.
 const MODE_DIVERTED: u8 = 1;
 
 /// `c_single_tap` capability bit in `getThumbwheelInfo` byte 5.
@@ -87,10 +78,10 @@ pub enum RotationStatus {
 }
 
 impl RotationStatus {
-    /// Decode `thumbwheelEvent` byte 4. A value outside the four the spec
-    /// defines stays [`RotationStatus::Other`], as in the typed `hidpp`
-    /// wrapper: reading it as `Inactive` would claim a settled wheel and let
-    /// the report's tap bit fire a bound action.
+    /// A value outside the four the spec defines stays
+    /// [`RotationStatus::Other`], as in the typed `hidpp` wrapper: reading it
+    /// as `Inactive` would claim a settled wheel and let the report's tap bit
+    /// fire a bound action.
     #[must_use]
     fn from_byte(byte: u8) -> Self {
         match byte {
@@ -102,17 +93,14 @@ impl RotationStatus {
         }
     }
 
-    /// Whether this report says the wheel is at rest, the only status on
-    /// which a tap bit is the user's own. A roll's reports, its `Stop`
-    /// included, carry the tap bit of the contact that rolled the wheel, and
-    /// an unrecognised status does not say the wheel is settled.
+    /// Whether this report says the wheel is at rest. An unrecognised status
+    /// does not say the wheel is settled.
     #[must_use]
     pub fn is_at_rest(self) -> bool {
         matches!(self, Self::Inactive)
     }
 
-    /// Whether the roll this report belongs to is still under way after it:
-    /// the roll began or continued here, and its `Stop` is still to come.
+    /// Whether the roll this report belongs to is still under way after it.
     /// An unrecognised status leaves no roll open, so one such report cannot
     /// hold back the next tap on a settled wheel.
     #[must_use]
@@ -137,8 +125,7 @@ pub struct WheelResolution {
 }
 
 impl WheelResolution {
-    /// Resolutions a wheel did not report, scaling increments through
-    /// unchanged.
+    /// Resolutions a wheel did not report.
     pub const UNKNOWN: Self = Self {
         native_res: 0,
         diverted_res: 0,
@@ -175,10 +162,8 @@ impl ThumbwheelInfo {
     /// device — the physical direction represented by
     /// [`ButtonId::ThumbwheelScrollUp`](openlogi_core::binding::ButtonId::ThumbwheelScrollUp).
     ///
-    /// HID++ `0x2150` defines `default_dir = 0` as positive toward left/back
-    /// and `1` as positive toward right/front. The value varies by model, so
-    /// captured input must consult it instead of assigning meaning to the raw
-    /// sign globally.
+    /// `default_dir` varies by model, so captured input must consult it
+    /// instead of assigning meaning to the raw sign globally.
     #[must_use]
     pub fn positive_is_forward(self) -> bool {
         self.default_dir == 1
@@ -195,7 +180,6 @@ pub enum ReportingMode {
 }
 
 impl ReportingMode {
-    /// The `setThumbwheelReporting` byte 0 value for this mode.
     fn to_byte(self) -> u8 {
         match self {
             Self::Native => MODE_NATIVE,
@@ -227,9 +211,6 @@ impl ThumbwheelStatus {
     }
 }
 
-/// The reporting state to hand back when undiverting a wheel whose status
-/// before diversion was `original`.
-///
 /// A diverter borrows the reporting state, so it returns the mode and the
 /// rotation sign it found. That includes a wheel found diverted: another
 /// HID++ client that diverted it keeps receiving its reports. Nothing on the
@@ -262,12 +243,7 @@ pub struct ThumbwheelEvent {
     pub proxy: bool,
 }
 
-/// Decode a channel message into a [`ThumbwheelEvent`] when it is the
-/// unsolicited `0x2150` `thumbwheelEvent` (function `0`) for
-/// `(device_index, feature_index)`.
-///
-/// Returns `None` for request responses (`software_id != 0`) and messages from
-/// a different device or feature.
+/// Decode an unsolicited `thumbwheelEvent` (function `0`).
 #[must_use]
 pub fn decode_event(
     msg: &v20::Message,
@@ -292,11 +268,9 @@ pub fn decode_event(
     })
 }
 
-/// Byte 0 of a diverted Gestures2 thumb-wheel (gesture 46) step report.
 const GESTURE46_STEP_MARK: u8 = 0x23;
 
-/// The signed step a diverted Gestures2 thumb-wheel (gesture 46) report
-/// carries, or `None` for any other report on that feature.
+/// The signed step of a diverted Gestures2 thumb-wheel (gesture 46) report.
 ///
 /// Reverse-engineered from an MX Master (`wpid` `0x4041`), since there is no
 /// public spec for `0x6501` event layouts: a step report is
@@ -326,9 +300,6 @@ pub fn decode_gesture46_step(
 }
 
 /// `Thumbwheel` accessor bound to one device + resolved feature index.
-///
-/// Construct with the feature index from the device's root feature
-/// (`get_feature(`[`FEATURE_ID`]`)`). Cheap to clone (an `Arc` plus two indices).
 #[derive(Clone)]
 pub struct Thumbwheel {
     chan: Arc<HidppChannel>,
@@ -347,14 +318,12 @@ impl Thumbwheel {
         }
     }
 
-    /// The feature index this accessor talks to — used to match unsolicited
-    /// events in [`decode_event`].
+    /// The feature index this accessor talks to.
     #[must_use]
     pub fn feature_index(&self) -> u8 {
         self.feature_index
     }
 
-    /// Send a feature function call carrying a full long-message payload.
     async fn call(&self, function_id: u8, params: [u8; 16]) -> Result<[u8; 16], Hidpp20Error> {
         let response = self
             .chan
@@ -389,16 +358,14 @@ impl Thumbwheel {
         ThumbwheelStatus::from_payload(&self.call(FN_GET_STATUS, [0; 16]).await?)
     }
 
-    /// Enter diverted reporting; wheel events then arrive on this feature
-    /// index instead of moving the native scroll.
+    /// Enter diverted reporting.
     pub async fn divert(&self, direction: WheelDirection) -> Result<(), Hidpp20Error> {
         self.set_reporting(ReportingMode::Diverted, direction).await
     }
 
-    /// Hand the wheel's reporting state back: write `status`, normally
-    /// [`status_to_restore`] of the status read before diverting.
-    /// `setThumbwheelReporting` always writes the mode and the rotation sign
-    /// together, so both come from `status`.
+    /// Hand back `status`, normally [`status_to_restore`] of the status read
+    /// before diverting. `setThumbwheelReporting` always writes the mode and
+    /// the rotation sign together, so both come from `status`.
     pub async fn restore(&self, status: ThumbwheelStatus) -> Result<(), Hidpp20Error> {
         self.set_reporting(status.mode, status.direction).await
     }
@@ -416,8 +383,7 @@ impl Thumbwheel {
     }
 }
 
-/// Rotation sign for diverted wheel reports, relative to the wheel's
-/// `default_dir`.
+/// Rotation sign relative to the wheel's `default_dir`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelDirection {
     /// Report rotation with the wheel's default sign.
@@ -502,9 +468,6 @@ mod tests {
         assert!(info(1).positive_is_forward());
     }
 
-    /// The roll's own `Stop` reports no rotation — it is the release — so
-    /// rotation alone cannot tell a settled wheel from one that just stopped.
-    /// An unrecognised status says neither.
     #[test]
     fn only_an_inactive_report_is_at_rest() {
         assert!(RotationStatus::Inactive.is_at_rest());
@@ -520,7 +483,6 @@ mod tests {
         let p = [0u8; 16];
         // software_id != 0 marks a request response, not an event.
         assert_eq!(decode_event(&event(0, 5, p), 2, 6), None);
-        // Wrong feature index.
         assert_eq!(decode_event(&event(0, 0, p), 2, 9), None);
     }
 
@@ -561,7 +523,6 @@ mod tests {
                 assert_eq!(status_to_restore(Some(original)), original);
             }
         }
-        // Nothing was read, so nothing claims the wheel: native, default sign.
         assert_eq!(
             status_to_restore(None),
             ThumbwheelStatus {
