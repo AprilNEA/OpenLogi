@@ -66,7 +66,7 @@ async fn watch(orchestrator: Arc<Mutex<Orchestrator>>, sources: LiveSources) {
                     let now = Instant::now();
                     orchestrator.expire_live_keys(now);
                     let paths = orchestrator.key_picture_paths();
-                    orchestrator.set_picture_revisions(pictures.poll(&paths));
+                    orchestrator.set_picture_revisions(&pictures.poll(&paths));
                     let reads = orchestrator.live_key_reads(now);
                     (reads, orchestrator.live_reads_in_flight())
                 };

@@ -1,18 +1,130 @@
 //! Keeping the versions of the pictures on keys current, whatever their file
 //! systems do.
 
-use std::collections::{BTreeSet, VecDeque};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::warn;
 
-use super::PictureRevisions;
+use super::{FileRevision, PictureRevisions};
+
+/// The version a lookup found, `None` for a file that cannot be read.
+type Version = Option<FileRevision>;
 
 /// Reads the version of one picture. May block for as long as its share is
 /// gone.
-type Read = dyn Fn(PathBuf) -> PictureRevisions + Send + Sync;
+type Read = dyn Fn(&Path) -> Version + Send + Sync;
+
+/// How far the lookup of one picture is. `last` is the version the lookup
+/// before it found, which stays the picture's version until this one ends;
+/// `None` before the first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LookupState {
+    /// Waits for a thread; the lowest `turn` is looked up first.
+    Queued { turn: u64, last: Option<Version> },
+    /// A thread is looking it up, for as long as its share is gone.
+    Reading { last: Option<Version> },
+    /// Looked up, and not queued again yet.
+    Known(Version),
+}
+
+impl LookupState {
+    fn version(self) -> Option<Version> {
+        match self {
+            Self::Queued { last, .. } | Self::Reading { last } => last,
+            Self::Known(version) => Some(version),
+        }
+    }
+}
+
+/// The lookup of every picture on the keys, and of those taken off them
+/// while they were being read.
+#[derive(Debug, Default)]
+struct Lookups {
+    states: BTreeMap<PathBuf, LookupState>,
+    next_turn: u64,
+}
+
+impl Lookups {
+    /// Look `path` up again once those queued before it had their turn.
+    /// `false`, changing nothing, for one that is queued or being read.
+    fn queue(&mut self, path: &Path) -> bool {
+        let turn = self.next_turn;
+        match self.states.entry(path.to_owned()) {
+            Entry::Vacant(new) => {
+                new.insert(LookupState::Queued { turn, last: None });
+            }
+            Entry::Occupied(mut known) => {
+                let LookupState::Known(version) = *known.get() else {
+                    return false;
+                };
+                known.insert(LookupState::Queued {
+                    turn,
+                    last: Some(version),
+                });
+            }
+        }
+        self.next_turn += 1;
+        true
+    }
+
+    /// The picture queued longest, which is being read from now on.
+    fn start_next(&mut self) -> Option<PathBuf> {
+        let (_, path, state, last) = self
+            .states
+            .iter_mut()
+            .filter_map(|(path, state)| match *state {
+                LookupState::Queued { turn, last } => Some((turn, path, state, last)),
+                LookupState::Reading { .. } | LookupState::Known(_) => None,
+            })
+            .min_by_key(|(turn, ..)| *turn)?;
+        *state = LookupState::Reading { last };
+        Some(path.clone())
+    }
+
+    /// The lookup of `path` found `version`. `false`, changing nothing, for a
+    /// picture that is not being read.
+    fn finish(&mut self, path: &Path, version: Version) -> bool {
+        match self.states.get_mut(path) {
+            Some(state @ LookupState::Reading { .. }) => {
+                *state = LookupState::Known(version);
+                true
+            }
+            Some(LookupState::Queued { .. } | LookupState::Known(_)) | None => false,
+        }
+    }
+
+    /// Forget the versions of the pictures not in `paths`. A read under way
+    /// cannot be called off, so it stays, and is not started twice.
+    fn keep_only(&mut self, paths: &BTreeSet<PathBuf>) {
+        self.states.retain(|path, state| {
+            if paths.contains(path) {
+                return true;
+            }
+            if let LookupState::Reading { last } = state {
+                *last = None;
+                return true;
+            }
+            false
+        });
+    }
+
+    fn is_queued(&self) -> bool {
+        let mut states = self.states.values();
+        states.any(|state| matches!(state, LookupState::Queued { .. }))
+    }
+
+    fn versions(&self) -> PictureRevisions {
+        let states = self.states.iter();
+        PictureRevisions(
+            states
+                .filter_map(|(path, state)| Some((path.clone(), state.version()?)))
+                .collect(),
+        )
+    }
+}
 
 /// Follows the versions of the pictures on keys, for a caller that polls once
 /// a second.
@@ -24,83 +136,60 @@ type Read = dyn Fn(PathBuf) -> PictureRevisions + Send + Sync;
 /// thread per picture hangs.
 pub struct PictureWatch {
     read: Arc<Read>,
-    known: PictureRevisions,
-    /// Pictures waiting for a lookup, the longest waiting first.
-    waiting: Arc<Mutex<VecDeque<PathBuf>>>,
-    /// Pictures waiting or being looked up.
-    pending: BTreeSet<PathBuf>,
-    done: Sender<PictureRevisions>,
-    results: Receiver<PictureRevisions>,
+    /// Shared with the threads looking pictures up, which end once it is gone.
+    lookups: Arc<Mutex<Lookups>>,
 }
 
 impl Default for PictureWatch {
     fn default() -> Self {
-        Self::read_with(|path| PictureRevisions::read([path]))
+        Self::read_with(|path| PictureRevisions::read([path.to_owned()]).revision(path))
     }
 }
 
 impl PictureWatch {
-    fn read_with(read: impl Fn(PathBuf) -> PictureRevisions + Send + Sync + 'static) -> Self {
-        let (done, results) = channel();
+    fn read_with(read: impl Fn(&Path) -> Version + Send + Sync + 'static) -> Self {
         Self {
             read: Arc::new(read),
-            known: PictureRevisions::default(),
-            waiting: Arc::default(),
-            pending: BTreeSet::new(),
-            done,
-            results,
+            lookups: Arc::default(),
         }
     }
 
     /// The versions of `paths` read so far, and start reading them again.
     /// Touches no file itself, so it never blocks: what it starts shows in a
     /// later poll. A picture whose lookup hangs keeps the version last read.
-    pub fn poll(&mut self, paths: &BTreeSet<PathBuf>) -> &PictureRevisions {
-        for read in self.results.try_iter() {
-            for (path, revision) in read.0 {
-                self.pending.remove(&path);
-                self.known.0.insert(path, revision);
-            }
-        }
-        self.known.0.retain(|path, _| paths.contains(path));
-
-        let mut waiting = lock(&self.waiting);
-        waiting.retain(|path| {
-            let wanted = paths.contains(path);
-            if !wanted {
-                self.pending.remove(path);
-            }
-            wanted
-        });
+    pub fn poll(&mut self, paths: &BTreeSet<PathBuf>) -> PictureRevisions {
+        let mut lookups = lock(&self.lookups);
+        lookups.keep_only(paths);
+        let versions = lookups.versions();
         for path in paths {
-            if self.pending.insert(path.clone()) {
-                waiting.push_back(path.clone());
-            }
+            lookups.queue(path);
         }
-        let idle = waiting.is_empty();
-        drop(waiting);
-        if !idle {
+        let queued = lookups.is_queued();
+        drop(lookups);
+        if queued {
             self.start_reader();
         }
-        &self.known
+        versions
     }
 
-    /// Look up the waiting pictures on a thread of its own rather than a
+    /// Look up the queued pictures on a thread of its own rather than a
     /// runtime's pool, which a lookup that hangs would keep from shutting
     /// down.
     fn start_reader(&self) {
-        let (read, waiting) = (Arc::clone(&self.read), Arc::clone(&self.waiting));
-        let done = self.done.clone();
+        let (read, lookups) = (Arc::clone(&self.read), Arc::downgrade(&self.lookups));
         let started = std::thread::Builder::new()
             .name("openlogi-picture-watch".into())
             .spawn(move || {
-                loop {
-                    let Some(path) = lock(&waiting).pop_front() else {
+                while let Some(path) = lookups
+                    .upgrade()
+                    .and_then(|lookups| lock(&lookups).start_next())
+                {
+                    // Holds no lock and no watch while it may hang.
+                    let version = read(&path);
+                    let Some(lookups) = lookups.upgrade() else {
                         break;
                     };
-                    if done.send(read(path)).is_err() {
-                        break;
-                    }
+                    lock(&lookups).finish(&path, version);
                 }
             });
         if let Err(error) = started {
@@ -109,13 +198,13 @@ impl PictureWatch {
     }
 }
 
-fn lock(waiting: &Mutex<VecDeque<PathBuf>>) -> MutexGuard<'_, VecDeque<PathBuf>> {
-    waiting.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock(lookups: &Mutex<Lookups>) -> MutexGuard<'_, Lookups> {
+    lookups.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -128,7 +217,7 @@ mod tests {
         reached: impl Fn(&PictureRevisions) -> bool,
     ) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !reached(watch.poll(paths)) {
+        while !reached(&watch.poll(paths)) {
             assert!(Instant::now() < deadline, "{what} within 5 s");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -142,15 +231,76 @@ mod tests {
         let answered = Mutex::new(answered);
         let watch = PictureWatch::read_with(move |path| {
             if path.starts_with("share") {
-                let _ = begun.send(path.clone());
+                let _ = begun.send(path.to_owned());
                 let _ = answered
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .recv();
             }
-            PictureRevisions::read([path])
+            PictureRevisions::read([path.to_owned()]).revision(path)
         });
         (answer, hanging, watch)
+    }
+
+    /// Only the steps one lookup takes are possible: a picture is not queued
+    /// twice, nor while it is read, no read ends that did not start, and the
+    /// version last found stays until the next one is.
+    #[test]
+    fn picture_lookups_refuse_steps_out_of_order() {
+        let version = |len| {
+            Some(FileRevision {
+                modified: None,
+                len,
+            })
+        };
+        let (logo, other) = (Path::new("logo.png"), Path::new("other.png"));
+        let known = |lookups: &Lookups| lookups.versions().revision(logo);
+        let mut lookups = Lookups::default();
+
+        assert!(!lookups.finish(logo, version(1)), "never queued");
+        assert_eq!(lookups.start_next(), None);
+
+        assert!(lookups.queue(logo));
+        assert!(!lookups.queue(logo), "already queued");
+        assert!(!lookups.finish(logo, version(1)), "queued, not being read");
+        assert!(lookups.queue(other));
+
+        assert_eq!(lookups.start_next().as_deref(), Some(logo), "queued first");
+        assert!(!lookups.queue(logo), "being read");
+        assert_eq!(lookups.start_next().as_deref(), Some(other));
+        assert_eq!(lookups.start_next(), None, "both are being read");
+        assert_eq!(known(&lookups), None);
+
+        assert!(lookups.finish(logo, version(1)));
+        assert!(!lookups.finish(logo, version(2)), "that read ended");
+        assert_eq!(known(&lookups), version(1));
+
+        assert!(lookups.queue(logo));
+        assert_eq!(known(&lookups), version(1), "kept while queued");
+        assert_eq!(lookups.start_next().as_deref(), Some(logo));
+        assert_eq!(known(&lookups), version(1), "kept while read");
+        assert!(lookups.finish(logo, version(2)));
+        assert_eq!(known(&lookups), version(2));
+    }
+
+    /// Taken off the keys while it is read, a picture has no version left, and
+    /// back on them it waits for that same read.
+    #[test]
+    fn a_picture_taken_off_the_keys_while_read_is_not_read_twice() {
+        let logo = Path::new("logo.png");
+        let mut lookups = Lookups::default();
+        assert!(lookups.queue(logo));
+        assert_eq!(lookups.start_next().as_deref(), Some(logo));
+        assert!(lookups.finish(logo, None));
+        assert!(lookups.queue(logo));
+        assert_eq!(lookups.start_next().as_deref(), Some(logo));
+        assert_ne!(lookups.versions(), PictureRevisions::default());
+
+        lookups.keep_only(&BTreeSet::new());
+        assert_eq!(lookups.versions(), PictureRevisions::default());
+        assert!(!lookups.queue(logo), "still being read");
+        assert!(lookups.finish(logo, None));
+        assert!(lookups.queue(logo));
     }
 
     fn local_picture() -> (tempfile::TempDir, PathBuf) {
@@ -176,7 +326,7 @@ mod tests {
         poll_until(&mut watch, &paths, "the local picture is read", |read| {
             read.revision(&local).is_some()
         });
-        let first = watch.poll(&paths).clone();
+        let first = watch.poll(&paths);
 
         std::fs::write(&local, b"replaced, and longer").expect("picture replaced");
         poll_until(&mut watch, &paths, "the replaced picture is seen", |read| {
@@ -224,6 +374,6 @@ mod tests {
         poll_until(&mut watch, &paths, "the picture is read", |read| {
             read.revision(&local).is_some()
         });
-        assert_eq!(*watch.poll(&BTreeSet::new()), PictureRevisions::default());
+        assert_eq!(watch.poll(&BTreeSet::new()), PictureRevisions::default());
     }
 }

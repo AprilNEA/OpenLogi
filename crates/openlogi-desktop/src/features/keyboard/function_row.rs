@@ -393,7 +393,7 @@ impl FunctionRowView {
                 else {
                     continue;
                 };
-                let read = watch.poll(&paths).clone();
+                let read = watch.poll(&paths);
                 let applied = this.update(cx, |view, cx| {
                     let old = std::mem::replace(&mut view.picture_revisions, read);
                     if reload_replaced_pictures(&old, &view.picture_revisions, cx) {
