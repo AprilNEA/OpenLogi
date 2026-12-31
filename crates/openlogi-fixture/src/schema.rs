@@ -206,25 +206,19 @@ pub struct ProfileDeviceSettings {
     /// Headset sidetone (`0x8300`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub sidetone: ProfileSetting<SidetoneLevel>,
-    /// Microphone gain (field 1 of `0x8370`) read state. Defaults to
-    /// unsupported so profiles recorded before it existed keep loading.
+    /// Microphone gain (field 1 of `0x8370`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub mic_gain: ProfileSetting<MicGain>,
     /// Microphone mute (field 0 of `0x8370`) read state, `true` when muted.
-    /// Defaults to unsupported so profiles recorded before it existed keep
-    /// loading.
     #[serde(default = "ProfileSetting::unsupported")]
     pub mic_mute: ProfileSetting<bool>,
-    /// Microphone headphone volume (`0x8360`) read state. Defaults to
-    /// unsupported so profiles recorded before it existed keep loading.
+    /// Microphone headphone volume (`0x8360`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub headphone_volume: ProfileSetting<HeadphoneVolume>,
-    /// Microphone polar pattern (`0x8330`) read state. Defaults to
-    /// unsupported so profiles recorded before it existed keep loading.
+    /// Microphone polar pattern (`0x8330`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub mic_pattern: ProfileSetting<MicPattern>,
-    /// Microphone blend (`0x8350`) read state. Defaults to unsupported so
-    /// profiles recorded before it existed keep loading.
+    /// Microphone blend (`0x8350`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub mic_blend: ProfileSetting<MicBlend>,
     /// RGB keyboard-lighting write support.

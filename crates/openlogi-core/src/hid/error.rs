@@ -307,35 +307,25 @@ pub enum HidppOperation {
     ReadSidetone,
     /// Write the `0x8300` sidetone level.
     WriteSidetone,
-    /// Read the `0x8370` microphone gain. Appended after `WriteSidetone` —
-    /// variant order is wire format.
+    /// Read the `0x8370` microphone gain.
     ReadMicGain,
-    /// Write the `0x8370` microphone gain. Appended after `ReadMicGain` —
-    /// variant order is wire format.
+    /// Write the `0x8370` microphone gain.
     WriteMicGain,
-    /// Read the `0x8370` microphone mute. Appended after `WriteMicGain` —
-    /// variant order is wire format.
+    /// Read the `0x8370` microphone mute.
     ReadMicMute,
-    /// Write the `0x8370` microphone mute. Appended after `ReadMicMute` —
-    /// variant order is wire format.
+    /// Write the `0x8370` microphone mute.
     WriteMicMute,
-    /// Read the `0x8360` microphone headphone volume. Appended after
-    /// `WriteMicMute` — variant order is wire format.
+    /// Read the `0x8360` microphone headphone volume.
     ReadHeadphoneVolume,
-    /// Write the `0x8360` microphone headphone volume. Appended after
-    /// `ReadHeadphoneVolume` — variant order is wire format.
+    /// Write the `0x8360` microphone headphone volume.
     WriteHeadphoneVolume,
-    /// Read the `0x8330` microphone polar pattern. Appended after
-    /// `WriteHeadphoneVolume` — variant order is wire format.
+    /// Read the `0x8330` microphone polar pattern.
     ReadMicPattern,
-    /// Write the `0x8330` microphone polar pattern. Appended after
-    /// `ReadMicPattern` — variant order is wire format.
+    /// Write the `0x8330` microphone polar pattern.
     WriteMicPattern,
-    /// Read the `0x8350` microphone blend. Appended after `WriteMicPattern` —
-    /// variant order is wire format.
+    /// Read the `0x8350` microphone blend.
     ReadMicBlend,
-    /// Write the `0x8350` microphone blend. Appended last — variant order is
-    /// wire format.
+    /// Write the `0x8350` microphone blend.
     WriteMicBlend,
 }
 

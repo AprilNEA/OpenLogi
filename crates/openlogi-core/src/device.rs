@@ -237,30 +237,20 @@ pub struct Capabilities {
     /// crosses the IPC and the persisted identity.
     #[serde(default)]
     pub drag_hold: bool,
-    /// A microphone's input gain can be read and changed — field 1 of HID++
-    /// `0x8370 MicSettings`. Appended after `drag_hold`: crosses the IPC
-    /// and the persisted identity.
+    /// Field 1 of HID++ `0x8370 MicSettings`: the input gain.
     #[serde(default)]
     pub mic_gain: bool,
-    /// A microphone can be muted and unmuted — field 0 of HID++ `0x8370
-    /// MicSettings`. Appended after `mic_gain`: crosses the IPC and the
-    /// persisted identity.
+    /// Field 0 of HID++ `0x8370 MicSettings`: the mute.
     #[serde(default)]
     pub mic_mute: bool,
-    /// A microphone's headphone output level can be read and changed —
-    /// HID++ `0x8360 HeadphoneVolume`. Appended after `mic_mute`: crosses
-    /// the IPC and the persisted identity.
+    /// HID++ `0x8360 HeadphoneVolume`: a microphone's own headphone output.
     #[serde(default)]
     pub headphone_volume: bool,
-    /// A microphone's polar pattern can be read and changed — HID++
-    /// `0x8330 PolarPattern`. Appended after `headphone_volume`: crosses the
-    /// IPC and the persisted identity.
+    /// HID++ `0x8330 PolarPattern`.
     #[serde(default)]
     pub mic_pattern: bool,
-    /// What a microphone's headphone output plays, from only the microphone
-    /// to only the computer, can be read and changed — HID++ `0x8350 Blend`.
-    /// Appended after `mic_pattern`: crosses the IPC and the persisted
-    /// identity.
+    /// HID++ `0x8350 Blend`: what a microphone's headphone output plays, from only
+    /// the microphone to only the computer.
     #[serde(default)]
     pub mic_blend: bool,
 }

@@ -88,7 +88,6 @@ pub enum PolarPattern {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8330, version = 0)]
 pub struct PolarPatternFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -117,7 +116,6 @@ impl PolarPatternFeature {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8350, version = 0)]
 pub struct BlendFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -150,7 +148,6 @@ impl BlendFeature {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8360, version = 0)]
 pub struct HeadphoneVolumeFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -176,7 +173,6 @@ impl HeadphoneVolumeFeature {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8370, version = 0)]
 pub struct MicSettingsFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
