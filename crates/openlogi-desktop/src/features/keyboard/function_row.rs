@@ -1865,10 +1865,10 @@ fn image_or_fallback(
     pal: &Palette,
 ) -> AnyElement {
     match img_path {
-        Some(path) if path.exists() => {
+        Some(path) => {
             crate::services::assets::ScaledImage::exact(path, img_w, img_h).into_any_element()
         }
-        Some(_) | None => div()
+        None => div()
             .w(px(img_w))
             .h(px(160.))
             .rounded_md()
