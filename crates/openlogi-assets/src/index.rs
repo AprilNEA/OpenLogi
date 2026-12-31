@@ -25,7 +25,7 @@
 //! files generated before `modelIds` existed simply omit it, so it defaults
 //! to empty and lookups fall back to `modelId`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -40,7 +40,9 @@ pub const INDEX_NAME: &str = "index.json";
 #[derive(Debug, Deserialize)]
 pub struct Index {
     pub schema_version: u32,
-    pub devices: HashMap<String, DeviceEntry>,
+    /// Every depot by name. Ordered, so a lookup that several depots match
+    /// gives the same answer each time the index is loaded.
+    pub devices: BTreeMap<String, DeviceEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,18 +157,29 @@ impl Index {
     /// on the same device. Scanning every listed model id also catches a
     /// transport whose bolt pid differs from the depot's primary — the
     /// MX Master 3S reports `b034` over BTLE, listed alongside `b043`.
-    /// Matching on the trailing bolt PID is still unambiguous in practice
-    /// because Logitech reserves PID ranges per product family.
+    ///
+    /// Regional models can share every pid: `g913` (European key layouts) and
+    /// `g915` (US) do, and their renders differ. Among such depots, the one
+    /// named after the first word of `codename`, the firmware's own name for
+    /// the device, wins; when none is, the first by depot name does.
     #[must_use]
-    pub fn find_by_model_id_suffix(&self, suffix: &str) -> Option<(&str, &DeviceEntry)> {
+    pub fn find_by_model_id_suffix(
+        &self,
+        suffix: &str,
+        codename: Option<&str>,
+    ) -> Option<(&str, &DeviceEntry)> {
         let suffix_lower = suffix.to_ascii_lowercase();
+        let model = codename
+            .and_then(|name| name.split_whitespace().next())
+            .map(str::to_ascii_lowercase);
         self.devices
             .iter()
-            .find(|(_, entry)| {
+            .filter(|(_, entry)| {
                 entry
                     .model_id_candidates()
                     .any(|id| id.to_ascii_lowercase().ends_with(&suffix_lower))
             })
+            .min_by_key(|(depot, _)| depot.split('_').next() != model.as_deref())
             .map(|(depot, entry)| (depot.as_str(), entry))
     }
 
@@ -188,7 +201,7 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     fn entry(model_id: &str, display_name: &str) -> DeviceEntry {
         DeviceEntry {
@@ -206,7 +219,7 @@ mod tests {
     }
 
     fn index_of(depot: &str, entry: DeviceEntry) -> Index {
-        let mut devices = HashMap::new();
+        let mut devices = BTreeMap::new();
         devices.insert(depot.to_string(), entry);
         Index {
             schema_version: 1,
@@ -282,7 +295,7 @@ mod tests {
         e.model_ids = vec!["2b043".into(), "2b034".into()];
         let index = index_of("mx_master_3s", e);
         assert_eq!(
-            index.find_by_model_id_suffix("b034").map(|(d, _)| d),
+            index.find_by_model_id_suffix("b034", None).map(|(d, _)| d),
             Some("mx_master_3s")
         );
     }
@@ -308,7 +321,7 @@ mod tests {
         }"#;
         let index: Index = serde_json::from_str(json).expect("parse modelIds index");
         assert_eq!(
-            index.find_by_model_id_suffix("b034").map(|(d, _)| d),
+            index.find_by_model_id_suffix("b034", None).map(|(d, _)| d),
             Some("mx_master_3s")
         );
         assert_eq!(index.devices["mx_master_3s"].model_ids, ["2b034", "2b043"]);
