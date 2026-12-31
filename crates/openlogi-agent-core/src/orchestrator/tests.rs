@@ -9,7 +9,8 @@ use super::devices::{
     settings_moved, stable_id, wheel_inverted,
 };
 use super::reapply::configured_disabled_keys;
-use super::{AgentDevice, Orchestrator, desktop_switch};
+use super::reload::desktop_switch;
+use super::{AgentDevice, Orchestrator};
 use crate::hardware::WheelModeChange;
 use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
