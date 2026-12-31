@@ -14,7 +14,10 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::hires_wheel::{
     HiResWheelEvent, HiResWheelFeature, WheelEventTarget, WheelMode, WheelResolution,
 };
-use hidpp::protocol::v20::{FeatureIndex, Hidpp20Error};
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use openlogi_core::config::ScrollResolution;
 
 use super::CapturedInput;
@@ -54,7 +57,7 @@ impl ArmedMainWheel {
     /// Writes nothing yet.
     pub(super) async fn open(
         chan: &Arc<HidppChannel>,
-        slot: u8,
+        slot: DeviceIndex,
         feature_index: FeatureIndex,
         requested: MainWheelDivert,
     ) -> Result<Self, Hidpp20Error> {

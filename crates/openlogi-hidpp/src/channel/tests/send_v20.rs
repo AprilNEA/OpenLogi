@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::v20::FeatureIndex;
+use crate::protocol::{DeviceIndex, v20::FeatureIndex};
 
 #[test]
 fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
@@ -8,7 +8,7 @@ fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
+            device_index: DeviceIndex::new(0x01),
             feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
@@ -20,7 +20,7 @@ fn send_v20_matches_response_by_header_ignoring_unrelated_messages() {
         // none of them may be mistaken for its response.
         let wrong_device = v20::Message::Short(
             v20::MessageHeader {
-                device_index: 0x02,
+                device_index: DeviceIndex::new(0x02),
                 ..header
             },
             [0, 0, 0],
@@ -67,7 +67,7 @@ fn send_v20_broadcast_event_does_not_resolve_pending_request() {
         });
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
+            device_index: DeviceIndex::new(0x01),
             feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
@@ -117,7 +117,7 @@ fn send_v20_response_may_arrive_as_a_different_report_width() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
+            device_index: DeviceIndex::new(0x01),
             feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
@@ -144,7 +144,7 @@ fn send_v20_error_frame_resolves_to_feature_error() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
+            device_index: DeviceIndex::new(0x01),
             feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
@@ -170,7 +170,7 @@ fn send_v20_error_frame_with_unmapped_code_is_unsupported_response() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
+            device_index: DeviceIndex::new(0x01),
             feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),
@@ -195,7 +195,7 @@ fn send_v20_write_through_preserves_typed_feature_errors() {
         let channel = channel_with_reader(raw).await;
 
         let header = v20::MessageHeader {
-            device_index: 0x01,
+            device_index: DeviceIndex::new(0x01),
             feature_index: FeatureIndex::new(0x05),
             function_id: U4::from_lo(0x2),
             software_id: U4::from_lo(0x3),

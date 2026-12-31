@@ -14,7 +14,10 @@ use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
 use hidpp::feature::root::RootFeature;
 use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
-use hidpp::protocol::v20::{FeatureIndex, Hidpp20Error};
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use thiserror::Error;
 
 use super::capture::ReportingChangeStream;
@@ -329,7 +332,7 @@ impl ThumbwheelRestore {
 /// A device that no longer reports `0x6501` has nothing to restore.
 async fn restore_gesture46(
     channel: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<(), Hidpp20Error> {
     let root = RootFeature::new(Arc::clone(&channel), device_index, FeatureIndex::ROOT);
     let Some(info) = root.get_feature(Gestures2Feature::ID).await? else {

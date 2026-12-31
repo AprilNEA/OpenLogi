@@ -5,7 +5,10 @@ use std::sync::Arc;
 use super::{CreatableFeature, Feature, FeatureEndpoint, FeatureType};
 use crate::{
     channel::HidppChannel,
-    protocol::v20::{FeatureIndex, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
 };
 
 /// Implements the `Root` / `0x0000` feature.
@@ -19,7 +22,7 @@ impl CreatableFeature for RootFeature {
     const ID: u16 = 0x0000;
     const STARTING_VERSION: u8 = 0;
 
-    fn new(chan: Arc<HidppChannel>, device_index: u8, _: FeatureIndex) -> Self {
+    fn new(chan: Arc<HidppChannel>, device_index: DeviceIndex, _: FeatureIndex) -> Self {
         Self {
             endpoint: FeatureEndpoint::new(chan, device_index, FeatureIndex::ROOT),
         }

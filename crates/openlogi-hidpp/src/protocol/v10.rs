@@ -5,9 +5,12 @@ use std::time::Duration;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use thiserror::Error;
 
-use crate::channel::{
-    ChannelError, HidppChannel, HidppMessage, LONG_REPORT_LENGTH, SEND_RESPONSE_TIMEOUT,
-    SHORT_REPORT_LENGTH,
+use crate::{
+    channel::{
+        ChannelError, HidppChannel, HidppMessage, LONG_REPORT_LENGTH, SEND_RESPONSE_TIMEOUT,
+        SHORT_REPORT_LENGTH,
+    },
+    protocol::DeviceIndex,
 };
 
 /// Represents the header that every [`HidppMessage`] of HID++1.0 starts with.
@@ -15,7 +18,7 @@ use crate::channel::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MessageHeader {
     /// The index of the device involved in the communication.
-    pub device_index: u8,
+    pub device_index: DeviceIndex,
 
     /// The sub ID of the message.
     pub sub_id: u8,
@@ -62,7 +65,7 @@ impl From<HidppMessage> for Message {
                 let [_, _, rest @ ..] = payload;
                 Message::Short(
                     MessageHeader {
-                        device_index: payload[0],
+                        device_index: DeviceIndex::new(payload[0]),
                         sub_id: payload[1],
                     },
                     rest,
@@ -72,7 +75,7 @@ impl From<HidppMessage> for Message {
                 let [_, _, rest @ ..] = payload;
                 Message::Long(
                     MessageHeader {
-                        device_index: payload[0],
+                        device_index: DeviceIndex::new(payload[0]),
                         sub_id: payload[1],
                     },
                     rest,
@@ -87,7 +90,7 @@ impl From<Message> for HidppMessage {
         match msg {
             Message::Short(header, payload) => {
                 let mut data = [0u8; SHORT_REPORT_LENGTH - 1];
-                data[0] = header.device_index;
+                data[0] = header.device_index.get();
                 data[1] = header.sub_id;
                 data[2..].copy_from_slice(&payload);
 
@@ -95,7 +98,7 @@ impl From<Message> for HidppMessage {
             }
             Message::Long(header, payload) => {
                 let mut data = [0u8; LONG_REPORT_LENGTH - 1];
-                data[0] = header.device_index;
+                data[0] = header.device_index.get();
                 data[1] = header.sub_id;
                 data[2..].copy_from_slice(&payload);
 
@@ -115,7 +118,7 @@ impl From<Message> for HidppMessage {
 /// two OpenLogi processes probed a Bolt receiver at once. Error replies carry
 /// no data byte and are matched on the header alone.
 fn is_rap_response(
-    device: u8,
+    device: DeviceIndex,
     msg_type: u8,
     address: u8,
     echo: Option<u8>,
@@ -126,7 +129,7 @@ fn is_rap_response(
         HidppMessage::Long(d) => [d[0], d[1], d[2], d[3]],
     };
 
-    raw[0] == device
+    DeviceIndex::new(raw[0]) == device
         && ((raw[1] == msg_type && raw[2] == address && echo.is_none_or(|echo| raw[3] == echo))
             || (raw[1] == MessageType::Error.into() && raw[2] == msg_type && raw[3] == address))
 }
@@ -135,7 +138,7 @@ impl HidppChannel {
     /// Reads the data from a short 3-byte register using HID++1.0/RAP.
     pub async fn read_register(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         parameters: [u8; 3],
     ) -> Result<[u8; 3], Hidpp10Error> {
@@ -159,7 +162,7 @@ impl HidppChannel {
     /// Writes data to a short 3-byte register using HID++1.0/RAP.
     pub async fn write_register(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         payload: [u8; 3],
     ) -> Result<(), Hidpp10Error> {
@@ -181,7 +184,7 @@ impl HidppChannel {
     /// Reads the data from a long 16-byte register using HID++1.0/RAP.
     pub async fn read_long_register(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         parameters: [u8; 3],
     ) -> Result<[u8; 16], Hidpp10Error> {
@@ -198,7 +201,7 @@ impl HidppChannel {
     /// same layout [`Self::read_long_register`] returns.
     pub async fn read_long_sub_register(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         sub_register: u8,
         parameters: [u8; 2],
@@ -217,7 +220,7 @@ impl HidppChannel {
     /// lost report.
     pub async fn read_long_sub_register_with_timeout(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         sub_register: u8,
         parameters: [u8; 2],
@@ -235,7 +238,7 @@ impl HidppChannel {
 
     async fn read_long_register_matching(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         parameters: [u8; 3],
         echo: Option<u8>,
@@ -258,7 +261,7 @@ impl HidppChannel {
     /// Writes data to a long 16-byte register using HID++1.0/RAP.
     pub async fn write_long_register(
         &self,
-        device: u8,
+        device: DeviceIndex,
         address: u8,
         payload: [u8; 16],
     ) -> Result<(), Hidpp10Error> {
@@ -412,6 +415,7 @@ mod tests {
         HidppMessage,
         mock::{MockRawHidChannel, channel_with_reader},
     };
+    use crate::protocol::DeviceIndex;
 
     /// `first` is the sub-register echo for `0xB5` reads.
     fn long_register_reply(address: u8, first: u8) -> HidppMessage {
@@ -434,7 +438,7 @@ mod tests {
             // pending. Matching on the header alone would accept it.
             handle.queue_response(long_register_reply(0xb5, 0x53));
 
-            let read = channel.read_long_sub_register(0xff, 0xb5, 0x52, [0, 0]);
+            let read = channel.read_long_sub_register(DeviceIndex::RECEIVER, 0xb5, 0x52, [0, 0]);
             let inject = handle.send_incoming(long_register_reply(0xb5, 0x52));
             let (result, ()) = join!(read, inject);
 
@@ -453,7 +457,7 @@ mod tests {
             handle.queue_response(long_register_reply(0x02, 0x00));
 
             let data = channel
-                .read_long_register(0xff, 0x02, [0, 0, 0])
+                .read_long_register(DeviceIndex::RECEIVER, 0x02, [0, 0, 0])
                 .await
                 .expect("a header match answers a plain register read");
             assert_eq!(data[0], 0x00);

@@ -26,7 +26,7 @@ use hidpp::{
         wireless_device_status::{WirelessDeviceStatusEvent, WirelessDeviceStatusFeature},
     },
     protocol::{
-        determine_version,
+        DeviceIndex, determine_version,
         v20::{self, FeatureIndex},
     },
 };
@@ -88,7 +88,7 @@ pub(super) async fn open_device(shared: &SharedChannel) -> Result<Device, Captur
     let device_index = shared.device_index();
     Device::new(Arc::clone(shared.channel()), device_index)
         .await
-        .map_err(|_| CaptureError::DeviceUnreachable(device_index))
+        .map_err(|_| CaptureError::DeviceUnreachable(device_index.get()))
 }
 
 /// An answer that `read` waits for can be lost for good, and the owner of a
@@ -132,12 +132,12 @@ pub(super) trait ArmedCapture {
     const NAME: &'static str;
     const LIVENESS: Liveness;
 
-    fn log_active(&self, device_index: u8, wake_rearm: bool);
+    fn log_active(&self, device_index: DeviceIndex, wake_rearm: bool);
 
     /// The handler runs on the channel's read thread.
     fn report_handler(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static;
 
@@ -147,7 +147,7 @@ pub(super) trait ArmedCapture {
     /// parse as messages. It runs on the channel's read thread.
     fn raw_report_handler(
         &self,
-        _device_index: u8,
+        _device_index: DeviceIndex,
         _sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         |_bytes| {}
@@ -249,7 +249,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
             // supervisor retries discovery before trusting capture again.
             warn!(
                 ?error,
-                index = device_index,
+                index = device_index.get(),
                 capture = A::NAME,
                 "wake feature discovery failed — restarting capture"
             );
@@ -302,7 +302,11 @@ pub(super) async fn run_capture<A: ArmedCapture>(
         drop_listener_after(listener, restore_after_stop(stop, pending, registry)),
     )
     .await;
-    debug!(index = device_index, capture = A::NAME, "capture stopped");
+    debug!(
+        index = device_index.get(),
+        capture = A::NAME,
+        "capture stopped"
+    );
     outcome
 }
 
@@ -324,7 +328,7 @@ fn stop_as_requested(
 
 struct CaptureMonitor<'a, A> {
     armed: &'a mut A,
-    device_index: u8,
+    device_index: DeviceIndex,
     registry: &'a ChannelRegistry,
     shared: &'a SharedChannel,
     /// Only on a [`Liveness::Watched`] session.
@@ -385,7 +389,7 @@ async fn rearm_after_wake<A: ArmedCapture>(
     };
     warn!(
         %error,
-        index = context.device_index,
+        index = context.device_index.get(),
         capture = A::NAME,
         "re-arm after wake failed — restarting session and requesting settings replay"
     );
@@ -400,7 +404,7 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
     context.armed.retarget().await.map_err(|error| {
         warn!(
             ?error,
-            index = context.device_index,
+            index = context.device_index.get(),
             capture = A::NAME,
             "changing the diverted controls failed — restarting capture"
         );
@@ -456,7 +460,7 @@ async fn monitor<A: ArmedCapture>(
                 context.registry,
                 context.shared,
             ) => {
-                info!(index = context.device_index, capture = A::NAME, "inventory replaced or removed capture channel — restarting session");
+                info!(index = context.device_index.get(), capture = A::NAME, "inventory replaced or removed capture channel — restarting session");
                 return transition;
             }
             requested = &mut shutdown => {
@@ -516,7 +520,7 @@ async fn monitor<A: ArmedCapture>(
                     watchdog.activity.seq(),
                     outcome,
                 ) == LivenessDecision::Restart {
-                    warn!(index = context.device_index, capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
+                    warn!(index = context.device_index.get(), capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
                     return stop_for_dead_channel(context.registry, context.shared);
                 }
             }

@@ -11,6 +11,56 @@ use crate::{
 pub mod v10;
 pub mod v20;
 
+/// A device address on a HID++ channel, distinct from a feature-table index.
+///
+/// Raw report decoding preserves every byte. Receiver slot bounds belong to
+/// the receiver rather than to this transport-level address.
+///
+/// Feature constructors reject swapped address and feature arguments:
+///
+/// ```compile_fail,E0308
+/// use std::sync::Arc;
+/// use hidpp::{
+///     channel::HidppChannel,
+///     feature::{CreatableFeature, root::RootFeature},
+///     protocol::{DeviceIndex, v20::FeatureIndex},
+/// };
+/// fn reversed(channel: Arc<HidppChannel>, device: DeviceIndex, feature: FeatureIndex) {
+///     RootFeature::new(channel, feature, device);
+/// }
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct DeviceIndex(u8);
+
+impl DeviceIndex {
+    /// The receiver itself, rather than a peripheral paired to it.
+    pub const RECEIVER: Self = Self(0xff);
+
+    /// A device reached directly, without a receiver routing the request.
+    /// The transport endpoint distinguishes this from [`Self::RECEIVER`].
+    pub const DIRECT: Self = Self::RECEIVER;
+
+    /// Wraps a device-address byte at a report or routing boundary.
+    #[must_use]
+    pub const fn new(index: u8) -> Self {
+        Self(index)
+    }
+
+    /// Returns the wire byte.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<DeviceIndex> for u8 {
+    fn from(index: DeviceIndex) -> Self {
+        index.0
+    }
+}
+
 /// Represents the protocol version a device supports.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -46,7 +96,7 @@ pub enum ProtocolVersion {
 /// Returns `Ok(None)` if no device was found for the given device index.
 pub async fn determine_version(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
     determine_version_with(chan, device_index, WriteCompletion::Bounded).await
 }
@@ -55,7 +105,7 @@ pub async fn determine_version(
 /// stops waiting.
 pub async fn determine_version_write_through(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
     determine_version_with(chan, device_index, WriteCompletion::Drain).await
 }
@@ -68,7 +118,7 @@ pub(crate) enum WriteCompletion {
 
 async fn determine_version_with(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
     completion: WriteCompletion,
 ) -> Result<Option<ProtocolVersion>, ChannelError> {
     // To determine the protocol version, we send a HID++2.0 ping message

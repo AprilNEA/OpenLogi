@@ -41,7 +41,10 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature};
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
-use hidpp::protocol::v20::{self, FeatureIndex};
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{self, FeatureIndex},
+};
 use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
@@ -477,7 +480,7 @@ impl GamingKeys {
     fn report(
         &mut self,
         msg: &v20::Message,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: &mpsc::UnboundedSender<CapturedInput>,
     ) {
         let header = msg.header();
@@ -724,9 +727,9 @@ impl ArmedCapture for ArmedKeys {
     const NAME: &'static str = "keyboard key";
     const LIVENESS: Liveness = Liveness::Unwatched;
 
-    fn log_active(&self, device_index: u8, wake_rearm: bool) {
+    fn log_active(&self, device_index: DeviceIndex, wake_rearm: bool) {
         info!(
-            index = device_index,
+            index = device_index.get(),
             keys = self.keys().controls.len(),
             grid_keys = self.grid().buttons.len(),
             g_row = self.gaming().row.owed().is_some(),
@@ -737,7 +740,7 @@ impl ArmedCapture for ArmedKeys {
 
     fn report_handler(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
         let feature_index = self
@@ -767,7 +770,7 @@ impl ArmedCapture for ArmedKeys {
 
     fn raw_report_handler(
         &self,
-        _device_index: u8,
+        _device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         let grid = Arc::clone(&self.grid);
@@ -878,7 +881,7 @@ mod tests {
         payload[..held.len()].copy_from_slice(held);
         v20::Message::Long(
             v20::MessageHeader {
-                device_index: 0xff,
+                device_index: DeviceIndex::DIRECT,
                 feature_index: index,
                 function_id: hidpp::nibble::U4::from_lo(0),
                 software_id: hidpp::nibble::U4::from_lo(0),
@@ -911,7 +914,7 @@ mod tests {
 
     fn report(keys: &mut GamingKeys, index: FeatureIndex, held: &[u8]) {
         let sink = keys.sink.clone().expect("cluster has a sink");
-        keys.report(&gaming_report(index, held), 0xff, &sink);
+        keys.report(&gaming_report(index, held), DeviceIndex::DIRECT, &sink);
     }
 
     /// A session torn down while the write waits, or after it failed, still
@@ -1296,11 +1299,14 @@ mod tests {
             }
         });
         let channel = scripted_channel(raw).await;
-        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+        let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
             .await
             .expect("the scripted keyboard answers");
-        let mut controls =
-            DivertedControls::new(ReprogControlsV4::new(Arc::clone(&channel), 0xff, G));
+        let mut controls = DivertedControls::new(ReprogControlsV4::new(
+            Arc::clone(&channel),
+            DeviceIndex::DIRECT,
+            G,
+        ));
         let reporting = ArmedReporting::keyboard(
             ControlId(0x00c7),
             crate::reprog_controls::CidReporting {
@@ -1374,7 +1380,7 @@ mod tests {
             }
         });
         let channel = scripted_channel(raw).await;
-        let device = hidpp::device::Device::new(Arc::clone(&channel), 0xff)
+        let device = hidpp::device::Device::new(Arc::clone(&channel), DeviceIndex::DIRECT)
             .await
             .expect("the scripted keyboard answers");
         let armed = ArmedKeys {

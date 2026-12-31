@@ -20,7 +20,7 @@ use hidpp::feature::thumbwheel::{
     self, ThumbwheelEvent, ThumbwheelFeature, ThumbwheelReportingMode,
 };
 use openlogi_hid::thumbwheel::status_to_restore;
-use openlogi_hid::{ChannelPool, DeviceRoute, host};
+use openlogi_hid::{ChannelPool, DeviceIndex, DeviceRoute, host};
 
 const WATCH: Duration = Duration::from_secs(30);
 
@@ -40,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(chan) = pool.open(&route).await? else {
         return Err("no device on that route".into());
     };
+    let slot = DeviceIndex::new(slot);
     let device = hidpp::device::Device::new(Arc::clone(&chan), slot)
         .await
         .map_err(|e| format!("device did not answer HID++: {e:?}"))?;
@@ -81,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // apart from "reports arriving under something unexpected".
             println!(
                 "   other: dev={} feat={} fn={} sw={} matched={matched}",
-                header.device_index,
+                header.device_index.get(),
                 header.feature_index.get(),
                 header.function_id.to_lo(),
                 header.software_id.to_lo(),

@@ -24,7 +24,10 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
     channel::HidppChannel,
     feature::{CreatableFeature, EmittingFeature as _, reprog_controls as hidpp_reprog},
-    protocol::v20::{FeatureIndex, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
 };
 
 mod event;
@@ -102,7 +105,11 @@ pub struct ReprogControlsV4 {
 impl ReprogControlsV4 {
     /// Bind the feature to `(device_index, feature_index)` on `chan`.
     #[must_use]
-    pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: FeatureIndex) -> Self {
+    pub fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         Self {
             inner: Arc::new(hidpp_reprog::ReprogControlsFeature::new(
                 chan,

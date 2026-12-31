@@ -561,14 +561,14 @@ async fn drive(
                         return Err(PairingError::MalformedNotification("passkey digits"));
                     }
                     Notification::PairingSucceeded { slot } => {
-                        let _ = events.send(PairingEvent::Paired { slot });
+                        let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                         return Ok(());
                     }
                     Notification::PairingError(code) => return Err(PairingError::Device(code)),
                     Notification::Connected { slot, established }
                         if matches!(state, SessionState::UnifyingPairing) => {
                         if established {
-                            let _ = events.send(PairingEvent::Paired { slot });
+                            let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                             return Ok(());
                         }
                     }

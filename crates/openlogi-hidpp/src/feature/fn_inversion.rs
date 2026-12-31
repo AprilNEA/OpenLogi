@@ -233,7 +233,10 @@ mod tests {
     };
     use crate::{
         feature::hosts_info::HostIndex,
-        protocol::v20::{FeatureIndex, Hidpp20Error},
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Hidpp20Error},
+        },
     };
 
     #[test]
@@ -295,7 +298,7 @@ mod tests {
         use crate::protocol::v20::{Message, MessageHeader};
 
         let header = |function| MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             feature_index: FeatureIndex::new(9),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(0),
@@ -398,11 +401,15 @@ mod tests {
 
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = FnInversionWithDefaultStateFeature::new(channel, 3, FeatureIndex::new(9));
+            let feature = FnInversionWithDefaultStateFeature::new(
+                channel,
+                DeviceIndex::new(3),
+                FeatureIndex::new(9),
+            );
             let mut pending = Box::pin(feature.get_global_fn_inversion());
             assert!(futures::poll!(pending.as_mut()).is_pending());
             let header = MessageHeader {
-                device_index: 3,
+                device_index: DeviceIndex::new(3),
                 feature_index: FeatureIndex::new(9),
                 function_id: U4::from_lo(0),
                 software_id: U4::from_lo(1),

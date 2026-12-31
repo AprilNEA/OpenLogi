@@ -10,9 +10,9 @@ use openlogi_core::hid::PointerSpeed;
 use tracing::debug;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
-use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
+use crate::{DeviceIndex, SharedChannel};
 
 /// Read the pointer-motion scaling of the device `route` reaches.
 pub async fn get_pointer_scaling(
@@ -36,7 +36,7 @@ pub async fn set_pointer_scaling(
     route: &DeviceRoute,
     scaling: PointerScaling,
 ) -> Result<PointerScaling, WriteError> {
-    let index = route.device_index();
+    let index = DeviceIndex::new(route.device_index());
     with_route(backend, route, move |channel| async move {
         let feature = channel
             .open_feature::<PointerMotionScalingFeature>()
@@ -53,7 +53,7 @@ pub async fn set_pointer_scaling(
             })?;
         let applied = read_scaling(&feature).await?;
         debug!(
-            index,
+            index = index.get(),
             requested = scaling.raw(),
             applied = applied.raw(),
             "pointer scaling written"
@@ -96,21 +96,21 @@ pub async fn set_pointer_speed_on(
         })?;
     match read_scaling(&feature).await {
         Ok(applied) => {
-            debug!(index, %speed, applied = applied.raw(), "pointer speed written");
+            debug!(index = index.get(), %speed, applied = applied.raw(), "pointer speed written");
             Ok(speed_of(index, applied))
         }
         Err(error) => {
-            debug!(index, %speed, %error, "pointer speed written (read-back skipped)");
+            debug!(index = index.get(), %speed, %error, "pointer speed written (read-back skipped)");
             Ok(speed)
         }
     }
 }
 
-fn speed_of(index: u8, scaling: PointerScaling) -> PointerSpeed {
+fn speed_of(index: DeviceIndex, scaling: PointerScaling) -> PointerSpeed {
     let speed = PointerSpeed::clamped(scaling.raw());
     if speed.into_inner() != scaling.raw() {
         debug!(
-            index,
+            index = index.get(),
             reported = scaling.raw(),
             %speed,
             "pointer scaling outside the supported range"

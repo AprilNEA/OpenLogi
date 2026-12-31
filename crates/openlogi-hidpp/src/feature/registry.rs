@@ -65,13 +65,13 @@ use crate::{
         vertical_scrolling::VerticalScrollingFeature,
         wireless_device_status::WirelessDeviceStatusFeature,
     },
-    protocol::v20::FeatureIndex,
+    protocol::{DeviceIndex, v20::FeatureIndex},
 };
 
 /// Creates a new dynamically sized feature implementation.
 pub type FeatureImplProducer = fn(
     chan: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
     feature_index: FeatureIndex,
 ) -> (TypeId, Arc<dyn Feature>);
 
@@ -115,7 +115,7 @@ pub fn lookup_version(feature_id: u16, feature_version: u8) -> Option<Vec<Featur
 
 fn new_dyn<F: CreatableFeature>(
     chan: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
     feature_index: FeatureIndex,
 ) -> (TypeId, Arc<dyn Feature>) {
     (

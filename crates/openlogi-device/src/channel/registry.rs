@@ -11,7 +11,7 @@ use crate::backend::NodeId;
 use hidpp::channel::HidppChannel;
 use tokio::sync::{Notify, watch};
 
-use crate::{DeviceRoute, SharedChannel};
+use crate::{DeviceIndex, DeviceRoute, SharedChannel};
 use openlogi_core::device::{DeviceInventory, UnitId};
 use std::time::{Duration, Instant};
 
@@ -277,7 +277,7 @@ impl Default for ChannelRegistry {
 async fn pairing_confirms(
     receiver: &hidpp::receiver::bolt::Receiver,
     node: &NodeId,
-    slot: u8,
+    slot: DeviceIndex,
     wpid: u16,
     unit: UnitId,
 ) -> bool {
@@ -407,7 +407,7 @@ impl ChannelRegistry {
         if !expected.is_known() {
             return None;
         }
-        let slot = *slot;
+        let slot = DeviceIndex::new(*slot);
         let (node, channel) = self.paired_transport(route)?;
         let receiver = Receiver::new(Arc::clone(&channel)).ok()?;
         let events = receiver.listen();

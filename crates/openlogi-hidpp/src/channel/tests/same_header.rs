@@ -1,7 +1,7 @@
 //! Same-header requests: waiting, quarantine after a timeout, adoption, and ordering.
 
 use super::*;
-use crate::protocol::{ProtocolVersion, determine_version, v20::FeatureIndex};
+use crate::protocol::{DeviceIndex, ProtocolVersion, determine_version, v20::FeatureIndex};
 
 /// A wireless receiver can answer same-header requests out of order: on a
 /// Bolt-connected MX Master 4, three startup sessions resolving features
@@ -304,13 +304,13 @@ fn a_protocol_probe_goes_out_right_after_an_unanswered_one() {
         let channel = channel_with_reader(raw).await;
 
         {
-            let mut lost = std::pin::pin!(determine_version(&channel, 0x01));
+            let mut lost = std::pin::pin!(determine_version(&channel, DeviceIndex::new(0x01)));
             assert!(futures::poll!(lost.as_mut()).is_pending());
         }
         assert_eq!(handle.written_reports().len(), 1);
         assert_eq!(stale_len(&channel), 1);
 
-        let mut again = std::pin::pin!(determine_version(&channel, 0x01));
+        let mut again = std::pin::pin!(determine_version(&channel, DeviceIndex::new(0x01)));
         assert!(futures::poll!(again.as_mut()).is_pending());
         assert_eq!(handle.written_reports().len(), 2, "the second ping waited");
         handle
@@ -385,7 +385,7 @@ fn a_re_asked_read_cannot_adopt_a_reply_from_before_an_intervening_write() {
         let dpi = move |function: u8, payload: [u8; 3]| {
             v20::Message::Short(
                 v20::MessageHeader {
-                    device_index: 0x01,
+                    device_index: DeviceIndex::new(0x01),
                     feature_index: FeatureIndex::new(0x0a),
                     function_id: nibble::U4::from_lo(function),
                     software_id: sw_id,

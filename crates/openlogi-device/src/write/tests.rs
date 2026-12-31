@@ -5,7 +5,10 @@ use hidpp::feature::FeatureType;
 use hidpp::feature::extended_dpi::{DpiRange, Lod, SensorCapabilities};
 use hidpp::feature::per_key_lighting::FramePersistence;
 use hidpp::feature::smartshift::WheelMode;
-use hidpp::protocol::v20::{ErrorType, FeatureIndex};
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{ErrorType, FeatureIndex},
+};
 
 use crate::SharedChannel;
 use crate::channel::scripted::{
@@ -300,7 +303,7 @@ fn status_match_preserves_absent_torque() {
 #[test]
 fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
     let frames = per_key_frames(
-        0x03,
+        DeviceIndex::new(0x03),
         FeatureIndex::new(0x27),
         openlogi_core::color::Rgb::new(0x11, 0x22, 0x33),
     );
@@ -337,11 +340,11 @@ fn per_key_lighting_builds_only_very_long_frames_then_one_long_commit() {
 
     // The commit is function 5 with an empty payload, sent as a 20-byte
     // request so its reply can be awaited.
-    let commit = per_key_commit(0x03, FeatureIndex::new(0x27));
+    let commit = per_key_commit(DeviceIndex::new(0x03), FeatureIndex::new(0x27));
     assert!(matches!(commit, hidpp::protocol::v20::Message::Long(..)));
     let header = commit.header();
     assert_eq!(
-        (header.device_index, header.feature_index.get()),
+        (header.device_index.get(), header.feature_index.get()),
         (0x03, 0x27)
     );
     assert_eq!(

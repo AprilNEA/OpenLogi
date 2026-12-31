@@ -46,7 +46,7 @@ use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
 use hidpp::feature::unified_battery::BatteryEvent;
 use hidpp::feature::wireless_device_status::WirelessDeviceStatusEvent;
 use hidpp::protocol::{
-    v10,
+    DeviceIndex, v10,
     v20::{self, FeatureIndex},
 };
 use hidpp::receiver::{bolt, unifying};
@@ -122,7 +122,7 @@ impl HidppEventSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BacklightUpdate {
     /// HID++ device index that emitted the event.
-    pub device_index: u8,
+    pub device_index: DeviceIndex,
     /// Current backlight level.
     pub current_level: BacklightLevel,
     /// Number of selectable backlight levels, including zero.
@@ -132,7 +132,7 @@ pub struct BacklightUpdate {
 }
 
 impl BacklightUpdate {
-    fn from_info(device_index: u8, info: BacklightInfoUpdate) -> Self {
+    fn from_info(device_index: DeviceIndex, info: BacklightInfoUpdate) -> Self {
         Self {
             device_index,
             current_level: BacklightLevel::new(info.current_level),
@@ -151,7 +151,7 @@ impl BacklightUpdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockKeyUpdate {
     /// HID++ device index that emitted the broadcast.
-    pub device_index: u8,
+    pub device_index: DeviceIndex,
     /// The lock key that changed.
     pub key: LockKey,
     /// Whether the key is now engaged.
@@ -166,7 +166,11 @@ const LOCK_KEYS: [(LockKeys, LockKey); 3] = [
 ];
 
 impl LockKeyUpdate {
-    fn changes(device_index: u8, old: LockKeys, new: LockKeys) -> impl Iterator<Item = Self> {
+    fn changes(
+        device_index: DeviceIndex,
+        old: LockKeys,
+        new: LockKeys,
+    ) -> impl Iterator<Item = Self> {
         let changed = old.symmetric_difference(new);
         LOCK_KEYS
             .into_iter()
@@ -472,7 +476,7 @@ impl EventFeatureIndices {
 
 #[derive(Clone, Copy)]
 struct DeviceEvents {
-    device_index: u8,
+    device_index: DeviceIndex,
     features: EventFeatureIndices,
     /// Never reset by [`EventSubscriptionHandle::register_device`]: a re-probe
     /// does not undo a change the user made on the device.
@@ -482,7 +486,7 @@ struct DeviceEvents {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LockKeyRead {
-    device_index: u8,
+    device_index: DeviceIndex,
     feature_index: FeatureIndex,
     connection: ReadConnection,
 }
@@ -603,7 +607,11 @@ impl SubscriptionState {
         true
     }
 
-    fn update_lock_keys(&self, device_index: u8, transition: impl FnOnce(&mut LockKeyState)) {
+    fn update_lock_keys(
+        &self,
+        device_index: DeviceIndex,
+        transition: impl FnOnce(&mut LockKeyState),
+    ) {
         if let Some(device) = self
             .devices
             .write()
@@ -625,7 +633,7 @@ impl EventSubscriptionHandle {
     /// Call as soon as a valid feature table (or its cached equivalent) is
     /// available. The channel listener was installed before the probe began,
     /// closing the wakeup race before the resulting snapshot is published.
-    pub(super) fn register_device(&self, device_index: u8, features: EventFeatureIndices) {
+    pub(super) fn register_device(&self, device_index: DeviceIndex, features: EventFeatureIndices) {
         let mut devices = self
             .state
             .devices
@@ -648,7 +656,7 @@ impl EventSubscriptionHandle {
 
     /// An offline device has its state forgotten: its keys may change before it
     /// comes back.
-    fn lock_keys_to_read(&self, device_index: u8, online: bool) -> Option<LockKeyRead> {
+    fn lock_keys_to_read(&self, device_index: DeviceIndex, online: bool) -> Option<LockKeyRead> {
         let mut devices = self
             .state
             .devices
@@ -681,7 +689,7 @@ impl EventSubscriptionHandle {
     pub(super) async fn sync_lock_keys(
         &self,
         channel: &Arc<HidppChannel>,
-        device_index: u8,
+        device_index: DeviceIndex,
         online: bool,
     ) {
         let Some(read) = self.lock_keys_to_read(device_index, online) else {
@@ -692,7 +700,11 @@ impl EventSubscriptionHandle {
         match feature.get_lock_state().await {
             Ok(keys) => self.record_lock_keys(read, keys),
             Err(error) => {
-                debug!(device_index, ?error, "lock-key state read failed");
+                debug!(
+                    device_index = device_index.get(),
+                    ?error,
+                    "lock-key state read failed"
+                );
                 self.state.update_lock_keys(device_index, |state| {
                     state.record_read_failure(read.connection);
                 });
@@ -702,7 +714,7 @@ impl EventSubscriptionHandle {
 
     /// `0` before the device's first setting-change broadcast on this channel, or
     /// when it was never registered.
-    pub(super) fn settings_revision(&self, device_index: u8) -> u64 {
+    pub(super) fn settings_revision(&self, device_index: DeviceIndex) -> u64 {
         self.state
             .devices
             .read()
@@ -787,7 +799,7 @@ mod tests {
         software_id: u8,
     ) -> v20::MessageHeader {
         v20::MessageHeader {
-            device_index,
+            device_index: DeviceIndex::new(device_index),
             feature_index: FeatureIndex::new(feature_index),
             function_id: U4::from_lo(function_id),
             software_id: U4::from_lo(software_id),
@@ -821,7 +833,7 @@ mod tests {
         let state = state(Some(ReceiverProtocol::Unifying));
         let raw = v10::Message::Short(
             v10::MessageHeader {
-                device_index: 2,
+                device_index: DeviceIndex::new(2),
                 sub_id: 0x41,
             },
             [0, 0x02, 0x34, 0x12],
@@ -840,7 +852,7 @@ mod tests {
     fn receiver_snapshot_does_not_suppress_device_feature_events() {
         let state = state(Some(ReceiverProtocol::Bolt));
         state.devices.write().unwrap().push(DeviceEvents {
-            device_index: 2,
+            device_index: DeviceIndex::new(2),
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
@@ -861,7 +873,7 @@ mod tests {
     fn registered_device_events_decode_to_typed_sources() {
         let state = state(None);
         state.devices.write().unwrap().push(DeviceEvents {
-            device_index: 3,
+            device_index: DeviceIndex::new(3),
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
@@ -903,7 +915,7 @@ mod tests {
     fn adc_measurement_broadcasts_request_reconciliation() {
         let state = state(None);
         state.devices.write().unwrap().push(DeviceEvents {
-            device_index: 0xff,
+            device_index: DeviceIndex::DIRECT,
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
@@ -957,7 +969,7 @@ mod tests {
     fn legacy_and_voltage_battery_broadcasts_request_reconciliation() {
         let state = state(None);
         state.devices.write().unwrap().push(DeviceEvents {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             settings_revision: 0,
             lock_keys: LockKeyState::default(),
             features: EventFeatureIndices {
@@ -1040,8 +1052,8 @@ mod tests {
             battery_status: Some(FeatureIndex::new(7)),
             ..EventFeatureIndices::default()
         };
-        handle.register_device(1, features);
-        handle.register_device(2, features);
+        handle.register_device(DeviceIndex::new(1), features);
+        handle.register_device(DeviceIndex::new(2), features);
         let long = |device_index: u8, feature_index: u8, function_id: u8, software_id: u8| {
             v20::Message::Long(
                 event_header(device_index, feature_index, function_id, software_id),
@@ -1049,14 +1061,14 @@ mod tests {
             )
             .into()
         };
-        assert_eq!(handle.settings_revision(1), 0);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 0);
 
         // 0x40a2: function 1 only.
         assert_eq!(
             state.decode(long(1, 4, 1, 0), false),
             Some(HidppEventSource::FnInversion)
         );
-        assert_eq!(handle.settings_revision(1), 1);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 1);
         assert_eq!(state.decode(long(1, 4, 0, 0), false), None);
         // 0x40a3: any function, but only a long report.
         assert_eq!(
@@ -1065,7 +1077,7 @@ mod tests {
         );
         let short = v20::Message::Short(event_header(1, 5, 0, 0), [1, 1, 0]).into();
         assert_eq!(state.decode(short, false), None);
-        assert_eq!(handle.settings_revision(1), 2);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 2);
         // 0x2202: the parameters broadcast and the calibration result, no
         // other function.
         for (function_id, revision) in [(0, 3), (1, 4)] {
@@ -1073,12 +1085,12 @@ mod tests {
                 state.decode(long(1, 6, function_id, 0), false),
                 Some(HidppEventSource::ExtendedDpi)
             );
-            assert_eq!(handle.settings_revision(1), revision);
+            assert_eq!(handle.settings_revision(DeviceIndex::new(1)), revision);
         }
         assert_eq!(state.decode(long(1, 6, 2, 0), false), None);
         // A reply to our own calibration request is not a result.
         assert_eq!(state.decode(long(1, 6, 1, 0xd), false), None);
-        assert_eq!(handle.settings_revision(1), 4);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 4);
 
         // Our own traffic is not a device-side change: a matched reply, or a
         // message carrying a software id.
@@ -1088,15 +1100,15 @@ mod tests {
             state.decode(long(1, 7, 0, 0), false),
             Some(HidppEventSource::BatteryStatus)
         );
-        assert_eq!(handle.settings_revision(1), 4);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 4);
 
         // A re-probe re-registers the device; the change it already made
         // stands.
-        handle.register_device(1, features);
-        assert_eq!(handle.settings_revision(1), 4);
-        assert_eq!(handle.settings_revision(2), 0);
+        handle.register_device(DeviceIndex::new(1), features);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 4);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(2)), 0);
         assert_eq!(state.decode(long(3, 5, 0, 0), false), None);
-        assert_eq!(handle.settings_revision(3), 0);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(3)), 0);
     }
 
     /// The mode-shift button switching the wheel between ratchet and
@@ -1109,7 +1121,7 @@ mod tests {
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
         };
-        handle.register_device(1, mouse);
+        handle.register_device(DeviceIndex::new(1), mouse);
         let header =
             |function_id: u8, software_id: u8| event_header(1, 3, function_id, software_id);
         let mut payload = [0; 16];
@@ -1125,7 +1137,7 @@ mod tests {
             state.decode(ratchet, false),
             Some(HidppEventSource::HiResWheelRatchet)
         );
-        assert_eq!(handle.settings_revision(1), 2);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 2);
 
         // Low resolution, 1 period, deltaV = -1.
         let mut movement = [0; 16];
@@ -1140,7 +1152,7 @@ mod tests {
             state.decode(v20::Message::Long(header(1, 0xd), payload).into(), false),
             None
         );
-        assert_eq!(handle.settings_revision(1), 2);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 2);
     }
 
     #[test]
@@ -1152,7 +1164,7 @@ mod tests {
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
         };
-        handle.register_device(1, keyboard);
+        handle.register_device(DeviceIndex::new(1), keyboard);
         let report = |function_id: u8, software_id: u8| {
             v20::Message::Short(event_header(1, 4, function_id, software_id), [1, 2, 2]).into()
         };
@@ -1163,12 +1175,12 @@ mod tests {
                 state.decode(report(function_id, 0), false),
                 Some(HidppEventSource::MultiPlatform)
             );
-            assert_eq!(handle.settings_revision(1), revision);
+            assert_eq!(handle.settings_revision(DeviceIndex::new(1)), revision);
         }
         // A reply to our own request is not.
         assert_eq!(state.decode(report(2, 0), true), None);
         assert_eq!(state.decode(report(2, 0xd), false), None);
-        assert_eq!(handle.settings_revision(1), 2);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 2);
     }
 
     #[test]
@@ -1181,7 +1193,7 @@ mod tests {
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
         };
-        handle.register_device(1, keyboard);
+        handle.register_device(DeviceIndex::new(1), keyboard);
         let report = |function_id: u8, software_id: u8, payload: [u8; 3]| {
             v20::Message::Short(event_header(1, 4, function_id, software_id), payload).into()
         };
@@ -1199,14 +1211,14 @@ mod tests {
                 Some(HidppEventSource::DisableKeys),
                 "{payload:02x?}"
             );
-            assert_eq!(handle.settings_revision(1), revision);
+            assert_eq!(handle.settings_revision(DeviceIndex::new(1)), revision);
         }
         let long = v20::Message::Long(event_header(1, 4, 2, 0), [0x01; 16]).into();
         assert_eq!(
             state.decode(long, false),
             Some(HidppEventSource::DisableKeys)
         );
-        assert_eq!(handle.settings_revision(1), 4);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 4);
 
         // Only function 2 is the change: not the capability and mask reads
         // (functions 0 and 1), and not a function the feature does not have.
@@ -1223,7 +1235,7 @@ mod tests {
         assert_eq!(state.decode(report(2, 0xd, [0x01, 0, 0]), false), None);
         let unknown_index = v20::Message::Short(event_header(1, 5, 2, 0), [0x01, 0, 0]).into();
         assert_eq!(state.decode(unknown_index, false), None);
-        assert_eq!(handle.settings_revision(1), 4);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 4);
     }
 
     #[test]
@@ -1237,7 +1249,7 @@ mod tests {
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
         };
-        handle.register_device(1, keyboard);
+        handle.register_device(DeviceIndex::new(1), keyboard);
         let report = |function_id: u8, software_id: u8| {
             v20::Message::Long(
                 event_header(1, 4, function_id, software_id),
@@ -1251,12 +1263,12 @@ mod tests {
             state.decode(report(0, 0), false),
             Some(HidppEventSource::Backlight)
         );
-        assert_eq!(handle.settings_revision(1), 1);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 1);
         assert_eq!(state.decode(report(1, 0), false), None);
         // A reply to our own `getBacklightConfig` is not one.
         assert_eq!(state.decode(report(0, 0), true), None);
         assert_eq!(state.decode(report(0, 0xd), false), None);
-        assert_eq!(handle.settings_revision(1), 1);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 1);
     }
 
     #[test]
@@ -1273,7 +1285,7 @@ mod tests {
         EventSubscriptionHandle {
             state: Arc::clone(&state),
         }
-        .register_device(1, keyboard);
+        .register_device(DeviceIndex::new(1), keyboard);
         let backlights = receiver.backlights();
         // nb_levels, current_level, status, effect.
         let report = |current_level: u8, status: u8| {
@@ -1312,7 +1324,7 @@ mod tests {
         assert_eq!(
             *backlights.borrow(),
             Some(BacklightUpdate {
-                device_index: 1,
+                device_index: DeviceIndex::new(1),
                 current_level: 4.into(),
                 levels: 8,
                 visible: true,
@@ -1344,7 +1356,7 @@ mod tests {
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
         };
-        handle.register_device(1, keyboard);
+        handle.register_device(DeviceIndex::new(1), keyboard);
         let updates = receiver.take_lock_keys().unwrap();
         assert!(receiver.take_lock_keys().is_none());
         (state, handle, updates)
@@ -1359,7 +1371,7 @@ mod tests {
     fn drain(updates: &mut mpsc::Receiver<LockKeyUpdate>) -> Vec<(LockKey, bool)> {
         std::iter::from_fn(|| updates.try_recv().ok())
             .map(|update| {
-                assert_eq!(update.device_index, 1);
+                assert_eq!(update.device_index, DeviceIndex::new(1));
                 (update.key, update.engaged)
             })
             .collect()
@@ -1393,7 +1405,7 @@ mod tests {
         assert_eq!(drain(&mut updates), []);
 
         // Lock keys are not a setting of the device.
-        assert_eq!(handle.settings_revision(1), 0);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 0);
     }
 
     #[test]
@@ -1420,23 +1432,27 @@ mod tests {
     fn the_lock_state_is_read_once_per_connection() {
         let (state, handle, mut updates) = lock_keyboard();
 
-        let read = handle.lock_keys_to_read(1, true).expect("a first read");
+        let read = handle
+            .lock_keys_to_read(DeviceIndex::new(1), true)
+            .expect("a first read");
         assert_eq!(read.feature_index, FeatureIndex::new(3));
-        assert_eq!(handle.lock_keys_to_read(1, true), None);
-        handle.register_device(3, EventFeatureIndices::default());
-        assert_eq!(handle.lock_keys_to_read(3, true), None);
-        assert_eq!(handle.lock_keys_to_read(4, true), None);
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(1), true), None);
+        handle.register_device(DeviceIndex::new(3), EventFeatureIndices::default());
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(3), true), None);
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(4), true), None);
 
         handle.record_lock_keys(read, LockKeys::CAPS_LOCK);
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, false)]);
 
         assert_eq!(
-            handle.lock_keys_to_read(1, false),
+            handle.lock_keys_to_read(DeviceIndex::new(1), false),
             None,
             "nothing is read offline"
         );
-        let read = handle.lock_keys_to_read(1, true).expect("read again");
+        let read = handle
+            .lock_keys_to_read(DeviceIndex::new(1), true)
+            .expect("read again");
 
         // A broadcast while the read is in flight records Caps Lock on, and
         // names nothing: the old state is gone. The read answering later
@@ -1449,23 +1465,25 @@ mod tests {
 
         // A broadcast before the read already tells the whole state, so that
         // connection reads nothing.
-        assert_eq!(handle.lock_keys_to_read(1, false), None);
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(1), false), None);
         assert_eq!(state.decode(lock_report(0, 0x02), false), None);
-        assert_eq!(handle.lock_keys_to_read(1, true), None);
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(1), true), None);
     }
 
     #[test]
     fn a_re_registered_device_keeps_its_lock_state() {
         let (state, handle, mut updates) = lock_keyboard();
-        let read = handle.lock_keys_to_read(1, true).expect("a first read");
+        let read = handle
+            .lock_keys_to_read(DeviceIndex::new(1), true)
+            .expect("a first read");
         handle.record_lock_keys(read, LockKeys::CAPS_LOCK);
 
         // A re-probe of the connected device registers it again.
         handle.register_device(
-            1,
+            DeviceIndex::new(1),
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4220]),
         );
-        assert_eq!(handle.lock_keys_to_read(1, true), None);
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(1), true), None);
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), [(LockKey::CapsLock, false)]);
     }
@@ -1481,14 +1499,16 @@ mod tests {
     fn a_reconnection_between_scans_has_the_lock_state_read_again() {
         let (state, handle, mut updates) = lock_keyboard();
         handle.register_device(
-            1,
+            DeviceIndex::new(1),
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4220, 0x1d4b]),
         );
-        let read = handle.lock_keys_to_read(1, true).expect("a first read");
+        let read = handle
+            .lock_keys_to_read(DeviceIndex::new(1), true)
+            .expect("a first read");
         handle.record_lock_keys(read, LockKeys::CAPS_LOCK);
         let connection: HidppMessage = v10::Message::Short(
             v10::MessageHeader {
-                device_index: 1,
+                device_index: DeviceIndex::new(1),
                 sub_id: 0x41,
             },
             [0, 0x02, 0x34, 0x12],
@@ -1498,14 +1518,19 @@ mod tests {
         // The receiver reporting its slots on request is no reconnection.
         state.receiver_snapshot_depth.store(1, Ordering::Release);
         assert_eq!(state.decode(connection, false), None);
-        assert_eq!(handle.lock_keys_to_read(1, true), None);
+        assert_eq!(handle.lock_keys_to_read(DeviceIndex::new(1), true), None);
         state.receiver_snapshot_depth.store(0, Ordering::Release);
 
         assert_eq!(
             state.decode(connection, false),
             Some(HidppEventSource::ReceiverConnection)
         );
-        assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
+        assert!(
+            handle
+                .lock_keys_to_read(DeviceIndex::new(1), true)
+                .is_some(),
+            "read again"
+        );
         assert_eq!(state.decode(lock_report(0, 0x00), false), None);
         assert_eq!(drain(&mut updates), []);
 
@@ -1513,7 +1538,12 @@ mod tests {
             state.decode(reconnection(1, 4), false),
             Some(HidppEventSource::WirelessDeviceStatus)
         );
-        assert!(handle.lock_keys_to_read(1, true).is_some(), "read again");
+        assert!(
+            handle
+                .lock_keys_to_read(DeviceIndex::new(1), true)
+                .is_some(),
+            "read again"
+        );
         assert_eq!(state.decode(lock_report(0, 0x02), false), None);
         assert_eq!(drain(&mut updates), []);
     }
@@ -1524,15 +1554,19 @@ mod tests {
     fn a_read_started_before_a_reconnection_is_not_recorded() {
         let (state, handle, mut updates) = lock_keyboard();
         handle.register_device(
-            1,
+            DeviceIndex::new(1),
             EventFeatureIndices::from_feature_ids(&[0x0001, 0x0003, 0x4220, 0x1d4b]),
         );
-        let old_read = handle.lock_keys_to_read(1, true).expect("a first read");
+        let old_read = handle
+            .lock_keys_to_read(DeviceIndex::new(1), true)
+            .expect("a first read");
         assert_eq!(
             state.decode(reconnection(1, 4), false),
             Some(HidppEventSource::WirelessDeviceStatus)
         );
-        let new_read = handle.lock_keys_to_read(1, true).expect("read again");
+        let new_read = handle
+            .lock_keys_to_read(DeviceIndex::new(1), true)
+            .expect("read again");
 
         handle.record_lock_keys(old_read, LockKeys::CAPS_LOCK);
         handle.record_lock_keys(new_read, LockKeys::empty());
@@ -1556,7 +1590,7 @@ mod tests {
         let (notifier, mut receiver) = event_channel();
         let mut backlights = receiver.backlights();
         let update = |current_level| BacklightUpdate {
-            device_index: 2,
+            device_index: DeviceIndex::new(2),
             current_level: BacklightLevel::new(current_level),
             levels: 8,
             visible: true,
@@ -1586,7 +1620,7 @@ mod tests {
         let handle = EventSubscriptionHandle {
             state: Arc::clone(&state),
         };
-        handle.register_device(1, mouse);
+        handle.register_device(DeviceIndex::new(1), mouse);
         let report = |feature_index: u8, function_id: u8, software_id: u8| {
             v20::Message::Short(
                 event_header(1, feature_index, function_id, software_id),
@@ -1600,14 +1634,14 @@ mod tests {
             state.decode(report(5, 0, 0), false),
             Some(HidppEventSource::ExtendedReportRate)
         );
-        assert_eq!(handle.settings_revision(1), 1);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 1);
         assert_eq!(state.decode(report(5, 2, 0), false), None);
         // A reply to our own request is not one.
         assert_eq!(state.decode(report(5, 0, 0), true), None);
         assert_eq!(state.decode(report(5, 0, 0xd), false), None);
         // 0x8060 has no broadcast.
         assert_eq!(state.decode(report(4, 0, 0), false), None);
-        assert_eq!(handle.settings_revision(1), 1);
+        assert_eq!(handle.settings_revision(DeviceIndex::new(1)), 1);
     }
 
     #[test]

@@ -11,7 +11,10 @@ use hidpp::{
         mouse_button_spy::{MouseButtonSpyEvent, MouseButtonSpyFeature},
         onboard_profiles::{OnboardMode, OnboardProfilesFeature},
     },
-    protocol::v20::{self, FeatureIndex, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 use openlogi_core::binding::ButtonId;
 use openlogi_core::hid::{ProfileIndex, ReportRate, WriteError};
@@ -116,7 +119,11 @@ enum Baseline {
 }
 
 impl ArmedSpy {
-    fn feature(&self, chan: &Arc<HidppChannel>, device_index: u8) -> MouseButtonSpyFeature {
+    fn feature(
+        &self,
+        chan: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> MouseButtonSpyFeature {
         MouseButtonSpyFeature::new(Arc::clone(chan), device_index, self.index)
     }
 }
@@ -392,7 +399,11 @@ impl HostRestore {
     /// `false` keeps the restore owed. A mouse found onboard completes it
     /// without a write, so a mapping-only failure, which still left host mode,
     /// stays stale until a power cycle: the retry has nothing it can do.
-    pub(crate) async fn restore_on(&self, chan: &Arc<HidppChannel>, device_index: u8) -> bool {
+    pub(crate) async fn restore_on(
+        &self,
+        chan: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> bool {
         let spy = self.spy.as_ref().map(|spy| {
             (
                 MouseButtonSpyFeature::new(Arc::clone(chan), device_index, spy.index),
@@ -422,7 +433,7 @@ impl HostRestore {
 
 pub(super) fn decode_mask(
     msg: &v20::Message,
-    device_index: u8,
+    device_index: DeviceIndex,
     spy_index: FeatureIndex,
 ) -> Option<u16> {
     let header = msg.header();
@@ -594,11 +605,36 @@ mod tests {
             )
         };
         assert_eq!(
-            decode_mask(&msg(1, 10, 0), 1, FeatureIndex::new(10)),
+            decode_mask(
+                &msg(DeviceIndex::new(1), 10, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
             Some(0x0100)
         );
-        assert_eq!(decode_mask(&msg(2, 10, 0), 1, FeatureIndex::new(10)), None);
-        assert_eq!(decode_mask(&msg(1, 9, 0), 1, FeatureIndex::new(10)), None);
-        assert_eq!(decode_mask(&msg(1, 10, 3), 1, FeatureIndex::new(10)), None);
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(2), 10, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            None
+        );
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(1), 9, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            None
+        );
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(1), 10, 3),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            None
+        );
     }
 }

@@ -204,7 +204,7 @@ mod tests {
     use super::super::events::EventFeatureIndices;
     use super::super::features::{BatteryProbe, BatteryRead, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
-    use crate::FeatureIndex;
+    use crate::{DeviceIndex, FeatureIndex};
 
     #[test]
     fn a_snapshot_keeps_bolt_identity_and_drops_the_volatile_reading() {
@@ -259,7 +259,7 @@ mod tests {
         cache.insert(
             CacheKey::UnifyingSlot {
                 receiver_uid: "DA2699E1".into(),
-                slot: 2,
+                slot: DeviceIndex::new(2),
             },
             Cached {
                 probe: ProbedFeatures::default(),
@@ -304,7 +304,7 @@ mod tests {
         assert!(
             !restored.contains_key(&CacheKey::UnifyingSlot {
                 receiver_uid: "DA2699E1".into(),
-                slot: 2,
+                slot: DeviceIndex::new(2),
             }),
             "unifying entries are slot-keyed, so a re-pair while the agent is \
              down could hand them to a different device — never persisted"

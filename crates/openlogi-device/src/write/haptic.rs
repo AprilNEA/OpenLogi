@@ -351,8 +351,8 @@ mod tests {
     use hidpp::feature::device_information::DeviceInformationFeature;
 
     use super::*;
-    use crate::DeviceRoute;
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+    use crate::{DeviceIndex, DeviceRoute};
 
     /// Serializes the tests that touch the one process-wide cache slot.
     static CACHE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -764,7 +764,7 @@ mod tests {
         let haptics = Haptics {
             feature: Arc::new(HapticFeedbackFeature::new(
                 Arc::clone(channel.channel()),
-                2,
+                DeviceIndex::new(2),
                 FeatureIndex::new(7),
             )),
             feature_index: FeatureIndex::new(7),

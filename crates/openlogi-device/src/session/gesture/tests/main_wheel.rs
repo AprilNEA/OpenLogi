@@ -140,7 +140,9 @@ struct Armed {
 async fn arm(flags: u8, mode: u8, reply: SetReply, spec: &CaptureSpec) -> Armed {
     let (raw, handle, mode) = wheel_device(flags, mode, reply);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     let result = arm_controls_into(&device, &channel, 0xff, spec, &mut armed).await;
     Armed {
@@ -315,7 +317,7 @@ fn wheel_event(function: u8, payload_head: &[u8]) -> v20::Message {
     payload[..payload_head.len()].copy_from_slice(payload_head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
+            device_index: DeviceIndex::DIRECT,
             feature_index: FeatureIndex::new(HIRES),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(0),
@@ -338,7 +340,7 @@ async fn movement_reports_reach_the_dispatcher_as_main_wheel_input() {
     armed.result.unwrap();
     let capture = GestureCapture::new(armed.controls);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&movement(true, 16, 0));
     handler(&movement(false, -1, 0));
     handler(&movement(true, 0, 3));

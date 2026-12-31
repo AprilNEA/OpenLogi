@@ -24,7 +24,9 @@ use crate::replay::ReplayChannelHandle;
 use crate::reprog_controls::{
     self, AnalyticsKeyEvent, CidInfo, CidReporting, ControlId, ReprogControlsEvent,
 };
-use crate::{ChannelRegistry, DeviceRoute, FeatureIndex, SharedChannel, device_io_channel};
+use crate::{
+    ChannelRegistry, DeviceIndex, DeviceRoute, FeatureIndex, SharedChannel, device_io_channel,
+};
 
 const CHANGE_HOST_INDEX: u8 = 0x04;
 const HOSTS_INFO_INDEX: u8 = 0x05;
@@ -158,7 +160,7 @@ async fn switching_to_an_unpaired_slot_is_refused() {
     // fire-and-forget — the device would simply leave and not come back.
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let Err(error) = prepare_host_change_on(&channel, 1, 2).await else {
+    let Err(error) = prepare_host_change_on(&channel, DeviceIndex::new(1), 2).await else {
         panic!("an unpaired slot must not be switched to");
     };
 
@@ -178,7 +180,7 @@ async fn a_stuck_empty_status_does_not_override_a_nonzero_name_length() {
     // really paired, so the switch must still be allowed.
     let channel = scripted_channel(keyboard_with_stuck_empty_status).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("a nonzero name length must override a stuck Empty status");
 
@@ -189,7 +191,7 @@ async fn a_stuck_empty_status_does_not_override_a_nonzero_name_length() {
 async fn switching_to_a_paired_slot_proceeds() {
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let change = prepare_host_change_on(&channel, 1, 1)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 1)
         .await
         .expect("a paired slot must be switchable");
 
@@ -381,9 +383,14 @@ async fn a_failed_preparation_tells_whether_the_device_is_here() {
 async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
     let quiet = scripted_channel(keyboard_silent_on_host_info).await;
     let budget = std::time::Duration::from_secs(1);
-    let error = prepare_host_change_within(std::future::ready(Ok(quiet)), 1, 1, budget)
-        .await
-        .err();
+    let error = prepare_host_change_within(
+        std::future::ready(Ok(quiet)),
+        DeviceIndex::new(1),
+        1,
+        budget,
+    )
+    .await
+    .err();
     assert!(
         matches!(
             error,
@@ -396,9 +403,10 @@ async fn a_preparation_out_of_time_tells_whether_the_device_is_here() {
 
     let away = scripted_channel(|_| None).await;
     let budget = std::time::Duration::from_millis(100);
-    let error = prepare_host_change_within(std::future::ready(Ok(away)), 1, 1, budget)
-        .await
-        .err();
+    let error =
+        prepare_host_change_within(std::future::ready(Ok(away)), DeviceIndex::new(1), 1, budget)
+            .await
+            .err();
     assert!(
         matches!(
             error,
@@ -430,7 +438,7 @@ async fn a_device_without_hosts_info_is_still_switched() {
     // does not implement it.
     let channel = scripted_channel(keyboard_without_hosts_info).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("a device that cannot report slot status must still switch");
 
@@ -444,7 +452,7 @@ async fn a_failed_hosts_info_lookup_does_not_block_the_switch() {
     // pairing status is unknowable, which is not a reason to refuse.
     let channel = scripted_channel(keyboard_erroring_on_hosts_info_lookup).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("an errored feature lookup must not abort the switch");
 
@@ -458,7 +466,7 @@ async fn an_unreadable_slot_status_does_not_block_the_switch() {
     // turn a transient read failure into a dead host key.
     let channel = scripted_channel(keyboard_erroring_on_slot_status).await;
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("an errored status read must not abort the switch");
 
@@ -474,7 +482,7 @@ async fn an_unanswered_slot_status_does_not_use_up_the_switch_budget() {
         scripted_channel(|request| scripted_keyboard(request, SlotStatus::ReadIgnored)).await;
     let started = tokio::time::Instant::now();
 
-    let change = prepare_host_change_on(&channel, 1, 2)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 2)
         .await
         .expect("an unanswered status read must not abort the switch");
 
@@ -492,7 +500,7 @@ async fn a_switch_to_the_current_host_never_consults_slot_status() {
     // unpaired-looking slot is not blocked from staying put.
     let channel = scripted_channel(keyboard_with_an_empty_third_slot).await;
 
-    let change = prepare_host_change_on(&channel, 1, 0)
+    let change = prepare_host_change_on(&channel, DeviceIndex::new(1), 0)
         .await
         .expect("staying on the current host is always fine");
 

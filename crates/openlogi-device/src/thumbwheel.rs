@@ -5,7 +5,10 @@
 //! defaults, then re-synthesises horizontal scroll from the rotation deltas.
 
 use hidpp::feature::thumbwheel::{ThumbwheelReportingMode, ThumbwheelStatus};
-use hidpp::protocol::v20::{self, FeatureIndex};
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{self, FeatureIndex},
+};
 use serde::{Deserialize, Serialize};
 
 /// The borrowed reporting mode and sign a capture session must return.
@@ -76,7 +79,7 @@ const GESTURE46_STEP_MARK: u8 = 0x23;
 #[must_use]
 pub fn decode_gesture46_step(
     msg: &v20::Message,
-    device_index: u8,
+    device_index: DeviceIndex,
     feature_index: FeatureIndex,
 ) -> Option<i16> {
     let header = msg.header();
@@ -103,7 +106,7 @@ mod tests {
     fn gesture46_report(function_id: u8, software_id: u8, payload: [u8; 16]) -> v20::Message {
         v20::Message::Long(
             v20::MessageHeader {
-                device_index: 2,
+                device_index: DeviceIndex::new(2),
                 feature_index: FeatureIndex::new(13),
                 function_id: U4::from_lo(function_id),
                 software_id: U4::from_lo(software_id),
@@ -123,11 +126,11 @@ mod tests {
         let right = gesture46_report(0, 0, step_payload(0x02));
         let left = gesture46_report(0, 0, step_payload(0xfe));
         assert_eq!(
-            decode_gesture46_step(&right, 2, FeatureIndex::new(13)),
+            decode_gesture46_step(&right, DeviceIndex::new(2), FeatureIndex::new(13)),
             Some(2)
         );
         assert_eq!(
-            decode_gesture46_step(&left, 2, FeatureIndex::new(13)),
+            decode_gesture46_step(&left, DeviceIndex::new(2), FeatureIndex::new(13)),
             Some(-2)
         );
     }
@@ -139,17 +142,25 @@ mod tests {
         let mut end = [0; 16];
         end[0] = 0x31;
         assert_eq!(
-            decode_gesture46_step(&gesture46_report(0, 0, start), 2, FeatureIndex::new(13)),
+            decode_gesture46_step(
+                &gesture46_report(0, 0, start),
+                DeviceIndex::new(2),
+                FeatureIndex::new(13)
+            ),
             None
         );
         assert_eq!(
-            decode_gesture46_step(&gesture46_report(0, 0, end), 2, FeatureIndex::new(13)),
+            decode_gesture46_step(
+                &gesture46_report(0, 0, end),
+                DeviceIndex::new(2),
+                FeatureIndex::new(13)
+            ),
             None
         );
         assert_eq!(
             decode_gesture46_step(
                 &gesture46_report(0, 0, step_payload(0)),
-                2,
+                DeviceIndex::new(2),
                 FeatureIndex::new(13)
             ),
             None
@@ -160,19 +171,35 @@ mod tests {
     fn a_gesture46_step_must_come_from_the_wheel_feature_as_an_event() {
         let payload = step_payload(0x02);
         assert_eq!(
-            decode_gesture46_step(&gesture46_report(0, 1, payload), 2, FeatureIndex::new(13)),
+            decode_gesture46_step(
+                &gesture46_report(0, 1, payload),
+                DeviceIndex::new(2),
+                FeatureIndex::new(13)
+            ),
             None
         );
         assert_eq!(
-            decode_gesture46_step(&gesture46_report(1, 0, payload), 2, FeatureIndex::new(13)),
+            decode_gesture46_step(
+                &gesture46_report(1, 0, payload),
+                DeviceIndex::new(2),
+                FeatureIndex::new(13)
+            ),
             None
         );
         assert_eq!(
-            decode_gesture46_step(&gesture46_report(0, 0, payload), 3, FeatureIndex::new(13)),
+            decode_gesture46_step(
+                &gesture46_report(0, 0, payload),
+                DeviceIndex::new(3),
+                FeatureIndex::new(13)
+            ),
             None
         );
         assert_eq!(
-            decode_gesture46_step(&gesture46_report(0, 0, payload), 2, FeatureIndex::new(14)),
+            decode_gesture46_step(
+                &gesture46_report(0, 0, payload),
+                DeviceIndex::new(2),
+                FeatureIndex::new(14)
+            ),
             None
         );
     }

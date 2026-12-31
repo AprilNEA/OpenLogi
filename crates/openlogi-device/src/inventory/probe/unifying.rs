@@ -13,6 +13,7 @@ use std::{
 use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
+    protocol::DeviceIndex,
     receiver::unifying::{
         DeviceConnection as UnifyingDeviceConnection, Receiver as UnifyingReceiver,
     },
@@ -345,7 +346,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     let (probe, outcome) = if let Ok(result) = probe_result {
         result
     } else {
-        debug!(slot, budget = ?probe_budget,
+        debug!(slot = slot.get(), budget = ?probe_budget,
             "Unifying slot probe timed out; using cached data if available");
         let probe = cached.map_or_else(ProbedFeatures::default, |entry| entry.probe.clone());
         (probe, CacheOutcome::Seen(id))
@@ -370,7 +371,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         None
     };
     debug!(
-        slot,
+        slot = slot.get(),
         online = event.online,
         wpid = format_args!("{:04x}", event.wpid),
         kind = ?event.kind,
@@ -405,7 +406,7 @@ pub(in crate::inventory) fn unifying_probe_budget(
 }
 
 pub(in crate::inventory) fn assemble_unifying_device(
-    slot: u8,
+    slot: DeviceIndex,
     codename: Option<String>,
     wpid: u16,
     register_kind: DeviceKind,
@@ -416,7 +417,7 @@ pub(in crate::inventory) fn assemble_unifying_device(
     let capabilities = probe.capabilities();
     let hidpp10 = probe.is_hidpp10();
     PairedDevice {
-        slot,
+        slot: slot.get(),
         codename,
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
@@ -440,14 +441,14 @@ pub(in crate::inventory) fn assemble_unifying_device(
 /// budget, not a full request timeout under the register phase.
 async fn read_codename(
     channel: &HidppChannel,
-    slot: u8,
+    slot: DeviceIndex,
     reply_timeout: Duration,
 ) -> Option<String> {
     let response = channel
         .read_long_sub_register_with_timeout(
-            0xFF,
+            DeviceIndex::RECEIVER,
             0xB5,
-            0x40 + slot - 1,
+            0x40 + slot.get() - 1,
             [0x00, 0x00],
             reply_timeout,
         )

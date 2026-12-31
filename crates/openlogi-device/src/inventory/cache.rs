@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use std::time::{Duration, Instant};
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 use openlogi_core::device::{BatteryInfo, BatteryLevel, ReceiverUid, UnitId};
 
 use super::events::EventFeatureIndices;
@@ -57,7 +57,10 @@ pub(super) enum CacheKey {
     /// Using the complete receiver serial (not just a prefix) avoids collisions
     /// between two receivers whose serials share a common prefix (e.g.
     /// "DA2699E1" and "DA2604F2" share "DA2").
-    UnifyingSlot { receiver_uid: ReceiverUid, slot: u8 },
+    UnifyingSlot {
+        receiver_uid: ReceiverUid,
+        slot: DeviceIndex,
+    },
     /// The OS-assigned HID node id (macOS registry-entry id, Linux dev path,
     /// Windows interface path) is unique *per node*, so two units of the same
     /// model never collide, and stable while connected so the cache still hits
@@ -150,7 +153,7 @@ fn legacy_reading_to_hold(battery: &BatteryInfo) -> bool {
 /// A failed battery read cannot overturn a previously confirmed link state.
 async fn refresh_battery(
     channel: &Arc<HidppChannel>,
-    index: u8,
+    index: DeviceIndex,
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
@@ -198,7 +201,7 @@ pub(super) fn seen(id: Option<CacheKey>) -> CacheOutcome {
 #[derive(Clone, Copy)]
 pub(super) struct ProbeTarget<'a> {
     /// A receiver slot, or `0xff` for a direct device.
-    pub(super) index: u8,
+    pub(super) index: DeviceIndex,
     /// `Some` when the caller holds the phase for the whole probe. A HID++ 1.0
     /// device's registers are read only under it, because their replies carry
     /// no software id. Only the Unifying slot walk holds it that long.

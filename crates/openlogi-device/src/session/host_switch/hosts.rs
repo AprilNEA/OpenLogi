@@ -10,7 +10,10 @@ use hidpp::{
         CreatableFeature,
         hosts_info::{HostIndex, HostsInfoFeature},
     },
-    protocol::v20::{self, FeatureIndex, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 use tokio::time::timeout;
 use tracing::debug;
@@ -147,7 +150,7 @@ impl KeyboardHosts {
 /// An error reply uses feature index `0xff` and does not match.
 pub(super) fn renames_host(
     message: &v20::Message,
-    device_index: u8,
+    device_index: DeviceIndex,
     feature_index: FeatureIndex,
 ) -> bool {
     let header = message.header();

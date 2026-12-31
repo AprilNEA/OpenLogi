@@ -191,7 +191,7 @@ pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockSt
             feature_hex: fn_inversion.feature_hex(),
         });
     }
-    debug!(index, on, "fn-lock written");
+    debug!(index = index.get(), on, "fn-lock written");
     Ok(echoed)
 }
 
