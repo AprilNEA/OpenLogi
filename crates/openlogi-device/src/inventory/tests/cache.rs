@@ -217,47 +217,10 @@ async fn successful_channel_open_resets_eviction_but_not_inventory_grace() {
     assert!(first_incomplete_probe.inventory.is_none());
 }
 
-/// Stands in for a slow BLE-direct connection handshake.
-struct SlowOpenBackend {
-    delay: Duration,
-}
-
-#[hidpp::async_trait]
-impl crate::backend::HidBackend for SlowOpenBackend {
-    async fn enumerate(&self) -> Result<Vec<NodeInfo>, crate::backend::BackendError> {
-        Ok(Vec::new())
-    }
-
-    async fn enumerate_hidpp(&self) -> Result<Vec<NodeInfo>, crate::backend::BackendError> {
-        Ok(Vec::new())
-    }
-
-    async fn open_hidpp(
-        &self,
-        _node: &NodeInfo,
-    ) -> Result<Option<Arc<hidpp::channel::HidppChannel>>, crate::backend::BackendError> {
-        tokio::time::sleep(self.delay).await;
-        Err(crate::backend::BackendError::Disconnected)
-    }
-
-    async fn open_raw_writer(
-        &self,
-        _node: &NodeInfo,
-    ) -> Result<Box<dyn crate::backend::RawWriter>, crate::backend::BackendError> {
-        Err(crate::backend::BackendError::Backend(
-            "slow-open test backend has no raw writer".into(),
-        ))
-    }
-
-    fn watch(&self) -> Result<crate::backend::HotplugStream, crate::backend::BackendError> {
-        Ok(Box::new(futures_lite::stream::empty()))
-    }
-}
-
 /// BLE-direct devices measured 10-15s each to open, fully serialized, because
 /// `prepare_nodes` opened one node at a time.
 ///
-/// Uses paused virtual time instead of a wall-clock ceiling: `SlowOpenBackend`
+/// Uses paused virtual time instead of a wall-clock ceiling: `ScriptedOpen::Slow`
 /// sleeps via `tokio::time::sleep`, so with time paused a serialized open
 /// would need the runtime to auto-advance past three delays before this task
 /// can resume, while a concurrent one only needs one — proving the property
@@ -267,13 +230,19 @@ impl crate::backend::HidBackend for SlowOpenBackend {
 async fn opening_multiple_nodes_does_not_serialize_a_slow_connection_handshake() {
     const DELAY: Duration = Duration::from_millis(150);
 
-    let backend = Arc::new(SlowOpenBackend { delay: DELAY });
-    let mut enumerator = Enumerator::with_backend(backend.clone());
     let candidates = vec![
         scripted_node_info("slow-a"),
         scripted_node_info("slow-b"),
         scripted_node_info("slow-c"),
     ];
+    let backend = ScriptedBackend::new(
+        candidates
+            .iter()
+            .cloned()
+            .map(|node| (node, ScriptedOpen::Slow(DELAY)))
+            .collect(),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
 
     let start = tokio::time::Instant::now();
     let prepared = tokio::time::timeout(DELAY * 2, enumerator.prepare_nodes(&*backend, candidates))
@@ -309,43 +278,6 @@ async fn a_duplicate_candidate_opens_only_one_channel() {
         1,
         "a duplicate candidate must only ever open one live channel"
     );
-}
-
-/// The channel always reports itself connected, whatever it does with requests.
-struct DirectChannelBackend {
-    node: NodeInfo,
-    open: fn() -> ScriptedRawHidChannel,
-}
-
-#[hidpp::async_trait]
-impl crate::backend::HidBackend for DirectChannelBackend {
-    async fn enumerate(&self) -> Result<Vec<NodeInfo>, crate::backend::BackendError> {
-        Ok(vec![self.node.clone()])
-    }
-
-    async fn enumerate_hidpp(&self) -> Result<Vec<NodeInfo>, crate::backend::BackendError> {
-        self.enumerate().await
-    }
-
-    async fn open_hidpp(
-        &self,
-        _node: &NodeInfo,
-    ) -> Result<Option<Arc<hidpp::channel::HidppChannel>>, crate::backend::BackendError> {
-        Ok(Some(scripted_channel((self.open)()).await))
-    }
-
-    async fn open_raw_writer(
-        &self,
-        _node: &NodeInfo,
-    ) -> Result<Box<dyn crate::backend::RawWriter>, crate::backend::BackendError> {
-        Err(crate::backend::BackendError::Backend(
-            "direct-channel test backend has no raw writer".into(),
-        ))
-    }
-
-    fn watch(&self) -> Result<crate::backend::HotplugStream, crate::backend::BackendError> {
-        Ok(Box::new(futures_lite::stream::empty()))
-    }
 }
 
 /// A handle that looks alive yet can no longer reach the device.
@@ -398,7 +330,10 @@ async fn enumerator_with_open_direct_node(
     entry: Cached,
 ) -> Enumerator {
     let key = CacheKey::Direct(node.id.clone());
-    let mut enumerator = Enumerator::with_backend(Arc::new(DirectChannelBackend { node, open }));
+    let mut enumerator = Enumerator::with_backend(ScriptedBackend::new(vec![(
+        node,
+        ScriptedOpen::Channel(open),
+    )]));
     // Served from a fresh entry, the pass that opens the channel asks nothing.
     let mut fresh = stale_pointer_entry();
     fresh.probed_at = Instant::now();
@@ -517,10 +452,10 @@ async fn a_due_refresh_over_a_new_channel_repeats_the_walk() {
 
     let info = scripted_node_info("reused-direct-node");
     let key = CacheKey::Direct(info.id.clone());
-    let mut enumerator = Enumerator::with_backend(Arc::new(DirectChannelBackend {
-        node: info,
-        open: counting_walk_requests,
-    }));
+    let mut enumerator = Enumerator::with_backend(ScriptedBackend::new(vec![(
+        info,
+        ScriptedOpen::Channel(counting_walk_requests),
+    )]));
     // Walked over a channel that is gone: this enumerator has opened none yet.
     enumerator
         .cache
@@ -543,10 +478,8 @@ async fn a_due_refresh_over_a_new_channel_repeats_the_walk() {
 async fn a_direct_reprobe_answered_by_its_ping_keeps_the_channel() {
     let info = scripted_node_info("lossy-direct");
     let node = info.id.clone();
-    let backend = Arc::new(DirectChannelBackend {
-        node: info,
-        open: answering_only_its_ping,
-    });
+    let backend =
+        ScriptedBackend::new(vec![(info, ScriptedOpen::Channel(answering_only_its_ping))]);
     let mut enumerator = Enumerator::with_backend(backend);
     enumerator
         .cache
@@ -583,10 +516,7 @@ async fn a_direct_reprobe_answered_by_its_ping_keeps_the_channel() {
 async fn a_direct_hidpp10_answer_keeps_the_channel() {
     let info = scripted_node_info("hidpp10-direct");
     let node = info.id.clone();
-    let backend = Arc::new(DirectChannelBackend {
-        node: info,
-        open: answering_as_hidpp10,
-    });
+    let backend = ScriptedBackend::new(vec![(info, ScriptedOpen::Channel(answering_as_hidpp10))]);
     let mut enumerator = Enumerator::with_backend(backend);
 
     // Past the ledger's retirement threshold and its replay grace both.

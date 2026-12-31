@@ -496,7 +496,7 @@ impl Request for SetSmartShift {
 fn report_light_result(
     updates: &UpdateSender,
     key: DeviceKey,
-    request_id: u64,
+    request_id: WriteId,
     command: LightCommand,
     outcome: Result<Result<(), WriteError>, Unavailable>,
 ) {
@@ -514,7 +514,7 @@ pub struct SetLight {
     pub route: DeviceRoute,
     pub command: LightCommand,
     pub key: DeviceKey,
-    pub request_id: u64,
+    pub request_id: WriteId,
 }
 
 impl Request for SetLight {
@@ -537,7 +537,7 @@ pub struct SetLightManualPower {
     pub route: DeviceRoute,
     pub enabled: bool,
     pub key: DeviceKey,
-    pub request_id: u64,
+    pub request_id: WriteId,
 }
 
 impl Request for SetLightManualPower {
@@ -608,7 +608,7 @@ pub(crate) enum SavedReloadContext {
     },
     /// External adoption must confirm its own revision, not a later batch member.
     Reconciled {
-        request_id: u64,
+        request_id: WriteId,
         revision: ConfigRevision,
     },
 }
@@ -650,7 +650,7 @@ impl Default for ReloadConfig {
 
 impl ReloadConfig {
     /// Leaves general-save error presentation unchanged.
-    pub(crate) fn reconciled(request_id: u64, revision: ConfigRevision) -> Self {
+    pub(crate) fn reconciled(request_id: WriteId, revision: ConfigRevision) -> Self {
         Self {
             contexts: vec![SavedReloadContext::Reconciled {
                 request_id,
@@ -662,7 +662,7 @@ impl ReloadConfig {
     }
 
     /// Also confirm a later general save while external-file reconciliation is pending.
-    pub(crate) fn track_reconciliation(&mut self, request_id: u64) {
+    pub(crate) fn track_reconciliation(&mut self, request_id: WriteId) {
         self.contexts.push(SavedReloadContext::Reconciled {
             request_id,
             revision: self.revision,

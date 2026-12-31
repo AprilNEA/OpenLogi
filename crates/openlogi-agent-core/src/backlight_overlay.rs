@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use openlogi_core::hid::BacklightLevel;
 use openlogi_ipc::{BacklightObservation, Generation};
 use tokio::sync::watch;
 
@@ -16,7 +17,7 @@ impl Default for BacklightOverlayManager {
     fn default() -> Self {
         let initial = BacklightObservation {
             generation: 0,
-            current_level: 0,
+            current_level: BacklightLevel::OFF,
             levels: 0,
             visible: false,
         };
@@ -27,7 +28,7 @@ impl Default for BacklightOverlayManager {
 
 impl BacklightOverlayManager {
     /// Show the latest event and hide it after the transient display lifetime.
-    pub fn show(&self, current_level: u8, levels: u8, visible: bool) {
+    pub fn show(&self, current_level: BacklightLevel, levels: u8, visible: bool) {
         let mut generation = 0;
         self.published.send_modify(|state| {
             generation = state.generation.wrapping_add(1);
@@ -65,7 +66,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_new_press_after_expiry_has_a_new_generation() {
         let manager = BacklightOverlayManager::default();
-        manager.show(3, 8, true);
+        manager.show(3.into(), 8, true);
         let shown = manager.observe(0).await;
         assert!(shown.visible);
 
@@ -74,21 +75,21 @@ mod tests {
         let hidden = manager.observe(shown.generation).await;
         assert!(!hidden.visible);
 
-        manager.show(4, 8, true);
+        manager.show(4.into(), 8, true);
         let next = manager.observe(hidden.generation).await;
         assert!(next.visible);
-        assert_eq!(next.current_level, 4);
+        assert_eq!(next.current_level.into_inner(), 4);
         assert!(next.generation > hidden.generation);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_new_press_extends_the_display_lifetime() {
         let manager = BacklightOverlayManager::default();
-        manager.show(3, 8, true);
+        manager.show(3.into(), 8, true);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(1)).await;
 
-        manager.show(4, 8, true);
+        manager.show(4.into(), 8, true);
         let latest = manager.observe(1).await;
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(500)).await;

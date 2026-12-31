@@ -3,7 +3,7 @@ use openlogi_core::hid::Percent;
 
 fn next_light_command(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
-) -> (openlogi_core::hid::LightCommand, u64) {
+) -> (openlogi_core::hid::LightCommand, crate::state::WriteId) {
     let Ok(crate::services::ipc::Command::SetLight(SetLight {
         command,
         request_id,

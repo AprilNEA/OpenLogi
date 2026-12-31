@@ -741,8 +741,7 @@ fn legacy_asset(
                 assignments,
             }],
         },
-        png_width: png.0,
-        png_height: png.1,
+        image_size: crate::services::assets::ImageSize::new(png.0, png.1),
         side_view: None,
     }
 }
@@ -777,8 +776,7 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
                     .collect(),
             }],
         },
-        png_width: 1872,
-        png_height: 728,
+        image_size: crate::services::assets::ImageSize::new(1872, 728),
         side_view: None,
     }
 }
@@ -822,8 +820,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
                 assignments,
             }],
         },
-        png_width: 935,
-        png_height: 1105,
+        image_size: crate::services::assets::ImageSize::new(935, 1105),
         side_view: None,
     }
 }
@@ -832,8 +829,7 @@ fn keypad_marker_asset() -> ResolvedAsset {
 fn stock_keypad_asset(png: (u32, u32)) -> ResolvedAsset {
     ResolvedAsset {
         metadata: Metadata { images: Vec::new() },
-        png_width: png.0,
-        png_height: png.1,
+        image_size: crate::services::assets::ImageSize::new(png.0, png.1),
         ..keypad_marker_asset()
     }
 }

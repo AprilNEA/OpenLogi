@@ -865,7 +865,7 @@ mod controls {
             enabled,
             mode,
             status: BacklightStatus::PermanentManual,
-            current_level: 3,
+            current_level: 3.into(),
             nb_levels: 8,
             power_save: false,
             controls: BacklightControls::AUTOMATIC | BacklightControls::LEVEL,

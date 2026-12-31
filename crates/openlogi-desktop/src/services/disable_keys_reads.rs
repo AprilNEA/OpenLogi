@@ -50,7 +50,6 @@ pub(crate) struct DisableKeysReads {
     reads: BTreeMap<DeviceKey, DisableKeysRead>,
     confirmed: BTreeMap<DeviceKey, Arc<DisableKeysState>>,
     reconciliation: ConfigReconciliation,
-    next_reconciliation_id: u64,
     #[cfg(test)]
     test_generations: BTreeMap<DeviceKey, u64>,
 }
@@ -152,12 +151,6 @@ impl DisableKeysReads {
     /// Independent of device connection lifetimes.
     pub(crate) fn reconciliation(&self) -> &ConfigReconciliation {
         &self.reconciliation
-    }
-
-    pub(crate) fn next_config_reload(&mut self) -> u64 {
-        let id = self.next_reconciliation_id;
-        self.next_reconciliation_id = self.next_reconciliation_id.saturating_add(1);
-        id
     }
 
     /// The latest save supersedes any older confirmation of the adopted file.

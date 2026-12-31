@@ -33,6 +33,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
+use hidpp::feature::thumbwheel::{
+    self as thumbwheel_feature, ThumbwheelEvent, ThumbwheelRotationStatus as RotationStatus,
+    ThumbwheelStatusUpdate,
+};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GestureDirection, Rotary};
 use tokio::sync::mpsc;
@@ -57,7 +61,7 @@ pub use super::capture_restore::{
     CaptureSessionStop, PendingCaptureRestore,
 };
 use crate::reprog_controls::{self, ControlId, ReprogControlsV4};
-use crate::thumbwheel::{self, RotationStatus, WheelResolution};
+use crate::thumbwheel::{self, WheelResolution};
 
 /// One input captured from the active device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,7 +338,7 @@ impl ArmedCapture for GestureCapture {
             .map(|controls| controls.feature().feature_index());
         let controls = armed.controls.clone();
         let thumbwheel = armed.thumb.as_ref().and_then(ArmedThumb::as_thumbwheel);
-        let thumb_index = thumbwheel.map(|thumb| thumb.wheel.feature_index());
+        let thumb_index = thumbwheel.map(|thumb| thumb.feature_index);
         let thumb_resolution =
             thumbwheel.map_or(WheelResolution::UNKNOWN, ArmedThumbwheel::resolution);
         let gesture_thumb_index = armed.thumb.as_ref().and_then(ArmedThumb::gesture46_index);
@@ -378,7 +382,8 @@ impl ArmedCapture for GestureCapture {
                 return;
             }
             if let Some(idx) = thumb_index
-                && let Some(event) = thumbwheel::decode_event(msg, device_index, idx)
+                && let Some(ThumbwheelEvent::StatusUpdate(event)) =
+                    thumbwheel_feature::decode_event(msg, device_index, idx)
             {
                 let previous = std::mem::replace(
                     &mut *thumb_status.lock().unwrap_or_else(PoisonError::into_inner),
@@ -468,7 +473,7 @@ impl ArmedCapture for GestureCapture {
 /// A status byte the spec does not define never delivers a tap: only
 /// `Inactive` says the wheel is settled. Its rotation still scrolls.
 fn thumbwheel_input(
-    event: thumbwheel::ThumbwheelEvent,
+    event: ThumbwheelStatusUpdate,
     previous: RotationStatus,
     resolution: WheelResolution,
 ) -> Option<CapturedInput> {
@@ -478,7 +483,9 @@ fn thumbwheel_input(
             resolution,
         });
     }
-    if !event.rotation_status.is_at_rest() || previous.leaves_roll_open() {
+    if event.rotation_status != RotationStatus::Inactive
+        || matches!(previous, RotationStatus::Start | RotationStatus::Active)
+    {
         return None;
     }
     event

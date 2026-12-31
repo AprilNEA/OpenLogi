@@ -219,7 +219,7 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
 
     let backlight = BacklightObservation {
         generation: 1,
-        current_level: 3,
+        current_level: 3.into(),
         levels: 7,
         visible: true,
     };

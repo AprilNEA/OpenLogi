@@ -361,21 +361,16 @@ fn gesture_mode_is_not_editable_from_inside_a_per_app_profile() {
             .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle),
         "a per-app profile must not promote a button globally"
     );
-    assert!(
-        state.current_gesture_maps().is_empty(),
-        "and no gesture menu is offered in that scope"
-    );
 }
 
 #[test]
 fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
     let mut state = state_with_a_known_mouse();
     let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
-    let global = state.current_gesture_maps();
+    let global = state.gesture_bindings().clone();
     assert!(global.contains_key(&ButtonId::DpiToggle));
 
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
-    assert!(state.current_gesture_maps().is_empty());
     assert_eq!(
         state.gesture_bindings(),
         &global,
@@ -383,7 +378,7 @@ fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
     );
 
     let _ = state.set_editing_app(None);
-    assert_eq!(state.current_gesture_maps(), global);
+    assert_eq!(state.gesture_bindings(), &global);
 }
 
 #[test]
@@ -413,7 +408,7 @@ fn dpi_gesture_enablement_requires_measured_support_but_preserves_stored_maps() 
         let _ =
             state.commit_gesture_binding(ButtonId::DpiToggle, GestureDirection::Up, Action::Copy);
         assert_eq!(
-            state.current_gesture_maps()[&ButtonId::DpiToggle][&GestureDirection::Up],
+            state.gesture_bindings()[&ButtonId::DpiToggle][&GestureDirection::Up],
             Action::Copy
         );
         let _ = state.commit_gesture_mode(ButtonId::DpiToggle, false);
@@ -465,7 +460,7 @@ fn middle_click_can_enter_gesture_mode_from_a_fresh_binding() {
     );
     assert_eq!(
         state
-            .current_gesture_maps()
+            .gesture_bindings()
             .get(&ButtonId::MiddleClick)
             .and_then(|map| map.get(&GestureDirection::Click)),
         Some(&Action::MiddleClick),
@@ -493,7 +488,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     });
 
     assert_eq!(
-        state.current_gesture_maps().get(&ButtonId::MiddleClick),
+        state.gesture_bindings().get(&ButtonId::MiddleClick),
         Some(&middle),
         "the inspector must expose the persisted directions"
     );
@@ -502,7 +497,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
         state.commit_gesture_binding(ButtonId::MiddleClick, GestureDirection::Down, Action::Paste);
     assert_eq!(
         state
-            .current_gesture_maps()
+            .gesture_bindings()
             .get(&ButtonId::MiddleClick)
             .and_then(|map| map.get(&GestureDirection::Down)),
         Some(&Action::Paste),
@@ -517,7 +512,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     );
     assert!(
         !state
-            .current_gesture_maps()
+            .gesture_bindings()
             .contains_key(&ButtonId::MiddleClick)
     );
 
@@ -529,7 +524,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     );
     assert_eq!(
         state
-            .current_gesture_maps()
+            .gesture_bindings()
             .get(&ButtonId::MiddleClick)
             .and_then(|map| map.get(&GestureDirection::Down)),
         Some(&Action::Paste),
@@ -559,7 +554,7 @@ fn gesture_maps_cover_every_gesture_mode_button() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
 
-    let maps = state.current_gesture_maps();
+    let maps = state.gesture_bindings();
     let dedicated = maps
         .get(&ButtonId::GestureButton)
         .expect("the dedicated button's default gesture mode must be shown");

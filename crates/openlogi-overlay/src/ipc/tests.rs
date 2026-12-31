@@ -398,7 +398,7 @@ fn multiplexed_test_agent(
                     AgentRequest::ObserveBacklight { since: 0 } => {
                         Ok(AgentResponse::ObserveBacklight(BacklightObservation {
                             generation: 1,
-                            current_level: 3,
+                            current_level: 3.into(),
                             levels: 7,
                             visible: true,
                         }))

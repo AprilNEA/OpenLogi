@@ -2,7 +2,6 @@ use openlogi_core::config::LightSettings;
 use openlogi_core::device::LightCapabilities;
 use openlogi_hid::{
     DeviceRoute, HidppOperation, LightCommand, WriteError, commands_for_light_settings,
-    litra_model_for_route,
 };
 use tracing::{debug, info, warn};
 
@@ -79,17 +78,9 @@ async fn apply_light_unlocked(
     route: &DeviceRoute,
     command: LightCommand,
 ) -> Result<(), WriteError> {
-    let Some(model) = litra_model_for_route(route) else {
-        return Err(WriteError::LightUnsupported {
-            control: "raw_hid_route".into(),
-        });
-    };
-    super::timed(
-        HidppOperation::Light,
-        hardware.apply_litra(route, model, command),
-    )
-    .await
-    .map(drop)
+    super::timed(HidppOperation::Light, hardware.apply_litra(route, command))
+        .await
+        .map(drop)
 }
 
 #[cfg(test)]

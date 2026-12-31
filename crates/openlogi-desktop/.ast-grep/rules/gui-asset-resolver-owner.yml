@@ -55,7 +55,7 @@ rule:
     - any:
         - kind: field_declaration
         - kind: parameter
-    - regex: '\b(write|write_id|confirms):\s*(Option<)?u64\b'
+    - regex: '\b(write|write_id|confirms|request_id|transaction_id):\s*(Option<)?u64\b'
 ---
 id: gui-device-read-policy-owner
 language: rust
@@ -180,3 +180,46 @@ rule:
       });
       (state, receiver)
     }
+---
+id: gui-app-setting-commit-owner
+language: rust
+severity: error
+message: AppState::commit_app_setting in state/settings.rs owns unchanged-value checks and persistence for ordinary app settings.
+files:
+  - crates/openlogi-desktop/src/state/settings.rs
+rule:
+  pattern: if self.config.app_settings.$FIELD == $VALUE { $$$BODY }
+constraints:
+  FIELD:
+    not:
+      regex: '^(launch_at_login|app_icon|language)$'
+---
+id: gui-image-size-owner
+language: rust
+severity: error
+message: services/assets/images.rs owns nonzero ImageSize; represent unknown dimensions as Option<ImageSize> instead of zero-valued width and height fields.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - kind: field_declaration
+    - regex: '\bpng_(width|height):'
+---
+id: gui-gesture-projection-owner
+language: rust
+severity: error
+message: BindingState::refresh_device in state/bindings.rs owns gesture projection; read AppState::gesture_bindings instead of rebuilding maps.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - any:
+        - pattern: hidpp_gesture_maps_for($$$ARGS)
+        - pattern: oshook_gestures_for($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^refresh_device$'

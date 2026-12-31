@@ -39,7 +39,7 @@ use openlogi_core::config::{FunctionKey, GamingKeyMode, KeyModifiers, KeyTrigger
 use openlogi_core::hid::{DialpadDescriptor, KeypadDescriptor};
 
 use super::dialpad::{DialpadRender, dialpad_render, dialpad_slots};
-use crate::services::assets::ResolvedAsset;
+use crate::services::assets::{ImageSize, ResolvedAsset};
 use crate::state::GamingKeys;
 
 const FALLBACK_KEY_Y_FRAC: f32 = 0.153;
@@ -484,7 +484,8 @@ const KEYPAD_RENDERS: [&KeypadRender; 2] = [&KEYPAD_FRONT_CORE, &KEYPAD_CONFIG_C
 /// The measured render `asset` is, if any.
 pub(super) fn keypad_render(asset: &ResolvedAsset) -> Option<&'static KeypadRender> {
     KEYPAD_RENDERS.into_iter().find(|render| {
-        asset.depot == render.depot && (asset.png_width, asset.png_height) == render.size
+        asset.depot == render.depot
+            && asset.image_size == ImageSize::new(render.size.0, render.size.1)
     })
 }
 
@@ -666,7 +667,10 @@ fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
         clippy::cast_precision_loss,
         reason = "depot image dimensions are a few thousand pixels at most"
     )]
-    let (png_w, png_h) = (asset.png_width as f32, asset.png_height as f32);
+    let (png_w, png_h) = {
+        let size = asset.image_size?;
+        (size.width() as f32, size.height() as f32)
+    };
     let Origin {
         width: w,
         height: h,

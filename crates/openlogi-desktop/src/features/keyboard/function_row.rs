@@ -890,7 +890,7 @@ impl Render for FunctionRowView {
         let pane = PaneKind::of(&surface, known_keypad.is_some(), asset);
         // The schematic keeps photo and keycaps on one alignment line.
         let photo = asset
-            .filter(|asset| asset.png_height > 0)
+            .filter(|asset| asset.image_size.is_some())
             .map_or((0., 0.), |asset| {
                 let (max_w, h) = pane.photo_box();
                 asset_dimensions_for_png(asset, h, max_w)
@@ -1365,7 +1365,7 @@ fn inspector_height(overview_h: Option<f32>, room: f32) -> f32 {
 /// render (with wrist rest) is nearly twice as tall as an MX Keys render at the
 /// same width.
 fn keyboard_render_size(asset: Option<&ResolvedAsset>, viewport_h: f32, max_w: f32) -> (f32, f32) {
-    let Some(asset) = asset.filter(|a| a.png_height > 0) else {
+    let Some(asset) = asset.filter(|a| a.image_size.is_some()) else {
         let (w, h) = FALLBACK_KEYBOARD_SIZE;
         let scale = (max_w / w).min(1.);
         return (w * scale, h * scale);

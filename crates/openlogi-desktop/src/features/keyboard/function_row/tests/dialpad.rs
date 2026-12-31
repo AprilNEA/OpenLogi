@@ -165,8 +165,7 @@ fn a_dialpad_is_drawn_even_when_its_depot_marks_its_keys() {
 fn dialpad_asset(png: (u32, u32)) -> ResolvedAsset {
     ResolvedAsset {
         depot: "mx_creative_dialpad".to_string(),
-        png_width: png.0,
-        png_height: png.1,
+        image_size: crate::services::assets::ImageSize::new(png.0, png.1),
         ..asset_with_controls(&[])
     }
 }

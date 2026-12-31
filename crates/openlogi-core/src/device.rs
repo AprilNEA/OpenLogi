@@ -69,6 +69,19 @@ impl DeviceKind {
         matches!(self, Self::Keyboard | Self::Numpad | Self::Dialpad)
     }
 
+    /// Whether the kind identifies a pointer, independently of measured features.
+    #[must_use]
+    pub const fn is_pointing(self) -> bool {
+        matches!(self, Self::Mouse | Self::Trackball | Self::Touchpad)
+    }
+
+    /// Whether software wheel inversion applies when capabilities are available.
+    /// An unclassified device may have a wheel; a touchpad does not.
+    #[must_use]
+    pub const fn has_scroll_wheel(self) -> bool {
+        matches!(self, Self::Mouse | Self::Trackball | Self::Unknown)
+    }
+
     /// The registry field is free-form and case-inconsistent (both `"mouse"` and
     /// `"MOUSE"` ship). `None` for values we don't model — "no asset opinion",
     /// typed as the absence of one rather than overloading [`DeviceKind::Unknown`],
@@ -1175,6 +1188,29 @@ mod tests {
             DeviceKind::Unknown,
         ] {
             assert!(!kind.is_keyboard_family(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn pointing_and_wheel_families_keep_touchpad_and_unknown_distinct() {
+        for (kind, pointing, wheel) in [
+            (DeviceKind::Mouse, true, true),
+            (DeviceKind::Trackball, true, true),
+            (DeviceKind::Touchpad, true, false),
+            (DeviceKind::Unknown, false, true),
+            (DeviceKind::Keyboard, false, false),
+            (DeviceKind::Numpad, false, false),
+            (DeviceKind::Presenter, false, false),
+            (DeviceKind::Remote, false, false),
+            (DeviceKind::Tablet, false, false),
+            (DeviceKind::Gamepad, false, false),
+            (DeviceKind::Joystick, false, false),
+            (DeviceKind::Headset, false, false),
+            (DeviceKind::Camera, false, false),
+            (DeviceKind::Light, false, false),
+        ] {
+            assert_eq!(kind.is_pointing(), pointing, "{kind:?}");
+            assert_eq!(kind.has_scroll_wheel(), wheel, "{kind:?}");
         }
     }
 }

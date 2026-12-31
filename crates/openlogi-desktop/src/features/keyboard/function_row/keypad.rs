@@ -485,7 +485,7 @@ pub(super) fn keypad_photo_render_size(
     asset: Option<&ResolvedAsset>,
     viewport_h: f32,
 ) -> (f32, f32) {
-    let Some(asset) = asset.filter(|asset| asset.png_height > 0) else {
+    let Some(asset) = asset.filter(|asset| asset.image_size.is_some()) else {
         return FALLBACK_KEYBOARD_SIZE;
     };
     let target_h = (viewport_h - KEYS_VERTICAL_RESERVE).max(KEYBOARD_MIN_IMG_H);

@@ -13,8 +13,7 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
         hero_image_path: None,
         glow: None,
         metadata: Metadata { images: Vec::new() },
-        png_width: 3600,
-        png_height: 1125,
+        image_size: crate::services::assets::ImageSize::new(3600, 1125),
         side_view: None,
     }
 }

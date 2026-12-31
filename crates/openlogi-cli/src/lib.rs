@@ -142,7 +142,7 @@ mod tests {
             (vec!["off"], "Off"),
             (vec!["auto", "on"], "Auto { set: On }"),
             (vec!["auto", "off"], "Auto { set: Off }"),
-            (vec!["level", "3"], "Level { level: 3 }"),
+            (vec!["level", "3"], "Level { level: BacklightLevel(3) }"),
             (vec!["battery-saving", "on"], "BatterySaving { set: On }"),
             (vec!["battery-saving", "off"], "BatterySaving { set: Off }"),
         ] {

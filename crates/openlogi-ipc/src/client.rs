@@ -684,7 +684,7 @@ mod tests {
                             recorded.lock().unwrap().push(("backlight", since));
                             AgentResponse::ObserveBacklight(BacklightObservation {
                                 generation: since + 1,
-                                current_level: 1,
+                                current_level: 1.into(),
                                 levels: 3,
                                 visible: true,
                             })

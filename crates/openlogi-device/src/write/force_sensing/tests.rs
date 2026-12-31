@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::channel::route::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 
 const FORCE_INDEX: u8 = 0x0c;
 const BUSY: u8 = 0x08;
@@ -34,42 +36,36 @@ impl Panel {
     }
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if u16::from_be_bytes([request[4], request[5]]) == 0x19c0 {
-                    payload[0] = FORCE_INDEX;
+        let feature = Some(ScriptedFeature {
+            id: 0x19c0,
+            index: FORCE_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (FORCE_INDEX, 0x01) => {
+                    assert_eq!(request[4], 0, "button 0");
+                    payload[..8].copy_from_slice(&self.info);
                 }
-            }
-            (FORCE_INDEX, 0x01) => {
-                assert_eq!(request[4], 0, "button 0");
-                payload[..8].copy_from_slice(&self.info);
-            }
-            (FORCE_INDEX, 0x02) => {
-                assert_eq!(request[4], 0, "button 0");
-                if self.fails_read_back && !self.writes.is_empty() {
-                    return Some(feature_error(request, BUSY));
+                (FORCE_INDEX, 0x02) => {
+                    assert_eq!(request[4], 0, "button 0");
+                    if self.fails_read_back && !self.writes.is_empty() {
+                        return Some(feature_error(request, BUSY));
+                    }
+                    payload[..2].copy_from_slice(&self.current.to_be_bytes());
                 }
-                payload[..2].copy_from_slice(&self.current.to_be_bytes());
+                (FORCE_INDEX, 0x03) => {
+                    let force = u16::from_be_bytes([request[5], request[6]]);
+                    self.writes.push(force);
+                    self.current = self.keeps.unwrap_or(force);
+                    payload[..3].copy_from_slice(&request[4..7]);
+                }
+                _ => return None,
             }
-            (FORCE_INDEX, 0x03) => {
-                let force = u16::from_be_bytes([request[5], request[6]]);
-                self.writes.push(force);
-                self.current = self.keeps.unwrap_or(force);
-                payload[..3].copy_from_slice(&request[4..7]);
-            }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 

@@ -55,7 +55,7 @@ use openlogi_ipc::{
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::state::{DeviceKey, FlowPairingRefusal, RemovalOrigin};
+use crate::state::{DeviceKey, FlowPairingRefusal, RemovalOrigin, WriteId};
 
 mod launch;
 mod link;
@@ -85,7 +85,7 @@ pub(crate) struct DisableKeysRequestContext {
     pub(crate) key: DeviceKey,
     pub(crate) route: DeviceRoute,
     pub(crate) route_generation: u64,
-    pub(crate) request_id: u64,
+    pub(crate) request_id: WriteId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,7 +93,7 @@ pub(crate) enum ConfigReloadContext {
     General,
     DisableKeys(DisableKeysRequestContext),
     /// An externally adopted file, independent of device routes.
-    Reconciled(u64),
+    Reconciled(WriteId),
 }
 
 /// This is a retry cadence, not a poll: once connected, nothing here runs on a
@@ -123,7 +123,7 @@ pub enum GuiUpdate {
         /// The light that issued the command.
         key: DeviceKey,
         /// Monotonic; used to ignore stale results.
-        request_id: u64,
+        request_id: WriteId,
         /// The control whose write produced this result.
         command: LightCommand,
         /// Agent acceptance or typed device failure.
@@ -741,7 +741,7 @@ mod tests {
             key: DeviceKey::from("keyboard"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         commands
             .send(ReloadConfig::disable_keys(context.clone(), ConfigRevision::of("saved")).into())
@@ -944,7 +944,7 @@ mod tests {
             key: DeviceKey::from("keyboard-a"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let mut owed = OwedReloads::default();
         owed.save(ReloadConfig::disable_keys(
@@ -980,21 +980,23 @@ mod tests {
 
     #[test]
     fn coalesced_reconciliation_only_accepts_its_own_revision() {
+        let first = WriteId::next();
+        let second = WriteId::next();
         let mut owed = OwedReloads::default();
         owed.save(ReloadConfig::reconciled(
-            1,
+            first,
             ConfigRevision::of("adopted R3"),
         ));
         owed.save(ReloadConfig::reconciled(
-            2,
+            second,
             ConfigRevision::of("adopted R4"),
         ));
         let reload = owed.save.expect("one batched reload");
         let (updates, mut received) = mpsc::unbounded_channel();
         request::Request::deliver(reload, Ok(Ok(SavedConfigVerdict::Accepted)), &updates);
         for (expected_id, expected_verdict) in [
-            (1, SavedConfigVerdict::FileChangedAfterSave),
-            (2, SavedConfigVerdict::Accepted),
+            (first, SavedConfigVerdict::FileChangedAfterSave),
+            (second, SavedConfigVerdict::Accepted),
         ] {
             let Ok(GuiUpdate::ConfigReloadResult { context, result }) = received.try_recv() else {
                 panic!("each adoption receives its own verdict");
@@ -1011,7 +1013,7 @@ mod tests {
             key: DeviceKey::from("keyboard"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let mut owed = OwedReloads::default();
         owed.save(ReloadConfig::disable_keys(
@@ -1073,7 +1075,7 @@ mod tests {
             key: DeviceKey::from("keyboard-a"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let second = DisableKeysRequestContext {
             key: DeviceKey::from("keyboard-b"),
@@ -1153,7 +1155,7 @@ mod tests {
             key: DeviceKey::from("keyboard-a"),
             route: some_route(),
             route_generation: 3,
-            request_id: 7,
+            request_id: WriteId::next(),
         };
         let second = DisableKeysRequestContext {
             key: DeviceKey::from("keyboard-b"),
@@ -1824,6 +1826,9 @@ mod tests {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
         let key = DeviceKey::from("litra-glow");
+        let first = WriteId::next();
+        let second = WriteId::next();
+        let third = WriteId::next();
         let send_light = |request_id, command| {
             commands
                 .send(
@@ -1838,7 +1843,7 @@ mod tests {
                 .unwrap();
         };
         send_light(
-            1,
+            first,
             LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65)),
         );
         commands
@@ -1847,7 +1852,7 @@ mod tests {
                     route: some_route(),
                     enabled: false,
                     key: key.clone(),
-                    request_id: 2,
+                    request_id: second,
                 }
                 .into(),
             )
@@ -1883,8 +1888,8 @@ mod tests {
                 assert_eq!(
                     settled,
                     vec![
-                        (1, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65))),
-                        (2, LightCommand::Power(false)),
+                        (first, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65))),
+                        (second, LightCommand::Power(false)),
                     ],
                     "every in-flight light command must settle on disconnect"
                 );
@@ -1894,15 +1899,15 @@ mod tests {
                 tokio::time::sleep(RECONNECT_DELAY * 2).await;
                 assert!(updates.try_recv().is_err());
 
-                send_light(3, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(90)));
+                send_light(third, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(90)));
                 assert!(matches!(
                     bounded("post-reconnect SetLight", updates.recv()).await,
                     Some(GuiUpdate::LightCommandResult {
                         key: got_key,
-                        request_id: 3,
+                        request_id,
                         command: LightCommand::BrightnessPercent(percent),
                         result: Ok(()),
-                    }) if got_key == key && percent.into_inner() == 90
+                    }) if got_key == key && request_id == third && percent.into_inner() == 90
                 ));
             }) => {}
         }

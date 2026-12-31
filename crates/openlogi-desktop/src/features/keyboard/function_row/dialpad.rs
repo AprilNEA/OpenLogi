@@ -29,7 +29,7 @@ use super::{
     FunctionRowView, KeyHighlight, KeySlot, KeyState, KeySurfaceStyle as _, binding_line,
     device_highlight, device_scrim, image_or_fallback,
 };
-use crate::services::assets::ResolvedAsset;
+use crate::services::assets::{ImageSize, ResolvedAsset};
 use crate::ui::theme::{self, ACCENT_BLUE, Typography as _};
 
 /// The canvas width, in CSS px: the lower keys sit in its corners.
@@ -316,7 +316,8 @@ const DIALPAD_RENDERS: [&DialpadRender; 1] = [&DIALPAD_FRONT_CORE];
 /// The measured render `asset` is, if any.
 pub(super) fn dialpad_render(asset: &ResolvedAsset) -> Option<&'static DialpadRender> {
     DIALPAD_RENDERS.into_iter().find(|render| {
-        asset.depot == render.depot && (asset.png_width, asset.png_height) == render.size
+        asset.depot == render.depot
+            && asset.image_size == ImageSize::new(render.size.0, render.size.1)
     })
 }
 

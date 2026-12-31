@@ -304,7 +304,7 @@ fn semantic_read_requests() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            change: BacklightChange::Level(5),
+            change: BacklightChange::Level(5.into()),
         },
         "2100084630304443414645010205",
     );
@@ -638,7 +638,7 @@ fn action_ring_types() {
     assert_wire(
         &BacklightObservation {
             generation: 7,
-            current_level: 3,
+            current_level: 3.into(),
             levels: 8,
             visible: true,
         },
@@ -1246,7 +1246,7 @@ fn semantic_read_payloads() {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 4,
+        current_level: 4.into(),
         nb_levels: 8,
         power_save: true,
         duration: BacklightDuration::try_from(30).ok(),
@@ -1458,7 +1458,8 @@ fn easy_switch_hosts_and_errors() {
 fn backlight_changes_and_errors() {
     assert_wire(&BacklightChange::Enabled(true), "0001");
     assert_wire(&BacklightChange::Automatic(false), "0100");
-    assert_wire(&BacklightChange::Level(3), "0203");
+    assert_wire(&BacklightChange::Level(3.into()), "0203");
+    assert_wire(&BacklightChange::Level(255.into()), "02ff");
     assert_wire(&BacklightChange::PowerSave(true), "0301");
     // Variant 4, then the seconds as a varint. 15 fits one byte; the
     // validated timer serializes transparently as its seconds.
@@ -1468,7 +1469,7 @@ fn backlight_changes_and_errors() {
     );
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
-            change: BacklightChange::Level(8),
+            change: BacklightChange::Level(8.into()),
         },
         "130208",
     );
