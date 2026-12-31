@@ -1,0 +1,17 @@
+# Owner: inject::macos::post_event — drains what CGEventPost autoreleases on threads with no run loop.
+id: inject-event-post-owner
+language: rust
+severity: error
+message: Post through inject::macos::post_event so the event data CGEventPost autoreleases is drained on this thread.
+files:
+  - crates/openlogi-inject/src/inject/macos.rs
+  - crates/openlogi-inject/src/inject/macos/**/*.rs
+rule:
+  pattern: $EVENT.post($LOCATION)
+  not:
+    inside:
+      stopBy: end
+      kind: function_item
+      has:
+        field: name
+        regex: '^post_event$'

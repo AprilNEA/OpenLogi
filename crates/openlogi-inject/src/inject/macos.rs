@@ -289,7 +289,7 @@ fn post_click(button: CGMouseButton) {
     for (kind, phase) in [(down, "down"), (up, "up")] {
         if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, button) {
             tag_synthetic(&ev);
-            ev.post(CGEventTapLocation::HID);
+            post_event(&ev, CGEventTapLocation::HID);
         } else {
             tracing::warn!(phase, "CGEvent::new_mouse_event failed");
         }
@@ -316,7 +316,7 @@ fn post_other_button(button_number: i64) {
         {
             ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
             tag_synthetic(&ev);
-            ev.post(CGEventTapLocation::HID);
+            post_event(&ev, CGEventTapLocation::HID);
         } else {
             tracing::warn!(phase, "CGEvent::new_mouse_event failed for extra button");
         }
@@ -333,6 +333,13 @@ fn tag_synthetic(ev: &CGEvent) {
         EventField::EVENT_SOURCE_USER_DATA,
         super::SYNTHETIC_EVENT_USER_DATA,
     );
+}
+
+/// `CGEventPost` autoreleases a copy of the event's data on every call. The
+/// worker threads that post have no run loop to drain it, so without a pool
+/// here every posted event would stay allocated until its thread ends (#2893).
+fn post_event(event: &CGEvent, location: CGEventTapLocation) {
+    objc2::rc::autoreleasepool(|_| event.post(location));
 }
 
 /// The virtual keyboard ignores `flags`, because it already holds the modifier
@@ -355,7 +362,7 @@ pub(super) fn post_synthetic_keyboard_cg_event(event: &CGEvent) {
     #[cfg(test)]
     record_posted_cg_event(event);
     #[cfg(not(test))]
-    event.post(CGEventTapLocation::HID);
+    post_event(event, CGEventTapLocation::HID);
 }
 
 #[cfg(test)]
@@ -449,7 +456,7 @@ pub(super) fn type_text(text: &str) {
             return;
         };
         for event in events {
-            event.post(CGEventTapLocation::HID);
+            post_event(&event, CGEventTapLocation::HID);
         }
     });
 }

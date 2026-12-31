@@ -246,6 +246,7 @@ mod tests {
             battery: None,
             events: EventFeatureIndices::default(),
             probed_at: Instant::now(),
+            walked_at: Some(Instant::now()),
         }
     }
 

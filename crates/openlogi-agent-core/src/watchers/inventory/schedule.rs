@@ -16,17 +16,19 @@ pub(super) const HID_EVENT_SETTLE: Duration = Duration::from_millis(200);
 /// Pause after resume before probing devices that may still be reconnecting.
 pub(super) const SYSTEM_RESUME_SETTLE: Duration = Duration::from_millis(400);
 
-/// The probe cache stays fresh through [`PROBE_CACHE_FRESHNESS`] and is stale
-/// after it. A recovery scan that waits the whole window, or wakes a moment
-/// later, re-walks the feature table (#1774).
+/// Spare time inside [`PROBE_CACHE_FRESHNESS`] for a late timer wake.
+///
+/// The cache stays fresh through that window and is stale after it. A recovery
+/// scan that waits the whole window, or wakes a moment later, finds every
+/// device due for a refresh on every scan (#1774).
 const RECOVERY_WAKE_MARGIN: Duration = Duration::from_secs(1);
 
 /// Receiver notifications and OS hotplug can be disabled, unsupported, or
 /// missed across firmware/host transitions. Unified battery has an event, but
 /// legacy `0x1000` and voltage `0x1001` batteries do not. The period sits
 /// [`RECOVERY_WAKE_MARGIN`] inside the probe-cache window so a slightly late
-/// wake still reuses the feature table, keeps those readings on the same
-/// cadence, and does not return to constant full HID scans.
+/// wake still hits the cache, keeps those readings on the same cadence, and
+/// does not return to constant full HID scans.
 pub(super) const RECOVERY_SCAN_PERIOD: Duration =
     PROBE_CACHE_FRESHNESS.saturating_sub(RECOVERY_WAKE_MARGIN);
 
