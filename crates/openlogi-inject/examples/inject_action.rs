@@ -148,6 +148,12 @@ fn main() {
     for (i, action) in actions.iter().enumerate() {
         println!("  → {}", action.label());
         openlogi_inject::execute(action);
+        if matches!(action, Action::TypeText(_))
+            && !openlogi_inject::flush_text(Duration::from_secs(30))
+        {
+            eprintln!("text action did not finish within 30 seconds");
+            std::process::exit(1);
+        }
         if i + 1 < actions.len() {
             std::thread::sleep(between);
         }
