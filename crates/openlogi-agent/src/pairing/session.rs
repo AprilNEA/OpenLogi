@@ -188,9 +188,8 @@ impl SessionOwner {
     /// resumes. A finished session's result stays.
     pub(super) fn abort(&mut self) {
         self.step(|state| match state {
-            SessionState::Admitting(_) | SessionState::Active(_) => {
-                (SessionState::Idle(Idle::default()), ())
-            }
+            SessionState::Admitting(admitting) => (SessionState::Idle(admitting.roll_back()), ()),
+            SessionState::Active(_) => (SessionState::Idle(Idle::default()), ()),
             idle @ SessionState::Idle(_) => (idle, ()),
         });
     }

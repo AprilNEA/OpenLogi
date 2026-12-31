@@ -203,6 +203,26 @@ fn admission_is_owned_and_rolled_back_by_session_identity() {
 }
 
 #[tokio::test]
+async fn a_dead_watcher_keeps_the_result_shown_while_the_next_session_is_admitted() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let session = start_session(&manager, &mut ctrl_rx).await;
+    apply_session_event(
+        PairingSessionEvent {
+            session,
+            event: PairingEvent::Paired { slot: 2 },
+        },
+        &manager.session,
+    );
+    let _admission =
+        SessionAdmission::new(Arc::clone(&manager.session)).expect("the owner is idle");
+
+    manager.session.transition(SessionOwner::abort);
+
+    assert_eq!(published(&manager), Some(PairingPhase::Paired { slot: 2 }));
+}
+
+#[tokio::test]
 async fn cancel_without_active_session_is_a_noop_success() {
     let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
     let manager = manager_with_ctrl(ctrl_tx);
