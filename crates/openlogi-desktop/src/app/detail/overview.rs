@@ -7,7 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Selectable as _, h_flex};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{A50_VOLUME_MAX, CHAT_MIX_GAME_END, DeviceKind, HeadsetBluetooth};
 
 use super::TabColumns;
 use crate::app::home::{device_photo, rename_action};
@@ -94,11 +94,30 @@ fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = An
     let model = record
         .custom_name()
         .map(|_| (kind_label(record.kind).into(), record.model_name.clone()));
-    let battery = record.battery.as_ref().map(|battery| {
+    let online = record.is_online();
+    let battery = record
+        .battery
+        .as_ref()
+        .map(|battery| (tr!("device.battery"), glance_hint(battery, online)));
+    let chat_mix = record.chat_mix.filter(|_| online).map(|step| {
         (
-            tr!("device.battery"),
-            glance_hint(battery, record.is_online()),
+            tr!("device.chat_mix"),
+            tr!("device.chat_mix_balance", step => step.to_string(), maximum => CHAT_MIX_GAME_END.to_string()).to_string(),
         )
+    });
+    let volume = record.headset_volume.filter(|_| online).map(|step| {
+        (
+            tr!("device.headset_volume"),
+            format!("{step}/{A50_VOLUME_MAX}"),
+        )
+    });
+    let bluetooth = record.headset_bluetooth.filter(|_| online).map(|status| {
+        let label = match status {
+            HeadsetBluetooth::Unknown => tr!("device.connection_unknown"),
+            HeadsetBluetooth::Disconnected => tr!("device.disconnected"),
+            HeadsetBluetooth::Connected => tr!("device.connected"),
+        };
+        (tr!("device.bluetooth"), label.to_string())
     });
     let identifier = record.serial_number.clone().map_or_else(
         || (tr!("device.device_key"), elided_key(&record.config_key)),
@@ -108,6 +127,9 @@ fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = An
         model,
         Some((tr!("device.connection"), connection)),
         battery,
+        chat_mix,
+        volume,
+        bluetooth,
         Some(identifier),
     ];
     std::iter::once(name_row(record, pal).into_any_element()).chain(
@@ -145,8 +167,10 @@ fn name_row(record: &DeviceRecord, pal: Palette) -> impl IntoElement {
 /// The label takes the same colour as a setting's title so the tab's rows read
 /// as one column. It keeps its full width in every language (#1856).
 fn detail_row(label: SharedString, value: String, pal: Palette) -> Div {
-    h_flex()
-        .w_full()
+    let row = h_flex();
+    #[cfg(test)]
+    let row = row.debug_selector(|| format!("{label}={value}"));
+    row.w_full()
         .items_start()
         .gap_4()
         .text_body()
@@ -208,7 +232,66 @@ mod tests {
     use crate::services::i18n::LOCALE_LOCK;
     use crate::ui::theme;
 
-    /// At the narrowest card's inner width.
+    struct HeadsetDetails(crate::state::Link);
+
+    impl Render for HeadsetDetails {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use openlogi_core::device::{DeviceKind, HeadsetBluetooth};
+
+            let mut headset = super::super::super::tests::record(DeviceKind::Headset, None);
+            headset.presence = crate::state::Presence::Listed(self.0);
+            headset.chat_mix = Some(6);
+            headset.headset_volume = Some(13);
+            headset.headset_bluetooth = Some(HeadsetBluetooth::Connected);
+            div()
+                .w(px(300.))
+                .children(super::identity_rows(&headset, theme::palette(cx)))
+        }
+    }
+
+    #[gpui::test]
+    fn headset_balance_uses_selected_locale(cx: &mut TestAppContext) {
+        use crate::state::Link;
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        let previous = rust_i18n::locale().to_string();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| HeadsetDetails(Link::Online));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for fact in [
+            "ChatMix=Voice  ·  6/12  ·  Game",
+            "Headset volume=13/21",
+            "Bluetooth=Connected",
+        ] {
+            assert!(cx.debug_bounds(fact).is_some(), "{fact}");
+        }
+
+        rust_i18n::set_locale("de");
+        for link in [Link::Online, Link::Offline] {
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = link;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            for fact in [
+                "ChatMix=Sprache  ·  6/12  ·  Spiel",
+                "Headset-Lautstärke=13/21",
+                "Bluetooth=Verbunden",
+            ] {
+                assert_eq!(
+                    cx.debug_bounds(fact).is_some(),
+                    link == Link::Online,
+                    "{fact}"
+                );
+            }
+        }
+        rust_i18n::set_locale(&previous);
+    }
+
+    /// A short and a long fact at the narrowest card's inner width.
     struct DetailRowsHost;
 
     impl Render for DetailRowsHost {

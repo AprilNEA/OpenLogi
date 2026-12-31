@@ -468,6 +468,56 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn charge_labels_preserve_the_reported_percentage() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        for (status, expected) in [
+            (BatteryStatus::Charging, Some(tr!("device.charging"))),
+            (BatteryStatus::Full, Some(tr!("device.full"))),
+            (BatteryStatus::Discharging, None),
+            (BatteryStatus::Unknown, None),
+        ] {
+            let battery = BatteryInfo {
+                percentage: Some(91),
+                level: BatteryLevel::Unknown,
+                status,
+            };
+            assert_eq!(value_label(&battery), "91%");
+            assert_eq!(secondary_label(&battery), expected);
+            assert_eq!(
+                glance_hint(&battery, true),
+                expected.map_or_else(|| "91%".to_owned(), |label| format!("91% · {label}"))
+            );
+        }
+    }
+
+    #[test]
+    fn charge_labels_follow_the_selected_locale() {
+        let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+        let previous = rust_i18n::locale().to_string();
+        let mut battery = BatteryInfo {
+            percentage: Some(91),
+            level: BatteryLevel::Unknown,
+            status: BatteryStatus::Charging,
+        };
+        for (locale, charging, full) in [("en", "Charging", "Full"), ("de", "Wird geladen", "Voll")]
+        {
+            rust_i18n::set_locale(locale);
+            for (status, label) in [
+                (BatteryStatus::Charging, charging),
+                (BatteryStatus::Full, full),
+            ] {
+                battery.status = status;
+                assert_eq!(secondary_label(&battery).as_deref(), Some(label));
+                assert_eq!(glance_hint(&battery, true), format!("91% · {label}"));
+                assert_eq!(value_label(&battery), "91%");
+            }
+        }
+        rust_i18n::set_locale(&previous);
+    }
+
+    /// Title-bar readouts at a one-, two- and three-digit charge, each in a
+    /// box as wide as its content.
     struct InlineReadouts;
 
     impl gpui::Render for InlineReadouts {

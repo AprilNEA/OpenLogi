@@ -386,7 +386,7 @@ impl BatteryStatus {
     }
 }
 
-/// Battery snapshot for one paired device, as last polled over HID++.
+/// Latest battery snapshot from a device's protocol driver.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatteryInfo {
     /// In `0..=100`. `None` is not an empty battery. Some devices only report a
@@ -688,9 +688,70 @@ pub struct StandaloneDevice {
     /// GUI↔agent bincode wire format.
     #[serde(default)]
     pub registry_model_id: Option<String>,
+    /// Latest successful standalone battery query, if this driver supports it.
+    /// Appended to the IPC wire format; unknown readings are never zero percent.
+    #[serde(default)]
+    pub battery: Option<BatteryInfo>,
+    /// Hardware Game/Voice balance, with zero at the Voice end.
+    #[serde(default)]
+    pub chat_mix: Option<u8>,
+    /// Hardware volume step reported by the headset.
+    #[serde(default)]
+    pub headset_volume: Option<u8>,
+    /// Bluetooth link status reported by the headset base, when supported.
+    #[serde(default)]
+    pub headset_bluetooth: Option<HeadsetBluetooth>,
 }
 
+/// The base station's link to a Bluetooth peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeadsetBluetooth {
+    /// The driver supports a link status but has no valid reading.
+    Unknown,
+    /// The base reports no connected peer.
+    Disconnected,
+    /// The base reports an active connection.
+    Connected,
+}
+
+/// One headset reading delivered by the vendor protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadsetReading {
+    /// The hardware volume step.
+    Volume(u8),
+    /// The base station's Bluetooth link state.
+    Bluetooth(HeadsetBluetooth),
+    /// Charge status and percentage from one battery report.
+    Battery(BatteryInfo),
+    /// Hardware Game/Voice balance from the initial query.
+    ChatMix(u8),
+}
+
+/// ChatMix step at the Game endpoint. The Voice endpoint is zero.
+pub const CHAT_MIX_GAME_END: u8 = 12;
+
+/// Highest hardware volume step on the ASTRO A50 Gen 5.
+pub const A50_VOLUME_MAX: u8 = 21;
+
 impl StandaloneDevice {
+    /// Apply one reading and report whether the snapshot changed.
+    pub fn apply_headset_reading(&mut self, reading: HeadsetReading) -> bool {
+        match reading {
+            HeadsetReading::Battery(battery) => {
+                if self.battery.as_ref() == Some(&battery) {
+                    return false;
+                }
+                self.battery = Some(battery);
+                true
+            }
+            HeadsetReading::ChatMix(step) => self.chat_mix.replace(step) != Some(step),
+            HeadsetReading::Volume(step) => self.headset_volume.replace(step) != Some(step),
+            HeadsetReading::Bluetooth(status) => {
+                self.headset_bluetooth.replace(status) != Some(status)
+            }
+        }
+    }
+
     /// The route that reaches this device.
     #[must_use]
     pub fn route(&self) -> DeviceRoute {

@@ -40,6 +40,8 @@ pub use succession::Identity;
 ///
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
+///      `StandaloneDevice` appends battery, ChatMix, hardware volume, and
+///      Bluetooth link readings for the A50 Gen 5.
 pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The agent hands a supervised helper the run token it will serve, so the

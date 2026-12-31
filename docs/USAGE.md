@@ -120,6 +120,33 @@ read `status` before deciding whether another write is needed. Firmware's
 temporary-manual mode cannot be restored by software; the command warns when
 an otherwise mode-preserving change would return it to automatic mode.
 
+## ASTRO A50 Gen 5
+
+Connect the A50 Gen 5 base station (`046d:0b1c`) over USB with the PC input
+selected. The **Device** tab and `openlogi list` show the battery percentage,
+ChatMix (0 for Voice to 12 for Game), headset volume (0–21), and whether the
+base has an active Bluetooth link. The hardware volume is independent of the
+system mixer.
+
+The battery indicator shows charging or full when the base reports it.
+The percentage is a separate reading and can be below 100% even when the
+base indicates full. USB-C charging also works off the dock, so the charge
+status does not indicate whether the headset is docked.
+
+OpenLogi reads the values during device discovery and subsequent inventory
+refreshes, including after USB reconnect. Battery, wheel and Bluetooth link
+reports update the running agent's readings as they arrive. If a query times out,
+its reading may be unavailable. An unavailable Bluetooth reading is shown
+as unknown.
+
+In `openlogi list`, the status in parentheses is `discharging`, `charging`,
+`full` or `unknown`. The preceding `unknown` refers to the coarse battery
+level, which the A50 driver leaves unset. For example:
+
+```text
+● ASTRO A50 Gen 5 (headset, vid=046d pid=0b1c, driver=logitech-gaming-headset) battery=93% unknown (discharging) chatmix=6/12 (Voice → Game) headset-volume=17/21 headset-bluetooth=connected
+```
+
 ## Automation API
 
 `openlogi api` is the JSON interface for launchers such as Raycast and local
