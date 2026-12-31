@@ -594,6 +594,42 @@ async fn idle_probe_recovers_a_silent_reset_on_a_responsive_mouse() {
 }
 
 #[tokio::test]
+async fn an_idle_probe_lasts_until_a_delayed_reply_lets_the_next_repair_finish() {
+    let (mut session, handle, state, wheel) = create_test_context().await;
+    let gesture_write = requests(&handle.written_reports(), 3, GESTURE_CID).remove(0);
+    let held = handle.hold_next_response(openlogi_fixture::RequestMatch::Hidpp20, &gesture_write);
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+
+    let mut probe = Box::pin(run_idle_probe(&mut session, &handle));
+    // The probe itself moves this clock past the idle interval.
+    let returned_early = tokio::time::timeout(Duration::from_secs(21 + 2), async {
+        tokio::select! {
+            biased;
+            () = &mut probe => true,
+            () = held.request_written() => {
+                tokio::time::timeout(Duration::from_millis(100), &mut probe).await.is_ok()
+            }
+        }
+    })
+    .await
+    .expect("the gesture button's repair is written");
+    let lost_during_delay = lost_controls(&state, &wheel);
+    held.release();
+
+    assert!(
+        !returned_early,
+        "the helper returned while the gesture button's repair waited for its reply"
+    );
+    assert_eq!(lost_during_delay, [RepairWrite::Button(MIDDLE_CID)]);
+    tokio::time::timeout(Duration::from_secs(2), probe)
+        .await
+        .expect("the reply lets the probe finish");
+    assert_captured(&state, &wheel);
+    session.stop().await;
+}
+
+#[tokio::test]
 async fn idle_probe_recovers_buttons_lost_before_the_wheel_reads_native() {
     let (mut session, handle, state, wheel) = create_test_context().await;
 
