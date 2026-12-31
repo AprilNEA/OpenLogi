@@ -235,6 +235,11 @@ pub enum Action {
     MouseButton8,
     /// Extra mouse button 9; see [`Action::MouseButton6`].
     MouseButton9,
+    /// Press the Print Screen key itself (`VK_SNAPSHOT` on Windows, `KEY_SYSRQ`
+    /// on Linux, `F13` on macOS) without OS-level capture modifiers, so
+    /// external screenshot tools can intercept it. Appended — variant order is
+    /// wire format.
+    PrintScreen,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -313,6 +318,7 @@ macro_rules! for_each_unit_action {
             LockScreen "Lock Screen" "actions.lock_screen" System Lock,
             Screenshot "Screenshot" "actions.screenshot" System Camera,
             CaptureRegion "Capture Region" "actions.capture_region" System Camera,
+            PrintScreen "Print Screen" "actions.print_screen" System Camera,
             Sleep "Sleep" "actions.sleep" System Monitor,
             ShowActionsRing "Actions Ring" "action_ring.actions_ring" System Grid,
             PreviousKeypadPage "Previous Keypad Page" "actions.previous_keypad_page" System PreviousTab,
