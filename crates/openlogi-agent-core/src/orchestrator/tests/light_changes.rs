@@ -2,7 +2,8 @@
 //! itself stands in for the saved one until the GUI saves it, and only lights
 //! online on their own route are published and watched.
 use super::*;
-use crate::orchestrator::{ConfigSource, LightWrite, TakenLightChange};
+use crate::orchestrator::lights::LightWrite;
+use crate::orchestrator::{ConfigSource, TakenLightChange};
 use crate::watchers::light::WatchedLight;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{ChangedOnLight, LightState, LightValueRange, LightValueUnit};

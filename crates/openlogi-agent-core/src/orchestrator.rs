@@ -18,14 +18,12 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::KeypadPage;
-use openlogi_core::config::{
-    AppSettings, Config, ConfigRevision, LightSettings, MouseProfileTarget,
-};
+use openlogi_core::config::{AppSettings, Config, ConfigRevision, MouseProfileTarget};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, ChangedOnLight, DeviceKind, LightCapabilities, LightState,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
-use openlogi_hid::{ChannelRegistry, DeviceRoute, commands_for_light_settings};
+use openlogi_hid::{ChannelRegistry, DeviceRoute};
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
 use openlogi_ipc::{LockKeyChange, SavedConfig};
@@ -69,6 +67,7 @@ use devices::{
     stable_id,
 };
 use inventory::InventoryState;
+use lights::LightWrite;
 use reapply::ForcedReapply;
 
 /// The identity fields are what the canonical ordering keys on, so the
@@ -391,68 +390,6 @@ impl Orchestrator {
         }
     }
 
-    /// Only effective power is transient; persisted manual power and the remaining
-    /// light settings are unchanged.
-    pub fn set_camera_active(&mut self, active: bool) {
-        if self.camera_active == Some(active) {
-            return;
-        }
-        let previous = self.camera_active;
-        self.camera_active = Some(active);
-        self.observable.set_camera_active(active);
-        self.manual_light_overrides.clear();
-        let mut applied = 0;
-        for dev in self
-            .devices
-            .iter()
-            .filter(|dev| dev.online && dev.route.is_some())
-        {
-            let (Some(capabilities), Some(mut light)) = (
-                dev.light_capabilities,
-                self.config
-                    .light(&dev.config_key)
-                    .filter(|light| light.auto_camera),
-            ) else {
-                continue;
-            };
-            light.enabled = active;
-            self.shared
-                .hardware
-                .set_light_in_background(dev.route.clone(), &light, capabilities);
-            applied += 1;
-        }
-        info!(previous = ?previous, active, lights = applied, "applied camera-linked light state");
-    }
-
-    fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
-        let mut light = self.config.light(key)?;
-        if let Some(changed) = self.lights_changed_on_light.get(key) {
-            light.apply_changes_on_light(*changed);
-        }
-        if light.auto_camera {
-            if let Some(override_enabled) = self.manual_light_overrides.get(key) {
-                light.enabled = *override_enabled;
-            } else if let Some(active) = self.camera_active {
-                light.enabled = active;
-            }
-        }
-        Some(light)
-    }
-
-    /// The IPC write can race the config reload that first enabled camera
-    /// automation, so route/capability identity—not the possibly-stale config
-    /// bit—is the acceptance condition.
-    pub fn set_manual_light_power(&mut self, route: &DeviceRoute, enabled: bool) -> bool {
-        let Some(device) = self.devices.iter().find(|device| {
-            device.route.as_ref() == Some(route) && device.light_capabilities.is_some()
-        }) else {
-            return false;
-        };
-        self.manual_light_overrides
-            .insert(device.config_key.clone(), enabled);
-        true
-    }
-
     /// `None` means the ring is disabled, empty, or has no active persistent
     /// device. The returned layout is owned so later config and foreground-app
     /// changes cannot alter an already-open ring session.
@@ -557,16 +494,6 @@ impl Orchestrator {
     fn reload_from(&mut self, config: Config, source: ConfigSource<'_>) {
         let writes = self.replace_config_from(config, source);
         self.write_lights(writes);
-    }
-
-    fn write_lights(&self, writes: Vec<LightWrite>) {
-        for write in writes {
-            self.shared.hardware.set_light_in_background(
-                Some(write.route),
-                &write.light,
-                write.capabilities,
-            );
-        }
     }
 
     #[cfg(test)]
@@ -702,52 +629,6 @@ impl Orchestrator {
             self.write_pointer_speed(write);
         }
     }
-
-    fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
-        self.online_lights()
-            .filter_map(|(dev, _, _)| {
-                let light = self.effective_light_settings(&dev.config_key)?;
-                Some((dev.config_key.clone(), light))
-            })
-            .collect()
-    }
-
-    /// Only a light whose effective settings now send other commands is written, so
-    /// an unrelated save never undoes a change made on the light itself — the same
-    /// rule as [`Self::apply_changed_fn_locks`]. A flipped camera policy or a
-    /// dropped manual override changes the effective power, so it is written too.
-    fn changed_lights(&self, previous: &HashMap<String, LightSettings>) -> Vec<LightWrite> {
-        self.online_lights()
-            .filter_map(|(dev, route, capabilities)| {
-                let light = self.effective_light_settings(&dev.config_key)?;
-                let unchanged = previous.get(&dev.config_key).is_some_and(|before| {
-                    commands_for_light_settings(*before, capabilities)
-                        == commands_for_light_settings(light, capabilities)
-                });
-                (!unchanged).then(|| LightWrite {
-                    route: route.clone(),
-                    light,
-                    capabilities,
-                })
-            })
-            .collect()
-    }
-
-    fn online_lights(
-        &self,
-    ) -> impl Iterator<Item = (&AgentDevice, &DeviceRoute, LightCapabilities)> {
-        self.devices
-            .iter()
-            .filter(|dev| dev.online)
-            .filter_map(|dev| Some((dev, dev.route.as_ref()?, dev.light_capabilities?)))
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct LightWrite {
-    route: DeviceRoute,
-    light: LightSettings,
-    capabilities: LightCapabilities,
 }
 
 fn desktop_switch(settings: &AppSettings) -> openlogi_inject::DesktopSwitch {
