@@ -103,9 +103,10 @@ optional physical device key.
   It then checks each captured button and restores the ones that were reset.
   If only the buttons were reset, OpenLogi does not detect it.
   On a Bolt or Unifying receiver, OpenLogi reads the mouse's unit ID before
-  each repair, so that it never changes another mouse in the same slot. If the
-  mouse has no unit ID or refuses to give it, capture still works, but this
-  repair is unsupported. A refusal logs `receiver unit ID unsupported`
+  each repair and skips the repair if the ID does not match. If the mouse has
+  no unit ID or permanently refuses to give it, this repair is off for that
+  capture session, but normal capture still works. A refusal logs
+  `receiver unit ID unsupported`.
 - `[app_settings.momentum_scrolling]` (off by default) is momentum scrolling
   for every mouse whose `smooth_wheel` is on; a device's own
   `momentum_scrolling` table overrides it. When SmartShift lets the wheel
