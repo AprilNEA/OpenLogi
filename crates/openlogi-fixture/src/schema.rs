@@ -502,25 +502,10 @@ fn validate_setting_values(settings: &ProfileDeviceSettings) -> Result<(), Fixtu
 
 fn validate_dpi(route: &DeviceRoute, dpi: &DpiInfo) -> Result<(), FixtureError> {
     let values = dpi.capabilities.values();
-    if values.is_empty() {
-        return Err(FixtureError::invalid(
-            "device profile",
-            format!("route {route} has an empty DPI capability list"),
-        ));
-    }
     if values.iter().any(|dpi| dpi.into_inner() == 0) {
         return Err(FixtureError::invalid(
             "device profile",
             format!("route {route} has a zero DPI capability"),
-        ));
-    }
-    if values
-        .array_windows::<2>()
-        .any(|[left, right]| left >= right)
-    {
-        return Err(FixtureError::invalid(
-            "device profile",
-            format!("route {route} DPI capabilities must be sorted and unique"),
         ));
     }
     if !dpi.capabilities.contains(dpi.current) {
