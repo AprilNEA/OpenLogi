@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _, h_flex, input::InputState, scroll::ScrollableElement as _,
-    v_flex,
+    Icon, IconName, Selectable as _, button::ButtonVariants as _, h_flex, input::InputState,
+    scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
     Action, ButtonId, GamingLayout, GestureDirection, HeldDrag, default_binding, default_binding_on,
@@ -34,7 +34,6 @@ pub(super) const INSPECTOR_W: f32 = 328.;
 
 #[derive(Clone, Copy)]
 pub(super) struct BindingInspectorData<'a> {
-    pub selected: Option<&'a Selection>,
     pub bindings: &'a BTreeMap<ButtonId, Action>,
     /// Names the stock functions of the G buttons; `None` for a device without a
     /// G-series layout.
@@ -118,23 +117,25 @@ impl ShortcutMode {
 }
 
 pub(super) fn binding_inspector(
+    selection: &Selection,
     data: BindingInspectorData<'_>,
     picker: ActionPickerContext<'_>,
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
     let pal = theme::palette(cx);
-    let body = match data.selected {
-        None => empty_inspector(
-            data.editing_app,
-            data.overridden.map_or(0, BTreeMap::len),
-            pal,
-        ),
-        Some(selection) => match selection.button() {
-            Some((button, direction)) => {
-                button_inspector(button, direction, &data, picker, pal, cx)
-            }
-            None => thumbwheel_body(&data, picker, pal, cx),
-        },
+    let close = control_button("inspector-close")
+        .debug_selector(|| "inspector-close".into())
+        .ghost()
+        .icon(IconName::Close)
+        .accessibility_label(tr!("flow.pair_close"))
+        .tooltip(tr!("flow.pair_close"))
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.deselect();
+            cx.notify();
+        }));
+    let body = match selection.button() {
+        Some((button, direction)) => button_inspector(button, direction, &data, picker, pal, cx),
+        None => thumbwheel_body(selection, &data, picker, pal, cx),
     };
 
     v_flex()
@@ -142,6 +143,7 @@ pub(super) fn binding_inspector(
         .h_full()
         .min_h_0()
         .flex_shrink_0()
+        .relative()
         .debug_selector(|| "binding-inspector".into())
         .border_l_1()
         .border_color(pal.border)
@@ -155,21 +157,7 @@ pub(super) fn binding_inspector(
                 .p_4()
                 .child(body),
         )
-}
-
-fn empty_inspector(app: Option<&str>, override_count: usize, pal: Palette) -> gpui::Div {
-    let summary = app.map_or_else(
-        || tr!("profiles.select_device_button_description"),
-        |app| crate::features::profiles::app_profile_summary(app, override_count),
-    );
-    v_flex()
-        .gap_3()
-        .child(inspector_heading(
-            tr!("actions.button_inspector"),
-            None,
-            pal,
-        ))
-        .child(div().text_body().text_color(pal.text_muted).child(summary))
+        .child(div().absolute().top_3().right_3().child(close))
 }
 
 fn button_inspector(
@@ -535,19 +523,17 @@ fn can_enable_gestures(button: ButtonId, editing_app: Option<&str>) -> bool {
 }
 
 fn thumbwheel_body(
+    selection: &Selection,
     data: &BindingInspectorData<'_>,
     picker: ActionPickerContext<'_>,
     pal: Palette,
     cx: &Context<MouseModelView>,
 ) -> gpui::Div {
-    let wheel_direction = data
-        .selected
-        .and_then(Selection::thumbwheel_custom_direction)
+    let wheel_direction = selection
+        .thumbwheel_custom_direction()
         .unwrap_or(picker.wheel_direction);
     let preset_picker = ActionPickerContext {
-        open: data
-            .selected
-            .is_some_and(Selection::thumbwheel_presets_open),
+        open: selection.thumbwheel_presets_open(),
         toggle: MouseModelView::toggle_thumbwheel_preset_picker,
         wheel_direction,
         ..picker
@@ -819,6 +805,8 @@ fn inspector_heading(
 ) -> impl IntoElement {
     v_flex()
         .gap_1()
+        // Clear of the close button in the corner.
+        .pr_8()
         .child(div().text_heading().child(title))
         .children(status.map(|status| {
             div()
@@ -1207,7 +1195,6 @@ mod tests {
         drag_hold: &'a BTreeMap<ButtonId, HeldDrag>,
     ) -> BindingInspectorData<'a> {
         BindingInspectorData {
-            selected: None,
             bindings,
             layout: None,
             gesture_maps,

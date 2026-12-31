@@ -601,9 +601,14 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     let tabs = cx
         .debug_bounds("button-profile:tabs-scroll")
         .expect("the bar holds the profile tabs");
+    let back = cx
+        .debug_bounds("label-card-Button(Back)")
+        .expect("the Buttons tab shows the Back button's card");
+    cx.simulate_click(back.center(), gpui::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     let inspector = cx
         .debug_bounds("binding-inspector")
-        .expect("the Buttons tab shows its inspector");
+        .expect("a selected button shows its inspector");
     assert!(
         bar.right() <= window_w,
         "the profile bar {bar:?} must end inside the {window_w:?} window"

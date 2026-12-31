@@ -36,6 +36,7 @@ use crate::features::profiles::{profile_canvas_status, profile_name};
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::stage::stage;
+use crate::ui::theme::Typography as _;
 use crate::ui::theme::{self, HotspotStyle as _};
 
 const SIDE_GAP: f32 = 24.;
@@ -87,9 +88,10 @@ const MODEL_MIN_H: f32 = 360.;
 const MODEL_CONTENT_MAX_W: f32 = 760.;
 /// Chrome the model can't draw into, with the buttons-tab padding: the estimate
 /// of the canvas area until it is first measured.
-const MODEL_HORIZONTAL_RESERVE: f32 =
-    crate::ui::theme::DETAIL_RAIL_W + super::inspector::INSPECTOR_W + 48.;
+const MODEL_HORIZONTAL_RESERVE: f32 = crate::ui::theme::DETAIL_RAIL_W + 32.;
 const MODEL_MIN_CONTENT_W: f32 = 200.;
+/// Below this the model keeps its hotspots but drops the cards beside it.
+const LABELS_MIN_ROOM_W: f32 = 416.;
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -289,6 +291,11 @@ impl MouseModelView {
     }
 
     /// Callers must `cx.notify()`.
+    pub(super) fn deselect(&mut self) {
+        self.mode = EditorMode::Idle;
+    }
+
+    /// Callers must `cx.notify()`.
     pub(super) fn select_gesture_direction(&mut self, direction: GestureDirection) {
         self.mode = mem::take(&mut self.mode).select_gesture_direction(direction);
     }
@@ -432,7 +439,6 @@ impl MouseModelView {
             asset,
             layout,
             size(f32::from(room.width), f32::from(room.height)),
-            f32::from(viewport.width),
             thumbwheel,
             values,
         )
@@ -577,7 +583,6 @@ impl Render for MouseModelView {
         let highlight = self.hovered.or(active).or(selected);
         let view = cx.entity();
         let hovered = self.hovered;
-        let profile_status = profile_canvas_status(cx);
 
         let hotspots_outer = hotspots.clone();
         let labels_outer = labels.clone();
@@ -610,29 +615,31 @@ impl Render for MouseModelView {
             .child(hotspots_layer);
         let canvas = model_canvas(model_band, canvas_w, canvas_h, mouse_top, mouse_h);
 
-        let inspector = binding_inspector(
-            BindingInspectorData {
-                selected: self.mode.selection(),
-                bindings,
-                layout,
-                gesture_maps,
-                dpi_gestures,
-                virtual_thumbwheel,
-                drag_hold_capable,
-                wheel_hold,
-                drag_hold,
-                editing_app: editing_app.as_deref(),
-                overridden,
-                press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
-                extra_actions,
-                hidden_actions,
-            },
-            self.action_picker_context(&view),
-            cx,
-        );
+        let inspector = self.mode.selection().map(|selection| {
+            binding_inspector(
+                selection,
+                BindingInspectorData {
+                    bindings,
+                    layout,
+                    gesture_maps,
+                    dpi_gestures,
+                    virtual_thumbwheel,
+                    drag_hold_capable,
+                    wheel_hold,
+                    drag_hold,
+                    editing_app: editing_app.as_deref(),
+                    overridden,
+                    press_force: PressForce::of(force_sensing.as_ref(), self.press_force()),
+                    extra_actions,
+                    hidden_actions,
+                },
+                self.action_picker_context(&view),
+                cx,
+            )
+        });
         workspace_layout(
             canvas,
-            profile_status,
+            profile_canvas_status(cx),
             inspector,
             &self.focus_handle,
             view,
@@ -669,11 +676,23 @@ fn model_canvas(
 fn workspace_layout(
     canvas: impl IntoElement,
     profile_status: Option<gpui::Div>,
-    inspector: impl IntoElement,
+    inspector: Option<gpui::Div>,
     focus_handle: &FocusHandle,
     view: Entity<MouseModelView>,
     pal: theme::Palette,
 ) -> impl IntoElement {
+    let hint = inspector.is_none().then(|| {
+        div()
+            .debug_selector(|| "mouse-select-hint".into())
+            .flex_none()
+            .w_full()
+            .px_4()
+            .pb_4()
+            .text_center()
+            .text_body()
+            .text_color(pal.text_muted)
+            .child(tr!("profiles.select_device_button_description"))
+    });
     h_flex()
         .flex_1()
         .min_h_0()
@@ -711,9 +730,10 @@ fn workspace_layout(
                                     });
                                 }),
                         ),
-                ),
+                )
+                .children(hint),
         )
-        .child(inspector)
+        .children(inspector)
 }
 
 struct ModelLayout {
@@ -736,7 +756,6 @@ fn model_layout(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
     room: Size<f32>,
-    viewport_w: f32,
     thumbwheel: bool,
     values: ValueMetrics,
 ) -> ModelLayout {
@@ -744,8 +763,8 @@ fn model_layout(
     // The cards may use the room's whole height, not just the model's: a
     // narrow window shrinks the model by its width and leaves room beside it.
     let room_h = room.height.max(MODEL_MIN_H);
-    let has_labels =
-        asset.is_none_or(|asset| asset_has_button_labels(asset, layout)) && viewport_w >= 960.;
+    let has_labels = asset.is_none_or(|asset| asset_has_button_labels(asset, layout))
+        && room.width >= LABELS_MIN_ROOM_W;
     let content_w = room.width.clamp(MODEL_MIN_CONTENT_W, MODEL_CONTENT_MAX_W);
     let (label_distribution, card_w) = label_columns(content_w, values.fit_w[0] + values.chrome_w);
     let gutter = card_w + SIDE_GAP;
