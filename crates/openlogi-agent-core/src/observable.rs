@@ -23,6 +23,7 @@ use openlogi_core::brand::is_openlogi_foreground_id;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_hook::Hook;
+use openlogi_ipc::client::Stamped;
 use openlogi_ipc::{
     AgentSnapshot, AgentStatus, FlowEdgeOff, FlowPairingPhase, FlowPeerStatus, FlowStatus,
     ForegroundApps, Generation, InventoryHealth, OBSERVE_HOLD, Observation, ObservedLight,
@@ -32,6 +33,23 @@ use tokio::sync::watch;
 
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
+
+/// Keep the poll alive with an unchanged snapshot when no generation changes.
+pub(crate) async fn observe_change<T: Stamped + Clone>(
+    cell: &watch::Sender<T>,
+    since: Generation,
+) -> T {
+    let mut receiver = cell.subscribe();
+    match tokio::time::timeout(
+        OBSERVE_HOLD,
+        receiver.wait_for(|state| state.generation() != since),
+    )
+    .await
+    {
+        Ok(Ok(state)) => state.clone(),
+        Ok(Err(_)) | Err(_) => cell.borrow().clone(),
+    }
+}
 
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
@@ -156,14 +174,7 @@ impl ObservableState {
     /// With nothing to report the hold elapses and the caller gets the unchanged
     /// state, which is how it learns the agent is still alive.
     pub async fn observe(&self, since: Generation) -> Observation {
-        let mut rx = self.tx.subscribe();
-        let changed = rx.wait_for(|state| state.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(state)) => state.clone(),
-            // The hold elapsed, or every sender is gone (the agent is shutting
-            // down). Answer with what we have; the caller compares generations.
-            Ok(Err(_)) | Err(_) => self.tx.borrow().clone(),
-        }
+        observe_change(&self.tx, since).await
     }
 
     fn update(&self, change: impl FnOnce(&mut AgentSnapshot) -> bool) {
