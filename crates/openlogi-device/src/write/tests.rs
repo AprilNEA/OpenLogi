@@ -1428,6 +1428,28 @@ async fn fn_lock_does_not_guess_the_host_when_hosts_info_is_unreadable() {
     );
 }
 
+#[tokio::test]
+async fn fn_lock_gives_up_early_on_a_silent_hosts_info() {
+    let (raw, _handle) = ScriptedRawHidChannel::with_responder(|request| {
+        let hosts_info = request.len() >= 4 && request[2] == 0x0a;
+        (!hosts_info).then(|| multi_host_keyboard_response(request))?
+    });
+    let shared = SharedChannel::new(
+        scripted_channel(raw).await,
+        DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb378,
+        },
+    );
+
+    assert_eq!(
+        within_deadline("the slot lookup of a read", get_fn_lock_on(&shared)).await,
+        Err(WriteError::RequestTimedOut {
+            operation: HidppOperation::ReadFnLock
+        })
+    );
+}
+
 /// A keyboard with only the original `0x40a0` (at index 0x0c), whose state
 /// reads as inversion OFF. Its `set` answers no state, as Options+ expects.
 fn legacy_keyboard_response(request: &[u8]) -> Option<Vec<u8>> {

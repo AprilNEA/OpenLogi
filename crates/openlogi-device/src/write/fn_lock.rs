@@ -28,6 +28,7 @@ use hidpp::{
         hosts_info::{HostIndex, HostsInfoFeature},
     },
 };
+use tokio::time::timeout;
 use tracing::debug;
 
 use crate::SharedChannel;
@@ -35,7 +36,9 @@ use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 use openlogi_core::hid::FnLockState;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{
+    HOSTS_INFO_BUDGET, HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route,
+};
 
 /// Only that feature being missing moves on to the older one; transport and
 /// protocol errors propagate unchanged.
@@ -74,10 +77,12 @@ impl FnInversion {
     /// `operation` names the access in the error a failed slot lookup carries.
     async fn open(device: &mut Device, operation: HidppOperation) -> Result<Self, WriteError> {
         match open_feature::<FnInversionMultiHostFeature>(device).await {
-            Ok(feature) => Ok(Self::MultiHost {
-                feature,
-                host: current_host(device, operation).await?,
-            }),
+            Ok(feature) => {
+                let host = timeout(HOSTS_INFO_BUDGET, current_host(device, operation))
+                    .await
+                    .map_err(|_| WriteError::RequestTimedOut { operation })??;
+                Ok(Self::MultiHost { feature, host })
+            }
             Err(err) if is_missing(&err, 0x40a3) => {
                 match open_feature::<FnInversionWithDefaultStateFeature>(device).await {
                     Ok(feature) => Ok(Self::SingleHost(feature)),
