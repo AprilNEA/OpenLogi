@@ -34,6 +34,17 @@ use tokio::sync::watch;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 
+/// The hook's permission and installation facts, published as one transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookState {
+    /// Accessibility is missing, so the hook cannot capture input.
+    PermissionMissing,
+    /// Accessibility is granted, but no hook is installed.
+    Available,
+    /// Accessibility is granted and the hook is installed.
+    Installed,
+}
+
 /// Keep the poll alive with an unchanged snapshot when no generation changes.
 pub(crate) async fn observe_change<T: Stamped + Clone>(
     cell: &watch::Sender<T>,
@@ -285,7 +296,9 @@ impl ObservableState {
     /// One generation on purpose: published separately, a revoke would briefly
     /// serve a state claiming the hook is installed without the permission it
     /// requires.
-    pub fn set_accessibility_and_hook(&self, granted: bool, hook_installed: bool) {
+    pub fn set_hook_state(&self, state: HookState) {
+        let granted = state != HookState::PermissionMissing;
+        let hook_installed = state == HookState::Installed;
         let edge = self.flow_edge();
         self.update(|snapshot| {
             let edge_off = edge.edge_off(hook_installed);
@@ -408,7 +421,7 @@ impl ObservableState {
 
 #[cfg(test)]
 mod tests {
-    use super::ObservableState;
+    use super::{HookState, ObservableState};
     use openlogi_core::app::ForegroundApp;
     use openlogi_core::brand::APP_ID;
     use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -445,7 +458,7 @@ mod tests {
     }
 
     fn front(state: &ObservableState, id: &str) {
-        state.set_foreground(Some(ForegroundApp::unnamed(id.to_string())));
+        state.set_foreground(Some(ForegroundApp::unnamed(id.into())));
     }
 
     fn recent(state: &ObservableState) -> Vec<String> {
@@ -454,7 +467,7 @@ mod tests {
             .foreground
             .recent
             .into_iter()
-            .map(|app| app.id)
+            .map(|app| app.id.into_inner())
             .collect()
     }
 
@@ -478,7 +491,7 @@ mod tests {
 
         assert_eq!(
             state.snapshot().foreground.current.map(|app| app.id),
-            Some(APP_ID.to_string()),
+            Some(APP_ID.into()),
             "current mirrors the matcher, unfiltered"
         );
         assert_eq!(recent(&state), ["com.apple.Safari"]);
@@ -507,7 +520,7 @@ mod tests {
         rx.mark_unchanged();
 
         state.set_foreground(Some(ForegroundApp {
-            id: "com.example.App".to_string(),
+            id: "com.example.App".into(),
             display_name: "Renamed".to_string(),
         }));
 
@@ -565,7 +578,7 @@ mod tests {
         let state = state();
         state.set_inventory(InventoryHealth::Ready, &[inventory(true)], &[], false);
 
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
 
         let snapshot = state.snapshot();
         assert!(snapshot.status.hook_installed);
@@ -585,13 +598,13 @@ mod tests {
         assert_eq!(edge_off(), Some(FlowEdgeOff::MouseCaptureOff));
         state.set_mouse_capture(true);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoMouseHook));
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         assert_eq!(edge_off(), None);
         state.set_flow_pointer(false);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoPointer));
-        state.set_accessibility_and_hook(false, false);
+        state.set_hook_state(HookState::PermissionMissing);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoPointer));
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         state.set_flow_pointer(true);
         assert_eq!(edge_off(), None);
     }
@@ -599,10 +612,10 @@ mod tests {
     #[test]
     fn a_revoke_retires_the_hook_in_the_same_generation() {
         let state = state();
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         let before = state.subscribe().borrow().generation;
 
-        state.set_accessibility_and_hook(false, false);
+        state.set_hook_state(HookState::PermissionMissing);
 
         let after = state.subscribe().borrow().generation;
         assert_eq!(
@@ -656,7 +669,7 @@ mod tests {
         let writer = Arc::clone(&state);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            writer.set_accessibility_and_hook(true, true);
+            writer.set_hook_state(HookState::Installed);
         });
 
         let observed = state.observe(1).await;
@@ -674,12 +687,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_write_does_not_end_the_hold() {
         let state = Arc::new(state());
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         let writer = Arc::clone(&state);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // Same values: this must not be mistaken for news.
-            writer.set_accessibility_and_hook(true, true);
+            writer.set_hook_state(HookState::Installed);
         });
 
         let observed = state.observe(2).await;
@@ -689,13 +702,13 @@ mod tests {
     #[test]
     fn an_unchanged_flag_notifies_nobody() {
         let state = state();
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         let rx = state.subscribe();
 
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         assert!(!rx.has_changed().unwrap());
 
-        state.set_accessibility_and_hook(true, false);
+        state.set_hook_state(HookState::Available);
         assert!(rx.has_changed().unwrap());
     }
 }

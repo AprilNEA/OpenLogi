@@ -2,7 +2,7 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{
-    Config, ConfigRevision, FlowPeerName, FlowPublicKey, KeyModifiers, KeyTrigger,
+    Config, ConfigRevision, FlowPeerName, FlowPublicKey, FunctionKey, KeyModifiers, KeyTrigger,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, ChangedOnLight, DeviceInventory, DeviceKind,
@@ -93,7 +93,7 @@ const LIGHTSPEED: u16 = 0xc539;
 
 fn app(id: &str, name: &str) -> ForegroundApp {
     ForegroundApp {
-        id: id.to_owned(),
+        id: id.into(),
         display_name: name.to_owned(),
     }
 }
@@ -172,7 +172,7 @@ fn secure_input_is_an_issue_only_while_it_pauses_a_key_binding() {
 
     config.set_keyboard_binding(
         KeyTrigger {
-            keycode: 122,
+            key: FunctionKey::F1,
             modifiers: KeyModifiers::default(),
         },
         Some(Action::Copy),
@@ -414,7 +414,7 @@ fn a_light_row_reports_what_the_light_read_back() {
         DeviceState::Light(LightReading {
             on: true,
             // 193 lm on a 20–250 lm range, not 193 %.
-            brightness_percent: Some(75),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(75)),
             temperature_kelvin: Some(4800),
         })
     );
@@ -453,7 +453,12 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
         ("unit:01020304", ButtonId::Forward),
         ("unit:05060708", ButtonId::Back),
     ] {
-        config.set_per_app_binding(device, "com.apple.Safari", button, Some(Action::Undo));
+        config.set_per_app_binding(
+            device,
+            &"com.apple.Safari".into(),
+            button,
+            Some(Action::Undo),
+        );
     }
     let row = TrayMenu::new(&snapshot, &config)
         .app
@@ -468,7 +473,7 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
     assert_eq!(row.summary(), "Buttons of its own: 3");
     assert_eq!(
         row.current.profile,
-        DeeplinkCommand::OpenAppProfile("com.apple.Safari".to_owned())
+        DeeplinkCommand::OpenAppProfile("com.apple.Safari".into())
     );
     assert_eq!(
         row.recent
@@ -671,7 +676,7 @@ mod controls {
         config.set_dpi_presets(MOUSE_KEY, vec![dpi(800), dpi(1600), dpi(3200)]);
         config.set_dpi(MOUSE_KEY, dpi(1600));
         let row = row(mouse(true), &config);
-        assert!(row.reads().dpi && row.reads().wheel);
+        assert!(row.reads().contains(Reads::DPI | Reads::WHEEL));
 
         let mut memory = DeviceMemory::default();
         memory.start_reading();
@@ -751,7 +756,7 @@ mod controls {
             },
         );
         let row = row(device, &config);
-        assert!(!row.reads().any(), "an offline device answers no read");
+        assert!(row.reads().is_empty(), "an offline device answers no read");
 
         // What it read before it went to sleep is not what it gets back.
         let mut memory = DeviceMemory::default();
@@ -860,7 +865,7 @@ mod controls {
             enabled,
             mode,
             status: BacklightStatus::PermanentManual,
-            current_level: 3,
+            current_level: 3.into(),
             nb_levels: 8,
             power_save: false,
             controls: BacklightControls::AUTOMATIC | BacklightControls::LEVEL,
@@ -876,12 +881,7 @@ mod controls {
         let reads = row.reads();
         assert_eq!(
             reads,
-            Reads {
-                fn_lock: true,
-                backlight: true,
-                disabled_keys: true,
-                ..Reads::default()
-            },
+            Reads::FN_LOCK | Reads::BACKLIGHT | Reads::DISABLED_KEYS,
             "a keyboard reads what it has, and nothing of a mouse's"
         );
 
@@ -1023,11 +1023,7 @@ mod controls {
 
     #[test]
     fn a_read_under_way_does_not_undo_a_change_made_meanwhile() {
-        let dpi_and_wheel = Reads {
-            dpi: true,
-            wheel: true,
-            ..Reads::default()
-        };
+        let dpi_and_wheel = Reads::DPI | Reads::WHEEL;
         let ratchet = SmartShiftStatus {
             mode: SmartShiftMode::Ratchet,
             auto_disengage: SmartShiftAutoDisengage::Permanent,
@@ -1187,10 +1183,26 @@ mod controls {
             choices(&lit),
             [
                 item("Light On", true, LightCommand::Power(false)),
-                item("25%", false, LightCommand::BrightnessPercent(25)),
-                item("50%", false, LightCommand::BrightnessPercent(50)),
-                item("75%", true, LightCommand::BrightnessPercent(75)),
-                item("100%", false, LightCommand::BrightnessPercent(100)),
+                item(
+                    "25%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(25))
+                ),
+                item(
+                    "50%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50))
+                ),
+                item(
+                    "75%",
+                    true,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(75))
+                ),
+                item(
+                    "100%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::MAX)
+                ),
                 item("Cool 6500 K", false, LightCommand::TemperatureKelvin(6500)),
                 item(
                     "Neutral 5000 K",
@@ -1234,7 +1246,7 @@ mod controls {
                 .iter()
                 .all(|(.., change)| change.is_none())
         );
-        assert!(!row_with(&unplugged, true).reads().any());
+        assert!(row_with(&unplugged, true).reads().is_empty());
     }
 
     #[test]

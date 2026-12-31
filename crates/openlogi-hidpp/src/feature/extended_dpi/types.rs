@@ -2,7 +2,7 @@
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
+use crate::protocol::v20::{ErrorType, Hidpp20Error, be16};
 
 /// The axis a DPI value or calibration applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
@@ -107,6 +107,28 @@ pub enum DpiRange {
         /// DPI increment between adjacent selectable values.
         step: u16,
     },
+}
+
+impl DpiRange {
+    /// Expands fixed values and inclusive stepped ranges in their reported order.
+    /// Adjacent ranges may repeat a shared endpoint.
+    /// A zero step or descending range is an unsupported response.
+    pub fn expand(ranges: &[Self]) -> Result<Vec<u16>, Hidpp20Error> {
+        let mut values = Vec::new();
+        for &range in ranges {
+            match range {
+                Self::Fixed(value) => values.push(value),
+                Self::Stepped { from, to, step } => {
+                    if step == 0 || to < from {
+                        return Err(Hidpp20Error::UnsupportedResponse);
+                    }
+                    values.extend((from..to).step_by(usize::from(step)));
+                    values.push(to);
+                }
+            }
+        }
+        Ok(values)
+    }
 }
 
 /// Current and default DPI parameters of a sensor.
@@ -249,7 +271,7 @@ const HYPHEN_TAG: u16 = 0b111 << 13;
 pub(super) fn terminated_word_len(stream: &[u8]) -> Option<usize> {
     let mut offset = 0;
     while offset + 1 < stream.len() {
-        if u16::from_be_bytes([stream[offset], stream[offset + 1]]) == 0 {
+        if be16(stream, offset) == 0 {
             return Some(offset);
         }
         offset += 2;
@@ -263,7 +285,13 @@ pub(super) fn terminated_word_len(stream: &[u8]) -> Option<usize> {
 /// surrounding literal values.
 pub(super) fn parse_dpi_ranges(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Error> {
     let len = terminated_word_len(stream).ok_or(Hidpp20Error::UnsupportedResponse)?;
-    let word = |offset: usize| u16::from_be_bytes([stream[offset], stream[offset + 1]]);
+    parse_range_words(&stream[..len])
+}
+
+/// Shared x2201/x2202 hyphen grammar. Only x2202 pagination requires a
+/// terminator; x2201 also permits a full response without one.
+pub(crate) fn parse_range_words(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Error> {
+    let len = terminated_word_len(stream).unwrap_or(stream.len() & !1);
 
     let mut ranges = Vec::new();
     // A literal already emitted as a range endpoint must not also be emitted as
@@ -273,14 +301,14 @@ pub(super) fn parse_dpi_ranges(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Er
     let mut offset = 0;
 
     while offset < len {
-        let value = word(offset);
+        let value = be16(stream, offset);
         if value >= HYPHEN_TAG {
             let step = value & !HYPHEN_TAG;
             let from = pending.ok_or(Hidpp20Error::UnsupportedResponse)?;
             if step == 0 || offset + 3 >= len {
                 return Err(Hidpp20Error::UnsupportedResponse);
             }
-            let to = word(offset + 2);
+            let to = be16(stream, offset + 2);
             if to >= HYPHEN_TAG || to < from {
                 return Err(Hidpp20Error::UnsupportedResponse);
             }
@@ -316,7 +344,7 @@ pub(super) fn parse_dpi_list(bytes: &[u8]) -> Vec<u16> {
     let mut values = Vec::new();
     let mut offset = 0;
     while offset + 1 < bytes.len() {
-        let value = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+        let value = be16(bytes, offset);
         if value == 0 {
             break;
         }

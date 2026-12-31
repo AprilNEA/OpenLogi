@@ -274,9 +274,9 @@ fn run_loop_tick(seconds: f64) {
     CFRunLoop::run_in_mode(mode, seconds, false);
 }
 
-fn device_with_unique_id(unique_id: &str) -> Option<Retained<AVCaptureDevice>> {
+fn device_with_unique_id(unique_id: &crate::CameraId) -> Option<Retained<AVCaptureDevice>> {
     // SAFETY: a lookup by a live string, which accepts any contents.
-    unsafe { AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(unique_id)) }
+    unsafe { AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(unique_id.as_ref())) }
 }
 
 /// The `Retained` fields keep the output + delegate alive for the session's
@@ -349,7 +349,7 @@ enum Purpose {
 ///
 /// # Errors
 /// [`CaptureError::NotFound`] when no camera has that id.
-pub fn stream_modes(unique_id: &str) -> Result<StreamModes, CaptureError> {
+pub fn stream_modes(unique_id: &crate::CameraId) -> Result<StreamModes, CaptureError> {
     // An explicit pool: AVFoundation autoreleases internally, and a caller
     // thread with no run loop drains none on its own.
     autoreleasepool(|_| {
@@ -470,7 +470,7 @@ const PRESET_PREVIEW_WIDTH: u32 = 1280;
 
 /// Frames begin arriving in the returned session's [`FrameSink`] shortly after
 /// this returns.
-fn open_session(unique_id: &str, purpose: Purpose) -> Result<Session, CaptureError> {
+fn open_session(unique_id: &crate::CameraId, purpose: Purpose) -> Result<Session, CaptureError> {
     ensure_access()?;
     let device = device_with_unique_id(unique_id).ok_or(CaptureError::NotFound)?;
     let preview = matches!(purpose, Purpose::Preview(_));
@@ -574,7 +574,10 @@ fn mirror(output: &AVCaptureVideoDataOutput) {
 /// [`CaptureError::AccessDenied`] when Camera permission isn't (and can't be)
 /// granted, [`CaptureError::NotFound`] for an unknown id, [`CaptureError::Timeout`]
 /// when no frame arrives, or [`CaptureError::Setup`] on AVFoundation errors.
-pub fn capture_frame(unique_id: &str, timeout: Duration) -> Result<Frame, CaptureError> {
+pub fn capture_frame(
+    unique_id: &crate::CameraId,
+    timeout: Duration,
+) -> Result<Frame, CaptureError> {
     let session = open_session(unique_id, Purpose::Snapshot)?;
     let deadline = Instant::now() + timeout;
     loop {
@@ -623,7 +626,7 @@ impl CameraStream {
 /// Same as [`capture_frame`], minus `Timeout` (frames are polled, not awaited);
 /// plus [`CaptureError::Setup`] when the camera refuses the chosen format.
 pub fn start_stream(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     mode: Option<StreamMode>,
 ) -> Result<CameraStream, CaptureError> {
     Ok(CameraStream {

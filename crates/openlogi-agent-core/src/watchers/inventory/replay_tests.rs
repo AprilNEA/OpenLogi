@@ -22,7 +22,9 @@ use crate::hardware::HardwareContext;
 use crate::observable::ObservableState;
 use crate::orchestrator::Orchestrator;
 
-use super::{InventoryEvent, InventoryWatcher, spawn_with_hardware};
+use super::{
+    InventoryEvent, InventoryRefreshKind, InventorySnapshot, InventoryWatcher, spawn_with_hardware,
+};
 
 fn empty_worker(
     registry: ChannelRegistry,
@@ -154,7 +156,7 @@ async fn failed_confirmation_and_repairs_keep_delayed_work_until_recovery() {
         matches!(
             published.try_recv().unwrap(),
             InventoryEvent::Snapshot {
-                confirms_volatile_settings: true,
+                refresh: InventoryRefreshKind::SettingsConfirmation,
                 ..
             }
         ),
@@ -192,9 +194,12 @@ async fn replay_inventory_and_authoritative_read_share_one_injected_backend() {
         .expect("inventory watcher must publish its initial snapshot");
     let (inventories, standalone, hid_open_failures) = match event {
         InventoryEvent::Snapshot {
-            inventories,
-            standalone,
-            hid_open_failures,
+            snapshot:
+                InventorySnapshot {
+                    inventories,
+                    standalone,
+                    hid_open_failures,
+                },
             ..
         } => (inventories, standalone, hid_open_failures),
         InventoryEvent::Unavailable
@@ -226,7 +231,14 @@ async fn replay_inventory_and_authoritative_read_share_one_injected_backend() {
         "registry lookup must remain exact"
     );
 
-    orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: inventories.clone(),
+            standalone,
+            hid_open_failures,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(orchestrator.inventory(), inventories);
 
     let dpi = shared
@@ -420,8 +432,10 @@ async fn published_within(
     tokio::time::timeout(window, async {
         loop {
             match watcher.events.recv().await {
-                Some(InventoryEvent::Snapshot { inventories, .. }) if wanted(&inventories) => {
-                    return inventories;
+                Some(InventoryEvent::Snapshot { snapshot, .. })
+                    if wanted(&snapshot.inventories) =>
+                {
+                    return snapshot.inventories;
                 }
                 Some(
                     InventoryEvent::Snapshot { .. }
@@ -636,7 +650,7 @@ async fn reopening_a_retired_channel_requests_device_wake_before_its_snapshot() 
     assert!(
         matches!(
             recovery.get(wakes[0] + 1),
-            Some(InventoryEvent::Snapshot { inventories, .. }) if !inventories.is_empty()
+            Some(InventoryEvent::Snapshot { snapshot, .. }) if !snapshot.inventories.is_empty()
         ),
         "DeviceWake must come right before the snapshot that publishes the replacement"
     );

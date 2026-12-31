@@ -6,7 +6,7 @@ use hidpp::{
     device::Device,
     feature::{
         CreatableFeature,
-        adjustable_dpi::AdjustableDpiFeature,
+        adjustable_dpi::{AdjustableDpiFeature, DefaultDpiQuery},
         device_information::DeviceInformationFeature,
         extended_dpi::{
             DpiDirection, DpiRange, ExtendedDpiFeature, SensorCapabilities, SetDpiParameters,
@@ -264,7 +264,14 @@ impl DpiFeature {
         let default = match self {
             Self::Adjustable {
                 feature, version, ..
-            } => feature.get_sensor_default_dpi(*version, SENSOR).await?,
+            } => {
+                feature
+                    .get_sensor_default_dpi(DefaultDpiQuery {
+                        feature_version: *version,
+                        sensor_index: SENSOR,
+                    })
+                    .await?
+            }
             Self::Extended { feature, .. } => {
                 let dpi = feature
                     .get_sensor_dpi_parameters(SENSOR)
@@ -286,7 +293,7 @@ impl DpiFeature {
                 let ranges = feature
                     .get_sensor_dpi_ranges(SENSOR, DpiDirection::X)
                     .await?;
-                Ok(expand_dpi_ranges(&ranges))
+                DpiRange::expand(&ranges)
             }
         }
     }
@@ -341,31 +348,6 @@ async fn feature_info(
         .get_feature(feature_hex)
         .await
         .map_err(|e| classify_hidpp_error(e, HidppOperation::ResolveFeature, feature_hex))
-}
-
-/// A stepped range's endpoints are inclusive and the high endpoint is always
-/// selectable even when it is not an exact multiple of `step` from the low one.
-/// Adjacent ranges may share an endpoint; `DpiCapabilities::new` deduplicates.
-pub(super) fn expand_dpi_ranges(ranges: &[DpiRange]) -> Vec<u16> {
-    let mut values = Vec::new();
-    for range in ranges {
-        match *range {
-            DpiRange::Fixed(value) => values.push(value),
-            DpiRange::Stepped { from, to, step } => {
-                // `step` is never 0 and `to >= from` — the decoder rejects both
-                // as a malformed response — so this terminates.
-                let mut value = u32::from(from);
-                while value < u32::from(to) {
-                    if let Ok(value) = u16::try_from(value) {
-                        values.push(value);
-                    }
-                    value += u32::from(step);
-                }
-                values.push(to);
-            }
-        }
-    }
-    values
 }
 
 /// Read the current DPI on sensor 0.

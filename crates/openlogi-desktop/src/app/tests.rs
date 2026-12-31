@@ -28,7 +28,7 @@ fn config_error_folder_button_opens_from_the_active_window(cx: &mut gpui::TestAp
             AppState::new(Sources {
                 persistence: ConfigPersistence::ReadOnly("invalid config".into()),
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -77,7 +77,7 @@ fn main_window_renders_profile_confirmation_dialogs(cx: &mut gpui::TestAppContex
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ))
@@ -138,7 +138,7 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
                     0xa3, 0x93, 0xca, 0xe0,
                 ])],
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -246,7 +246,7 @@ fn open_device_tab(
     let (app_view, cx) = open_device_detail(
         cx,
         direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
     );
     cx.simulate_resize(size);
     cx.update(|window, cx| {
@@ -332,7 +332,7 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .hires_wheel = true;
-    let mut config = openlogi_core::config::Config::ephemeral();
+    let mut config = openlogi_core::config::Config::default();
     config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
     let (app_view, cx) = open_device_detail(cx, inventory, config);
     cx.simulate_resize(size(px(1280.), px(900.)));
@@ -380,7 +380,7 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     let (_view, cx) = open_device_detail(
         cx,
         direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
     );
     // Short enough that both tabs scroll: a tab that fits clamps any offset
     // to zero and would hide a shared one.
@@ -426,7 +426,7 @@ fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     let (_view, cx) = open_device_detail(
         cx,
         direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
     );
     rust_i18n::set_locale("es");
     cx.update(|window, cx| {
@@ -463,7 +463,7 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
 
     let _locale = LOCALE_LOCK.lock().unwrap();
     let window_size = size(px(720.), px(680.));
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.app_settings.ui_scale = UiScale::ExtraLarge;
     let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
     rust_i18n::set_locale("es");
@@ -514,11 +514,11 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
 
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let mut config = openlogi_core::config::Config::ephemeral();
+    let mut config = openlogi_core::config::Config::default();
     for index in 0..30 {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
-            &format!("com.example.Application{index:02}"),
+            &format!("com.example.Application{index:02}").into(),
             ButtonId::Back,
             Some(Action::Undo),
         );
@@ -557,21 +557,19 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     );
 }
 
-/// On a cold start with no cached pre-charge value, a charging device's 0% is
-/// bogus. A non-zero charge, a real 0% while discharging, or a level-only
-/// reading keeps something to show.
+/// A reported percentage remains a reading even at zero while charging.
 #[test]
-fn charging_without_reading_suppresses_percentage() {
+fn charging_without_reading_requires_an_unknown_level_and_no_percentage() {
     let b = |percentage, status| BatteryInfo {
         percentage,
         level: BatteryLevel::Good,
         status,
     };
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::Charging
     )));
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::ChargingSlow
     )));
@@ -760,7 +758,7 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
     use crate::services::assets::AssetResolver;
     use crate::state::{AppState, Sources};
 
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(
         "unit:01020304",
         DeviceIdentity {
@@ -884,7 +882,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
             inventories: std::slice::from_ref(&inventory),
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         let record = state.current_record().expect("connected keyboard");
         assert!(record.is_online());
@@ -957,7 +955,7 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
         (&["direct:046d:c355:extra"], "action-icons/circle-dot.svg"),
     ];
     for (links, expected) in cases {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         let key = PhysicalDeviceKey::parse("unit:01020304").expect("synthetic identity");
         config.set_device_identity(
             key.as_str(),
@@ -1109,7 +1107,7 @@ fn assert_keyboard_modes(
 
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     let mut original_key = None;
     for (inventory, icon) in observations.iter().chain(observations.iter()) {
         let before = state
@@ -1315,8 +1313,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         registry_model_id: None,
         route: None,
         receiver_brand: None,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind,
         capabilities,
         hidpp10: false,
@@ -1400,7 +1397,7 @@ fn home_grid_cards_share_one_column_width(cx: &mut gpui::TestAppContext) {
             let mut state = AppState::new(Sources {
                 inventories: &inventories,
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -1465,30 +1462,7 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1508,30 +1482,7 @@ fn tabs_follow_capabilities_not_kind() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
     assert!(tabs.contains(&DetailTab::Buttons));
@@ -1596,31 +1547,8 @@ fn pointer_scaling_shows_pointer_tab_without_adjustable_dpi() {
 fn keyboard_without_asset_hides_buttons_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1634,31 +1562,8 @@ fn keyboard_without_asset_hides_buttons_tab() {
 fn keyboard_with_buttons_shows_keys_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -1701,8 +1606,7 @@ fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
         hero_image_path: None,
         glow: None,
         metadata: openlogi_assets::Metadata::default(),
-        png_width: 1872,
-        png_height: 728,
+        image_size: crate::services::assets::ImageSize::new(1872, 728),
         side_view: None,
     });
     assert!(DetailTab::tabs_for(&keyboard).contains(&DetailTab::Keys));
@@ -1848,7 +1752,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
 
 fn terminal_holds_secure_input() -> openlogi_ipc::SecureInput {
     openlogi_ipc::SecureInput::On(Some(openlogi_core::app::ForegroundApp {
-        id: "com.apple.Terminal".to_string(),
+        id: "com.apple.Terminal".into(),
         display_name: "Terminal".to_string(),
     }))
 }
@@ -1914,7 +1818,7 @@ fn open_main_window_with_secure_input(
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
-        let mut config = openlogi_core::config::Config::ephemeral();
+        let mut config = openlogi_core::config::Config::default();
         if bind_a_key {
             config.keyboard.bindings.insert(f1(), Action::VolumeUp);
         }
@@ -2046,7 +1950,7 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ));
@@ -2159,7 +2063,7 @@ fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppCo
             let mut state = AppState::new(Sources {
                 inventories: &inventories,
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -2252,7 +2156,7 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ));

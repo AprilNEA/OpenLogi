@@ -10,8 +10,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus, DeviceRoute,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightMode,
+    BacklightState, BacklightStatus, DeviceRoute,
 };
 use openlogi_ipc::client::ConnectError;
 use openlogi_ipc::{AgentClient, AgentSnapshot, InventoryHealth};
@@ -55,7 +55,7 @@ pub enum BacklightAction {
     /// minus one. Turns automatic brightness off.
     Level {
         #[arg(value_name = "LEVEL")]
-        level: u8,
+        level: BacklightLevel,
     },
     /// Let the keyboard turn the backlight off when its battery runs low.
     BatterySaving {
@@ -309,8 +309,8 @@ mod tests {
             Some(BacklightChange::Automatic(false))
         );
         assert_eq!(
-            BacklightAction::Level { level: 3 }.change(),
-            Some(BacklightChange::Level(3))
+            BacklightAction::Level { level: 3.into() }.change(),
+            Some(BacklightChange::Level(3.into()))
         );
         assert_eq!(
             BacklightAction::BatterySaving { set: Switch::On }.change(),
@@ -346,6 +346,6 @@ mod tests {
         assert!(keeps_the_mode(BacklightChange::PowerSave(false)));
         assert!(keeps_the_mode(BacklightChange::Duration(duration(10))));
         assert!(!keeps_the_mode(BacklightChange::Automatic(false)));
-        assert!(!keeps_the_mode(BacklightChange::Level(2)));
+        assert!(!keeps_the_mode(BacklightChange::Level(2.into())));
     }
 }

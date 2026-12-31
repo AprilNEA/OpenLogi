@@ -21,12 +21,7 @@ fn mouse_state(raw_xy: Option<bool>, config: Config) -> AppState {
         }
         None => record.capabilities = None,
     }
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(config, &[inventory]);
     drain(&mut receiver);
     state
 }
@@ -34,7 +29,7 @@ fn mouse_state(raw_xy: Option<bool>, config: Config) -> AppState {
 #[test]
 fn drag_hold_capability_boundary() {
     for (raw_xy, turns_on) in [(None, false), (Some(false), false), (Some(true), true)] {
-        let mut state = mouse_state(raw_xy, Config::ephemeral());
+        let mut state = mouse_state(raw_xy, Config::default());
 
         let _ = state.commit_drag_hold(ButtonId::Back, Some(HeldDrag::ThreeFingerSwipe));
 
@@ -49,7 +44,7 @@ fn drag_hold_capability_boundary() {
 #[test]
 fn a_carried_over_drag_hold_turns_off_without_raw_xy() {
     for raw_xy in [None, Some(false)] {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_drag_hold(
             KNOWN_MOUSE_KEY,
             ButtonId::Back,

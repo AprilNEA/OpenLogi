@@ -105,13 +105,11 @@ fn config_backups_rotate_between_generations() {
     super::backup_existing_config(&path, b"second").expect("back up second generation");
 
     assert_eq!(
-        fs::read(super::config_backup_path(&path, 1).expect("backup path"))
-            .expect("read newest backup"),
+        fs::read(super::config_backup_path(&path, 1)).expect("read newest backup"),
         b"second"
     );
     assert_eq!(
-        fs::read(super::config_backup_path(&path, 2).expect("backup path"))
-            .expect("read older backup"),
+        fs::read(super::config_backup_path(&path, 2)).expect("read older backup"),
         b"first"
     );
 }
@@ -472,11 +470,7 @@ fn symlink_aliases_share_the_target_writer_lock() {
                 .expect("stat alias")
                 .is_symlink()
         );
-        assert!(
-            !super::config_backup_path(alias, 1)
-                .expect("backup path")
-                .exists()
-        );
+        assert!(!super::config_backup_path(alias, 1).exists());
         assert!(!alias.with_added_extension("v6.bak").exists());
     }
     drop(lock);

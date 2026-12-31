@@ -9,7 +9,7 @@ use openlogi_ipc::{ChosenLight, ObservedLight};
 use tracing::debug;
 
 use super::device_key::DeviceKey;
-use super::device_session::DeviceSession;
+use super::device_session::{DeviceSession, WriteId};
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
@@ -31,7 +31,6 @@ pub enum LightCommandStatus {
 #[derive(Debug, Default)]
 pub(super) struct LightSession {
     camera_active: bool,
-    next_request_id: u64,
 }
 
 #[derive(Debug, Default)]
@@ -86,7 +85,7 @@ struct LightWriteSetup {
 /// ([`LightWrite::abandon`]).
 #[derive(Debug)]
 struct LightBatch {
-    request_id: u64,
+    request_id: WriteId,
     unanswered: usize,
     /// In answer order.
     applied: Vec<LightCommand>,
@@ -134,7 +133,7 @@ impl LightWrite {
     /// A write still in flight is superseded: its answers keep counting toward this
     /// one.
     #[must_use]
-    fn begin(self, request_id: u64, sent: NonZeroUsize, setup: LightWriteSetup) -> Self {
+    fn begin(self, request_id: WriteId, sent: NonZeroUsize, setup: LightWriteSetup) -> Self {
         let superseded = match self {
             Self::Writing(previous) => previous.into_batches(),
             Self::Idle | Self::Failed(_) | Self::Offline => Vec::new(),
@@ -154,7 +153,7 @@ impl LightWrite {
     #[must_use]
     fn answer(
         self,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> (Self, LightAnswer) {
@@ -189,7 +188,7 @@ impl LightWrite {
 impl LightWriteRequest {
     fn record(
         &mut self,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> bool {
@@ -321,9 +320,8 @@ impl AppState {
         key: &DeviceKey,
         sent: NonZeroUsize,
         setup: LightWriteSetup,
-    ) -> u64 {
-        self.lights.next_request_id = self.lights.next_request_id.wrapping_add(1);
-        let request_id = self.lights.next_request_id;
+    ) -> WriteId {
+        let request_id = WriteId::next();
         let light = &mut self.devices.sessions.entry(key.clone()).or_default().light;
         light.write = std::mem::take(&mut light.write).begin(request_id, sent, setup);
         request_id
@@ -343,7 +341,7 @@ impl AppState {
     fn send_light_command(
         &mut self,
         key: &DeviceKey,
-        request_id: u64,
+        request_id: WriteId,
         route: DeviceRoute,
         command: LightCommand,
     ) {
@@ -362,7 +360,7 @@ impl AppState {
     pub fn apply_light_command_result(
         &mut self,
         key: DeviceKey,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> StateEvents {
@@ -398,7 +396,7 @@ impl AppState {
     fn answer_light_command(
         &mut self,
         key: &DeviceKey,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> bool {
@@ -838,10 +836,13 @@ mod tests {
     use openlogi_core::config::LightSettings;
     use openlogi_core::hid::{LightCommand, WriteError};
 
-    use super::{LightAnswer, LightCommandStatus, LightWrite, LightWriteSetup, SettledLightWrite};
+    use super::{
+        LightAnswer, LightCommandStatus, LightWrite, LightWriteSetup, SettledLightWrite, WriteId,
+    };
 
     const POWER: LightCommand = LightCommand::Power(true);
-    const BRIGHTNESS: LightCommand = LightCommand::BrightnessPercent(40);
+    const BRIGHTNESS: LightCommand =
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(40));
     const TEMPERATURE: LightCommand = LightCommand::TemperatureKelvin(4000);
 
     fn sent(commands: usize) -> NonZeroUsize {
@@ -872,7 +873,7 @@ mod tests {
 
     fn counted(
         write: LightWrite,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> LightWrite {
@@ -884,7 +885,7 @@ mod tests {
 
     fn last(
         write: LightWrite,
-        request_id: u64,
+        request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
     ) -> (LightWrite, SettledLightWrite) {
@@ -897,11 +898,12 @@ mod tests {
 
     #[test]
     fn a_write_is_pending_until_its_last_answer_and_then_shows_nothing() {
-        let write = LightWrite::Failed("an earlier write".into()).begin(1, sent(2), setup());
+        let id = WriteId::next();
+        let write = LightWrite::Failed("an earlier write".into()).begin(id, sent(2), setup());
         assert_eq!(write.status(), Some(LightCommandStatus::Pending));
 
-        let write = counted(write, 1, POWER, Ok(()));
-        let (write, settled) = last(write, 1, BRIGHTNESS, Ok(()));
+        let write = counted(write, id, POWER, Ok(()));
+        let (write, settled) = last(write, id, BRIGHTNESS, Ok(()));
 
         assert_eq!(write.status(), None);
         assert_eq!(settled.failure, None);
@@ -910,10 +912,11 @@ mod tests {
 
     #[test]
     fn a_rejection_waits_for_its_siblings_and_shows_the_first_error() {
-        let write = LightWrite::Offline.begin(1, sent(3), setup());
-        let write = counted(write, 1, POWER, ambiguous());
-        let write = counted(write, 1, BRIGHTNESS, Ok(()));
-        let (write, settled) = last(write, 1, TEMPERATURE, unavailable());
+        let id = WriteId::next();
+        let write = LightWrite::Offline.begin(id, sent(3), setup());
+        let write = counted(write, id, POWER, ambiguous());
+        let write = counted(write, id, BRIGHTNESS, Ok(()));
+        let (write, settled) = last(write, id, TEMPERATURE, unavailable());
 
         assert_eq!(
             write.status(),
@@ -928,12 +931,14 @@ mod tests {
 
     #[test]
     fn a_superseded_request_holds_its_successor_open_and_counts_first() {
-        let write = LightWrite::Idle.begin(1, sent(2), setup());
-        let write = counted(write, 1, POWER, ambiguous());
-        let write = write.begin(2, sent(2), setup());
-        let write = counted(write, 2, TEMPERATURE, Ok(()));
-        let write = counted(write, 2, POWER, unavailable());
-        let (write, settled) = last(write, 1, BRIGHTNESS, Ok(()));
+        let first = WriteId::next();
+        let second = WriteId::next();
+        let write = LightWrite::Idle.begin(first, sent(2), setup());
+        let write = counted(write, first, POWER, ambiguous());
+        let write = write.begin(second, sent(2), setup());
+        let write = counted(write, second, TEMPERATURE, Ok(()));
+        let write = counted(write, second, POWER, unavailable());
+        let (write, settled) = last(write, first, BRIGHTNESS, Ok(()));
 
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(
@@ -945,7 +950,9 @@ mod tests {
 
     #[test]
     fn an_answer_no_request_still_owes_changes_nothing() {
-        let (write, answer) = LightWrite::Failed("shown".into()).answer(1, POWER, Ok(()));
+        let first = WriteId::next();
+        let second = WriteId::next();
+        let (write, answer) = LightWrite::Failed("shown".into()).answer(first, POWER, Ok(()));
         assert!(matches!(answer, LightAnswer::Stale), "got {answer:?}");
         assert_eq!(
             write.status(),
@@ -953,27 +960,29 @@ mod tests {
         );
 
         let write = LightWrite::Idle
-            .begin(1, sent(1), setup())
-            .begin(2, sent(1), setup());
-        let (write, answer) = write.answer(7, POWER, Ok(()));
+            .begin(first, sent(1), setup())
+            .begin(second, sent(1), setup());
+        let (write, answer) = write.answer(WriteId::next(), POWER, Ok(()));
         assert!(matches!(answer, LightAnswer::Stale), "got {answer:?}");
-        let write = counted(write, 1, POWER, Ok(()));
+        let write = counted(write, first, POWER, Ok(()));
         // Request 1 is fully answered; a second answer under its id must not
         // count against request 2.
-        let (write, answer) = write.answer(1, BRIGHTNESS, Ok(()));
+        let (write, answer) = write.answer(first, BRIGHTNESS, Ok(()));
         assert!(matches!(answer, LightAnswer::Stale), "got {answer:?}");
         assert_eq!(write.status(), Some(LightCommandStatus::Pending));
 
-        let (write, settled) = last(write, 2, TEMPERATURE, Ok(()));
+        let (write, settled) = last(write, second, TEMPERATURE, Ok(()));
         assert_eq!(write.status(), None);
         assert_eq!(settled.applied, [POWER, TEMPERATURE]);
     }
 
     #[test]
     fn an_abandoned_write_settles_what_never_came_back_as_unavailable() {
+        let first = WriteId::next();
+        let second = WriteId::next();
         let write = counted(
-            LightWrite::Idle.begin(1, sent(2), setup()),
-            1,
+            LightWrite::Idle.begin(first, sent(2), setup()),
+            first,
             POWER,
             Ok(()),
         );
@@ -983,16 +992,16 @@ mod tests {
         assert_eq!(settled.applied, [POWER]);
 
         let write = LightWrite::Idle
-            .begin(1, sent(1), setup())
-            .begin(2, sent(1), setup());
-        let write = counted(write, 2, BRIGHTNESS, Ok(()));
+            .begin(first, sent(1), setup())
+            .begin(second, sent(1), setup());
+        let write = counted(write, second, BRIGHTNESS, Ok(()));
         let (write, settled) = write.abandon();
         assert_eq!(write.status(), Some(failed(&WriteError::AgentUnavailable)));
         assert_eq!(settled.expect("settled").applied, [BRIGHTNESS]);
 
         let write = counted(
-            LightWrite::Idle.begin(1, sent(2), setup()),
-            1,
+            LightWrite::Idle.begin(first, sent(2), setup()),
+            first,
             POWER,
             ambiguous(),
         );

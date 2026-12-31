@@ -1,0 +1,47 @@
+# Owner: features::binding_editor; ActionRingIcon owns the default action glyphs.
+id: gui-action-catalog-owner
+language: rust
+severity: error
+message: Use binding_editor::action_rows_with and MenuRow::choice; derive default glyphs through ActionRingIcon::for_action.
+files:
+  - crates/openlogi-desktop/src/features/**/*.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - all:
+        - pattern:
+            context: 'match action { $ACTION => $PATH, }'
+            selector: match_arm
+        - not:
+            regex: 'Action::(Sleep|MuteMicrophone|Workflow|RunAppleScript|RunShellCommand)'
+        - not:
+            inside:
+              kind: mod_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^tests$'
+    - all:
+        - pattern: $VALUE.category()
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^(grouped_catalog|action_rows_with)$'
+    - all:
+        - pattern: $ICON::new($NAME::Check)
+        - inside:
+            kind: function_item
+            stopBy: end
+            has:
+              pattern: MenuRow::new($$$)
+              stopBy: end
+constraints:
+  ACTION:
+    regex: '^Action::'
+  PATH:
+    regex: '^"action-icons/'

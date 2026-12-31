@@ -10,10 +10,13 @@ use az::SaturatingAs;
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
+use super::{default_true, is_false};
 use crate::binding::ButtonId;
 use crate::color::Rgb;
 use crate::device::ChangedOnLight;
-use crate::hid::{LightCommand, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque};
+use crate::hid::{
+    LightCommand, Percent, SmartShiftAutoDisengage, SmartShiftThreshold, TunableTorque,
+};
 use crate::update_feed::UpdateChannel;
 
 /// Platform-free so the core crate stays GUI-agnostic — the GUI maps this onto
@@ -721,11 +724,6 @@ impl Default for MomentumScrolling {
     }
 }
 
-/// Configs predating a field keep the out-of-the-box behavior.
-fn default_true() -> bool {
-    true
-}
-
 /// Deliberately basic — per-key effects are a later addition.
 ///
 /// Crosses the agent↔GUI IPC (`set_lighting`), so field order is wire format —
@@ -749,7 +747,7 @@ pub struct Lighting {
         default = "default_lighting_brightness",
         deserialize_with = "deserialize_brightness"
     )]
-    pub brightness: u8,
+    pub brightness: Percent,
 }
 
 /// Brightness is stored as a normalized percentage so the same config shape
@@ -770,7 +768,7 @@ pub struct LightSettings {
         default = "default_light_brightness",
         deserialize_with = "deserialize_brightness"
     )]
-    pub brightness_percent: u8,
+    pub brightness_percent: Percent,
     /// Desired colour temperature, when the device supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_kelvin: Option<u16>,
@@ -779,8 +777,8 @@ pub struct LightSettings {
     pub color: Option<Rgb>,
 }
 
-const fn default_light_brightness() -> u8 {
-    100
+const fn default_light_brightness() -> Percent {
+    Percent::MAX
 }
 
 impl Default for LightSettings {
@@ -796,13 +794,13 @@ impl Default for LightSettings {
 }
 
 impl LightSettings {
-    /// Create settings with a normalized brightness percentage.
+    /// Create settings by clamping a raw brightness percentage to the supported range.
     #[must_use]
     pub fn new(enabled: bool, brightness_percent: u8, temperature_kelvin: Option<u16>) -> Self {
         Self {
             enabled,
             auto_camera: false,
-            brightness_percent: brightness_percent.min(100),
+            brightness_percent: Percent::clamped(brightness_percent),
             temperature_kelvin,
             color: None,
         }
@@ -814,7 +812,7 @@ impl LightSettings {
     pub fn apply(&mut self, command: LightCommand) {
         match command {
             LightCommand::Power(enabled) => self.enabled = enabled,
-            LightCommand::BrightnessPercent(percent) => self.brightness_percent = percent.min(100),
+            LightCommand::BrightnessPercent(percent) => self.brightness_percent = percent,
             LightCommand::TemperatureKelvin(kelvin) => self.temperature_kelvin = Some(kelvin),
             LightCommand::BrightnessNative(_) => {}
         }
@@ -832,14 +830,6 @@ impl LightSettings {
             self.temperature_kelvin = Some(kelvin);
         }
     }
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
-)]
-const fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 impl Default for Lighting {
@@ -860,22 +850,20 @@ fn default_lighting_color() -> Rgb {
     Rgb::WHITE
 }
 
-fn default_lighting_brightness() -> u8 {
-    100
+fn default_lighting_brightness() -> Percent {
+    Percent::MAX
 }
 
-fn deserialize_brightness<'de, D>(deserializer: D) -> Result<u8, D::Error>
+fn deserialize_brightness<'de, D>(deserializer: D) -> Result<Percent, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let value = u8::deserialize(deserializer)?;
-    if value <= 100 {
-        Ok(value)
-    } else {
-        Err(serde::de::Error::custom(format_args!(
+    Percent::try_new(value).map_err(|_| {
+        serde::de::Error::custom(format_args!(
             "brightness must be between 0 and 100, got {value}"
-        )))
-    }
+        ))
+    })
 }
 
 /// Older releases supported an optional `#` prefix.

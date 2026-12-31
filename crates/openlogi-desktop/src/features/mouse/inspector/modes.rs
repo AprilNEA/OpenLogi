@@ -8,9 +8,9 @@
 
 use gpui::{
     Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, rgb,
+    StatefulInteractiveElement as _, Styled as _, div,
 };
-use gpui_kit::component::{Icon, IconName, Selectable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, v_flex};
 use openlogi_core::binding::{ButtonId, GestureDirection, HeldDrag};
 
 use super::{BindingInspectorData, can_enable_gestures, offers_drag_hold};
@@ -20,7 +20,7 @@ use crate::features::mouse::view::{
 };
 use crate::state::{AppState, StateEvents};
 use crate::ui::components::MenuRow;
-use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
 const SINGLE_ACTION_ICON: &str = "action-icons/mouse-pointer-click.svg";
 const SCROLL_SIDEWAYS_ICON: &str = "action-icons/arrow-left-right.svg";
@@ -246,36 +246,22 @@ fn choice_row(
     pal: Palette,
 ) -> MenuRow {
     let aria_label = format!("{title}: {hint}");
-    MenuRow::new(id)
-        .debug_selector(move || id.into())
-        .selected(selected)
-        .role(Role::Button)
-        .aria_label(aria_label)
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap_2()
-                // A bare `Icon` takes the font size; `.size_4()` keeps it on
-                // the 16px column the direction and action rows use.
-                .child(Icon::empty().path(icon).size_4())
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .child(div().text_body().child(title))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_caption()
-                                .text_color(pal.text_muted)
-                                .child(hint),
-                        ),
-                ),
-        )
-        .when(selected, |row| {
-            row.child(
-                Icon::new(IconName::Check)
-                    .size_3()
-                    .text_color(rgb(ACCENT_BLUE)),
-            )
-        })
+    MenuRow::choice(
+        id,
+        Icon::empty().path(icon),
+        v_flex()
+            .min_w_0()
+            .child(div().text_body().child(title))
+            .child(
+                div()
+                    .truncate()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(hint),
+            ),
+    )
+    .debug_selector(move || id.into())
+    .selected(selected)
+    .role(Role::Button)
+    .aria_label(aria_label)
 }

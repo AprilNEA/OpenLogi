@@ -305,27 +305,13 @@ mod tests {
     fn read_status(
         reply: impl FnOnce(MessageHeader) -> Message,
     ) -> Result<BatteryInfo, Hidpp20Error> {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = UnifiedBatteryFeature::new(channel, 2, 7);
-            let mut pending = Box::pin(feature.get_battery_info());
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 2,
-                feature_index: 7,
-                function_id: U4::from_lo(1),
-                software_id: U4::from_lo(1),
-            };
-            handle.send_incoming(reply(header).into()).await;
-            pending.await
-        })
+        crate::channel::mock::feature_call(
+            7,
+            1,
+            |feature: UnifiedBatteryFeature| async move { feature.get_battery_info().await },
+            reply,
+        )
+        .0
     }
 
     #[test]

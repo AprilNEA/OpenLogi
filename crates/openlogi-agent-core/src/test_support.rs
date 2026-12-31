@@ -11,6 +11,17 @@ pub(crate) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> T
 
 pub(crate) const UNIT: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
 
+/// Isolated handles for tests; struct updates retain each scenario's shared handles.
+pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
+    crate::hardware::DeviceAccess {
+        channel: Arc::default(),
+        registry: ChannelRegistry::default(),
+        receiver_access: crate::receiver_access::ReceiverAccess::default(),
+        device_io: openlogi_hid::device_io_channel().1,
+        transport_turns: crate::hardware::TransportTurns::default(),
+    }
+}
+
 /// Answers `0x0003` at a feature index no scripted device here uses.
 pub(crate) fn reporting_unit(
     unit: Arc<Mutex<[u8; 4]>>,

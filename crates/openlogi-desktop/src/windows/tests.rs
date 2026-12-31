@@ -16,7 +16,7 @@ fn settings_commands_reuse_the_live_window_and_reopen_after_close(cx: &mut TestA
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                Config::ephemeral(),
+                Config::default(),
                 &AssetResolver::new(),
                 commands,
             ))

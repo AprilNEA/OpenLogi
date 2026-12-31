@@ -12,6 +12,7 @@ use tracing::debug;
 
 use crate::hardware::{VolatileMouseSettings, write_pointer_speed_in_background};
 use crate::pointer_speed::{SavedSpeed, SpeedWrite};
+use crate::watchers::inventory::InventoryRefreshKind;
 
 use super::devices::{
     FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
@@ -170,19 +171,19 @@ impl Reapply {
             .or_insert(VOLATILE_REAPPLY_CONFIRM_RETRIES);
     }
 
-    /// Only a pass that `confirms` consumes one attempt of a device's budget.
+    /// Only a settings confirmation consumes one attempt of a device's budget.
     pub(super) fn plan(
         &mut self,
         previous: &[AgentDevice],
         next: &[AgentDevice],
         forced: ForcedReapply,
-        confirms: bool,
+        refresh: InventoryRefreshKind,
     ) -> ReapplyTargets {
         let (disabled_keys, recovery) =
-            plan_disabled_keys_recovery(next, &self.disabled_keys_recovery, confirms);
+            plan_disabled_keys_recovery(next, &self.disabled_keys_recovery, refresh);
         self.disabled_keys_recovery = recovery;
         let (volatile, followup) =
-            plan_reapply(previous, next, &self.followup, forced.budget(), confirms);
+            plan_reapply(previous, next, &self.followup, forced.budget(), refresh);
         self.followup = followup;
         ReapplyTargets {
             volatile,

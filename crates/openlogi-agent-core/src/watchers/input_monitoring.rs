@@ -23,6 +23,36 @@ use super::poll::{self, Cause, Poll};
 /// A privacy notification, which a grant edit posts, still asks at once.
 const PROBE_HEARTBEAT: Duration = Duration::from_secs(60);
 
+/// A newly started process's Input Monitoring answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeAnswer {
+    /// The process can open HID devices.
+    Granted,
+    /// The process lacks Input Monitoring.
+    Missing,
+}
+
+impl ProbeAnswer {
+    /// Complete file contents published by the throwaway probe process.
+    #[must_use]
+    pub const fn encode(self) -> &'static str {
+        match self {
+            Self::Granted => "granted\n",
+            Self::Missing => "missing\n",
+        }
+    }
+
+    /// Reject incomplete or unrecognized probe answers.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        match text.trim_end() {
+            "granted" => Some(Self::Granted),
+            "missing" => Some(Self::Missing),
+            _ => None,
+        }
+    }
+}
+
 /// Where the agent stands with Input Monitoring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMonitoring {
@@ -74,7 +104,7 @@ impl Sampler {
         cause: Cause,
         now: Instant,
         held_here: bool,
-        fresh: impl FnOnce() -> Option<bool>,
+        fresh: impl FnOnce() -> Option<ProbeAnswer>,
     ) -> InputMonitoring {
         let (next, state) = match *self {
             Self::Trusted { last } if held_here => {
@@ -84,7 +114,7 @@ impl Sampler {
                 let probe = Probe::after(last, cause, now, fresh);
                 // An unanswered probe keeps the grant: only a definite
                 // "missing" overrides what this process reads.
-                if probe.answer == Some(false) {
+                if probe.answer == Some(ProbeAnswer::Missing) {
                     (Self::Stale { last: probe }, InputMonitoring::Missing)
                 } else {
                     (Self::Trusted { last: Some(probe) }, InputMonitoring::Held)
@@ -107,7 +137,7 @@ impl Sampler {
 #[derive(Clone, Copy, Debug)]
 struct Probe {
     at: Instant,
-    answer: Option<bool>,
+    answer: Option<ProbeAnswer>,
 }
 
 impl Probe {
@@ -117,7 +147,7 @@ impl Probe {
         last: Option<Self>,
         cause: Cause,
         now: Instant,
-        ask: impl FnOnce() -> Option<bool>,
+        ask: impl FnOnce() -> Option<ProbeAnswer>,
     ) -> Self {
         match last {
             Some(last)
@@ -135,18 +165,18 @@ impl Probe {
 
     fn without_grant(self) -> InputMonitoring {
         match self.answer {
-            Some(true) => InputMonitoring::NeedsRelaunch,
-            Some(false) | None => InputMonitoring::Missing,
+            Some(ProbeAnswer::Granted) => InputMonitoring::NeedsRelaunch,
+            Some(ProbeAnswer::Missing) | None => InputMonitoring::Missing,
         }
     }
 }
 
-/// `fresh` reads the grant as a newly started agent would: `Some(granted)`, or
+/// `fresh` reads the grant as a newly started agent would, or returns
 /// `None` when it could not tell. It runs on the watcher thread and must return
 /// within a bounded time.
 pub fn spawn<F>(heartbeat: Duration, fresh: F) -> mpsc::UnboundedReceiver<InputMonitoring>
 where
-    F: Fn() -> Option<bool> + Send + 'static,
+    F: Fn() -> Option<ProbeAnswer> + Send + 'static,
 {
     if !cfg!(target_os = "macos") {
         // Only macOS gates HID access behind a privacy grant.
@@ -173,7 +203,7 @@ mod tests {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use super::{Cause, InputMonitoring, PROBE_HEARTBEAT, Probe, Sampler};
+    use super::{Cause, InputMonitoring, PROBE_HEARTBEAT, Probe, ProbeAnswer, Sampler};
 
     #[test]
     fn a_sample_asks_a_fresh_process_only_without_the_grant() {
@@ -187,8 +217,8 @@ mod tests {
             );
         }
         let cases = [
-            (Some(true), InputMonitoring::NeedsRelaunch),
-            (Some(false), InputMonitoring::Missing),
+            (Some(ProbeAnswer::Granted), InputMonitoring::NeedsRelaunch),
+            (Some(ProbeAnswer::Missing), InputMonitoring::Missing),
             // An unanswered probe must not relaunch the agent.
             (None, InputMonitoring::Missing),
         ];
@@ -206,7 +236,9 @@ mod tests {
         let now = Instant::now();
         let mut sampler = Sampler::default();
         assert_eq!(
-            sampler.sample(Cause::Notification, now, true, || Some(true)),
+            sampler.sample(Cause::Notification, now, true, || Some(
+                ProbeAnswer::Granted
+            )),
             InputMonitoring::Held
         );
         assert_eq!(
@@ -216,7 +248,9 @@ mod tests {
         // The user revoked it: this process still reads it as held, a fresh
         // process does not.
         assert_eq!(
-            sampler.sample(Cause::Notification, now, true, || Some(false)),
+            sampler.sample(Cause::Notification, now, true, || Some(
+                ProbeAnswer::Missing
+            )),
             InputMonitoring::Missing
         );
         // From here on this process's own answer is stale, so a heartbeat
@@ -238,7 +272,9 @@ mod tests {
         // A re-grant needs a relaunch to take effect, like any grant made after
         // this process asked.
         assert_eq!(
-            sampler.sample(Cause::Notification, now, true, || Some(true)),
+            sampler.sample(Cause::Notification, now, true, || Some(
+                ProbeAnswer::Granted
+            )),
             InputMonitoring::NeedsRelaunch
         );
         assert!(matches!(sampler, Sampler::Stale { .. }));
@@ -256,7 +292,7 @@ mod tests {
         let start = Instant::now();
         let asked = Cell::new(0);
         let mut last = None;
-        let mut answer = |cause, after: Duration, reply: Option<bool>| {
+        let mut answer = |cause, after: Duration, reply: Option<ProbeAnswer>| {
             let probe = Probe::after(last, cause, start + after, || {
                 asked.set(asked.get() + 1);
                 reply
@@ -270,19 +306,35 @@ mod tests {
         assert_eq!(asked.get(), 1);
         let second = Duration::from_secs(1);
         let soon = PROBE_HEARTBEAT.saturating_sub(second);
-        assert_eq!(answer(Cause::Heartbeat, soon, Some(true)), None);
+        assert_eq!(
+            answer(Cause::Heartbeat, soon, Some(ProbeAnswer::Granted)),
+            None
+        );
         assert_eq!(asked.get(), 1);
-        assert_eq!(answer(Cause::Notification, soon, Some(true)), Some(true));
-        assert_eq!(answer(Cause::Start, soon, Some(false)), Some(false));
+        assert_eq!(
+            answer(Cause::Notification, soon, Some(ProbeAnswer::Granted)),
+            Some(ProbeAnswer::Granted)
+        );
+        assert_eq!(
+            answer(Cause::Start, soon, Some(ProbeAnswer::Missing)),
+            Some(ProbeAnswer::Missing)
+        );
         assert_eq!(asked.get(), 3);
         // The period counts from the latest answer, and expires on time.
         let latest = soon + PROBE_HEARTBEAT;
         assert_eq!(
-            answer(Cause::Heartbeat, latest.saturating_sub(second), Some(true)),
-            Some(false)
+            answer(
+                Cause::Heartbeat,
+                latest.saturating_sub(second),
+                Some(ProbeAnswer::Granted)
+            ),
+            Some(ProbeAnswer::Missing)
         );
         assert_eq!(asked.get(), 3);
-        assert_eq!(answer(Cause::Heartbeat, latest, Some(true)), Some(true));
+        assert_eq!(
+            answer(Cause::Heartbeat, latest, Some(ProbeAnswer::Granted)),
+            Some(ProbeAnswer::Granted)
+        );
         assert_eq!(asked.get(), 4);
     }
 }

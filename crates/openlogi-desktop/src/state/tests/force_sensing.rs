@@ -3,7 +3,6 @@
 //! for.
 
 use super::fn_lock::drain;
-pub(crate) use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadForceSensing, SetForceSensing};
 use crate::state::ForceSensingLoad;
@@ -32,13 +31,7 @@ pub(crate) fn mouse_state(
     force_sensing: bool,
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[mouse_inventory(force_sensing)],
-        ..Sources::in_memory(config, &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(config, &[mouse_inventory(force_sensing)])
 }
 
 pub(crate) fn answer_force_read(
@@ -68,8 +61,8 @@ fn force_writes(commands: &[Command]) -> Vec<(DeviceRoute, u16)> {
         .collect()
 }
 
-fn the_write(commands: &[Command]) -> u64 {
-    let writes: Vec<u64> = commands
+fn the_write(commands: &[Command]) -> crate::state::WriteId {
+    let writes: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
             Command::SetForceSensing(SetForceSensing { write, .. }) => Some(*write),
@@ -86,7 +79,7 @@ fn release(
     cx: &mut gpui::TestAppContext,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     force: u16,
-) -> u64 {
+) -> crate::state::WriteId {
     let _ = with_state(cx, |state| state.commit_force_sensing(force));
     the_write(&drain(receiver))
 }
@@ -102,7 +95,7 @@ fn installed(
     reading: ForceSensingInfo,
     cx: &mut gpui::TestAppContext,
 ) -> (DeviceKey, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let (state, mut receiver) = mouse_state(true, Config::default());
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
     answer_force_read(&mut receiver, reading);
@@ -205,7 +198,7 @@ fn a_release_is_inert_while_the_device_does_not_let_the_force_change(
 
 #[test]
 fn a_device_without_a_force_sensing_button_is_neither_read_nor_written() {
-    let (mut state, mut receiver) = mouse_state(false, Config::ephemeral());
+    let (mut state, mut receiver) = mouse_state(false, Config::default());
     drain(&mut receiver);
     assert!(!state.current_force_sensing_supported());
 
@@ -355,7 +348,7 @@ fn a_reconnect_clears_a_refusal_and_reads_the_device_again(cx: &mut gpui::TestAp
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[on_receiver(true)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
@@ -452,7 +445,7 @@ fn nothing_resets_at_the_default_or_without_a_changeable_reading(cx: &mut gpui::
 
 #[gpui::test]
 fn nothing_resets_while_the_reading_is_on_its_way(cx: &mut gpui::TestAppContext) {
-    let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let (state, mut receiver) = mouse_state(true, Config::default());
     install(state, cx);
     assert!(matches!(current_load(cx), Load::Loading | Load::Unknown));
     assert_eq!(

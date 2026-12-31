@@ -42,7 +42,9 @@ use openlogi_core::device::{DeviceKind, DeviceModelInfo};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
-pub(crate) use self::images::{ScaledImage, contain_fit_bounds, refresh_scaled_image_cache};
+pub(crate) use self::images::{
+    ImageSize, ScaledImage, contain_fit_bounds, refresh_scaled_image_cache,
+};
 use self::images::{
     clear_scaled_image_cache, find_variant_in_manifest, is_drawable_image, load_manifest,
     read_image_dimensions,
@@ -135,8 +137,7 @@ pub struct ResolvedAsset {
     /// silhouette inside* the PNG — the PNG ships with extra transparent padding on
     /// the sides. Without the real PNG size we can't tell where that padding lives,
     /// and hotspot percentages drift off the real buttons.
-    pub png_width: u32,
-    pub png_height: u32,
+    pub image_size: Option<ImageSize>,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
 }
@@ -144,8 +145,7 @@ pub struct ResolvedAsset {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideView {
     pub image_path: PathBuf,
-    pub png_width: u32,
-    pub png_height: u32,
+    pub image_size: ImageSize,
 }
 
 fn main_view(path: PathBuf, side: Option<&SideView>, front: Option<&PathBuf>) -> PathBuf {
@@ -169,15 +169,14 @@ fn resolve_side_view(
     let variant = manifest.and_then(|m| {
         find_variant_in_manifest(m, entry, depot, extended_model_id, DepotResource::Side)
     });
-    let (image_path, (png_width, png_height)) = variant
+    let (image_path, image_size) = variant
         .into_iter()
         .chain(["side.png".to_string()])
         .filter_map(|n| safe_component_path(dir, &n, "asset file").ok())
         .find_map(|p| read_image_dimensions(&p).ok().map(|dims| (p, dims)))?;
     Some(SideView {
         image_path,
-        png_width,
-        png_height,
+        image_size,
     })
 }
 
@@ -414,8 +413,8 @@ impl AssetResolver {
             let side_view =
                 resolve_side_view(&dir, entry, depot, manifest.as_ref(), ext, &metadata);
             let image_path = main_view(image_path, side_view.as_ref(), hero_image_path.as_ref());
-            let (png_width, png_height) = match read_image_dimensions(&image_path) {
-                Ok(dims) => dims,
+            let image_size = match read_image_dimensions(&image_path) {
+                Ok(dims) => Some(dims),
                 Err(e) => {
                     warn!(
                         path = %image_path.display(),
@@ -427,8 +426,8 @@ impl AssetResolver {
                         clippy::cast_sign_loss,
                         reason = "canvas sizes are a few thousand pixels, and the cast saturates"
                     )]
-                    metadata.origin().map_or((0, 0), |o| {
-                        (o.width.round() as u32, o.height.round() as u32)
+                    metadata.origin().and_then(|o| {
+                        ImageSize::new(o.width.round() as u32, o.height.round() as u32)
                     })
                 }
             };
@@ -437,8 +436,7 @@ impl AssetResolver {
                 root = %root.display(),
                 image = %image_name,
                 ext,
-                png_width,
-                png_height,
+                ?image_size,
                 "asset hit"
             );
             let kind = DeviceKind::from_registry_type(&entry.kind);
@@ -456,8 +454,7 @@ impl AssetResolver {
                 hero_image_path,
                 glow,
                 metadata,
-                png_width,
-                png_height,
+                image_size,
                 side_view,
             });
         }
@@ -489,7 +486,7 @@ impl AssetResolver {
             if !image_path.is_file() {
                 continue;
             }
-            let Ok((png_width, png_height)) = read_image_dimensions(&image_path) else {
+            let Ok(image_size) = read_image_dimensions(&image_path) else {
                 continue;
             };
             debug!(
@@ -509,8 +506,7 @@ impl AssetResolver {
                 // verified front image; shared metadata remains for HID++
                 // button hotspots in `load_files`.
                 metadata: Metadata::default(),
-                png_width,
-                png_height,
+                image_size: Some(image_size),
                 side_view: None,
             });
         }

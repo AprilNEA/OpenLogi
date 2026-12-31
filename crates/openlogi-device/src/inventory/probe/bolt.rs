@@ -2,20 +2,14 @@
 //! the arrival drain adds what is live, and the slots' feature tables are walked
 //! concurrently once the register phase is released.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::HidppChannel,
     receiver::{
         NotificationFlags,
-        bolt::{
-            DeviceConnection as BoltDeviceConnection, Event as BoltEvent, Receiver as BoltReceiver,
-        },
+        bolt::{DeviceConnection as BoltDeviceConnection, Receiver as BoltReceiver},
     },
 };
 use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -23,8 +17,8 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use super::{
-    MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
-    RECEIVER_UID_TIMEOUT, arrival_wait,
+    MAX_BOLT_SLOTS, NodeProbe, PassContext, ProbeResult, RECEIVER_OPERATION_TIMEOUT,
+    RECEIVER_UID_TIMEOUT, collect_arrivals,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -98,26 +92,26 @@ pub(super) async fn probe_bolt_receiver(
         .await;
 
     let receiver = ReceiverInfo {
-        name: "Logi Bolt Receiver".to_string(),
+        name: crate::receiver_display_name(info.product_id).to_string(),
         vendor_id: info.vendor_id,
         product_id: info.product_id,
         unique_id,
     };
-    assemble_bolt_probe(receiver, Some(pairing_count), slot_results)
+    assemble_bolt_probe(receiver, pairing_count, slot_results)
 }
 
 /// `slot_results` holds one entry per *occupied* slot in slot order; empty or
 /// unreadable slots never reach here.
 ///
-/// A receiver that didn't answer (e.g. a parked channel) and a shortfall of
-/// readable slots are both "couldn't fully check", so the ledger replays the
-/// last good snapshot instead of presenting the partial walk as the new truth
-/// (#218); `Partial` also tells it the receiver is alive. A slot whose feature
+/// A shortfall of readable slots means the walk couldn't fully check the
+/// receiver, so the ledger replays the last good snapshot instead of presenting
+/// the partial walk as the new truth (#218); `Partial` also tells the ledger
+/// the receiver answered its pairing count. A slot whose feature
 /// walk merely timed out still counts here — it falls back to cached/identity
 /// data in [`walk_bolt_slot`].
 pub(in crate::inventory) fn assemble_bolt_probe(
     receiver: ReceiverInfo,
-    pairing_count: Option<u8>,
+    pairing_count: u8,
     slot_results: Vec<(PairedDevice, CacheOutcome)>,
 ) -> NodeProbe {
     // The pairing table can retain the same physical unit in more than one
@@ -133,26 +127,21 @@ pub(in crate::inventory) fn assemble_bolt_probe(
         outcomes.push(outcome);
     }
 
-    if let Some(count) = pairing_count
-        && readable_slots != usize::from(count)
-    {
+    let complete = readable_slots == usize::from(pairing_count);
+    if !complete {
         warn!(
-            expected = count,
+            expected = pairing_count,
             found = readable_slots,
             "paired-device count mismatch — some slots may be unreadable"
         );
     }
-    let verdict = match pairing_count {
-        Some(count) if readable_slots == usize::from(count) => {
-            ProbeVerdict::Healthy { complete: true }
-        }
-        Some(_) => ProbeVerdict::Partial,
-        None => ProbeVerdict::Failed,
-    };
-
+    let inventory = DeviceInventory { receiver, paired };
     NodeProbe {
-        inventory: Some(DeviceInventory { receiver, paired }),
-        verdict,
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Partial(inventory)
+        },
         outcomes,
     }
 }
@@ -240,10 +229,8 @@ async fn walk_bolt_slot(
                 registers: None,
             },
             id.clone(),
-            cached,
             online,
-            pass.now,
-            pass.subscriptions,
+            pass,
         ),
     )
     .await;
@@ -282,7 +269,7 @@ async fn walk_bolt_slot(
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
         online,
-        battery: probe.battery,
+        battery: probe.battery.into(),
         model_info: probe.model_info,
         capabilities,
         settings_revision: pass.settings_revision(slot),
@@ -297,7 +284,7 @@ async fn drain_device_arrival(
     subscriptions: Option<&EventSubscriptionHandle>,
     idle_timeout: Duration,
 ) -> Vec<BoltDeviceConnection> {
-    let rx = bolt.listen();
+    let mut events = std::pin::pin!(bolt.listen());
     // Triggering a snapshot fabricates the same connection messages as a real
     // lifecycle event. Suppress raw reconciliation requests only during this
     // drain, whose typed receiver consumes every such message into the current
@@ -321,18 +308,5 @@ async fn drain_device_arrival(
         return Vec::new();
     }
 
-    let mut out = Vec::new();
-    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(BoltEvent::DeviceConnection(c))) => {
-                seen_slots.insert(c.index);
-                out.push(c);
-            }
-            Ok(Ok(_)) => {} // BoltEvent is non_exhaustive; ignore future variants
-            Ok(Err(_)) | Err(_) => break,
-        }
-    }
-    out
+    collect_arrivals(&mut events, pairing_count, idle_timeout).await
 }

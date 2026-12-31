@@ -10,14 +10,151 @@
 //! platforms; [`overlay_for`] is the matcher that consults it.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::num::{NonZeroU32, TryFromIntError};
 use std::path::Path;
 
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 mod aliases;
 
 pub(crate) use self::aliases::AppPlatform;
 pub use self::aliases::{AppAlias, AppAliasError, AppAliasName, AppAliasNameError, AppAliases};
+
+/// Native user-process identity shared by window capture and action dispatch.
+/// Zero denotes no application in the queried window APIs; negative Unix values
+/// are sentinels rather than process identities. Windows IDs retain all 32 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessId(NonZeroU32);
+
+impl ProcessId {
+    /// Validate an unsigned native process identifier.
+    #[must_use]
+    pub const fn new(value: u32) -> Option<Self> {
+        match NonZeroU32::new(value) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+
+    /// Read the identifier at a native API or atomic-storage boundary.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl TryFrom<i32> for ProcessId {
+    type Error = TryFromIntError;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        NonZeroU32::try_from(u32::try_from(value)?).map(Self)
+    }
+}
+
+impl fmt::Display for ProcessId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// An identifier reported by the operating system, preserving its spelling and case.
+/// Profile selectors such as `app:editor` and `exe:editor.exe` are not OS identifiers.
+#[nutype(derive(
+    Clone,
+    Debug,
+    Display,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    AsRef,
+    From,
+    Serialize,
+    Deserialize
+))]
+pub struct AppId(String);
+
+impl AppId {
+    /// Borrow the exact OS identifier without normalizing it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+impl std::ops::Deref for AppId {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+/// A persisted profile selector: an exact identifier, `exe:<name>`, or `app:<alias>`.
+#[nutype(derive(
+    Clone,
+    Debug,
+    Display,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    AsRef,
+    From,
+    Serialize,
+    Deserialize
+))]
+pub struct AppProfileKey(String);
+
+impl AppProfileKey {
+    /// Borrow the exact selector stored in the configuration.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+impl std::borrow::Borrow<str> for AppProfileKey {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::ops::Deref for AppProfileKey {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl From<&AppId> for AppProfileKey {
+    fn from(app: &AppId) -> Self {
+        Self::new(app.as_str())
+    }
+}
+
+/// The foreground application or the profile currently projected by an editor.
+#[derive(Clone, Copy, Debug)]
+pub enum AppContext<'a> {
+    /// Resolve the profile selected for an OS-reported application.
+    Foreground(&'a AppId),
+    /// Project an editor's profile selector using the existing selector precedence.
+    Profile(&'a AppProfileKey),
+}
+
+impl<'a> AppContext<'a> {
+    fn selector(self) -> &'a str {
+        match self {
+            Self::Foreground(app) => app.as_str(),
+            Self::Profile(key) => key.as_str(),
+        }
+    }
+}
 
 /// [`Self::id`] is the whole of the matching contract; [`Self::display_name`]
 /// exists only so a UI never has to show a reverse-DNS string to a human.
@@ -34,7 +171,7 @@ pub struct ForegroundApp {
     /// which is why a profile keyed by one of them will not match under
     /// another; an [`AppAlias`] lists one application's identifier on each
     /// platform for a profile that must.
-    pub id: String,
+    pub id: AppId,
     /// Equal to [`Self::id`] on the platforms that report no name of their own.
     pub display_name: String,
 }
@@ -44,9 +181,9 @@ impl ForegroundApp {
     /// report no name (X11's `WM_CLASS`, a Wayland `app_id`) is already close to
     /// readable.
     #[must_use]
-    pub fn unnamed(id: String) -> Self {
+    pub fn unnamed(id: AppId) -> Self {
         Self {
-            display_name: id.clone(),
+            display_name: id.as_str().to_owned(),
             id,
         }
     }
@@ -67,22 +204,27 @@ impl ForegroundApp {
 /// than an alias shared across platforms, so it wins.
 #[must_use]
 pub fn overlay_for<'a, T>(
-    overlays: &'a BTreeMap<String, T>,
+    overlays: &'a BTreeMap<AppProfileKey, T>,
     aliases: &AppAliases,
-    app: &str,
+    app: AppContext<'_>,
 ) -> Option<&'a T> {
-    entry_for(|key| overlays.get(key), aliases, AppPlatform::CURRENT, app)
+    entry_for(
+        |key| overlays.get(key),
+        aliases,
+        AppPlatform::CURRENT,
+        app.selector(),
+    )
 }
 
 /// For an editor that must show which profile an application already runs under.
 #[must_use]
 pub fn profile_key_for<'a, T>(
-    overlays: &'a BTreeMap<String, T>,
+    overlays: &'a BTreeMap<AppProfileKey, T>,
     aliases: &AppAliases,
-    app: &str,
-) -> Option<&'a str> {
+    app: &AppId,
+) -> Option<&'a AppProfileKey> {
     entry_for(
-        |key| overlays.get_key_value(key).map(|(key, _)| key.as_str()),
+        |key| overlays.get_key_value(key).map(|(key, _)| key),
         aliases,
         AppPlatform::CURRENT,
         app,
@@ -91,9 +233,9 @@ pub fn profile_key_for<'a, T>(
 
 /// [`overlay_for`] for a caller that holds one key rather than a map.
 #[must_use]
-pub fn profile_applies_to(key: &str, aliases: &AppAliases, app: &str) -> bool {
+pub fn profile_applies_to(key: &AppProfileKey, aliases: &AppAliases, app: &AppId) -> bool {
     entry_for(
-        |selector| (selector == key).then_some(()),
+        |selector| (selector == key.as_str()).then_some(()),
         aliases,
         AppPlatform::CURRENT,
         app,
@@ -129,16 +271,31 @@ fn executable_selector(app: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn overlays(keys: &[&str]) -> BTreeMap<String, &'static str> {
-        keys.iter()
-            .map(|key| ((*key).to_string(), "overlay"))
-            .collect()
+    #[test]
+    fn process_ids_reject_sentinels_and_preserve_unsigned_native_ids() {
+        for raw in [i32::MIN, -1, 0] {
+            assert!(
+                ProcessId::try_from(raw).is_err(),
+                "{raw} is not an application PID"
+            );
+        }
+        assert_eq!(ProcessId::new(0), None);
+        for raw in [1, 417, i32::MAX] {
+            let pid = ProcessId::try_from(raw).unwrap();
+            assert_eq!(pid.get(), u32::try_from(raw).unwrap());
+            assert_eq!(pid.to_string(), raw.to_string());
+        }
+        assert_eq!(ProcessId::new(u32::MAX).unwrap().get(), u32::MAX);
     }
 
-    fn keyed(entries: &[(&str, &'static str)]) -> BTreeMap<String, &'static str> {
+    fn overlays(keys: &[&str]) -> BTreeMap<AppProfileKey, &'static str> {
+        keys.iter().map(|key| ((*key).into(), "overlay")).collect()
+    }
+
+    fn keyed(entries: &[(&str, &'static str)]) -> BTreeMap<AppProfileKey, &'static str> {
         entries
             .iter()
-            .map(|(key, value)| ((*key).to_string(), *value))
+            .map(|(key, value)| ((*key).into(), *value))
             .collect()
     }
 
@@ -157,7 +314,7 @@ mod tests {
     }
 
     fn resolved(
-        map: &BTreeMap<String, &'static str>,
+        map: &BTreeMap<AppProfileKey, &'static str>,
         table: &AppAliases,
         platform: AppPlatform,
         app: &str,
@@ -169,15 +326,17 @@ mod tests {
     fn the_exact_key_wins_over_the_executable_fallback() {
         let mut map = BTreeMap::new();
         map.insert(
-            r"c:\program files\windowsapps\sharex_16.0_x64\sharex.exe".to_string(),
+            r"c:\program files\windowsapps\sharex_16.0_x64\sharex.exe".into(),
             "exact",
         );
-        map.insert("exe:sharex.exe".to_string(), "fallback");
+        map.insert("exe:sharex.exe".into(), "fallback");
         assert_eq!(
             overlay_for(
                 &map,
                 &no_aliases(),
-                r"c:\program files\windowsapps\sharex_16.0_x64\sharex.exe"
+                AppContext::Foreground(
+                    &r"c:\program files\windowsapps\sharex_16.0_x64\sharex.exe".into()
+                )
             ),
             Some(&"exact")
         );
@@ -193,7 +352,7 @@ mod tests {
             "/c/program files/sharex/sharex.exe",
         ] {
             assert_eq!(
-                overlay_for(&map, &no_aliases(), path),
+                overlay_for(&map, &no_aliases(), AppContext::Foreground(&path.into())),
                 Some(&"overlay"),
                 "{path}"
             );
@@ -214,7 +373,11 @@ mod tests {
             r"c:\program files\microsoft vs code\",
             "",
         ] {
-            assert_eq!(overlay_for(&map, &no_aliases(), app), None, "{app}");
+            assert_eq!(
+                overlay_for(&map, &no_aliases(), AppContext::Foreground(&app.into())),
+                None,
+                "{app}"
+            );
         }
     }
 
@@ -301,7 +464,7 @@ mod tests {
             ("editor", "editor-id", false),
         ] {
             assert_eq!(
-                profile_applies_to(key, &table, app),
+                profile_applies_to(&key.into(), &table, &app.into()),
                 applies,
                 "{key} for {app}"
             );
@@ -370,17 +533,24 @@ mod tests {
         ));
         let map = keyed(&[("app:here", "alias"), ("com.example.Native", "native")]);
         assert_eq!(
-            profile_key_for(&map, &table, "com.example.here"),
-            Some("app:here")
+            profile_key_for(&map, &table, &"com.example.here".into()),
+            Some(&"app:here".into())
         );
         assert_eq!(
-            overlay_for(&map, &table, "com.example.here"),
+            overlay_for(
+                &map,
+                &table,
+                AppContext::Foreground(&"com.example.here".into())
+            ),
             Some(&"alias")
         );
         assert_eq!(
-            profile_key_for(&map, &table, "com.example.Native"),
-            Some("com.example.Native")
+            profile_key_for(&map, &table, &"com.example.Native".into()),
+            Some(&"com.example.Native".into())
         );
-        assert_eq!(profile_key_for(&map, &table, "com.example.Elsewhere"), None);
+        assert_eq!(
+            profile_key_for(&map, &table, &"com.example.Elsewhere".into()),
+            None
+        );
     }
 }

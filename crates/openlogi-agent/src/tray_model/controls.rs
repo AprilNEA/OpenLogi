@@ -28,7 +28,12 @@ use super::{DeviceRow, DeviceState};
 /// In percent.
 const SIDETONE_LEVELS: [u8; 5] = [0, 25, 50, 75, 100];
 /// In percent of the light's range.
-const LIGHT_BRIGHTNESS_LEVELS: [u8; 4] = [25, 50, 75, 100];
+const LIGHT_BRIGHTNESS_LEVELS: [openlogi_core::hid::Percent; 4] = [
+    openlogi_core::hid::Percent::clamped(25),
+    openlogi_core::hid::Percent::clamped(50),
+    openlogi_core::hid::Percent::clamped(75),
+    openlogi_core::hid::Percent::MAX,
+];
 
 /// The settings app sets values the submenu does not offer; showing one in its
 /// place keeps the checkmark on what the device holds. The second value is the
@@ -128,7 +133,7 @@ impl DeviceMemory {
     /// device before the change.
     pub fn finish_reading(&mut self, reads: Reads, fresh: Reading) {
         if let ReadPhase::Reading { changed } = std::mem::take(&mut self.phase) {
-            self.reading.merge(reads.without(changed), fresh);
+            self.reading.merge(reads - changed, fresh);
         }
     }
 
@@ -140,7 +145,7 @@ impl DeviceMemory {
                 if let Some(change) = change {
                     self.reading.record(change);
                     if let ReadPhase::Reading { changed } = &mut self.phase {
-                        *changed = changed.or(change.reads());
+                        *changed |= change.reads();
                     }
                 }
                 self.failure = None;
@@ -176,16 +181,28 @@ impl Reading {
                 *old = new;
             }
         }
-        take(reads.dpi, &mut self.dpi, fresh.dpi);
-        take(reads.wheel, &mut self.wheel, fresh.wheel);
-        take(reads.fn_lock, &mut self.fn_lock, fresh.fn_lock);
-        take(reads.backlight, &mut self.backlight, fresh.backlight);
+        take(reads.contains(Reads::DPI), &mut self.dpi, fresh.dpi);
+        take(reads.contains(Reads::WHEEL), &mut self.wheel, fresh.wheel);
         take(
-            reads.disabled_keys,
+            reads.contains(Reads::FN_LOCK),
+            &mut self.fn_lock,
+            fresh.fn_lock,
+        );
+        take(
+            reads.contains(Reads::BACKLIGHT),
+            &mut self.backlight,
+            fresh.backlight,
+        );
+        take(
+            reads.contains(Reads::DISABLED_KEYS),
             &mut self.disabled_keys,
             fresh.disabled_keys,
         );
-        take(reads.sidetone, &mut self.sidetone, fresh.sidetone);
+        take(
+            reads.contains(Reads::SIDETONE),
+            &mut self.sidetone,
+            fresh.sidetone,
+        );
     }
 
     /// Lets the next opening show the change before the device is read again.
@@ -254,75 +271,36 @@ impl<T> Read<T> {
     }
 }
 
-/// The reads a submenu asks of its device when it opens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one independent flag per HID++ read, mirroring `Reading`"
-)]
-pub struct Reads {
-    /// Its DPI.
-    pub dpi: bool,
-    /// Its SmartShift wheel.
-    pub wheel: bool,
-    /// Its Fn lock.
-    pub fn_lock: bool,
-    /// Its keyboard backlight.
-    pub backlight: bool,
-    /// Its disabled keys.
-    pub disabled_keys: bool,
-    /// Its sidetone.
-    pub sidetone: bool,
-}
-
-impl Reads {
-    /// Whether there is anything to read.
-    #[must_use]
-    pub const fn any(self) -> bool {
-        self.dpi
-            || self.wheel
-            || self.fn_lock
-            || self.backlight
-            || self.disabled_keys
-            || self.sidetone
-    }
-
-    const fn or(self, other: Self) -> Self {
-        Self {
-            dpi: self.dpi || other.dpi,
-            wheel: self.wheel || other.wheel,
-            fn_lock: self.fn_lock || other.fn_lock,
-            backlight: self.backlight || other.backlight,
-            disabled_keys: self.disabled_keys || other.disabled_keys,
-            sidetone: self.sidetone || other.sidetone,
-        }
-    }
-
-    const fn without(self, other: Self) -> Self {
-        Self {
-            dpi: self.dpi && !other.dpi,
-            wheel: self.wheel && !other.wheel,
-            fn_lock: self.fn_lock && !other.fn_lock,
-            backlight: self.backlight && !other.backlight,
-            disabled_keys: self.disabled_keys && !other.disabled_keys,
-            sidetone: self.sidetone && !other.sidetone,
-        }
+bitflags::bitflags! {
+    /// The reads a submenu asks of its device when it opens.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Reads: u8 {
+        /// Its DPI.
+        const DPI = 1 << 0;
+        /// Its SmartShift wheel.
+        const WHEEL = 1 << 1;
+        /// Its Fn lock.
+        const FN_LOCK = 1 << 2;
+        /// Its keyboard backlight.
+        const BACKLIGHT = 1 << 3;
+        /// Its disabled keys.
+        const DISABLED_KEYS = 1 << 4;
+        /// Its sidetone.
+        const SIDETONE = 1 << 5;
     }
 }
 
 impl Change {
     fn reads(self) -> Reads {
-        let mut reads = Reads::default();
         match self {
-            Self::Dpi(_) => reads.dpi = true,
-            Self::Wheel(_) => reads.wheel = true,
-            Self::FnLock(_) => reads.fn_lock = true,
-            Self::Backlight(_) => reads.backlight = true,
-            Self::DisabledKeys(_) => reads.disabled_keys = true,
-            Self::Sidetone(_) => reads.sidetone = true,
-            Self::Managed(_) | Self::Light(_) => {}
+            Self::Dpi(_) => Reads::DPI,
+            Self::Wheel(_) => Reads::WHEEL,
+            Self::FnLock(_) => Reads::FN_LOCK,
+            Self::Backlight(_) => Reads::BACKLIGHT,
+            Self::DisabledKeys(_) => Reads::DISABLED_KEYS,
+            Self::Sidetone(_) => Reads::SIDETONE,
+            Self::Managed(_) | Self::Light(_) => Reads::empty(),
         }
-        reads
     }
 }
 
@@ -505,14 +483,18 @@ impl DeviceRow {
             return Reads::default();
         }
         let controls = &self.controls;
-        Reads {
-            dpi: controls.dpi.is_some(),
-            wheel: controls.wheel,
-            fn_lock: controls.fn_lock,
-            backlight: controls.backlight,
-            disabled_keys: controls.disable_keys,
-            sidetone: controls.sidetone,
+        let mut reads = Reads::empty();
+        for (read, supported) in [
+            (Reads::DPI, controls.dpi.is_some()),
+            (Reads::WHEEL, controls.wheel),
+            (Reads::FN_LOCK, controls.fn_lock),
+            (Reads::BACKLIGHT, controls.backlight),
+            (Reads::DISABLED_KEYS, controls.disable_keys),
+            (Reads::SIDETONE, controls.sidetone),
+        ] {
+            reads.set(read, supported);
         }
+        reads
     }
 
     /// The items its submenu offers, as what the tray remembers of the
@@ -571,12 +553,15 @@ impl DeviceRow {
         }
         let reads = self.reads();
         let answers = [
-            (reads.dpi, reading.dpi.state()),
-            (reads.wheel, reading.wheel.state()),
-            (reads.fn_lock, reading.fn_lock.state()),
-            (reads.backlight, reading.backlight.state()),
-            (reads.disabled_keys, reading.disabled_keys.state()),
-            (reads.sidetone, reading.sidetone.state()),
+            (reads.contains(Reads::DPI), reading.dpi.state()),
+            (reads.contains(Reads::WHEEL), reading.wheel.state()),
+            (reads.contains(Reads::FN_LOCK), reading.fn_lock.state()),
+            (reads.contains(Reads::BACKLIGHT), reading.backlight.state()),
+            (
+                reads.contains(Reads::DISABLED_KEYS),
+                reading.disabled_keys.state(),
+            ),
+            (reads.contains(Reads::SIDETONE), reading.sidetone.state()),
         ];
         if memory.reading_now() && answers.contains(&(true, Read::Unread)) {
             status.push(Entry::Note(t!("tray.reading").into_owned()));

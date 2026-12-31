@@ -3,7 +3,7 @@
 //! answers its pairing count but not the arrival trigger is alive, not failed.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt::Debug,
     future::Future,
     sync::{Arc, Mutex},
@@ -14,8 +14,7 @@ use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
     receiver::unifying::{
-        DeviceConnection as UnifyingDeviceConnection, Event as UnifyingEvent,
-        Receiver as UnifyingReceiver,
+        DeviceConnection as UnifyingDeviceConnection, Receiver as UnifyingReceiver,
     },
 };
 use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -23,9 +22,9 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use super::{
-    NodeProbe, PassContext, ProbeTimeouts, ProbeVerdict, RECEIVER_OPERATION_TIMEOUT,
+    NodeProbe, PassContext, ProbeResult, ProbeTimeouts, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
-    arrival_wait,
+    collect_arrivals,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -153,7 +152,7 @@ pub(super) async fn probe_unifying_receiver(
         .await;
     drop(registers);
 
-    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().flatten().unzip();
+    let (paired, outcomes): (Vec<_>, Vec<_>) = slot_results.into_iter().unzip();
 
     if paired.len() != usize::from(pairing_count) {
         debug!(
@@ -176,17 +175,21 @@ pub(super) async fn probe_unifying_receiver(
     // fallback stops expected offline Unifying shortfalls after they stabilize.
     let complete = paired.len() == usize::from(pairing_count);
 
+    let inventory = DeviceInventory {
+        receiver: ReceiverInfo {
+            name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
+            vendor_id: info.vendor_id,
+            product_id: info.product_id,
+            unique_id,
+        },
+        paired,
+    };
     NodeProbe {
-        inventory: Some(DeviceInventory {
-            receiver: ReceiverInfo {
-                name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
-                vendor_id: info.vendor_id,
-                product_id: info.product_id,
-                unique_id,
-            },
-            paired,
-        }),
-        verdict: ProbeVerdict::Healthy { complete },
+        result: if complete {
+            ProbeResult::Healthy(Some(inventory))
+        } else {
+            ProbeResult::Shortfall(inventory)
+        },
         outcomes,
     }
 }
@@ -202,7 +205,7 @@ async fn drain_device_arrival(
     subscriptions: Option<&EventSubscriptionHandle>,
     idle_timeout: Duration,
 ) -> Option<Vec<UnifyingDeviceConnection>> {
-    let rx = unifying.listen();
+    let mut events = std::pin::pin!(unifying.listen());
     let _receiver_snapshot = subscriptions.map(EventSubscriptionHandle::begin_receiver_snapshot);
     // Newer Lightspeed receivers can already have notifications enabled (or
     // emit the requested arrival event without changing the legacy Unifying
@@ -215,19 +218,7 @@ async fn drain_device_arrival(
         UNIFYING_TRIGGER_RETRY_DELAY,
     )
     .await?;
-    let mut out = Vec::new();
-    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
-                seen_slots.insert(connection.index);
-                out.push(connection);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => break,
-        }
-    }
+    let out = collect_arrivals(&mut events, pairing_count, idle_timeout).await;
     // Keep unsolicited lifecycle notifications enabled after the triggered
     // snapshot. This is read-modify-write and a no-op when already enabled.
     let notification_result = timeout(
@@ -263,19 +254,7 @@ async fn drain_device_arrival(
         UNIFYING_TRIGGER_RETRY_DELAY,
     )
     .await?;
-    out.clear();
-    seen_slots.clear();
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
-                seen_slots.insert(connection.index);
-                out.push(connection);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => return Some(out),
-        }
-    }
+    Some(collect_arrivals(&mut events, pairing_count, idle_timeout).await)
 }
 
 /// Retry one transient receiver refusal without hiding persistent failures
@@ -331,7 +310,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     receiver_uid: &str,
     registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
-) -> Option<(PairedDevice, CacheOutcome)> {
+) -> (PairedDevice, CacheOutcome) {
     let slot = event.index;
     let id = CacheKey::UnifyingSlot {
         receiver_uid: receiver_uid.to_string(),
@@ -357,10 +336,8 @@ pub(in crate::inventory) async fn probe_unifying_slot(
                 registers: Some(registers),
             },
             Some(id.clone()),
-            cached,
             event.online,
-            pass.now,
-            pass.subscriptions,
+            pass,
         ),
     )
     .await;
@@ -409,7 +386,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         event.online,
         pass.settings_revision(slot),
     );
-    Some((device, outcome))
+    (device, outcome)
 }
 
 /// A fresh cache hit needs only an optional battery refresh; first-sight and
@@ -443,7 +420,7 @@ pub(in crate::inventory) fn assemble_unifying_device(
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
         online,
-        battery: probe.battery,
+        battery: probe.battery.into(),
         model_info: probe.model_info,
         capabilities,
         settings_revision,

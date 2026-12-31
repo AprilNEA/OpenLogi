@@ -12,6 +12,7 @@ use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use openlogi_core::app::ProcessId;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::KeyboardUsage;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -39,6 +40,9 @@ mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod text;
+
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
@@ -53,6 +57,22 @@ fn serialize_microphone_toggle<T>(toggle: impl FnOnce() -> T) -> T {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     toggle()
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+trait MicrophoneEndpoint {
+    type Endpoint;
+    type Error;
+
+    fn default_endpoint(&mut self) -> Result<Self::Endpoint, Self::Error>;
+    fn read_mute(&mut self, endpoint: &Self::Endpoint) -> Result<bool, Self::Error>;
+    fn write_mute(&mut self, endpoint: &Self::Endpoint, muted: bool) -> Result<(), Self::Error>;
+
+    fn toggle_mute(&mut self) -> Result<(), Self::Error> {
+        let endpoint = self.default_endpoint()?;
+        let muted = self.read_mute(&endpoint)?;
+        self.write_mute(&endpoint, !muted)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,33 +184,14 @@ struct HoldTransition {
 }
 
 #[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct HeldModifiers(u8);
-
-#[cfg(target_os = "macos")]
-impl HeldModifiers {
-    fn set(&mut self, key: HeldKey, held: bool) {
-        let Some(mask) = Self::mask(key) else {
-            return;
-        };
-        if held {
-            self.0 |= mask;
-        } else {
-            self.0 &= !mask;
-        }
-    }
-
-    fn contains(self, key: HeldKey) -> bool {
-        Self::mask(key).is_some_and(|mask| self.0 & mask != 0)
-    }
-
-    fn mask(key: HeldKey) -> Option<u8> {
-        match key {
-            HeldKey::Command => Some(1 << 0),
-            HeldKey::Control => Some(1 << 1),
-            HeldKey::Shift => Some(1 << 2),
-            HeldKey::Alt => Some(1 << 3),
-            HeldKey::Key(_) => None,
+impl HeldKey {
+    fn modifier(self) -> Modifiers {
+        match self {
+            Self::Command => Modifiers::COMMAND,
+            Self::Control => Modifiers::CONTROL,
+            Self::Shift => Modifiers::SHIFT,
+            Self::Alt => Modifiers::OPTION,
+            Self::Key(_) => Modifiers::empty(),
         }
     }
 }
@@ -292,15 +293,15 @@ impl HeldOutput {
     }
 
     #[cfg(target_os = "macos")]
-    fn modifiers(&self) -> HeldModifiers {
-        let mut modifiers = HeldModifiers::default();
+    fn modifiers(&self) -> Modifiers {
+        let mut modifiers = Modifiers::empty();
         for key in [
             HeldKey::Command,
             HeldKey::Control,
             HeldKey::Shift,
             HeldKey::Alt,
         ] {
-            modifiers.set(key, self.owners.contains_key(&key));
+            modifiers.set(key.modifier(), self.owners.contains_key(&key));
         }
         modifiers
     }
@@ -389,6 +390,15 @@ fn run_to_end(mut command: std::process::Command, kind: &'static str) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reap_in_background(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        if let Err(error) = child.wait() {
+            tracing::warn!(%error, "could not reap child process");
+        }
+    });
+}
+
 /// No pipes: a child the command leaves running in the background then cannot
 /// keep a workflow waiting for an end of output, and output nobody reads cannot
 /// pile up in the agent.
@@ -404,7 +414,12 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
 fn run_workflow(steps: &[WorkflowStep]) {
     for step in steps {
         match step {
-            WorkflowStep::TypeText(text) => platform::type_text(text),
+            WorkflowStep::TypeText(value) => {
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                text::run(value);
+                #[cfg(target_os = "macos")]
+                platform::type_text(value);
+            }
             WorkflowStep::PressKey(combo) => platform::press_combo(combo),
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
@@ -412,6 +427,20 @@ fn run_workflow(steps: &[WorkflowStep]) {
             WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
             WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
         }
+    }
+}
+
+/// Wait for queued text actions, for example before a short-lived caller exits.
+///
+/// Returns false when the worker does not complete before `timeout`.
+#[must_use]
+pub fn flush_text(timeout: std::time::Duration) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    return text::flush(timeout);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = timeout;
+        true
     }
 }
 
@@ -766,10 +795,7 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
         KeyPhase::Down => MouseEdge::Down(button),
         KeyPhase::Up => MouseEdge::Up(button),
     };
-    let _ = with_mouse_owners(|owners| {
-        let sent = owners.transition(edge);
-        ((), sent.into_iter().collect())
-    });
+    with_mouse_owners(|owners| owners.transition(edge).into_iter().collect());
 }
 
 /// The check and the edges share the lock (or the test recorder) that
@@ -786,57 +812,26 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
     )
 )]
 pub(super) fn click_mouse(button: MouseButton) {
-    let _ = with_mouse_owners(|owners| {
-        let edges = owners.click(button).into_iter().flatten().collect();
-        ((), edges)
-    });
+    with_mouse_owners(|owners| owners.click(button).into_iter().flatten().collect());
 }
 
 /// Posts the edges `body` returns before releasing the owner map.
-#[cfg_attr(
-    any(target_os = "linux", target_os = "windows"),
-    expect(
-        clippy::unnecessary_wraps,
-        reason = "hosts without held mouse output return None when no test recorder is installed"
-    )
-)]
-fn with_mouse_owners<R>(
-    body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
-) -> Option<R> {
+fn with_mouse_owners(body: impl FnOnce(&mut MouseButtonOwners) -> Vec<MouseEdge>) {
     if let Some(session) = MOUSE_SESSION.with(|cell| cell.borrow().clone()) {
         let mut session = session.borrow_mut();
-        let (result, edges) = body(&mut session.owners);
+        let edges = body(&mut session.owners);
         session.edges.extend(edges);
-        Some(result)
     } else {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            Some(apply_mouse_owners(body))
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            apply_mouse_owners(body)
+            let mut owners = HELD_MOUSE_BUTTONS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for edge in body(&mut owners) {
+                emit_mouse_edge(edge);
+            }
         }
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>)) -> R {
-    let mut owners = HELD_MOUSE_BUTTONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let (result, edges) = body(&mut owners);
-    for edge in edges {
-        emit_mouse_edge(edge);
-    }
-    result
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn apply_mouse_owners<R>(
-    _body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
-) -> Option<R> {
-    None
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -855,7 +850,7 @@ fn emit_mouse_edge(edge: MouseEdge) {
 /// chords own, restores any it lifts before returning, and never interleaves
 /// with a held transition.
 #[cfg(target_os = "macos")]
-fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
+fn with_held_modifiers<R>(post: impl FnOnce(Modifiers) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(output.modifiers())
 }
@@ -880,7 +875,7 @@ pub fn prepare_menu_shortcuts(mtm: objc2::MainThreadMarker) {
 /// returns `false` if that process is no longer frontmost or the frontmost app
 /// is not Safari.
 #[must_use]
-pub fn ax_navigate_browser(pid: i32, forward: bool) -> bool {
+pub fn ax_navigate_browser(pid: ProcessId, forward: bool) -> bool {
     #[cfg(target_os = "macos")]
     {
         macos::ax_browser_navigate(forward, pid)
@@ -1100,19 +1095,17 @@ pub enum SmoothScrollPhase {
     Cancelled,
 }
 
-/// On macOS wheel ticks become phaseless continuous pixel events at ten points
-/// per tick, matching the line/point relationship carried in native continuous
-/// events.
-pub fn post_smooth_scroll(delta: ScrollDelta, phase: SmoothScrollPhase) {
+/// Posts smoothed wheel output without declaring a trackpad gesture. On macOS
+/// pixel output keeps its fractional remainder separate from [`post_scroll`].
+pub fn post_smooth_scroll(delta: ScrollDelta) {
     if !delta.is_finite() {
         return;
     }
     cfg_select! {
         target_os = "macos" => {
-            macos::post_smooth_scroll(delta, phase);
+            macos::post_smooth_scroll(delta);
         }
         _ => {
-            let _ = phase;
             post_scroll(delta);
         }
     }
@@ -1132,7 +1125,8 @@ pub fn post_phased_scroll(delta: ScrollDelta, phase: SmoothScrollPhase) {
             macos::post_phased_scroll(delta, phase);
         }
         _ => {
-            post_smooth_scroll(delta, phase);
+            let _ = phase;
+            post_smooth_scroll(delta);
         }
     }
 }
@@ -2081,30 +2075,6 @@ mod tests {
                 super::MouseEdge::Up(MouseButton::Left),
                 super::MouseEdge::Up(MouseButton::Middle),
             ]
-        );
-    }
-
-    /// Unconditional down+up pairs post an up edge before the hold ends, which is
-    /// why [`a_one_shot_click_does_not_release_a_button_an_owner_holds`] fails when
-    /// the ownership check in [`MouseButtonOwners::click`] is reverted.
-    #[test]
-    fn one_shot_click_counter_proof_unconditional_up_ends_drag() {
-        let mut owners = super::MouseButtonOwners::default();
-        owners.transition(super::MouseEdge::Down(MouseButton::Middle));
-
-        assert!(
-            owners.click(MouseButton::Middle).is_none(),
-            "held ownership must suppress the one-shot up edge"
-        );
-
-        let unconditional = [
-            super::MouseEdge::Down(MouseButton::Middle),
-            super::MouseEdge::Up(MouseButton::Middle),
-        ];
-        assert_eq!(
-            unconditional[1],
-            super::MouseEdge::Up(MouseButton::Middle),
-            "reverting the check always posts an up that ends the drag"
         );
     }
 

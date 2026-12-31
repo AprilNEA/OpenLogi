@@ -1,7 +1,8 @@
 use gpui::{
-    App, AsyncApp, Context, IntoElement, ParentElement, Render, Size, Styled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, px,
+    App, AsyncApp, Context, IntoElement, ParentElement, Render, Size, Styled, Window, WindowBounds,
+    WindowOptions, div, px,
 };
+use openlogi_core::hid::BacklightLevel;
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
 use openlogi_ui::color::{self, neutral};
@@ -61,28 +62,19 @@ impl Render for BacklightView {
     }
 }
 
-fn relative_level(level: u8, max_level: u8) -> f32 {
-    if max_level == 0 {
+fn relative_level(level: BacklightLevel, max_level: BacklightLevel) -> f32 {
+    if max_level == BacklightLevel::OFF {
         0.0
     } else {
-        f32::from(level.min(max_level)) / f32::from(max_level)
+        f32::from(level.min(max_level).into_inner()) / f32::from(max_level.into_inner())
     }
 }
 
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     let bounds = crate::notice::indicator_bounds(cx, Size::new(px(280.0), px(88.0)));
     WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("openlogi-backlight-osd".to_string()),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        ..WindowOptions::default()
+        ..crate::platform::window_options("openlogi-backlight-osd")
     }
 }
 
@@ -109,6 +101,7 @@ pub(crate) async fn present(cx: &mut AsyncApp, observation: &BacklightObservatio
 mod tests {
     use crate::platform::IndicatorBackend;
     use futures_lite::future::block_on;
+    use gpui::WindowKind;
 
     use super::*;
 
@@ -181,7 +174,7 @@ mod tests {
 
     #[test]
     fn highest_reported_level_fills_the_bar() {
-        assert_eq!(relative_level(7, max_backlight_level(8)), 1.0);
-        assert_eq!(relative_level(0, max_backlight_level(8)), 0.0);
+        assert_eq!(relative_level(7.into(), max_backlight_level(8)), 1.0);
+        assert_eq!(relative_level(0.into(), max_backlight_level(8)), 0.0);
     }
 }

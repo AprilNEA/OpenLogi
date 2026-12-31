@@ -20,6 +20,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use openlogi_agent_core::watchers::input_monitoring::ProbeAnswer as Answer;
 use tracing::{debug, warn};
 
 const PROBE_ARG: &str = "--probe-input-monitoring";
@@ -36,29 +37,6 @@ const ANSWER_PREFIX: &str = "input-monitoring-probe.";
 /// A relaunched agent that still lacks the grant its probe saw would otherwise
 /// relaunch again on its first sample, forever.
 const RELAUNCH_COOLDOWN: Duration = Duration::from_secs(60);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
-    Granted,
-    Missing,
-}
-
-impl Answer {
-    fn encode(self) -> &'static str {
-        match self {
-            Self::Granted => "granted\n",
-            Self::Missing => "missing\n",
-        }
-    }
-
-    fn decode(text: &str) -> Option<Self> {
-        match text.trim_end() {
-            "granted" => Some(Self::Granted),
-            "missing" => Some(Self::Missing),
-            _ => None,
-        }
-    }
-}
 
 /// `main` calls this before anything else: a probe must not write the agent's
 /// log, take its singleton lock, or open a device.
@@ -85,11 +63,11 @@ fn probe_result_path(mut args: impl Iterator<Item = OsString>) -> Option<PathBuf
 }
 
 /// `None` when no probe answered within [`PROBE_TIMEOUT`].
-pub(crate) fn fresh_grant() -> Option<bool> {
+pub(crate) fn fresh_grant() -> Option<Answer> {
     match probe() {
         Ok(answer) => {
             debug!(?answer, "Input Monitoring probe answered");
-            Some(answer == Answer::Granted)
+            Some(answer)
         }
         Err(error) => {
             // The watcher keeps probing while the grant is missing; one

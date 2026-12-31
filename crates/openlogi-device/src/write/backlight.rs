@@ -10,8 +10,8 @@ use tracing::debug;
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::backlight::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightMode,
+    BacklightState, BacklightStatus,
 };
 use crate::channel::route::DeviceRoute;
 
@@ -102,7 +102,7 @@ fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> Ba
         enabled: config.enabled,
         mode: mode_from_firmware(config.mode),
         status: status_from_firmware(info.status),
-        current_level: info.current_level,
+        current_level: BacklightLevel::new(info.current_level),
         nb_levels: info.nb_levels,
         power_save: config.options.contains(BacklightOptions::PWR_SAVE),
         controls: controls_from(config.options, version, info.nb_levels),
@@ -126,11 +126,11 @@ fn held_level(
     change: BacklightChange,
     info: &BacklightInfo,
     controls: BacklightControls,
-) -> Option<u8> {
+) -> Option<BacklightLevel> {
     match change {
         BacklightChange::Level(level) => Some(level),
         BacklightChange::Automatic(false) if controls.contains(BacklightControls::LEVEL) => {
-            Some(info.current_level)
+            Some(BacklightLevel::new(info.current_level))
         }
         _ => None,
     }
@@ -142,7 +142,7 @@ fn held_level(
 fn request_for(
     config: &BacklightConfig,
     change: BacklightChange,
-    held: Option<u8>,
+    held: Option<BacklightLevel>,
 ) -> SetBacklightConfig {
     let mut request = SetBacklightConfig {
         enabled: config.enabled,
@@ -163,7 +163,7 @@ fn request_for(
         BacklightChange::Automatic(false) | BacklightChange::Level(_) => {
             request.mode = FirmwareMode::PermanentManual;
             if let Some(level) = held {
-                request.current_level = level;
+                request.current_level = level.into_inner();
             }
         }
         BacklightChange::PowerSave(on) => request.options.set(BacklightOptions::PWR_SAVE, on),
@@ -179,7 +179,11 @@ fn request_for(
     request
 }
 
-fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) -> bool {
+fn carries(
+    config: &BacklightConfig,
+    change: BacklightChange,
+    held: Option<BacklightLevel>,
+) -> bool {
     let mode = mode_from_firmware(config.mode);
     match change {
         BacklightChange::Enabled(enabled) => config.enabled == enabled,
@@ -191,7 +195,7 @@ fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) 
         }
         BacklightChange::Automatic(false) | BacklightChange::Level(_) => {
             mode == BacklightMode::PermanentManual
-                && held.is_none_or(|level| config.current_level == level)
+                && held.is_none_or(|level| config.current_level == level.into_inner())
         }
         BacklightChange::PowerSave(on) => config.options.contains(BacklightOptions::PWR_SAVE) == on,
         BacklightChange::Duration(duration) => {
@@ -475,7 +479,7 @@ mod tests {
             ),
             // A mode change rewrites bits 3..=4 only.
             (
-                BacklightChange::Level(2),
+                BacklightChange::Level(2.into()),
                 written(1, UNMODELLED | PERMANENT, 2),
             ),
         ] {
@@ -500,7 +504,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_level_is_held_in_permanent_manual_mode() -> Result<(), WriteError> {
-        let (state, writes) = update(Keyboard::v3(), BacklightChange::Level(2)).await;
+        let (state, writes) = update(Keyboard::v3(), BacklightChange::Level(2.into())).await;
         let state = state?;
         assert_eq!(writes, vec![written(1, PERMANENT, 2)]);
         assert_eq!(state.mode, BacklightMode::PermanentManual);
@@ -604,9 +608,9 @@ mod tests {
         );
         let no_sensor = Keyboard::v3().capabilities(BacklightOptions::PERM_MANUAL_SUPPORTED);
         for (keyboard, change) in [
-            (before_v3, BacklightChange::Level(2)),
+            (before_v3, BacklightChange::Level(2.into())),
             (before_v3, BacklightChange::Duration(duration(15))),
-            (Keyboard::v3(), BacklightChange::Level(NB_LEVELS)),
+            (Keyboard::v3(), BacklightChange::Level(NB_LEVELS.into())),
             (no_saving, BacklightChange::PowerSave(true)),
             (no_saving, BacklightChange::PowerSave(true)),
             (no_sensor, BacklightChange::Automatic(true)),
@@ -626,7 +630,10 @@ mod tests {
             ignores_level: true,
             ..Keyboard::v3().level(6)
         };
-        for change in [BacklightChange::Level(2), BacklightChange::Automatic(false)] {
+        for change in [
+            BacklightChange::Level(2.into()),
+            BacklightChange::Automatic(false),
+        ] {
             let (state, writes) = update(keyboard, change).await;
             assert!(
                 matches!(state, Err(WriteError::BacklightNotApplied { change: c }) if c == change),

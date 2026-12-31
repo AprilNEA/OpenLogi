@@ -87,7 +87,7 @@ fn main() -> Result<()> {
         Err(error) => {
             warn!(error = %error, "could not load config.toml; disabling config writes");
             (
-                Config::ephemeral(),
+                Config::default(),
                 ConfigPersistence::ReadOnly(error.to_string()),
             )
         }

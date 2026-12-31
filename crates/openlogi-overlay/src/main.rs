@@ -149,7 +149,7 @@ fn main() -> Result<()> {
         cx.spawn(async move |cx| {
             while let Some(observation) = backlights.recv().await {
                 debug!(
-                    level = observation.current_level,
+                    level = %observation.current_level,
                     visible = observation.visible,
                     "backlight observation received"
                 );

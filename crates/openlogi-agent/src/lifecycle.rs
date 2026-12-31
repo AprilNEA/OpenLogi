@@ -33,13 +33,14 @@ use hook_retry::HookRetry;
 use openlogi_agent_core::action_ring::ActionRingRelease;
 use openlogi_agent_core::backlight_overlay::BacklightOverlayManager;
 use openlogi_agent_core::event_monitor::EventMonitor;
-use openlogi_agent_core::observable::ObservableState;
+use openlogi_agent_core::observable::{HookState, ObservableState};
 use openlogi_agent_core::orchestrator::{Orchestrator, SharedHandles};
 use openlogi_agent_core::runtime::{ActionRequest, hook};
 use openlogi_agent_core::watchers::foreground_app::ForegroundUpdate;
 use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
+use openlogi_agent_core::watchers::shutdown::StopOutcome;
 use openlogi_core::config::Config;
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
@@ -449,13 +450,18 @@ impl Running {
     }
 
     async fn publish_hook(&self) {
-        let installed = self.hook.is_some();
+        let state = if !Hook::has_accessibility() {
+            HookState::PermissionMissing
+        } else if self.hook.is_some() {
+            HookState::Installed
+        } else {
+            HookState::Available
+        };
         self.orchestrator
             .lock()
             .await
-            .set_os_mouse_hook_available(installed);
-        self.observable
-            .set_accessibility_and_hook(Hook::has_accessibility(), installed);
+            .set_os_mouse_hook_available(state == HookState::Installed);
+        self.observable.set_hook_state(state);
     }
 
     async fn apply_watcher(
@@ -474,7 +480,7 @@ impl Running {
                 #[cfg(target_os = "linux")]
                 let has_devices = matches!(
                     &event,
-                    InventoryEvent::Snapshot { inventories, .. } if !inventories.is_empty()
+                    InventoryEvent::Snapshot { snapshot, .. } if !snapshot.inventories.is_empty()
                 );
                 self.apply_inventory(event, inventory_refresh).await;
                 #[cfg(target_os = "linux")]
@@ -532,21 +538,11 @@ impl Running {
     async fn apply_inventory(&self, event: InventoryEvent, refresh: &InventoryRefresh) {
         match event {
             InventoryEvent::Snapshot {
-                inventories,
-                standalone,
-                hid_open_failures,
-                confirms_volatile_settings,
+                snapshot,
+                refresh: kind,
             } => {
                 let mut orchestrator = self.orchestrator.lock().await;
-                if confirms_volatile_settings {
-                    orchestrator.refresh_inventory_for_settings_confirmation(
-                        &inventories,
-                        &standalone,
-                        hid_open_failures,
-                    );
-                } else {
-                    orchestrator.refresh_inventory(&inventories, &standalone, hid_open_failures);
-                }
+                orchestrator.refresh_inventory(snapshot, kind);
                 let confirm_settings = orchestrator.needs_reapply_confirmation();
                 drop(orchestrator);
                 if confirm_settings {
@@ -562,7 +558,6 @@ impl Running {
                 self.orchestrator.lock().await.reapply_after_system_resume();
             }
             InventoryEvent::BacklightChanged {
-                device_index: _,
                 current_level,
                 levels,
                 visible,
@@ -680,12 +675,7 @@ impl Running {
                 self.hook_retry.installed(Instant::now());
             }
         }
-        self.orchestrator
-            .lock()
-            .await
-            .set_os_mouse_hook_available(self.hook.is_some());
-        self.observable
-            .set_accessibility_and_hook(granted, self.hook.is_some());
+        self.publish_hook().await;
     }
 
     /// macOS applies a late grant only to a process started after it, hence the
@@ -760,9 +750,12 @@ impl Running {
     }
 
     /// Called only after the old fleet has acknowledged teardown.
-    fn complete_replacement(&mut self, request: Replacement, stopped: bool) {
-        if !stopped {
-            warn!("HID++ teardown was unclean — refusing replacement and retrying");
+    fn complete_replacement(&mut self, request: Replacement, stopped: StopOutcome) {
+        if !stopped.is_stopped() {
+            warn!(
+                ?stopped,
+                "HID++ teardown was unclean — refusing replacement and retrying"
+            );
             self.restart_hidpp_watchers();
             let _ = request.retry.send(());
             return;

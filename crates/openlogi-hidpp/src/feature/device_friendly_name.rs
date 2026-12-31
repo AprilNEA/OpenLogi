@@ -40,19 +40,7 @@ impl DeviceFriendlyNameFeature {
     /// can straddle two of them.
     pub async fn get_whole_friendly_name(&self) -> Result<String, Hidpp20Error> {
         let count = self.get_friendly_name_length().await?.name_length;
-        let mut bytes = Vec::with_capacity(count as usize);
-
-        while bytes.len() < count as usize {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "bytes.len() < count as usize and count is a u8, so the length always fits in u8"
-            )]
-            let index = bytes.len() as u8;
-            let part = self.get_friendly_name(index).await?;
-            bytes.extend_from_slice(&part);
-        }
-
-        decode_chunked_name(bytes)
+        self.read_whole_name(1, count).await
     }
 
     /// Always retrieves 15 bytes, filled up with zeroes if the chunk is shorter.
@@ -86,18 +74,17 @@ impl DeviceFriendlyNameFeature {
     /// [`Self::get_whole_friendly_name`].
     pub async fn get_whole_default_friendly_name(&self) -> Result<String, Hidpp20Error> {
         let count = self.get_friendly_name_length().await?.default_name_length;
-        let mut bytes = Vec::with_capacity(count as usize);
+        self.read_whole_name(2, count).await
+    }
 
-        while bytes.len() < count as usize {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "bytes.len() < count as usize and count is a u8, so the length always fits in u8"
-            )]
-            let index = bytes.len() as u8;
-            let part = self.get_default_friendly_name(index).await?;
+    async fn read_whole_name(&self, function: u8, count: u8) -> Result<String, Hidpp20Error> {
+        let mut bytes = Vec::with_capacity(usize::from(count));
+        while bytes.len() < usize::from(count) {
+            let part = self
+                .read_name_chunk(function, byte_count(bytes.len())?)
+                .await?;
             bytes.extend_from_slice(&part);
         }
-
         decode_chunked_name(bytes)
     }
 

@@ -263,7 +263,7 @@ fn profile_validator_rejects_route_and_setting_inconsistencies() {
         enabled: true,
         mode: BacklightMode::PermanentManual,
         status: BacklightStatus::PermanentManual,
-        current_level: 4,
+        current_level: 4.into(),
         nb_levels: 4,
         power_save: false,
         duration: None,

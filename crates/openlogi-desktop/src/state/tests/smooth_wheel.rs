@@ -9,12 +9,7 @@ fn mouse_state(hires_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedRece
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .hires_wheel = hires_wheel;
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(Config::default(), &[inventory]);
     drain(&mut receiver);
     (state, receiver)
 }
@@ -88,7 +83,7 @@ fn a_link_without_a_hires_wheel_cannot_turn_it_on_but_can_turn_it_off() {
 fn with_no_device_selected_nothing_is_saved() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     drain(&mut receiver);
     assert!(!state.current_smooth_wheel());
     let _ = state.commit_smooth_wheel(true);

@@ -23,6 +23,7 @@ tracing = { workspace = true }
 serde_json.workspace = true
 atomic-write-file = { workspace = true }
 openlogi-device = { version = "0.9.1", path = "../openlogi-device" }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 # A fallback for async-hid's write path on Windows, plus the composite
 # short/long endpoint handling in `transport/windows.rs`.

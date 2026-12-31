@@ -4,12 +4,12 @@ use crate::ui::theme::Typography as _;
 use gpui_kit::base::Button as BaseButton;
 use std::time::Duration;
 
-use crate::ui::components::control_select;
+use super::select_field;
 
 use super::{
     App, AppState, AssetCommand, AssetControl, AssetSourcePreference, Entity, IconName, IndexPath,
     InteractiveElement, IntoElement, Palette, ParentElement, SelectItem, SelectState, SettingField,
-    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled, div, px,
+    SettingGroup, SettingItem, SettingPage, SettingsView, SharedString, Styled,
 };
 
 #[derive(Clone)]
@@ -67,9 +67,7 @@ pub(super) fn assets_page(
         .item(
             SettingItem::new(
                 tr!("assets.asset_source"),
-                SettingField::render(move |_, _, _| {
-                    asset_source_select_field(asset_source_select.clone())
-                }),
+                SettingField::render(move |_, _, _| select_field(&asset_source_select)),
             )
             .description(tr!("assets.asset_source_description")),
         )
@@ -143,21 +141,6 @@ pub(super) fn assets_page(
         .icon(IconName::HardDrive)
         .resettable(false)
         .group(group)
-}
-
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "built inside an `Fn` render closure, so a `&Entity` parameter would make \
-              the returned element borrow a captured variable; `Entity` is a cheap handle"
-)]
-fn asset_source_select_field(
-    asset_source_select: Entity<SelectState<Vec<AssetSourceOption>>>,
-) -> impl IntoElement {
-    div().flex_shrink_0().w(px(220.)).h_6().child(
-        control_select(&asset_source_select)
-            .w(px(220.))
-            .menu_width(px(220.)),
-    )
 }
 
 /// The manual actions run on the main loop's channel arm, not synchronously in

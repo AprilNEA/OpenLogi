@@ -249,15 +249,7 @@ impl<'a> LedgerIndex<'a> {
     ) -> Result<&str, FixtureError> {
         classify_synthetic_identity_bytes(kind, value)
             .map_err(|error| FixtureError::invalid("fixture verification", error.to_string()))?;
-        self.values
-            .get(&(kind, value.to_vec()))
-            .copied()
-            .ok_or_else(|| {
-                FixtureError::invalid(
-                    "fixture verification",
-                    format!("extra synthetic {kind:?} value not declared by the ledger"),
-                )
-            })
+        self.principal(kind, value)
     }
 
     fn resolve_profile(
@@ -267,8 +259,12 @@ impl<'a> LedgerIndex<'a> {
     ) -> Result<&str, FixtureError> {
         classify_synthetic_profile_identity(kind, value)
             .map_err(|error| FixtureError::invalid("fixture verification", error.to_string()))?;
+        self.principal(kind, value.as_bytes())
+    }
+
+    fn principal(&self, kind: SyntheticIdentityKind, value: &[u8]) -> Result<&str, FixtureError> {
         self.values
-            .get(&(kind, value.as_bytes().to_vec()))
+            .get(&(kind, value.to_vec()))
             .copied()
             .ok_or_else(|| {
                 FixtureError::invalid(
@@ -364,22 +360,20 @@ fn verify_profile<'a>(
             ProfileIdentityField::RawHidAddressIdentity,
         );
         if device.unit_id != [0; 4] {
-            observe_bytes_for_principal(
+            observe_for_principal(
                 observed,
-                ledger,
+                ledger.resolve_bytes(SyntheticIdentityKind::DeviceUnitId, &device.unit_id)?,
                 principal,
                 SyntheticIdentityKind::DeviceUnitId,
-                &device.unit_id,
                 ProfileIdentityField::DeviceUnitId,
             )?;
         }
         if let Some(serial) = device.serial_number.as_deref() {
-            observe_profile_for_principal(
+            observe_for_principal(
                 observed,
-                ledger,
+                ledger.resolve_profile(SyntheticIdentityKind::DeviceSerialNumber, serial)?,
                 principal,
                 SyntheticIdentityKind::DeviceSerialNumber,
-                serial,
                 ProfileIdentityField::DeviceSerialNumber,
             )?;
         }
@@ -403,22 +397,20 @@ fn observe_device_model(
     observed: &mut BTreeMap<CountKey, u32>,
 ) -> Result<(), FixtureError> {
     if model.unit_id != [0; 4] {
-        observe_bytes_for_principal(
+        observe_for_principal(
             observed,
-            ledger,
+            ledger.resolve_bytes(SyntheticIdentityKind::DeviceUnitId, &model.unit_id)?,
             principal,
             SyntheticIdentityKind::DeviceUnitId,
-            &model.unit_id,
             ProfileIdentityField::DeviceUnitId,
         )?;
     }
     if let Some(serial) = model.serial_number.as_deref() {
-        observe_profile_for_principal(
+        observe_for_principal(
             observed,
-            ledger,
+            ledger.resolve_profile(SyntheticIdentityKind::DeviceSerialNumber, serial)?,
             principal,
             SyntheticIdentityKind::DeviceSerialNumber,
-            serial,
             ProfileIdentityField::DeviceSerialNumber,
         )?;
     }
@@ -642,33 +634,13 @@ fn require_device_route(
     }
 }
 
-fn observe_bytes_for_principal(
+fn observe_for_principal(
     observed: &mut BTreeMap<CountKey, u32>,
-    ledger: &LedgerIndex<'_>,
+    actual: &str,
     principal: &str,
     kind: SyntheticIdentityKind,
-    value: &[u8],
     field: ProfileIdentityField,
 ) -> Result<(), FixtureError> {
-    let actual = ledger.resolve_bytes(kind, value)?;
-    if actual != principal {
-        return invalid(format!(
-            "{kind:?} belongs to principal {actual}, not profile principal {principal}"
-        ));
-    }
-    observe_profile(observed, principal, kind, field);
-    Ok(())
-}
-
-fn observe_profile_for_principal(
-    observed: &mut BTreeMap<CountKey, u32>,
-    ledger: &LedgerIndex<'_>,
-    principal: &str,
-    kind: SyntheticIdentityKind,
-    value: &str,
-    field: ProfileIdentityField,
-) -> Result<(), FixtureError> {
-    let actual = ledger.resolve_profile(kind, value)?;
     if actual != principal {
         return invalid(format!(
             "{kind:?} belongs to principal {actual}, not profile principal {principal}"

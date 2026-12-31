@@ -184,8 +184,10 @@ impl Session {
             let (sink, _inputs) = mpsc::unbounded_channel();
             let (_signal, device_io) = device_io_channel();
             let spec = CaptureSpec {
-                divert_gesture_sources: vec![GESTURE_CID],
-                divert_buttons: vec![(MIDDLE_CID, ButtonId::MiddleClick)],
+                controls: vec![
+                    captured(GESTURE_CID, ButtonId::GestureButton, CaptureRole::Source),
+                    captured(MIDDLE_CID, ButtonId::MiddleClick, CaptureRole::Press),
+                ],
                 ..CaptureSpec::default()
             };
             let host = CaptureHost {

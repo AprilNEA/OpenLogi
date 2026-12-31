@@ -282,7 +282,7 @@ fn a_notice_closes_the_indicators_it_would_cover(cx: &mut TestAppContext) {
     };
     let backlight = openlogi_ipc::BacklightObservation {
         generation: 1,
-        current_level: 4,
+        current_level: 4.into(),
         levels: 8,
         visible: true,
     };

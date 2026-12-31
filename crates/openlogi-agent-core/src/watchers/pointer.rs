@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn the_ring_window_counts_as_the_overlay_helper() {
         let app = |path: &str, stem: &str| ForegroundApp {
-            id: path.to_owned(),
+            id: path.into(),
             display_name: stem.to_owned(),
         };
         assert!(is_overlay(&app(

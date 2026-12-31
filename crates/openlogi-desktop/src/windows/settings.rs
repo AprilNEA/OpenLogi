@@ -66,6 +66,18 @@ mod permissions;
 mod receivers;
 mod updates;
 
+/// Constrains a select's full-size root to the settings field column.
+fn select_field<D: gpui_kit::component::searchable_list::SearchableListDelegate + 'static>(
+    state: &Entity<SelectState<D>>,
+) -> gpui::Div {
+    const WIDTH: f32 = 220.;
+    div().flex_shrink_0().w(px(WIDTH)).h_6().child(
+        crate::ui::components::control_select(state)
+            .w(px(WIDTH))
+            .menu_width(px(WIDTH)),
+    )
+}
+
 /// Which sidebar page the window opens to. Maps to the page order in
 /// [`SettingsView::render`]; menu items deep-link here (About / Updates).
 #[derive(Clone, Copy, Default)]
@@ -354,8 +366,7 @@ impl SettingsView {
             .read(cx)
             .selected_value()
             .copied()
-            .filter(|code| !code.is_empty())
-            .map(ToOwned::to_owned);
+            .and_then(language::LanguageChoice::locale);
 
         AppState::apply(cx, |state| state.commit_language(language));
     }
@@ -533,7 +544,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))
@@ -653,7 +664,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::ui::theme::register_builtin_themes(cx);
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             AppState::set_global(
                 cx.new(|_| {

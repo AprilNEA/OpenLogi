@@ -195,7 +195,7 @@ fn tap(owner: Option<&str>, location: TapLocation, active: bool, enabled: bool) 
         location,
         active,
         enabled,
-        owner_pid: 100,
+        owner_pid: openlogi_core::app::ProcessId::new(100).unwrap(),
         owner_name: owner.map(str::to_owned),
         target_pid: None,
     }

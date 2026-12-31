@@ -21,7 +21,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -49,8 +49,9 @@ pub use message::{
     is_hidpp_report_id,
 };
 pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, RequestOutcome};
-pub use raw::RawHidChannel;
+pub use raw::{HidppReportSupport, RawHidChannel};
 
+use message::CorrelationKey;
 use observation::{RequestObservation, emit_report};
 use pending::{PendingQueue, PendingRequest, PendingRequestCompletion, Resolution, finish_request};
 use raw::supports_short_long_hidpp;
@@ -185,9 +186,6 @@ impl RequestSwId {
 pub enum SwIdPolicy {
     /// Every request carries the same id.
     Fixed(RequestSwId),
-    /// Walk `1..=15`, one id per request — eases mapping responses to
-    /// requests for a single exclusive user of a node.
-    Rotating(AtomicU8),
     /// A fixed id held for the channel's lifetime, so concurrent opens of one
     /// HID node never share a correlation id. The `lease` is whatever the
     /// allocator hands out to back it — an entry in a table, an OS file lock —
@@ -202,16 +200,9 @@ pub enum SwIdPolicy {
 }
 
 impl SwIdPolicy {
-    /// A fresh rotation, starting at id `1`.
-    #[must_use]
-    pub fn rotating() -> Self {
-        Self::Rotating(AtomicU8::new(0x01))
-    }
-
     pub(crate) fn request_sw_ids(&self) -> RequestSwIds {
         match self {
             Self::Fixed(id) | Self::Leased { id, .. } => RequestSwIds::only(*id),
-            Self::Rotating(_) => RequestSwIds::ALL,
         }
     }
 }
@@ -232,9 +223,6 @@ impl Default for SwIdPolicy {
 pub(crate) struct RequestSwIds(u16);
 
 impl RequestSwIds {
-    /// Every request id, `1..=15`: the ids a rotating channel may have sent.
-    const ALL: Self = Self(0xfffe);
-
     fn only(id: RequestSwId) -> Self {
         Self(1 << id.get().to_lo())
     }
@@ -250,11 +238,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Represents a HID communication channel supporting HID++.
 pub struct HidppChannel {
-    /// Whether the channel supports short (7 bytes) HID++ messages.
-    pub supports_short: bool,
-
-    /// Whether the channel supports long (20 bytes) HID++ messages.
-    pub supports_long: bool,
+    /// Supported HID++ report widths.
+    pub report_support: HidppReportSupport,
 
     /// The vendor ID of the connected HID device.
     pub vendor_id: u16,
@@ -336,11 +321,7 @@ impl HidppChannel {
         raw: impl RawHidChannel,
         observer: Option<Arc<dyn ChannelObserver>>,
     ) -> Result<Self, ChannelError> {
-        let (supports_short, supports_long) = supports_short_long_hidpp(&raw).await?;
-
-        if !supports_short && !supports_long {
-            return Err(ChannelError::HidppNotSupported);
-        }
+        let report_support = supports_short_long_hidpp(&raw).await?;
 
         let raw_channel_rc = Arc::new(raw);
         let pending_messages_rc = Arc::new(Mutex::new(PendingQueue::default()));
@@ -370,8 +351,7 @@ impl HidppChannel {
 
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            supports_short,
-            supports_long,
+            report_support,
             vendor_id: raw_channel_rc.vendor_id(),
             product_id: raw_channel_rc.product_id(),
             raw_channel: raw_channel_rc,
@@ -408,21 +388,10 @@ impl HidppChannel {
         self.sw_id_policy = policy;
     }
 
-    /// This method should be called separately for every message to send, as a
-    /// [`SwIdPolicy::Rotating`] policy advances per call.
+    /// The software id held by this channel's policy.
     pub fn get_sw_id(&self) -> U4 {
         match &self.sw_id_policy {
             SwIdPolicy::Fixed(id) | SwIdPolicy::Leased { id, .. } => id.get(),
-            SwIdPolicy::Rotating(counter) => {
-                let previous = counter.update(Ordering::SeqCst, Ordering::SeqCst, |old| {
-                    if old & 0x0f == 0x0f {
-                        0x01
-                    } else {
-                        old.wrapping_add(1)
-                    }
-                });
-                U4::from_lo(previous)
-            }
         }
     }
 
@@ -437,8 +406,8 @@ impl HidppChannel {
     /// Checks whether the channel supports the given HID++ message.
     pub fn supports_msg(&self, msg: &HidppMessage) -> bool {
         match msg {
-            HidppMessage::Short(_) => self.supports_short,
-            HidppMessage::Long(_) => self.supports_long,
+            HidppMessage::Short(_) => self.report_support.supports_short(),
+            HidppMessage::Long(_) => self.report_support.supports_long(),
         }
     }
 
@@ -450,7 +419,9 @@ impl HidppChannel {
     /// (OpenLogi local addition — candidate for upstreaming.)
     fn normalize_outgoing(&self, msg: HidppMessage) -> HidppMessage {
         match msg {
-            HidppMessage::Short(_) if !self.supports_short && self.supports_long => msg.widened(),
+            HidppMessage::Short(_) if self.report_support == HidppReportSupport::Long => {
+                msg.widened()
+            }
             other => other,
         }
     }
@@ -506,7 +477,11 @@ impl HidppChannel {
         }
 
         // Off by default; `OPENLOGI_LOG=hidpp=trace`.
-        let (dev, feat, func) = msg.header();
+        let CorrelationKey {
+            device: dev,
+            feature: feat,
+            function: func,
+        } = msg.header();
         trace!(dev, feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
@@ -577,7 +552,11 @@ impl HidppChannel {
             return Err(ChannelError::MessageTypeNotSupported);
         }
 
-        let (dev, feat, func) = msg.header();
+        let CorrelationKey {
+            device: dev,
+            feature: feat,
+            function: func,
+        } = msg.header();
         trace!(dev, feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
@@ -691,11 +670,6 @@ impl HidppChannel {
         }
     }
 
-    /// Removes a previously registered message listener.
-    pub fn remove_msg_listener(&self, hdl: u32) -> bool {
-        lock(&self.message_listeners).remove(&hdl).is_some()
-    }
-
     /// Registers a listener for every raw report, whatever its protocol, and
     /// returns its handle.
     pub fn add_raw_report_listener(&self, listener: impl Fn(&[u8]) + Send + Sync + 'static) -> u32 {
@@ -714,11 +688,6 @@ impl HidppChannel {
             raw_listeners: Arc::downgrade(&self.raw_listeners),
             hdl,
         }
-    }
-
-    /// Removes a previously registered raw report listener.
-    pub fn remove_raw_report_listener(&self, hdl: u32) -> bool {
-        lock(&self.raw_listeners).remove(&hdl).is_some()
     }
 }
 

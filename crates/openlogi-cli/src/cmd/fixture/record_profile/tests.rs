@@ -201,7 +201,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: false,
         duration: None,
@@ -224,7 +224,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         ))),
         foreground: ForegroundApps {
             current: Some(ForegroundApp {
-                id: RUNTIME_APP_ID.to_string(),
+                id: RUNTIME_APP_ID.into(),
                 display_name: "Secret App".to_string(),
             }),
             recent: Vec::new(),

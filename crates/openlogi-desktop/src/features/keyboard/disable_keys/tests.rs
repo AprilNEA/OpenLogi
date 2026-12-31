@@ -54,7 +54,7 @@ fn switch_name_states_that_on_disables_the_key() {
 }
 
 fn install_keyboard(cx: &mut TestAppContext) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
-    install_keyboard_with_config(cx, Config::ephemeral(), ConfigPersistence::MemoryOnly)
+    install_keyboard_with_config(cx, Config::default(), ConfigPersistence::MemoryOnly)
 }
 
 fn install_keyboard_with_config(

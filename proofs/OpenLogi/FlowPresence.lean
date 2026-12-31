@@ -35,7 +35,8 @@ What the model assumes about the Rust code:
   starts with the current state.
 * Every computer names the same devices in its configuration.
 
-`Place`, where a device was last known to be, is not in the model.
+`Place`, where a device was last known to be, is not in the model. In-flight sightings carry
+nonzero transfer IDs in Rust; neither those IDs nor cancellation of a sighting changes a holder.
 -/
 
 @[expose] public section

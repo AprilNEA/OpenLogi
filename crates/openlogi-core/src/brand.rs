@@ -11,7 +11,7 @@
 //! touches one file.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -163,6 +163,32 @@ impl Helper {
             self.executable_in(&legacy),
         ]
     }
+
+    /// Candidate images beside a running executable, including legacy macOS
+    /// bundle layouts. Missing images remain candidates for process eviction.
+    #[must_use]
+    pub fn images_beside(self, executable: &Path) -> Vec<PathBuf> {
+        let sibling = executable.parent().map(|directory| {
+            directory.join(format!(
+                "{}{}",
+                self.executable(),
+                std::env::consts::EXE_SUFFIX
+            ))
+        });
+        let bundled = executable
+            .ancestors()
+            .filter(|path| {
+                cfg!(target_os = "macos")
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+            })
+            .flat_map(|app| {
+                self.executable_candidates()
+                    .map(|relative| app.join(relative))
+            });
+        sibling.into_iter().chain(bundled).collect()
+    }
 }
 
 /// `None` for a bare binary such as a cargo build output.
@@ -247,7 +273,7 @@ pub enum DeeplinkCommand {
     /// Open the Add Device window.
     AddDevice,
     /// Takes a [`ForegroundApp::id`](crate::app::ForegroundApp::id), never empty.
-    OpenAppProfile(String),
+    OpenAppProfile(crate::app::AppId),
     /// Open the Flow window.
     OpenFlow,
     /// Open a camera's page on its device information, which leaves the camera off
@@ -316,7 +342,7 @@ impl DeeplinkCommand {
                 Self::OpenDevice(DeviceLink::new(PhysicalDeviceKey::parse(&key)?)?)
             }
             ("add-device", _) => Self::AddDevice,
-            ("open-app-profile", Some(app)) => Self::OpenAppProfile(app),
+            ("open-app-profile", Some(app)) => Self::OpenAppProfile(app.into()),
             ("open-flow", _) => Self::OpenFlow,
             ("open-camera", Some(camera)) => Self::OpenCamera(camera),
             ("preview-camera", Some(camera)) => Self::PreviewCamera(camera),
@@ -369,7 +395,7 @@ mod tests {
     }
 
     fn app(id: &str) -> DeeplinkCommand {
-        DeeplinkCommand::OpenAppProfile(id.to_owned())
+        DeeplinkCommand::OpenAppProfile(id.into())
     }
 
     #[test]
@@ -493,6 +519,21 @@ mod tests {
         assert_eq!(
             Helper::Agent.executable_candidates()[2],
             "Contents/Library/LoginItems/OpenLogiAgent.app/Contents/MacOS/openlogi-agent"
+        );
+    }
+
+    #[test]
+    fn unbundled_helpers_are_siblings_with_the_host_executable_suffix() {
+        let directory = Path::new("target").join("debug");
+        let executable = directory.join("openlogi-desktop");
+        let expected = if cfg!(windows) {
+            "openlogi-agent.exe"
+        } else {
+            "openlogi-agent"
+        };
+        assert_eq!(
+            Helper::Agent.images_beside(&executable),
+            vec![directory.join(expected)]
         );
     }
 

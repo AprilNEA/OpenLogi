@@ -10,24 +10,12 @@ use windows::Win32::{
     },
 };
 
-trait EndpointBackend {
-    type Endpoint;
-    type Error;
-    fn default_endpoint(&mut self) -> Result<Self::Endpoint, Self::Error>;
-    fn read_mute(&mut self, endpoint: &Self::Endpoint) -> Result<bool, Self::Error>;
-    fn write_mute(&mut self, endpoint: &Self::Endpoint, muted: bool) -> Result<(), Self::Error>;
-}
-
-fn toggle_with<B: EndpointBackend>(backend: &mut B) -> Result<(), B::Error> {
-    let endpoint = backend.default_endpoint()?;
-    let muted = backend.read_mute(&endpoint)?;
-    backend.write_mute(&endpoint, !muted)
-}
+use super::super::MicrophoneEndpoint;
 
 struct CoreAudio;
 
 #[expect(unsafe_code, reason = "Windows Core Audio uses COM")]
-impl EndpointBackend for CoreAudio {
+impl MicrophoneEndpoint for CoreAudio {
     type Endpoint = IAudioEndpointVolume;
     type Error = windows::core::Error;
 
@@ -59,7 +47,7 @@ fn toggle_inner() -> windows::core::Result<()> {
     if !owns_com && initialized.0 != 0x8001_0106_u32.cast_signed() {
         initialized.ok()?;
     }
-    let result = toggle_with(&mut CoreAudio);
+    let result = CoreAudio.toggle_mute();
     if owns_com {
         // SAFETY: balances this function's successful CoInitializeEx on the same thread.
         unsafe {
@@ -84,7 +72,7 @@ mod tests {
         muted: Result<bool, &'static str>,
         writes: Vec<(u8, bool)>,
     }
-    impl EndpointBackend for Fake {
+    impl MicrophoneEndpoint for Fake {
         type Endpoint = u8;
         type Error = &'static str;
         fn default_endpoint(&mut self) -> Result<u8, Self::Error> {
@@ -106,13 +94,13 @@ mod tests {
             muted: Ok(false),
             writes: vec![],
         };
-        assert_eq!(toggle_with(&mut backend), Err("no endpoint"));
+        assert_eq!(backend.toggle_mute(), Err("no endpoint"));
         backend.endpoint = Ok(9);
         backend.muted = Err("read failed");
-        assert_eq!(toggle_with(&mut backend), Err("read failed"));
+        assert_eq!(backend.toggle_mute(), Err("read failed"));
         assert!(backend.writes.is_empty());
         backend.muted = Ok(true);
-        toggle_with(&mut backend).unwrap();
+        backend.toggle_mute().unwrap();
         assert_eq!(backend.writes, [(9, false)]);
     }
 }

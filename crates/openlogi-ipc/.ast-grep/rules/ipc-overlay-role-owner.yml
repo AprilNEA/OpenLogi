@@ -1,0 +1,10 @@
+id: ipc-overlay-role-owner
+language: rust
+severity: error
+message: openlogi_ipc::overlay_role owns the supervised overlay role; call it instead of spelling the role name.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-ipc/src/lib.rs
+rule:
+  pattern: Role::new($DIRECTORY, "overlay")

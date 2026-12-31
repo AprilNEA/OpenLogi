@@ -321,7 +321,7 @@ fn smartshift_write_feedback(
     pal: Palette,
 ) -> Option<AnyElement> {
     match status {
-        Some(SmartShiftWriteStatus::Applying { .. }) => {
+        Some(SmartShiftWriteStatus::Applying) => {
             Some(status_line(tr!("pointer.reading_smartshift_settings"), pal).into_any_element())
         }
         Some(SmartShiftWriteStatus::Confirmed) => {

@@ -7,11 +7,11 @@
 //! `IsSecureEventInputEnabled` is a Carbon HIToolbox function, and no objc2
 //! crate binds HIToolbox, so its `extern` declaration lives here.
 
-use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::{CFNumber, CFString, CFType};
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
+use openlogi_core::app::ProcessId;
 
-use super::foreground::foreground_app_from_running_application;
+use super::foreground::application_for_process;
 use crate::ForegroundApp;
 
 #[link(name = "Carbon", kind = "framework")]
@@ -36,14 +36,10 @@ pub(crate) fn secure_input_enabled() -> bool {
 /// attributed to the frontmost app instead. `None` when it is off, when the
 /// session dictionary carries no pid, or when the pid is not a running app.
 pub(crate) fn secure_input_app() -> Option<ForegroundApp> {
-    let pid = secure_input_pid()?;
-    objc2::rc::autoreleasepool(|pool| {
-        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
-        foreground_app_from_running_application(&app, pool)
-    })
+    application_for_process(secure_input_pid()?)
 }
 
-fn secure_input_pid() -> Option<i32> {
+fn secure_input_pid() -> Option<ProcessId> {
     let session = CGSessionCopyCurrentDictionary()?;
     // SAFETY: `CGSession.h` documents the dictionary as keyed by CFStrings
     // with CoreFoundation values; each value is downcast before use.
@@ -52,5 +48,5 @@ fn secure_input_pid() -> Option<i32> {
         .get(&CFString::from_static_str(SECURE_INPUT_PID_KEY))?
         .downcast_ref::<CFNumber>()?
         .as_i32()?;
-    (pid > 0).then_some(pid)
+    ProcessId::try_from(pid).ok()
 }

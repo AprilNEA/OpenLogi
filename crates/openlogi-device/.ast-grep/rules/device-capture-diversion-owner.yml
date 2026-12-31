@@ -1,0 +1,18 @@
+id: device-capture-diversion-owner
+language: rust
+severity: error
+message: Keep capture diversion ownership and reporting subscriptions in capture_restore::DivertedControls.
+note: |
+  DivertedControls subscribes before the first diversion, records uncertain
+  writes before sending, and owns rearm and handback. Capture sessions must
+  not maintain an independent reporting list or subscription.
+files:
+  - crates/openlogi-device/src/session/**/*.rs
+ignores:
+  - crates/openlogi-device/src/session/capture_restore.rs
+rule:
+  any:
+    - pattern: $CONTROLS.reporting_changes()
+    - all:
+        - kind: generic_type
+        - regex: '^Vec<ArmedReporting>$'

@@ -1,0 +1,18 @@
+id: camera-video-size-owner
+language: rust
+severity: error
+message: Use openlogi_camera::VideoSize::area for video pixel counts.
+files:
+  - crates/openlogi-camera/**/*.rs
+  - crates/openlogi-desktop/src/features/camera/**/*.rs
+ignores:
+  - crates/openlogi-camera/src/stream_mode.rs
+rule:
+  any:
+    - pattern: u64::from($WIDTH) * u64::from($HEIGHT)
+    - pattern: $WIDTH as u64 * $HEIGHT as u64
+constraints:
+  WIDTH:
+    regex: '(^|\.)(w|width)$'
+  HEIGHT:
+    regex: '(^|\.)(h|height)$'

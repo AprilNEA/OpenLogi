@@ -11,12 +11,7 @@ fn mouse_state(raw_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiv
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .virtual_thumbwheel = raw_wheel;
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(Config::default(), &[inventory]);
     drain(&mut receiver);
     (state, receiver)
 }
@@ -98,7 +93,7 @@ fn wheel_hold_turns_on_only_where_raw_wheel_was_measured() {
 
 #[test]
 fn a_carried_over_wheel_hold_turns_off_without_raw_wheel() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Back, true);
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -178,7 +173,7 @@ fn wheel_hold_takes_the_button_out_of_gesture_mode() {
 
 #[test]
 fn the_wheel_hold_projection_follows_the_selected_device() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_wheel_hold(KNOWN_MOUSE_KEY, ButtonId::Forward, true);
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

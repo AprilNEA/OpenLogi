@@ -18,6 +18,8 @@ use serde::ser::{SerializeSeq as _, Serializer};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::AppProfileKey;
+
 /// No platform identifier starts with it: bundle identifiers and Linux classes
 /// carry no colon, macOS paths start with `/`, and a Windows path starts with a
 /// one-letter drive or `\\`.
@@ -48,8 +50,8 @@ pub struct AppAliasName(String);
 impl AppAliasName {
     /// The per-app profile key that selects this alias: `app:<alias>`.
     #[must_use]
-    pub fn profile_key(&self) -> String {
-        format!("{PROFILE_KEY_PREFIX}{}", self.as_ref())
+    pub fn profile_key(&self) -> AppProfileKey {
+        format!("{PROFILE_KEY_PREFIX}{}", self.as_ref()).into()
     }
 }
 
@@ -332,14 +334,14 @@ impl AppAliases {
     /// `None` for a platform identifier key — and for an `app:` key naming no alias
     /// here, which a loaded config never holds.
     #[must_use]
-    pub fn for_profile_key(&self, key: &str) -> Option<(&AppAliasName, &AppAlias)> {
+    pub fn for_profile_key(&self, key: &AppProfileKey) -> Option<(&AppAliasName, &AppAlias)> {
         let name = AppAliasName::try_new(key.strip_prefix(PROFILE_KEY_PREFIX)?.to_string()).ok()?;
         self.0.get_key_value(&name)
     }
 
     /// Whether `key` is an `app:` key naming an alias this table does not define.
     #[must_use]
-    pub fn is_undefined_reference(&self, key: &str) -> bool {
+    pub fn is_undefined_reference(&self, key: &AppProfileKey) -> bool {
         key.starts_with(PROFILE_KEY_PREFIX) && self.for_profile_key(key).is_none()
     }
 
@@ -387,7 +389,7 @@ mod tests {
         )
         .expect("documented alias must parse");
         let (alias_name, chrome) = table
-            .for_profile_key("app:chrome")
+            .for_profile_key(&"app:chrome".into())
             .expect("app:chrome names the alias");
         assert_eq!(alias_name, &name("chrome"));
         assert_eq!(chrome.display_name(), Some("Google Chrome"));
@@ -429,7 +431,7 @@ mod tests {
     fn a_name_without_text_is_no_display_name() {
         let table = aliases("[apps.editor]\nname = \"  \"\nlinux = \"editor\"\n")
             .expect("alias must parse");
-        let (_, editor) = table.for_profile_key("app:editor").expect("alias");
+        let (_, editor) = table.for_profile_key(&"app:editor".into()).expect("alias");
         assert_eq!(editor.display_name(), None);
     }
 
@@ -526,14 +528,20 @@ mod tests {
     #[test]
     fn profile_keys_name_aliases_only_with_the_prefix() {
         let table = aliases("[apps.chrome]\nmacos = \"com.google.Chrome\"\n").expect("alias");
-        assert_eq!(name("chrome").profile_key(), "app:chrome");
-        assert!(table.for_profile_key("chrome").is_none());
-        assert!(table.for_profile_key("com.google.Chrome").is_none());
-        assert!(!table.is_undefined_reference("com.google.Chrome"));
-        assert!(!table.is_undefined_reference("app:chrome"));
+        assert_eq!(name("chrome").profile_key(), "app:chrome".into());
+        assert!(table.for_profile_key(&"chrome".into()).is_none());
+        assert!(table.for_profile_key(&"com.google.Chrome".into()).is_none());
+        assert!(!table.is_undefined_reference(&"com.google.Chrome".into()));
+        assert!(!table.is_undefined_reference(&"app:chrome".into()));
         for undefined in ["app:chrom", "app:", "app:bad name"] {
-            assert!(table.for_profile_key(undefined).is_none(), "{undefined}");
-            assert!(table.is_undefined_reference(undefined), "{undefined}");
+            assert!(
+                table.for_profile_key(&undefined.into()).is_none(),
+                "{undefined}"
+            );
+            assert!(
+                table.is_undefined_reference(&undefined.into()),
+                "{undefined}"
+            );
         }
     }
 }

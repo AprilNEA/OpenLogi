@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
-use openlogi_core::device::{Capabilities, DeviceInventory, DeviceKind, StandaloneDevice};
+use openlogi_core::device::{Capabilities, DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, LeadCookie, ReportRate};
@@ -15,6 +15,7 @@ use super::AgentDevice;
 use crate::hardware::WheelModeChange;
 use crate::pointer_speed::SavedSpeed;
 use crate::watchers::host_switch::HostSwitchLink;
+use crate::watchers::inventory::InventoryRefreshKind;
 
 /// `None` also while the device's capture session owns the wheel
 /// ([`main_wheel_divert`]): that session writes the same settings along with
@@ -128,7 +129,7 @@ pub(super) fn software_scroll_inversion(
         let wheel = device
             .identity
             .as_ref()
-            .is_none_or(|identity| has_wheel(identity.kind));
+            .is_none_or(|identity| identity.kind.has_scroll_wheel());
         if !wheel {
             continue;
         }
@@ -154,7 +155,7 @@ pub(super) fn software_scroll_inversion(
             }
         }
     }
-    for dev in devices.iter().filter(|dev| has_wheel(dev.kind)) {
+    for dev in devices.iter().filter(|dev| dev.kind.has_scroll_wheel()) {
         if let Some(source) = dev.transport {
             sources.entry(source).or_default().insert(
                 &dev.config_key,
@@ -248,14 +249,6 @@ pub(super) fn reverse_source(votes: &[WheelVote]) -> bool {
         // served, is the larger side; a tie stays native.
         _ => declining < wanting,
     }
-}
-
-/// Whether a device of `kind` has a scroll wheel software inversion is for.
-fn has_wheel(kind: DeviceKind) -> bool {
-    matches!(
-        kind,
-        DeviceKind::Mouse | DeviceKind::Trackball | DeviceKind::Unknown
-    )
 }
 
 /// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —
@@ -880,7 +873,7 @@ pub(super) fn plan_reapply(
     next: &[AgentDevice],
     followup: &BTreeMap<DeviceStableId, u8>,
     forced: Option<u8>,
-    confirm_followup: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let followup = carry_lifecycle_budgets(prev, next, followup);
     let mut targets = reapply_targets(prev, next, forced.is_some());
@@ -903,7 +896,9 @@ pub(super) fn plan_reapply(
                 0
             } else {
                 followup.get(&id).map_or(0, |remaining| {
-                    remaining.saturating_sub(u8::from(confirm_followup))
+                    remaining.saturating_sub(u8::from(
+                        refresh == InventoryRefreshKind::SettingsConfirmation,
+                    ))
                 })
             };
             let budget = budget.max(carried);
@@ -917,7 +912,7 @@ pub(super) fn plan_reapply(
             && let id = stable_id(dev)
             && let Some(&remaining) = followup.get(&id)
         {
-            if confirm_followup {
+            if refresh == InventoryRefreshKind::SettingsConfirmation {
                 targets.push(idx);
                 if remaining > 1 {
                     next_followup.insert(id, remaining - 1);
@@ -935,7 +930,7 @@ pub(super) fn plan_reapply(
 pub(super) fn plan_disabled_keys_recovery(
     devices: &[AgentDevice],
     recovery: &BTreeMap<DeviceStableId, u8>,
-    confirm_recovery: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let mut targets = Vec::new();
     let mut next_recovery = BTreeMap::new();
@@ -947,7 +942,7 @@ pub(super) fn plan_disabled_keys_recovery(
         if !dev.online || dev.route.is_none() {
             continue;
         }
-        if confirm_recovery {
+        if refresh == InventoryRefreshKind::SettingsConfirmation {
             targets.push(idx);
             if remaining > 1 {
                 next_recovery.insert(id, remaining - 1);

@@ -1,7 +1,7 @@
 //! Arming releases the `0x1b04` diversions no session owns: the write behind
 //! it, `release_change`, and the arm-time pass over a scripted mouse's table.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use openlogi_fixture::RequestMatch;
@@ -26,11 +26,14 @@ const M650_ROUTE: DeviceRoute = DeviceRoute::Direct {
     product_id: 0xb02a,
 };
 
-fn control(cid: u16, flags: u16) -> reprog_controls::CtrlIdInfo {
-    reprog_controls::CtrlIdInfo {
-        cid,
-        task_id: 0,
-        flags,
+fn control(cid: u16, flags: u16) -> reprog_controls::CidInfo {
+    reprog_controls::CidInfo {
+        cid: reprog_controls::ControlId(cid),
+        task_id: reprog_controls::TaskId(0),
+        flags: reprog_controls::CidFlags::from_bits_retain(flags),
+        position: 0,
+        group: 0,
+        group_mask: reprog_controls::GroupMask(0),
     }
 }
 
@@ -56,14 +59,19 @@ fn release_clears_whatever_diversion_it_finds() {
         (volatile(true, false, false), "plainly diverted"),
         (volatile(false, true, false), "raw-XY without divert"),
     ] {
-        let change = release_change(&TEST_ROUTE, gesture, found)
+        let change = release_change(&TEST_ROUTE, gesture.cid, gesture.flags, found)
             .unwrap_or_else(|| panic!("{why} must be written back to native"));
         assert_eq!(change.diverted, Some(false), "{why}");
         assert_eq!(change.raw_xy, Some(false), "{why}");
         assert_eq!(change.force_raw_xy, None, "{why}: force raw-XY was clear");
     }
     assert_eq!(
-        release_change(&TEST_ROUTE, gesture, volatile(false, false, false)),
+        release_change(
+            &TEST_ROUTE,
+            gesture.cid,
+            gesture.flags,
+            volatile(false, false, false)
+        ),
         None,
         "a native control needs no write"
     );
@@ -80,14 +88,14 @@ fn release_clears_force_raw_xy_only_where_the_control_advertises_it() {
         reprog_controls::control_ids::VIRTUAL_GESTURE_BUTTON.0,
         DIVERTABLE | RAW_XY | FORCE_RAW_XY,
     );
-    let change =
-        release_change(&TEST_ROUTE, with, found).expect("a stray force raw-XY must be cleared");
+    let change = release_change(&TEST_ROUTE, with.cid, with.flags, found)
+        .expect("a stray force raw-XY must be cleared");
     assert_eq!(change.force_raw_xy, Some(false));
     assert_eq!((change.diverted, change.raw_xy), (Some(false), Some(false)));
 
     let without = control(reprog_controls::GESTURE_BUTTON_CID, DIVERTABLE | RAW_XY);
     assert_eq!(
-        release_change(&TEST_ROUTE, without, found),
+        release_change(&TEST_ROUTE, without.cid, without.flags, found),
         None,
         "no capability: the bit is not ours to write"
     );
@@ -101,11 +109,21 @@ fn release_keeps_only_the_kernels_own_diversion() {
     let back = control(0x0053, DIVERTABLE | RAW_XY);
     let on_linux = cfg!(target_os = "linux");
 
-    let plain = release_change(&M650_ROUTE, back, volatile(true, false, false));
+    let plain = release_change(
+        &M650_ROUTE,
+        back.cid,
+        back.flags,
+        volatile(true, false, false),
+    );
     assert_eq!(plain.is_none(), on_linux);
 
-    let change = release_change(&M650_ROUTE, back, volatile(true, true, false))
-        .expect("raw XY is never the kernel's");
+    let change = release_change(
+        &M650_ROUTE,
+        back.cid,
+        back.flags,
+        volatile(true, true, false),
+    )
+    .expect("raw XY is never the kernel's");
     assert_eq!(change.raw_xy, Some(false));
     assert_eq!(change.diverted, (!on_linux).then_some(false));
 }
@@ -116,8 +134,13 @@ fn release_does_not_write_the_remap_or_the_other_bits() {
     let remap = reprog_controls::ControlId(0x0053);
     let gesture = control(reprog_controls::GESTURE_BUTTON_CID, DIVERTABLE | RAW_XY);
 
-    let change = release_change(&TEST_ROUTE, gesture, reporting(true, Some(remap)))
-        .expect("diverted must be released");
+    let change = release_change(
+        &TEST_ROUTE,
+        gesture.cid,
+        gesture.flags,
+        reporting(true, Some(remap)),
+    )
+    .expect("diverted must be released");
 
     assert_eq!(change.remap, None);
     assert_eq!(change.persistently_diverted, None);
@@ -188,7 +211,11 @@ async fn arm_scripted(
 
 fn gesture_spec() -> CaptureSpec {
     CaptureSpec {
-        divert_gesture_sources: vec![reprog_controls::GESTURE_BUTTON_CID],
+        controls: vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source,
+        )],
         release_leaks: true,
         ..CaptureSpec::default()
     }
@@ -212,10 +239,13 @@ async fn arming_releases_the_rest_of_the_table_then_diverts_the_spec() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
-    assert!(armed.button_cids.is_empty() && armed.dpi_cids.is_empty());
     let (_, reporting) = armed
         .armed_reporting()
         .expect("the gesture source was armed");
@@ -324,8 +354,12 @@ async fn a_rejected_release_does_not_cost_the_session_its_own_controls() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
     assert_eq!(
         reporting_writes(&handle),
@@ -374,8 +408,12 @@ async fn a_silent_device_ends_the_release_before_anything_is_diverted() {
 
     let armed = armed.unwrap_or_else(|failure| panic!("arming failed: {failure:?}"));
     assert_eq!(
-        armed.gesture_cids,
-        vec![reprog_controls::GESTURE_BUTTON_CID]
+        armed.controls,
+        vec![captured(
+            reprog_controls::GESTURE_BUTTON_CID,
+            ButtonId::GestureButton,
+            CaptureRole::Source
+        )]
     );
     assert_eq!(
         reporting_writes(&handle),
@@ -459,7 +497,7 @@ pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -
         };
         if let Some(cid) = bound {
             let (_wanted, wanted) = watch::channel(KeyboardWanted {
-                controls: BTreeMap::from([(cid, ButtonId::control(cid))]),
+                controls: BTreeSet::from([reprog_controls::ControlId(cid)]),
                 ..KeyboardWanted::default()
             });
             run_keyboard_capture_session(TEST_ROUTE, wanted, host).await

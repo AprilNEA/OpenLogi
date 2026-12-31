@@ -12,6 +12,34 @@ use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
+/// A keyboard backlight level, encoded as one byte.
+/// The keyboard reports the level count; [`BacklightState::accepts`] validates writes.
+#[nutype(
+    const_fn,
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        From,
+        Into,
+        Display,
+        FromStr,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct BacklightLevel(u8);
+
+impl BacklightLevel {
+    /// Level zero turns the LEDs off.
+    pub const OFF: Self = Self::new(0);
+}
+
 /// Crosses the agent↔GUI IPC, where serde encodes the variant *index*, so
 /// variant order is wire format — changes require a `PROTOCOL_VERSION` bump
 /// (guarded by `openlogi-ipc/tests/wire_format.rs`).
@@ -65,7 +93,7 @@ pub struct BacklightState {
     /// Why the backlight is in its current state.
     pub status: BacklightStatus,
     /// Current brightness level, `0` (off) up to [`Self::nb_levels`] minus one.
-    pub current_level: u8,
+    pub current_level: BacklightLevel,
     /// Number of user-selectable brightness levels the device reports.
     pub nb_levels: u8,
     /// The firmware turns the backlight off when the battery runs low.
@@ -325,7 +353,7 @@ pub enum BacklightChange {
     Automatic(bool),
     /// Hold this level, `0` (off) up to [`BacklightState::nb_levels`] minus
     /// one. Leaves automatic mode.
-    Level(u8),
+    Level(BacklightLevel),
     /// Turn battery saving on or off.
     PowerSave(bool),
     /// Keep the keys lit this long after typing stops.
@@ -347,8 +375,8 @@ impl fmt::Display for BacklightChange {
 
 /// Highest selectable level when the device reports a count including zero.
 #[must_use]
-pub const fn max_backlight_level(nb_levels: u8) -> u8 {
-    nb_levels.saturating_sub(1)
+pub const fn max_backlight_level(nb_levels: u8) -> BacklightLevel {
+    BacklightLevel::new(nb_levels.saturating_sub(1))
 }
 
 impl BacklightState {
@@ -359,7 +387,7 @@ impl BacklightState {
             // A duration is valid by construction; only a level needs an
             // in-range check against this keyboard.
             && match change {
-                BacklightChange::Level(level) => level < self.nb_levels,
+                BacklightChange::Level(level) => level.into_inner() < self.nb_levels,
                 _ => true,
             }
     }
@@ -378,7 +406,7 @@ impl BacklightState {
     #[must_use]
     pub fn is_dark(self) -> bool {
         !self.enabled
-            || self.current_level == 0
+            || self.current_level == BacklightLevel::OFF
             || matches!(
                 self.status,
                 BacklightStatus::DisabledBySoftware
@@ -432,9 +460,9 @@ mod tests {
 
     #[test]
     fn level_count_includes_the_off_position() {
-        assert_eq!(max_backlight_level(8), 7);
-        assert_eq!(max_backlight_level(1), 0);
-        assert_eq!(max_backlight_level(0), 0);
+        assert_eq!(max_backlight_level(8).into_inner(), 7);
+        assert_eq!(max_backlight_level(1), BacklightLevel::OFF);
+        assert_eq!(max_backlight_level(0), BacklightLevel::OFF);
     }
 
     fn duration(seconds: u16) -> BacklightDuration {
@@ -446,7 +474,7 @@ mod tests {
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 4,
+            current_level: 4.into(),
             nb_levels: 8,
             power_save: true,
             duration: Some(duration(30)),
@@ -466,7 +494,7 @@ mod tests {
         };
         for change in [
             BacklightChange::Automatic(false),
-            BacklightChange::Level(3),
+            BacklightChange::Level(3.into()),
             BacklightChange::PowerSave(false),
             BacklightChange::Duration(duration(15)),
         ] {
@@ -479,9 +507,15 @@ mod tests {
 
     #[test]
     fn a_level_must_be_below_the_level_count() {
-        assert!(lit().accepts(BacklightChange::Level(0)));
-        assert!(lit().accepts(BacklightChange::Level(7)));
-        assert!(!lit().accepts(BacklightChange::Level(8)));
+        assert!(lit().accepts(BacklightChange::Level(0.into())));
+        assert!(lit().accepts(BacklightChange::Level(7.into())));
+        assert!(!lit().accepts(BacklightChange::Level(8.into())));
+        let many_levels = BacklightState {
+            nb_levels: 201,
+            ..lit()
+        };
+        assert!(many_levels.accepts(BacklightChange::Level(200.into())));
+        assert!(!many_levels.accepts(BacklightChange::Level(201.into())));
     }
 
     #[test]
@@ -543,7 +577,10 @@ mod tests {
             BacklightChange::Automatic(false).to_string(),
             "automatic brightness off"
         );
-        assert_eq!(BacklightChange::Level(3).to_string(), "backlight level 3");
+        assert_eq!(
+            BacklightChange::Level(3.into()).to_string(),
+            "backlight level 3"
+        );
         assert_eq!(
             BacklightChange::PowerSave(true).to_string(),
             "battery saving on"
@@ -572,7 +609,7 @@ mod tests {
     #[test]
     fn a_zero_level_reads_as_dark_even_while_enabled() {
         let state = BacklightState {
-            current_level: 0,
+            current_level: 0.into(),
             ..lit()
         };
         assert!(state.is_dark());
@@ -626,8 +663,8 @@ mod tests {
 
     #[test]
     fn a_level_leaves_automatic_mode() {
-        let set = lit().changed(BacklightChange::Level(2));
-        assert_eq!(set.current_level, 2);
+        let set = lit().changed(BacklightChange::Level(2.into()));
+        assert_eq!(set.current_level.into_inner(), 2);
         assert_eq!(set.mode, BacklightMode::PermanentManual);
         assert_eq!(set.status, BacklightStatus::PermanentManual);
     }
@@ -677,7 +714,7 @@ mod tests {
             ..lit()
         };
         assert_eq!(
-            critical.changed(BacklightChange::Level(3)).status,
+            critical.changed(BacklightChange::Level(3.into())).status,
             BacklightStatus::DisabledByCriticalBattery,
             "a level does not override the battery shutoff"
         );

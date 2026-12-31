@@ -175,7 +175,7 @@ mod tests {
             } else {
                 vec![keyboard]
             };
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.set_selected_device(Some("unit:01020304".to_string()));
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let resolver = AssetResolver::new();

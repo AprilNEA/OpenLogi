@@ -57,8 +57,8 @@ const AUTOSTART_ENTRY_NAME: &str = "openlogi-agent.desktop";
 /// user-mode load path in `systemd.unit(5)` rather than a fixed set of absolute
 /// paths: `$XDG_CONFIG_DIRS`, `$XDG_RUNTIME_DIR`, and `$XDG_DATA_DIRS` all
 /// contribute directories that differ per session, and a unit in the runtime
-/// tier outranks the one this app generates. The two tiers this app writes to
-/// are omitted here and filtered again by [`user_unit_dirs`].
+/// tier outranks the one this app generates. [`user_unit_dirs`] filters the
+/// two tiers this app writes to, including the data-home entry returned here.
 fn fallback_unit_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     push_xdg_dirs(&mut dirs, "XDG_CONFIG_DIRS", "/etc/xdg");
@@ -67,7 +67,11 @@ fn fallback_unit_dirs() -> Vec<PathBuf> {
         dirs.push(Path::new(&runtime).join("systemd").join("user"));
     }
     dirs.push(PathBuf::from("/run/systemd/user"));
-    push_xdg_dirs(&mut dirs, "XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+    dirs.extend(
+        openlogi_core::paths::xdg_data_dirs()
+            .into_iter()
+            .map(|base| base.join("systemd/user")),
+    );
     dirs.push(PathBuf::from("/usr/local/lib/systemd/user"));
     dirs.push(PathBuf::from("/usr/lib/systemd/user"));
     dirs

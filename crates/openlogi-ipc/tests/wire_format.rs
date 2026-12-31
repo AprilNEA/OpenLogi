@@ -55,9 +55,9 @@ use openlogi_core::hid::{
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
+    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight,
+    ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
     FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
     FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
     LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
@@ -190,19 +190,24 @@ fn request_variant_order() {
     assert_wire(&AgentRequest::NextActionRing {}, "12");
     assert_wire(
         &AgentRequest::ActionRingHover {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slot: ActionRingSlot::TopRight,
         },
         "132a01",
     );
     assert_wire(
         &AgentRequest::ActionRingActivate {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slot: ActionRingSlot::TopRight,
         },
         "142a01",
     );
-    assert_wire(&AgentRequest::ActionRingCancel { session_id: 42 }, "152a");
+    assert_wire(
+        &AgentRequest::ActionRingCancel {
+            session_id: ActionRingSessionId::new(42),
+        },
+        "152a",
+    );
     assert_wire(&AgentRequest::Identity {}, "16");
     assert_wire(&AgentRequest::Observe { since: 7 }, "1707");
     assert_wire(&AgentRequest::ObserveActionRing { since: 7 }, "1807");
@@ -299,7 +304,7 @@ fn semantic_read_requests() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            change: BacklightChange::Level(5),
+            change: BacklightChange::Level(5.into()),
         },
         "2100084630304443414645010205",
     );
@@ -492,6 +497,19 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("PrintScreen"), "0046");
 }
 
+#[test]
+fn key_triggers_keep_their_text_encoding_and_map_order() {
+    use openlogi_core::config::KeyTrigger;
+
+    let trigger: KeyTrigger = "shift+command+f17".parse().unwrap();
+    assert_wire(&trigger, "1173686966742b636f6d6d616e642b663137");
+    let bindings: BTreeMap<KeyTrigger, bool> = BTreeMap::from([
+        ("f1".parse().unwrap(), true),
+        ("f17".parse().unwrap(), false),
+    ]);
+    assert_wire(&bindings, "02036631370002663101");
+}
+
 /// A bare-modifier hold crosses the wire as its variant index and one byte of
 /// modifier bits. Appended at the end of `Action`, so every earlier index is
 /// unchanged.
@@ -541,7 +559,7 @@ fn agent_identity_is_two_plain_integers() {
 fn action_ring_types() {
     assert_wire(
         &ActionRingInvocation {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slots: BTreeMap::from([(
                 ActionRingSlot::Top,
                 ActionRingPresentation {
@@ -580,7 +598,7 @@ fn action_ring_types() {
     assert_wire(
         &BacklightObservation {
             generation: 7,
-            current_level: 3,
+            current_level: 3.into(),
             levels: 8,
             visible: true,
         },
@@ -589,7 +607,12 @@ fn action_ring_types() {
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
     // Appended after the Flow pairing methods.
-    assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
+    assert_wire(
+        &AgentRequest::ActionRingUnhover {
+            session_id: ActionRingSessionId::new(7),
+        },
+        "3907",
+    );
     assert_wire(&HidppOperation::WriteFnLock, "0c");
     assert_wire(&HidppOperation::PlayHaptic, "0e");
     assert_wire(&HidppOperation::ReadFnLock, "0f");
@@ -1142,7 +1165,7 @@ fn device_settings_payloads() {
         &Lighting {
             enabled: true,
             color: "8000ff".parse().expect("valid hex"),
-            brightness: 80,
+            brightness: openlogi_core::hid::Percent::clamped(80),
         },
         "010638303030666650",
     );
@@ -1178,7 +1201,7 @@ fn semantic_read_payloads() {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 4,
+        current_level: 4.into(),
         nb_levels: 8,
         power_save: true,
         duration: BacklightDuration::try_from(30).ok(),
@@ -1230,7 +1253,7 @@ fn observed_light() {
         },
         changed_on_light: ChangedOnLight {
             enabled: None,
-            brightness_percent: Some(57),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(57)),
             temperature_kelvin: Some(4000),
         },
     };
@@ -1288,7 +1311,13 @@ fn standalone_light_dtos_commands_and_errors() {
     assert_wire(&brightness, "14fa0101");
     assert_wire(&temperature, "fb8c0afb64196402");
     assert_wire(&LightCommand::Power(true), "0001");
-    assert_wire(&LightCommand::BrightnessPercent(65), "0141");
+    assert_wire(
+        &LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65)),
+        "0141",
+    );
+    bincode::DefaultOptions::new()
+        .deserialize::<LightCommand>(&[1, 101])
+        .expect_err("out-of-range brightness must fail before reaching the driver");
     assert_wire(&LightCommand::TemperatureKelvin(4600), "02fbf811");
     assert_wire(&LightCommand::BrightnessNative(136), "0388");
     assert_wire(
@@ -1384,7 +1413,8 @@ fn easy_switch_hosts_and_errors() {
 fn backlight_changes_and_errors() {
     assert_wire(&BacklightChange::Enabled(true), "0001");
     assert_wire(&BacklightChange::Automatic(false), "0100");
-    assert_wire(&BacklightChange::Level(3), "0203");
+    assert_wire(&BacklightChange::Level(3.into()), "0203");
+    assert_wire(&BacklightChange::Level(255.into()), "02ff");
     assert_wire(&BacklightChange::PowerSave(true), "0301");
     // Variant 4, then the seconds as a varint. 15 fits one byte; the
     // validated timer serializes transparently as its seconds.
@@ -1394,7 +1424,7 @@ fn backlight_changes_and_errors() {
     );
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
-            change: BacklightChange::Level(8),
+            change: BacklightChange::Level(8.into()),
         },
         "130208",
     );

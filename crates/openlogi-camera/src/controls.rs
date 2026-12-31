@@ -152,8 +152,8 @@ pub struct CameraState {
 /// The device's reported range and current value for a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlRange {
-    pub min: i32,
-    pub max: i32,
+    min: i32,
+    max: i32,
     pub default: i32,
     pub current: i32,
     /// Bit `n` is set when discrete value `n` is supported. `None` means every
@@ -162,6 +162,37 @@ pub struct ControlRange {
 }
 
 impl ControlRange {
+    /// Sort the driver's bounds without changing its default, current value,
+    /// or supported discrete values.
+    #[must_use]
+    pub fn new(
+        bounds: std::ops::RangeInclusive<i32>,
+        default: i32,
+        current: i32,
+        value_mask: Option<u32>,
+    ) -> Self {
+        let (first, last) = bounds.into_inner();
+        Self {
+            min: first.min(last),
+            max: first.max(last),
+            default,
+            current,
+            value_mask,
+        }
+    }
+
+    /// The lower bound, including when the driver reported reversed bounds.
+    #[must_use]
+    pub const fn min(self) -> i32 {
+        self.min
+    }
+
+    /// The upper bound, including when the driver reported reversed bounds.
+    #[must_use]
+    pub const fn max(self) -> i32 {
+        self.max
+    }
+
     /// Whether the device reports `value` as supported.
     #[must_use]
     pub fn supports(self, value: i32) -> bool {
@@ -231,17 +262,26 @@ mod tests {
 
     #[test]
     fn discrete_range_rejects_missing_values() {
-        let range = ControlRange {
-            min: 0,
-            max: 3,
-            default: 1,
-            current: 1,
-            value_mask: Some((1 << 1) | (1 << 3)),
-        };
+        let range = ControlRange::new(0..=3, 1, 1, Some((1 << 1) | (1 << 3)));
 
         assert!(range.supports(1));
         assert!(!range.supports(2));
         assert!(range.supports(3));
+    }
+
+    #[test]
+    fn reversed_driver_bounds_accept_the_same_values() {
+        for (first, last) in [(21, -7), (-7, 21)] {
+            let range = ControlRange::new(first..=last, 4, 9, None);
+            assert_eq!((range.min(), range.max()), (-7, 21));
+            assert_eq!((range.default, range.current), (4, 9));
+            for value in [-7, 3, 21] {
+                assert!(range.supports(value), "{value} is within the driver bounds");
+            }
+            for value in [-8, 22] {
+                assert!(!range.supports(value));
+            }
+        }
     }
 
     #[test]

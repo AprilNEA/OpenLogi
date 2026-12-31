@@ -533,7 +533,8 @@ pub(super) fn photo_key_shape(target: &KeyTarget, render_w: f32) -> KeyShape {
 )]
 fn stock_keypad_slots(asset: &ResolvedAsset) -> Option<Vec<KeySlotLayout>> {
     if asset.depot != STOCK_KEYPAD_DEPOT
-        || (asset.png_width, asset.png_height) != STOCK_KEYPAD_RENDER
+        || asset.image_size
+            != crate::services::assets::ImageSize::new(STOCK_KEYPAD_RENDER.0, STOCK_KEYPAD_RENDER.1)
     {
         return None;
     }
@@ -616,7 +617,7 @@ fn function_key_slots(points: Vec<KeyPoint>) -> Vec<KeySlotLayout> {
         .zip(points)
         .map(|(key, point)| KeySlotLayout {
             target: KeyTarget::FunctionKey(KeyTrigger {
-                keycode: key.keycode(),
+                key,
                 modifiers: KeyModifiers::default(),
             }),
             legend: key.label().to_owned(),
@@ -649,7 +650,10 @@ fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
         clippy::cast_precision_loss,
         reason = "depot image dimensions are a few thousand pixels at most"
     )]
-    let (png_w, png_h) = (asset.png_width as f32, asset.png_height as f32);
+    let (png_w, png_h) = {
+        let size = asset.image_size?;
+        (size.width() as f32, size.height() as f32)
+    };
     let Origin {
         width: w,
         height: h,

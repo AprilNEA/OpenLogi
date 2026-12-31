@@ -554,7 +554,7 @@ mod tests {
             let state = cx.new(|_| {
                 AppState::new(Sources {
                     inventories: &inventories,
-                    ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                    ..Sources::in_memory(Config::default(), &resolver, commands)
                 })
             });
             AppState::set_global(state, cx);

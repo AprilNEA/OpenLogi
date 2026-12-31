@@ -3,8 +3,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext as _, AsyncApp, Bounds, Context, FontWeight, Hsla, IntoElement, ParentElement,
-    Pixels, Render, SharedString, Size, Styled, TextStyle, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowTextSystem, div, px, svg,
+    Pixels, Render, SharedString, Size, Styled, TextStyle, Window, WindowBounds, WindowHandle,
+    WindowOptions, WindowTextSystem, div, px, svg,
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
@@ -213,16 +213,8 @@ impl Badge {
             let bounds = cx.update(|cx| Bounds::centered(None, Size::new(width, px(HEIGHT)), cx));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                focus: false,
                 show: false,
-                kind: WindowKind::PopUp,
-                is_movable: false,
-                is_resizable: false,
-                is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                app_id: Some("openlogi-microphone-muted".into()),
-                ..WindowOptions::default()
+                ..crate::platform::window_options("openlogi-microphone-muted")
             };
             let title = label.clone();
             let opened = cx

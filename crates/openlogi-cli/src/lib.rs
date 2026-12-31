@@ -142,7 +142,7 @@ mod tests {
             (vec!["off"], "Off"),
             (vec!["auto", "on"], "Auto { set: On }"),
             (vec!["auto", "off"], "Auto { set: Off }"),
-            (vec!["level", "3"], "Level { level: 3 }"),
+            (vec!["level", "3"], "Level { level: BacklightLevel(3) }"),
             (vec!["battery-saving", "on"], "BatterySaving { set: On }"),
             (vec!["battery-saving", "off"], "BatterySaving { set: Off }"),
         ] {
@@ -296,6 +296,8 @@ mod tests {
             vec!["diag", "smartshift", "--torque", "101"],
             vec!["diag", "sidetone", "101"],
             vec!["camera", "set", "unknown", "1"],
+            vec!["camera", "--camera", ""],
+            vec!["snapshot", "--camera", ""],
         ] {
             let error = Cli::try_parse_from(std::iter::once("openlogi").chain(args)).unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);

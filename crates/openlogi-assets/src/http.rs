@@ -121,11 +121,6 @@ impl AssetClient {
             .into()
     }
 
-    /// GET `<base>/index.json` and parse it.
-    pub fn fetch_index(&self) -> Result<Index, AssetError> {
-        Ok(self.fetch_index_raw()?.1)
-    }
-
     /// Returns the raw bytes too, so callers can persist them verbatim.
     pub fn fetch_index_raw(&self) -> Result<(Vec<u8>, Index), AssetError> {
         let url = self.index_url();
@@ -137,13 +132,6 @@ impl AssetClient {
                 source,
             })?;
         Ok((body, parsed))
-    }
-
-    /// Fetch `<base>/index.json`, write it into `dir`, and return the parsed index.
-    pub fn fetch_index_to_dir(&self, dir: &Path) -> Result<Index, AssetError> {
-        let (raw, index) = self.fetch_index_raw()?;
-        write_replace(&dir.join(INDEX_NAME), &raw)?;
-        Ok(index)
     }
 
     /// `asset_path` is a depot path such as `"v1/devices/mx_master_4/"`.

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{App, Context, Entity, Global};
-use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
+use openlogi_core::app::{AppAliases, AppId, AppProfileKey, ForegroundApp, profile_applies_to};
 use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
@@ -28,6 +28,7 @@ pub use backlight::DurationSteps;
 pub use config::ConfigPersistence;
 pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
+pub(crate) use device_session::{WriteId, WriteTracker};
 pub use devices::DeviceRecord;
 #[cfg(test)]
 pub(crate) use devices::{Link, Presence};
@@ -50,12 +51,7 @@ pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmartShiftWriteStatus {
     /// The optimistic value is visible while the confirming read runs.
-    Applying {
-        /// Value written optimistically.
-        expected: SmartShiftStatus,
-        /// Used to reject replies from older writes.
-        write_id: u64,
-    },
+    Applying,
     /// The device returned the value that was written.
     Confirmed,
     /// The confirming read failed, closed, or returned a different value.
@@ -193,10 +189,9 @@ pub struct AppState {
     devices: DeviceStore,
     receivers: Vec<ReceiverSlots>,
     bindings: BindingState,
-    action_ring_editing_apps: BTreeMap<String, String>,
+    action_ring_editing_apps: BTreeMap<String, AppProfileKey>,
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
-    next_disable_keys_request_id: u64,
     lights: LightSession,
     duration_steps: DurationSteps,
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
@@ -239,7 +234,6 @@ impl AppState {
                 state.apply_dpi_read(&key);
             }
             state.load_current::<SmartShiftStatus>(cx);
-            state.confirm_current_smartshift(cx);
             state.load_current::<openlogi_core::hid::FnLockState>(cx);
             state.load_current::<openlogi_core::hid::ReportRateInfo>(cx);
             state.load_current::<openlogi_core::hid::PointerSpeed>(cx);
@@ -331,7 +325,6 @@ impl AppState {
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
             disable_keys_reads: DisableKeysReads::default(),
-            next_disable_keys_request_id: 0,
             ipc_commands,
             #[cfg(target_os = "macos")]
             camera_permission_poll: None,
@@ -406,10 +399,7 @@ impl AppState {
         if let Some(dpi) = self
             .current_record()
             .filter(|record| {
-                !self
-                    .pointer
-                    .pending_dpi_writes
-                    .contains_key(&record.device_key())
+                !self.has_pending_device_write::<openlogi_core::hid::DpiInfo>(&record.device_key())
             })
             .and_then(|record| {
                 record
@@ -535,7 +525,7 @@ impl AppState {
     }
 
     /// `(identifier, override count)` in identifier order.
-    pub fn app_profiles(&self) -> impl Iterator<Item = (&str, usize)> {
+    pub fn app_profiles(&self) -> impl Iterator<Item = (&AppProfileKey, usize)> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .into_iter()
@@ -552,17 +542,17 @@ impl AppState {
 
     /// `(identifier, display name)`, newest first. The only identifiers a picker
     /// may offer — see [`openlogi_ipc::ForegroundApps`].
-    pub fn recent_apps(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn recent_apps(&self) -> impl Iterator<Item = (&AppId, &str)> {
         self.foreground()
             .recent
             .iter()
-            .map(|app| (app.id.as_str(), app.display_name.as_str()))
+            .map(|app| (&app.id, app.display_name.as_str()))
     }
 
     /// `None` when the agent has seen no such application this session: a
     /// hand-written profile, or one carried in from another machine.
     #[must_use]
-    pub fn recent_app_name(&self, key: &str) -> Option<&str> {
+    pub fn recent_app_name(&self, key: &AppProfileKey) -> Option<&str> {
         self.foreground()
             .recent
             .iter()

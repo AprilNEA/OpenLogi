@@ -1,6 +1,5 @@
 use super::*;
-use crate::hardware::{DeviceAccess, TransportTurns, WriteOrder};
-use crate::receiver_access::ReceiverAccess;
+use crate::hardware::{DeviceAccess, WriteOrder};
 use openlogi_device::test_support::publish_scripted_channel;
 use openlogi_hid::{ChannelRegistry, DeviceRoute, device_io_channel};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -45,11 +44,9 @@ impl Fixture {
         .await;
         let (_, device_io) = device_io_channel();
         let access = DeviceAccess {
-            channel: Arc::default(),
             registry,
-            receiver_access: ReceiverAccess::default(),
             device_io,
-            transport_turns: TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let order = WriteOrder::default();
         order.sync_policy(&route, Some(DisableKeysMask::EMPTY));

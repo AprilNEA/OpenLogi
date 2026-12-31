@@ -22,13 +22,23 @@ pub const fn is_hidpp_report_id(report_id: u8) -> bool {
 /// Represents an unversioned HID++ message.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum HidppMessage {
-    /// Check [`HidppChannel::supports_short`](super::HidppChannel::supports_short)
+    /// Check [`HidppChannel::supports_msg`](super::HidppChannel::supports_msg)
     /// before sending this kind of message.
     Short([u8; SHORT_REPORT_LENGTH - 1]),
 
-    /// Check [`HidppChannel::supports_long`](super::HidppChannel::supports_long)
+    /// Check [`HidppChannel::supports_msg`](super::HidppChannel::supports_msg)
     /// before sending this kind of message.
     Long([u8; LONG_REPORT_LENGTH - 1]),
+}
+
+/// Header bytes shared by both report widths and used to reserve pending requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CorrelationKey {
+    pub device: u8,
+    /// Feature index, or the HID++ 1.0 sub ID.
+    pub feature: u8,
+    /// Function/software ID, or the HID++ 1.0 register address.
+    pub function: u8,
 }
 
 impl HidppMessage {
@@ -67,14 +77,17 @@ impl HidppMessage {
         }
     }
 
-    /// `(device_index, feature_index, function)`, at the same offsets in both
-    /// report kinds (OpenLogi-specific; not in upstream hidpp).
-    pub(super) fn header(&self) -> (u8, u8, u8) {
+    /// The correlation header, at the same offsets in both report widths.
+    pub(super) fn header(&self) -> CorrelationKey {
         let payload: &[u8] = match self {
             Self::Short(payload) => payload,
             Self::Long(payload) => payload,
         };
-        (payload[0], payload[1], payload[2])
+        CorrelationKey {
+            device: payload[0],
+            feature: payload[1],
+            function: payload[2],
+        }
     }
 
     /// The HID++ header bytes (device / feature / function|sw) sit at the same

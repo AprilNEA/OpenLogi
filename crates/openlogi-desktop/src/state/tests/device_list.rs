@@ -77,7 +77,7 @@ fn canonical_profile_state(
     commands: tokio::sync::mpsc::UnboundedSender<crate::services::ipc::Command>,
 ) -> AppState {
     let resolver = AssetResolver::new();
-    AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands))
+    AppState::new(Sources::in_memory(Config::default(), &resolver, commands))
 }
 
 fn profile_device(state: &AppState, unit_id: [u8; 4]) -> &DeviceRecord {
@@ -397,7 +397,7 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
     // `config.devices.get(record.config_key)` lookup silently misses.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_dpi("receiver:82839805:slot:1", Dpi::new(3200));
     let mut state = AppState::new(Sources {
         persistence: ConfigPersistence::ReadOnly("simulated unwritable config.toml".to_string()),
@@ -450,7 +450,7 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
 fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_dpi("receiver:82839805:slot:1", Dpi::new(3200));
     let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
     let mut half_read = receiver_inventory();
@@ -484,7 +484,7 @@ fn a_battery_only_change_reaches_the_device_list() {
     let unit_id = [1, 2, 3, 4];
     let mut state = AppState::new(Sources {
         inventories: &[inventory_with_battery(unit_id, 50)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     assert_eq!(percentage_of(state.devices()[0].battery.as_ref()), Some(50));
 
@@ -512,7 +512,7 @@ fn an_identical_snapshot_is_still_a_no_op() {
     let unit_id = [1, 2, 3, 4];
     let mut state = AppState::new(Sources {
         inventories: &[inventory_with_battery(unit_id, 50)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     assert!(
@@ -538,7 +538,7 @@ fn inventory_with_battery(unit_id: [u8; 4], percentage: u8) -> DeviceInventory {
 
 /// The shape a sleeping Bluetooth mouse leaves behind after a restart.
 fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(
         "2b034",
         DeviceIdentity {
@@ -627,7 +627,7 @@ fn state_with_an_offline_receiver_mouse() -> (
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), commands)
+        ..Sources::in_memory(Config::default(), &AssetResolver::new(), commands)
     });
     (state, receiver)
 }
@@ -721,7 +721,7 @@ fn forget_then_see(after: DeviceInventory) -> (AppState, RecordKey, DeviceRoute,
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[receiver_inventory()],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let mut asleep = receiver_inventory();
     asleep.paired[0].online = false;
@@ -811,7 +811,7 @@ fn state_with(
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories,
-        ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), commands)
+        ..Sources::in_memory(Config::default(), &AssetResolver::new(), commands)
     });
     (state, receiver)
 }
@@ -1064,7 +1064,7 @@ fn a_forgotten_keyboard_takes_its_disable_keys_snapshot_with_it() {
 #[test]
 fn an_asleep_device_stays_on_the_slot_holding_legacy_settings() {
     let slot_key = "receiver:ol-bolt-uid-0002:slot:4";
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_dpi(slot_key, Dpi::new(1600));
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
@@ -1092,7 +1092,7 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
         driver_id: None,
         registry_model_id: None,
     };
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity("receiver:ol-bolt-uid-0002:slot:2", identity);
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {

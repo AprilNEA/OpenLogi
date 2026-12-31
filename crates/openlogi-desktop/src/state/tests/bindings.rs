@@ -70,7 +70,7 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
 
 #[test]
 fn per_app_action_edits_leave_the_global_long_press_intact() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl));
     config.set_binding(KNOWN_MOUSE_KEY, ButtonId::HapticPanel, binding.clone());
     let resolver = AssetResolver::new();
@@ -110,7 +110,7 @@ fn per_app_action_edits_leave_the_global_long_press_intact() {
 
 #[test]
 fn failed_short_action_save_restores_both_long_press_actions() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl));
     config.set_binding(KNOWN_MOUSE_KEY, ButtonId::HapticPanel, binding.clone());
     let resolver = AssetResolver::new();
@@ -145,7 +145,7 @@ fn failed_short_action_save_restores_both_long_press_actions() {
 #[test]
 fn thumbwheel_pair_updates_both_memory_and_config_entries() {
     let mut bindings = std::collections::BTreeMap::new();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let key = "2b034";
 
     assert!(apply_thumbwheel_pair(
@@ -177,7 +177,7 @@ fn thumbwheel_pair_updates_both_memory_and_config_entries() {
 #[test]
 fn transient_thumbwheel_pair_stays_in_memory_without_persistence() {
     let mut bindings = std::collections::BTreeMap::new();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
 
     assert!(!apply_thumbwheel_pair(
         &mut bindings,
@@ -192,8 +192,8 @@ fn transient_thumbwheel_pair_stays_in_memory_without_persistence() {
 
 fn state_editing(app: &str) -> AppState {
     let mut state = state_with_a_known_mouse();
-    let _ = state.set_editing_app(Some(app.to_string()));
-    assert_eq!(state.editing_app(), Some(app), "scope did not take");
+    let _ = state.set_editing_app(Some(app.into()));
+    assert_eq!(state.editing_app(), Some(&app.into()), "scope did not take");
     state
 }
 
@@ -205,7 +205,7 @@ fn a_binding_committed_in_a_per_app_profile_leaves_the_global_one_alone() {
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari"),
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into()),
         Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
     );
     assert!(
@@ -273,19 +273,22 @@ fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
     let _ = state.commit_action_ring_slot(ActionRingSlot::Top, Some(ring_action(Action::NewTab)));
 
-    let _ = state.remove_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), "com.apple.Safari");
+    let _ = state.remove_action_ring_profile(
+        &DeviceKey::from(KNOWN_MOUSE_KEY),
+        &"com.apple.Safari".into(),
+    );
 
     assert_eq!(state.editing_action_ring_app(), None);
     assert!(state.current_action_ring().per_app.is_empty());
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari"),
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into()),
         Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
     );
     assert_eq!(
         state.editing_app(),
-        Some("com.apple.Safari"),
+        Some(&"com.apple.Safari".into()),
         "the Buttons editor keeps its independent scope"
     );
 }
@@ -311,7 +314,7 @@ fn clearing_an_override_falls_back_to_the_global_binding() {
     assert!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari")
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into())
             .is_none(),
         "an emptied profile is pruned, not left behind"
     );
@@ -337,7 +340,7 @@ fn clearing_a_thumbwheel_override_drops_both_directions() {
     assert!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari")
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into())
             .is_none(),
         "both halves must be cleared so the empty profile is pruned"
     );
@@ -358,21 +361,16 @@ fn gesture_mode_is_not_editable_from_inside_a_per_app_profile() {
             .is_gesture_mode(KNOWN_MOUSE_KEY, ButtonId::DpiToggle),
         "a per-app profile must not promote a button globally"
     );
-    assert!(
-        state.current_gesture_maps().is_empty(),
-        "and no gesture menu is offered in that scope"
-    );
 }
 
 #[test]
 fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
     let mut state = state_with_a_known_mouse();
     let _ = state.commit_gesture_mode(ButtonId::DpiToggle, true);
-    let global = state.current_gesture_maps();
+    let global = state.gesture_bindings().clone();
     assert!(global.contains_key(&ButtonId::DpiToggle));
 
     let _ = state.set_editing_app(Some("com.apple.Safari".into()));
-    assert!(state.current_gesture_maps().is_empty());
     assert_eq!(
         state.gesture_bindings(),
         &global,
@@ -380,7 +378,7 @@ fn a_gesture_button_stays_one_when_the_scope_returns_to_the_default_profile() {
     );
 
     let _ = state.set_editing_app(None);
-    assert_eq!(state.current_gesture_maps(), global);
+    assert_eq!(state.gesture_bindings(), &global);
 }
 
 #[test]
@@ -410,7 +408,7 @@ fn dpi_gesture_enablement_requires_measured_support_but_preserves_stored_maps() 
         let _ =
             state.commit_gesture_binding(ButtonId::DpiToggle, GestureDirection::Up, Action::Copy);
         assert_eq!(
-            state.current_gesture_maps()[&ButtonId::DpiToggle][&GestureDirection::Up],
+            state.gesture_bindings()[&ButtonId::DpiToggle][&GestureDirection::Up],
             Action::Copy
         );
         let _ = state.commit_gesture_mode(ButtonId::DpiToggle, false);
@@ -462,7 +460,7 @@ fn middle_click_can_enter_gesture_mode_from_a_fresh_binding() {
     );
     assert_eq!(
         state
-            .current_gesture_maps()
+            .gesture_bindings()
             .get(&ButtonId::MiddleClick)
             .and_then(|map| map.get(&GestureDirection::Click)),
         Some(&Action::MiddleClick),
@@ -476,7 +474,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
         (GestureDirection::Click, Action::MiddleClick),
         (GestureDirection::Up, Action::Copy),
     ]);
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_binding(
         KNOWN_MOUSE_KEY,
         ButtonId::MiddleClick,
@@ -490,7 +488,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     });
 
     assert_eq!(
-        state.current_gesture_maps().get(&ButtonId::MiddleClick),
+        state.gesture_bindings().get(&ButtonId::MiddleClick),
         Some(&middle),
         "the inspector must expose the persisted directions"
     );
@@ -499,7 +497,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
         state.commit_gesture_binding(ButtonId::MiddleClick, GestureDirection::Down, Action::Paste);
     assert_eq!(
         state
-            .current_gesture_maps()
+            .gesture_bindings()
             .get(&ButtonId::MiddleClick)
             .and_then(|map| map.get(&GestureDirection::Down)),
         Some(&Action::Paste),
@@ -514,7 +512,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     );
     assert!(
         !state
-            .current_gesture_maps()
+            .gesture_bindings()
             .contains_key(&ButtonId::MiddleClick)
     );
 
@@ -526,7 +524,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
     );
     assert_eq!(
         state
-            .current_gesture_maps()
+            .gesture_bindings()
             .get(&ButtonId::MiddleClick)
             .and_then(|map| map.get(&GestureDirection::Down)),
         Some(&Action::Paste),
@@ -556,7 +554,7 @@ fn gesture_maps_cover_every_gesture_mode_button() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
 
-    let maps = state.current_gesture_maps();
+    let maps = state.gesture_bindings();
     let dedicated = maps
         .get(&ButtonId::GestureButton)
         .expect("the dedicated button's default gesture mode must be shown");

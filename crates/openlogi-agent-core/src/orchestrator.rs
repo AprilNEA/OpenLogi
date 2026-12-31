@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
@@ -107,7 +107,7 @@ pub struct Orchestrator {
     config: Config,
     devices: Vec<AgentDevice>,
     current: usize,
-    current_app: Option<String>,
+    current_app: Option<AppId>,
     pointer_context: openlogi_hook::PointerContext,
     inventory: Inventory,
     reapply: Reapply,
@@ -285,7 +285,7 @@ impl Orchestrator {
         if !ring.enabled {
             return None;
         }
-        let layout = ring.effective_layout(&self.config.apps, self.current_app.as_deref());
+        let layout = ring.effective_layout(&self.config.apps, self.current_app.as_ref());
         if layout.slots.is_empty() {
             return None;
         }
@@ -324,7 +324,7 @@ impl Orchestrator {
         // Only a per-app override on either side changes what a held button
         // resolves to. Without one, keep the hold: a gesture that switches
         // desktops changes the front app and must not end its own hold (#1634).
-        let overridden = |app: Option<&str>| {
+        let overridden = |app: Option<&AppId>| {
             app.is_some_and(|app| {
                 self.config
                     .devices
@@ -332,7 +332,7 @@ impl Orchestrator {
                     .any(|key| self.config.has_app_override(key, app))
             })
         };
-        overridden(previous.as_deref()) || overridden(self.current_app.as_deref())
+        overridden(previous.as_ref()) || overridden(self.current_app.as_ref())
     }
 
     /// The target travels in the same snapshot as its effective mouse bindings.

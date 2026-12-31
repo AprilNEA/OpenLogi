@@ -15,8 +15,7 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Task, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
-    prelude::FluentBuilder as _, px, size, svg,
+    Task, Window, WindowHandle, WindowOptions, div, prelude::FluentBuilder as _, px, size, svg,
 };
 use openlogi_ipc::{Notice, NoticeKind};
 use openlogi_ui::action_icons::LOW_BATTERY_ICON;
@@ -171,18 +170,7 @@ pub(crate) fn bottom_centre(
 }
 
 pub(crate) fn notice_window_options() -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some(NOTICE_APP_ID.to_string()),
-        ..WindowOptions::default()
-    }
+    crate::platform::window_options(NOTICE_APP_ID)
 }
 
 /// The charge stays apart from the name so a long name truncates without taking

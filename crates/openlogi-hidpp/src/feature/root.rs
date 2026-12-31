@@ -49,12 +49,10 @@ impl RootFeature {
     ) -> Result<Option<FeatureInformation>, Hidpp20Error> {
         let [id_hi, id_lo] = id.to_be_bytes();
         let args = [id_hi, id_lo, 0];
-        let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(0, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(0, args).await
-            }
-        }?;
+        let response = self
+            .endpoint
+            .call_with_completion(0, args, completion)
+            .await?;
         let payload = response.extend_payload();
         if payload[0] == 0 {
             return Ok(None);

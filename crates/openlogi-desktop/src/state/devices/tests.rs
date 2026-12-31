@@ -210,8 +210,7 @@ pub(super) fn online_record(key: &str) -> DeviceRecord {
         registry_model_id: None,
         route: None,
         receiver_brand: None,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind: DeviceKind::Mouse,
         capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
         hidpp10: false,
@@ -333,30 +332,7 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
         capabilities: Capabilities {
             buttons: true,
             pointer: true,
-            lighting: false,
-            scroll_inversion: false,
-            hires_wheel: false,
-            thumbwheel: false,
-            haptic_feedback: false,
-            haptic_panel: false,
-            dpi_gestures: false,
-            fn_lock: false,
-            os_layout: false,
-            report_rate: false,
-            backlight: false,
-            easy_switch: false,
-            virtual_thumbwheel: false,
-            pointer_scaling: false,
-            force_sensing: false,
-            disable_keys: false,
-            onboard_profiles: false,
-            button_spy: false,
-            sidetone: false,
-            g_keys: false,
-            m_keys: false,
-            macro_record: false,
-            change_host: false,
-            drag_hold: false,
+            ..Capabilities::default()
         },
         light_capabilities: None,
         model_info: None,
@@ -771,11 +747,11 @@ fn hid_kind_is_used_without_a_modelled_asset() {
 fn webcams_are_appended_as_camera_records() {
     let camera = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: "0x1123000046d0893".to_string(),
+        unique_id: "0x1123000046d0893".parse().unwrap(),
         serial_number: Some("ABC123".to_string()),
         vendor_id: 0x046d,
         product_id: 0x0893,
-        max_resolution: Some((1920, 1080)),
+        max_resolution: Some(openlogi_camera::VideoSize::new(1920, 1080)),
         max_fps: Some(60),
     };
     let resolver = AssetResolver::new();
@@ -785,7 +761,10 @@ fn webcams_are_appended_as_camera_records() {
     assert_eq!(list[0].kind, DeviceKind::Camera);
     assert_eq!(list[0].config_key, "camera:046d:0893:serial:abc123");
     assert_eq!(list[0].record_key(), list[0].config_key);
-    assert_eq!(list[0].capture_id.as_deref(), Some("0x1123000046d0893"));
+    assert_eq!(
+        list[0].camera.as_ref().unwrap().capture_id.as_ref(),
+        "0x1123000046d0893"
+    );
     assert_eq!(list[0].serial_number.as_deref(), Some("ABC123"));
     assert_eq!(list[0].display_name, "Logitech StreamCam");
     assert!(list[0].route.is_none());
@@ -797,7 +776,7 @@ fn webcams_are_appended_as_camera_records() {
 fn webcam_without_serial_uses_model_scoped_key() {
     let camera = Camera {
         name: "Logitech C920".to_string(),
-        unique_id: "0x14110000046d082d".to_string(),
+        unique_id: "0x14110000046d082d".parse().unwrap(),
         serial_number: None,
         vendor_id: 0x046d,
         product_id: 0x082d,
@@ -809,14 +788,17 @@ fn webcam_without_serial_uses_model_scoped_key() {
     // Port-stable even without a serial: settings follow the model, not the
     // OS capture id (which embeds the USB location on macOS/Windows).
     assert_eq!(list[0].config_key, "camera:046d:082d");
-    assert_eq!(list[0].capture_id.as_deref(), Some("0x14110000046d082d"));
+    assert_eq!(
+        list[0].camera.as_ref().unwrap().capture_id.as_ref(),
+        "0x14110000046d082d"
+    );
 }
 
 #[test]
 fn webcam_config_key_survives_a_usb_port_change() {
     let port_a = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: "0x1123000046d0893".to_string(),
+        unique_id: "0x1123000046d0893".parse().unwrap(),
         serial_number: Some("SN42".to_string()),
         vendor_id: 0x046d,
         product_id: 0x0893,
@@ -824,7 +806,7 @@ fn webcam_config_key_survives_a_usb_port_change() {
         max_fps: None,
     };
     let port_b = Camera {
-        unique_id: "0x14110000046d0893".to_string(),
+        unique_id: "0x14110000046d0893".parse().unwrap(),
         ..port_a.clone()
     };
     let resolver = AssetResolver::new();
@@ -832,14 +814,14 @@ fn webcam_config_key_survives_a_usb_port_change() {
     let b = build_device_list(&[], &[], &resolver, &Config::default(), &[port_b]);
     assert_eq!(a[0].config_key, b[0].config_key);
     assert_eq!(a[0].record_key(), b[0].record_key());
-    assert_ne!(a[0].capture_id, b[0].capture_id);
+    assert_ne!(a[0].camera, b[0].camera);
 }
 
 #[test]
 fn two_serial_less_same_model_cameras_stay_distinct() {
     let a = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: "0x1123000046d0893".to_string(),
+        unique_id: "0x1123000046d0893".parse().unwrap(),
         serial_number: None,
         vendor_id: 0x046d,
         product_id: 0x0893,
@@ -847,7 +829,7 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
         max_fps: None,
     };
     let b = Camera {
-        unique_id: "0x14110000046d0893".to_string(),
+        unique_id: "0x14110000046d0893".parse().unwrap(),
         ..a.clone()
     };
     let resolver = AssetResolver::new();
@@ -857,5 +839,5 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
     assert_eq!(list[0].config_key, "camera:046d:0893");
     assert_ne!(list[0].inventory_key(), list[1].inventory_key());
     assert_ne!(list[0].record_key(), list[1].record_key());
-    assert_ne!(list[0].capture_id, list[1].capture_id);
+    assert_ne!(list[0].camera, list[1].camera);
 }

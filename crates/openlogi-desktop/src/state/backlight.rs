@@ -131,7 +131,7 @@ impl AppState {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: super::WriteId,
         result: Result<BacklightState, WriteError>,
     ) -> StateEvents {
         let (read_back, refusal) = match result {
@@ -143,7 +143,7 @@ impl AppState {
             .reads
             .finish_backlight_write(key, route, write, read_back)
         {
-            debug!(key = %key, write, "backlight answer superseded, or for a connection no read is on — dropping it");
+            debug!(key = %key, ?write, "backlight answer superseded, or for a connection no read is on — dropping it");
             return StateEvents::none();
         }
         if let Some(error) = refusal {

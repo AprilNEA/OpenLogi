@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use openlogi_camera::{CameraControl, StreamMode};
+use openlogi_camera::{CameraControl, CameraId, StreamMode, VideoSize};
 use openlogi_core::config::CameraStreamMode;
 
 use super::events::StateEvents;
@@ -101,8 +101,7 @@ impl AppState {
     pub fn camera_stream_mode(&self, config_key: &str) -> Option<StreamMode> {
         let saved = self.config.camera_stream_mode(config_key)?;
         Some(StreamMode {
-            width: saved.width.get(),
-            height: saved.height.get(),
+            size: VideoSize::new(saved.width.get(), saved.height.get()),
             fps: saved.fps.get(),
         })
     }
@@ -120,8 +119,8 @@ impl AppState {
             return StateEvents::none();
         }
         let (Some(width), Some(height), Some(fps)) = (
-            NonZeroU32::new(mode.width),
-            NonZeroU32::new(mode.height),
+            NonZeroU32::new(mode.size.width),
+            NonZeroU32::new(mode.size.height),
             NonZeroU32::new(mode.fps),
         ) else {
             return StateEvents::none();
@@ -176,7 +175,7 @@ impl AppState {
     /// [`DeviceRecord::inventory_key`](super::DeviceRecord::inventory_key), so two
     /// serial-less same-model units honestly share one settings bag rather than
     /// risk cross-assigning on port moves.
-    pub fn migrate_legacy_camera_key(&mut self, config_key: &str, capture_id: &str) {
+    pub fn migrate_legacy_camera_key(&mut self, config_key: &str, capture_id: &CameraId) {
         if self.camera_key_has_settings(config_key) {
             return;
         }
