@@ -2283,12 +2283,14 @@ fn lit_list_thumbnail_fits_minimum_window_at_125_percent(cx: &mut gpui::TestAppC
 
     let mut config = Config::default();
     config.app_settings.device_view_mode = DeviceViewMode::List;
-    config.set_lighting(
-        "unit:4f4c4401",
-        Lighting {
-            enabled: true,
-            color: "ff2020".parse().expect("colour"),
-            brightness: openlogi_core::hid::Percent::MAX,
+    config.edit_device(
+        &openlogi_core::config::ConfigKey::legacy_model("unit:4f4c4401"),
+        |device| {
+            device.lighting = Some(Lighting {
+                enabled: true,
+                color: "ff2020".parse().expect("colour"),
+                brightness: openlogi_core::hid::Percent::MAX,
+            });
         },
     );
 
