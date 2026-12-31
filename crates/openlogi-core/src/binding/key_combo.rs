@@ -488,8 +488,9 @@ mod tests {
         assert_eq!(combo.rendered_label(), "Alt+PrintScreen");
     }
 
-    /// F21–F24 have evdev codes (KEY_F21..KEY_F24) but no macOS keycodes, so
-    /// they parse as platform-neutral usages and only Linux injects them.
+    /// F21–F24 parse as platform-neutral usages: Linux injects
+    /// KEY_F21..KEY_F24, Windows maps VK_F21..VK_F24, and macOS, which defines
+    /// no keycodes past kVK_F20, warns and ignores the press.
     #[test]
     fn parses_f13_through_f24_and_rejects_f25() {
         for (name, code) in [("F13", 0x68), ("F20", 0x6f), ("F21", 0x70), ("F24", 0x73)] {
