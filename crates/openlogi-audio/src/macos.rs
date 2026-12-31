@@ -416,10 +416,11 @@ fn read_string(device: AudioObjectID, selector: AudioObjectPropertySelector) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::io::Read as _;
     use std::sync::Mutex;
 
-    use super::{Control, Located};
+    use super::{AudioObjectPropertyElement, Control, Located};
 
     #[test]
     fn only_a_complete_microphone_write_is_logged_at_info() {
@@ -459,6 +460,71 @@ mod tests {
             "value=1",
         ] {
             assert!(log.contains(field), "missing {field} in {log}");
+        }
+    }
+
+    #[test]
+    fn a_mute_that_reached_only_one_channel_does_not_read_as_muted() {
+        for control in [Control::Muted, Control::HeadphonesMuted] {
+            let mute = switch(control, &[1, 2]);
+            let mut channels = BTreeMap::from([(1, 0_u32), (2, 0)]);
+
+            let written = mute.write_elements(1_u32, |_, address, value| {
+                if address.mElement == 2 {
+                    return Err(-1);
+                }
+                channels.insert(address.mElement, value);
+                Ok(())
+            });
+            let polled = mute.read_switch(|_, address, _| Ok(channels[&address.mElement]));
+
+            assert_eq!(written, Err(-1), "{control:?}");
+            assert_eq!(channels, BTreeMap::from([(1, 1), (2, 0)]), "{control:?}");
+            assert_eq!(polled, Some(false), "{control:?}");
+        }
+    }
+
+    #[test]
+    fn a_switch_reads_as_silent_only_when_every_channel_is_known_to_be() {
+        const OFF: Result<u32, i32> = Ok(0);
+        const ON: Result<u32, i32> = Ok(1);
+        const FAILED: Result<u32, i32> = Err(-1);
+        // What a mute reads as, and what monitoring reads as.
+        let cases = [
+            (vec![(0, OFF)], Some(false), Some(false)),
+            (vec![(0, ON)], Some(true), Some(true)),
+            (vec![(0, FAILED)], None, None),
+            (vec![(1, OFF), (2, OFF)], Some(false), Some(false)),
+            (vec![(1, ON), (2, ON)], Some(true), Some(true)),
+            (vec![(1, ON), (2, OFF)], Some(false), Some(true)),
+            (vec![(1, OFF), (2, ON)], Some(false), Some(true)),
+            (vec![(1, ON), (2, FAILED)], None, Some(true)),
+            (vec![(1, FAILED), (2, ON)], None, Some(true)),
+            (vec![(1, OFF), (2, FAILED)], Some(false), None),
+            (vec![(1, FAILED), (2, OFF)], Some(false), None),
+        ];
+
+        for (channels, muted, monitoring) in cases {
+            let channels = BTreeMap::from_iter(channels);
+            let elements: Vec<_> = channels.keys().copied().collect();
+            for (control, expected) in [
+                (Control::Muted, muted),
+                (Control::HeadphonesMuted, muted),
+                (Control::Monitoring, monitoring),
+            ] {
+                let read = switch(control, &elements)
+                    .read_switch(|_, address, _| channels[&address.mElement]);
+
+                assert_eq!(read, expected, "{control:?} of {channels:?}");
+            }
+        }
+    }
+
+    fn switch(control: Control, elements: &[AudioObjectPropertyElement]) -> Located {
+        Located {
+            device: 42,
+            control,
+            elements: elements.to_vec(),
         }
     }
 }
