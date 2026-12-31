@@ -1,38 +1,45 @@
 //! Where the Keys tab puts each key's callout card and how its leader runs.
 //!
-//! Every card sits where its key is: a top-row key's card directly above it,
-//! a key down the board's right or left edge gets its card beside it. Band
-//! cards alternate between two lanes so each can be about two key pitches
-//! wide; a leader from the upper lane drops through the gap between two lower
-//! cards. Where keys of two rows sit almost on top of each other — a G-series
-//! keyboard's M keys over F1–F4 — the lanes follow the rows instead, so each
-//! row's cards read as a group. Cards that would overlap are pushed apart as
-//! little as possible without changing their order (see
-//! [`spread_at_offsets`]), so no two leaders cross.
+//! Every card sits where its key is. The keyboard's fullest row, and every row
+//! above it, get their cards above the board; a key further down — navigation
+//! keys, a G-series keyboard's G-keys — gets its card beside the board. The
+//! cards beside the board start below the last row that has cards above it, so
+//! a leader from above never meets one from the side.
+//!
+//! Cards above the board alternate between two lanes so each can be about two
+//! key pitches wide; a leader from the upper lane drops through the gap between
+//! two lower cards. Where keys of two rows sit almost on top of each other — a
+//! G-series keyboard's M keys over F1–F4 — the lanes follow the rows instead,
+//! if the cards fit that way, so each row's cards read as a group.
+//!
+//! Cards that would overlap are pushed apart as little as possible without
+//! changing their order (see [`spread_at_offsets`]). The leaders above the board
+//! then share one slope, and [`uncross`] pairs the cards beside it with their
+//! keys. `proofs/OpenLogi/Leaders/Keyboard.lean` proves that no two leaders of a
+//! keyboard cross; change the Lean model with this file.
 
 use super::{CALLOUT_BAND_H, KEY_CALLOUT_H, KEY_CALLOUT_TOP_LOWER, KEY_CALLOUT_TOP_UPPER};
-use crate::ui::callouts::{spread_at_offsets, spread_in_order};
+use crate::ui::callouts::{Callout, Spot, leader, spread_at_offsets, spread_in_order, uncross};
 
-const KEY_CALLOUT_MIN_W: f32 = 44.;
 /// A card holds one icon.
 const KEY_CALLOUT_MAX_W: f32 = 48.;
+/// Cards get no narrower than this to sit straight above close keys.
+const KEY_CALLOUT_MIN_W: f32 = 44.;
+/// Down to this, room for the icon, to fit every card of a crowded band.
+const KEY_CALLOUT_TIGHT_W: f32 = 26.;
 /// On each side of a leader that drops between two lower cards.
 const LEADER_CLEARANCE: f32 = 7.;
-/// How far below the lower lane a leader may start its 45° run toward a key
-/// it does not sit straight above.
-const RUN_GAP: f32 = 6.;
+/// Where the leaders above the board start their slant toward their keys.
+const RUN_Y: f32 = KEY_CALLOUT_TOP_LOWER + KEY_CALLOUT_H + 6.;
 const SIDE_CARD_W: f32 = KEY_CALLOUT_MAX_W;
 const SIDE_GAP: f32 = 24.;
 const SIDE_BAND_W: f32 = SIDE_GAP + SIDE_CARD_W;
 const SIDE_CARD_GAP: f32 = 8.;
-/// Straight end a leader keeps before it meets a card beside the board.
-const SIDE_STUB: f32 = 8.;
-/// Markers within this fraction of the image height of the highest marker
-/// form the top row.
+/// How far the slant of a leader beside the board moves sideways per unit of
+/// height. At 45° it would run over the key diagonally across from its own.
+const SIDE_SLOPE: f32 = 0.5;
+/// Markers of two rows lie at least this fraction of the image height apart.
 const ROW_BAND: f32 = 0.06;
-/// Below the top row, a key this close to an image edge (as a fraction of the
-/// width) gets its card beside the board instead of above it.
-const SIDE_COLUMN: f32 = 0.25;
 
 /// In pane coordinates. The height is [`KEY_CALLOUT_H`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,16 +53,18 @@ pub(super) struct CardRect {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CalloutLayout {
     pub(super) cards: Vec<CardRect>,
-    /// Corners from the card to the key, in pane coordinates.
+    /// Corners in pane coordinates.
     pub(super) leaders: Vec<Vec<(f32, f32)>>,
     pub(super) image_left: f32,
     /// The render plus any band of cards beside it.
     pub(super) pane_w: f32,
+    /// Cards beside a short board reach past its lower edge.
+    pub(super) pane_h: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Band {
-    Top,
+    Above,
     Beside(Column),
 }
 
@@ -90,13 +99,15 @@ pub(super) fn callout_layout(markers: &[(f32, f32)], img_w: f32, img_h: f32) -> 
         leaders: vec![Vec::new(); markers.len()],
         image_left,
         pane_w,
+        pane_h: CALLOUT_BAND_H + img_h,
     };
     let in_band =
         |band: Band| -> Vec<usize> { (0..markers.len()).filter(|&i| bands[i] == band).collect() };
-    place_band_cards(&mut layout, in_band(Band::Top), &keys, img_h);
+    place_cards_above(&mut layout, in_band(Band::Above), &keys, img_h);
+    let top = CALLOUT_BAND_H + last_row_above(markers) * img_h;
     for column in [Column::Right, Column::Left] {
         let beside = in_band(Band::Beside(column));
-        place_side_cards(&mut layout, beside, &keys, column, img_w, img_h);
+        place_cards_beside(&mut layout, beside, &keys, column, (img_w, img_h), top);
     }
     layout
 }
@@ -110,91 +121,87 @@ pub(super) fn side_bands_width(markers: &[(f32, f32)]) -> f32 {
         .sum()
 }
 
-/// A key near an edge whose own row reaches into the middle of the board — Esc
-/// on a row under a G-series keyboard's M keys — is part of that row, not of a
-/// column down the edge, and stays above the board.
 fn bands(markers: &[(f32, f32)]) -> Vec<Band> {
-    let top_row = markers
-        .iter()
-        .map(|&(_, y)| y)
-        .fold(f32::INFINITY, f32::min);
-    let row_reaches_middle = |y: f32| {
-        markers.iter().any(|&(other_x, other_y)| {
-            (other_y - y).abs() < ROW_BAND && other_x > SIDE_COLUMN && other_x < 1. - SIDE_COLUMN
-        })
-    };
+    let last_above = last_row_above(markers);
     markers
         .iter()
         .map(|&(x, y)| {
-            if y - top_row < ROW_BAND || row_reaches_middle(y) {
-                Band::Top
-            } else if x >= 1. - SIDE_COLUMN {
-                Band::Beside(Column::Right)
-            } else if x <= SIDE_COLUMN {
+            if y <= last_above {
+                Band::Above
+            } else if x < 0.5 {
                 Band::Beside(Column::Left)
             } else {
-                Band::Top
+                Band::Beside(Column::Right)
             }
         })
         .collect()
 }
 
+/// The lowest marker of the row that holds the most keys.
+fn last_row_above(markers: &[(f32, f32)]) -> f32 {
+    let mut ys: Vec<f32> = markers.iter().map(|&(_, y)| y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.chunk_by(|a, b| b - a < ROW_BAND)
+        .max_by_key(|row| row.len())
+        .and_then(|row| row.last().copied())
+        .unwrap_or(0.)
+}
+
 /// Neighbours in different lanes stay far enough apart for an upper leader to
 /// pass the lower card; neighbours in one lane, a whole card plus that room.
-fn place_band_cards(
+fn place_cards_above(
     layout: &mut CalloutLayout,
-    mut top: Vec<usize>,
+    mut above: Vec<usize>,
     keys: &[(f32, f32)],
     img_h: f32,
 ) {
-    top.sort_by(|&a, &b| keys[a].0.total_cmp(&keys[b].0));
-    let xs: Vec<f32> = top.iter().map(|&i| keys[i].0).collect();
+    above.sort_by(|&a, &b| keys[a].0.total_cmp(&keys[b].0));
+    let xs: Vec<f32> = above.iter().map(|&i| keys[i].0).collect();
     let width = band_card_width(&xs, layout.pane_w);
     let apart = width / 2. + LEADER_CLEARANCE;
-    let ordered: Vec<(f32, f32)> = top.iter().map(|&i| keys[i]).collect();
-    let lanes = band_lanes(&ordered, apart, ROW_BAND * img_h);
-    let (lo, hi) = (width / 2., layout.pane_w - width / 2.);
-    // Strictly alternating lanes — every single row — spread exactly as
-    // they always have.
-    let centres = if lanes.windows(2).all(|pair| pair[0] != pair[1]) {
-        spread_in_order(&xs, apart, lo, hi)
-    } else {
-        let offsets: Vec<f32> = std::iter::once(0.)
-            .chain(lanes.windows(2).scan(0., |offset, pair| {
-                *offset += if pair[0] == pair[1] {
-                    2. * apart
-                } else {
-                    apart
-                };
-                Some(*offset)
-            }))
+    let ordered: Vec<(f32, f32)> = above.iter().map(|&i| keys[i]).collect();
+    let mut lanes = band_lanes(&ordered, apart, ROW_BAND * img_h);
+    let mut offsets = card_offsets(&lanes, apart);
+    if offsets
+        .last()
+        .is_some_and(|last| last + width > layout.pane_w)
+    {
+        lanes = [Lane::Lower, Lane::Upper]
+            .into_iter()
+            .cycle()
+            .take(above.len())
             .collect();
-        spread_at_offsets(&xs, &offsets, lo, hi)
-    };
-    let run_y = KEY_CALLOUT_TOP_LOWER + KEY_CALLOUT_H + RUN_GAP;
-    for ((&i, cx), lane) in top.iter().zip(centres).zip(lanes) {
-        let card_top = match lane {
+        offsets = card_offsets(&lanes, apart);
+    }
+    let centres = spread_at_offsets(&xs, &offsets, width / 2., layout.pane_w - width / 2.);
+    // How far a leader moves sideways per unit of height: 45°, or more where a
+    // key near the board's edge leaves less room. One slope for all of them
+    // keeps them in the order of their keys.
+    let slope = ordered
+        .iter()
+        .zip(&centres)
+        .map(|(&(x, y), centre)| (x - centre).abs() / (y - RUN_Y))
+        .fold(1., f32::max);
+    for ((&i, centre), lane) in above.iter().zip(centres).zip(lanes) {
+        let top = match lane {
             Lane::Lower => KEY_CALLOUT_TOP_LOWER,
             Lane::Upper => KEY_CALLOUT_TOP_UPPER,
         };
         layout.cards[i] = CardRect {
-            left: cx - width / 2.,
-            top: card_top,
+            left: centre - width / 2.,
+            top,
             width,
         };
-        let (kx, ky) = keys[i];
-        let start = (cx, card_top + KEY_CALLOUT_H);
-        let offset = (kx - cx).abs();
-        layout.leaders[i] = if offset < 0.5 {
-            vec![start, (kx, ky)]
-        } else {
-            let run_end = (run_y + offset).min(ky);
-            let mut leader = vec![start, (cx, run_y), (kx, run_end)];
-            if run_end < ky {
-                leader.push((kx, ky));
-            }
-            leader
-        };
+        let (x, y) = keys[i];
+        let run_end = RUN_Y + (x - centre).abs() / slope;
+        let mut corners = vec![
+            (centre, top + KEY_CALLOUT_H),
+            (centre, RUN_Y),
+            (x, run_end),
+            (x, y),
+        ];
+        corners.dedup();
+        layout.leaders[i] = corners;
     }
 }
 
@@ -203,6 +210,19 @@ enum Lane {
     /// Nearer the board; leaders from the upper lane pass between its cards.
     Lower,
     Upper,
+}
+
+/// How far each card has to stay from the first one.
+fn card_offsets(lanes: &[Lane], apart: f32) -> Vec<f32> {
+    let steps = lanes.windows(2).scan(0., |offset, pair| {
+        *offset += if pair[0] == pair[1] {
+            2. * apart
+        } else {
+            apart
+        };
+        Some(*offset)
+    });
+    lanes.first().map(|_| 0.).into_iter().chain(steps).collect()
 }
 
 /// A key of one row that another row's key nearly touches — closer than two
@@ -239,66 +259,83 @@ fn band_lanes(keys: &[(f32, f32)], apart: f32, row_gap: f32) -> Vec<Lane> {
     lanes
 }
 
-fn place_side_cards(
+/// The cards start below `top`, where the cards above the board have their last
+/// row of keys.
+fn place_cards_beside(
     layout: &mut CalloutLayout,
     mut beside: Vec<usize>,
     keys: &[(f32, f32)],
     column: Column,
-    img_w: f32,
-    img_h: f32,
+    (img_w, img_h): (f32, f32),
+    top: f32,
 ) {
-    let (edge, outward) = match column {
-        Column::Right => (layout.image_left + img_w + SIDE_GAP, 1.),
-        Column::Left => (layout.image_left - SIDE_GAP, -1.),
+    let (board_edge, outward) = match column {
+        Column::Left => (layout.image_left, -1.),
+        Column::Right => (layout.image_left + img_w, 1.),
+    };
+    // Scaling the heights turns the 45° of `leader` into `SIDE_SLOPE`.
+    let to_pane = |corner: Spot| {
+        (
+            board_edge - outward * corner.depth,
+            corner.along / SIDE_SLOPE,
+        )
     };
     beside.sort_by(|&a, &b| keys[a].1.total_cmp(&keys[b].1));
     let ys: Vec<f32> = beside.iter().map(|&i| keys[i].1).collect();
-    let centres = spread_in_order(
-        &ys,
-        KEY_CALLOUT_H + SIDE_CARD_GAP,
-        CALLOUT_BAND_H + KEY_CALLOUT_H / 2.,
-        CALLOUT_BAND_H + img_h - KEY_CALLOUT_H / 2.,
-    );
-    for (&i, cy) in beside.iter().zip(centres) {
-        let (kx, ky) = keys[i];
-        layout.cards[i] = CardRect {
-            left: match column {
-                Column::Right => edge,
-                Column::Left => edge - SIDE_CARD_W,
+    let pitch = KEY_CALLOUT_H + SIDE_CARD_GAP;
+    let lo = top + KEY_CALLOUT_H / 2.;
+    let hi = (CALLOUT_BAND_H + img_h - KEY_CALLOUT_H / 2.).max(lo + gaps(beside.len()) * pitch);
+    let placed = beside
+        .iter()
+        .zip(spread_in_order(&ys, pitch, lo, hi))
+        .map(|(&index, card)| Callout {
+            index,
+            spot: Spot {
+                depth: (board_edge - keys[index].0) * outward,
+                along: keys[index].1 * SIDE_SLOPE,
             },
-            top: cy - KEY_CALLOUT_H / 2.,
+            card: card * SIDE_SLOPE,
+        })
+        .collect();
+    for callout in uncross(placed) {
+        let (edge, centre) = to_pane(Spot {
+            depth: -SIDE_GAP,
+            along: callout.card,
+        });
+        layout.cards[callout.index] = CardRect {
+            left: match column {
+                Column::Left => edge - SIDE_CARD_W,
+                Column::Right => edge,
+            },
+            top: centre - KEY_CALLOUT_H / 2.,
             width: SIDE_CARD_W,
         };
-        let rise = (cy - ky).abs();
-        layout.leaders[i] = if rise < 0.5 {
-            vec![(edge, cy), (kx, ky)]
-        } else {
-            let run_end = edge - outward * SIDE_STUB;
-            let run_start = run_end - outward * rise;
-            // A key too close to the card steepens the run rather than
-            // starting it behind the key.
-            let run_start = match column {
-                Column::Right => run_start.max(kx),
-                Column::Left => run_start.min(kx),
-            };
-            vec![(edge, cy), (run_end, cy), (run_start, ky), (kx, ky)]
-        };
+        layout.leaders[callout.index] = leader(callout.spot, callout.card, SIDE_GAP)
+            .into_iter()
+            .map(to_pane)
+            .collect();
+        layout.pane_h = layout.pane_h.max(centre + KEY_CALLOUT_H / 2.);
     }
+}
+
+fn band_card_width(xs: &[f32], pane_w: f32) -> f32 {
+    let pitch = xs
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .fold(f32::INFINITY, f32::min);
+    let gaps = gaps(xs.len());
+    // `gaps` neighbours `width / 2 + clearance` apart plus one full card.
+    let fits = (pane_w - gaps * LEADER_CLEARANCE) / (gaps / 2. + 1.);
+    (2. * pitch - 2. * LEADER_CLEARANCE)
+        .clamp(KEY_CALLOUT_MIN_W, KEY_CALLOUT_MAX_W)
+        .min(fits)
+        .max(KEY_CALLOUT_TIGHT_W)
 }
 
 #[expect(
     clippy::cast_precision_loss,
     reason = "a row holds at most a few dozen keys — well under f32 mantissa"
 )]
-fn band_card_width(xs: &[f32], pane_w: f32) -> f32 {
-    let pitch = xs
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .fold(f32::INFINITY, f32::min);
-    let gaps = xs.len().saturating_sub(1) as f32;
-    // `gaps` neighbours `width / 2 + clearance` apart plus one full card.
-    let fits = (pane_w - gaps * LEADER_CLEARANCE) / (gaps / 2. + 1.);
-    (2. * pitch - 2. * LEADER_CLEARANCE)
-        .min(fits)
-        .clamp(KEY_CALLOUT_MIN_W, KEY_CALLOUT_MAX_W)
+fn gaps(cards: usize) -> f32 {
+    cards.saturating_sub(1) as f32
 }

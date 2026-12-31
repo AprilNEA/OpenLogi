@@ -1,4 +1,4 @@
-use super::callout_layout::{CalloutLayout, CardRect, callout_layout};
+use super::callout_layout::{CalloutLayout, CardRect, callout_layout, side_bands_width};
 use super::key_points::{KeyPoint, key_slots, photo_key_shape};
 use super::*;
 use crate::ui::callouts::routes_cross;
@@ -473,7 +473,15 @@ fn the_board_keeps_the_inspector_beside_it_while_the_window_has_room() {
     assert_approx_eq(w + side + INSPECTOR_W, 1100. - KEYS_HORIZONTAL_RESERVE);
     // Too narrow for a usable board beside the inspector.
     assert_approx_eq(keyboard_max_width(1000., side, PANEL_W) + side, KEYBOARD_W);
+    // At the narrowest window the board shrinks instead of running off it.
+    let room = MIN_WINDOW_W - KEYS_HORIZONTAL_RESERVE;
+    assert_approx_eq(keyboard_max_width(MIN_WINDOW_W, side, PANEL_W) + side, room);
+    let (w, _) = keyboard_render_size(None, 680., keyboard_max_width(MIN_WINDOW_W, 0., PANEL_W));
+    assert_approx_eq(w, room);
 }
+
+/// The main window gets no narrower.
+const MIN_WINDOW_W: f32 = 720.;
 
 /// Per leader segment.
 const SAMPLES: u16 = 400;
@@ -550,7 +558,12 @@ fn cards_sit_straight_above_or_beside_their_keys_when_there_is_room() {
             (card.left + card.width / 2. - x * img_w).abs() < 0.5,
             "card {i} is not above its key"
         );
-        assert_eq!(layout.leaders[i].len(), 2, "leader {i} is not straight");
+        assert!(
+            layout.leaders[i]
+                .iter()
+                .all(|corner| (corner.0 - x * img_w).abs() < 0.5),
+            "leader {i} is not straight"
+        );
     }
     assert_eq!(layout.cards.len(), markers.len(), "every key needs a card");
     for (i, card) in layout
@@ -575,6 +588,56 @@ fn a_crowded_row_pushes_cards_apart_without_crossing() {
     let layout = callout_layout(&markers, KEYBOARD_W, 400.);
 
     assert_clean_callouts(&layout);
+}
+
+/// The key markers of the K650, whose 24 top-row and media keys hardly fit the
+/// band, and of the K620, which marks one key twice.
+#[test]
+fn a_full_size_board_keeps_every_card_on_screen_and_every_leader_uncrossed() {
+    let row = |y: f32, xs: &[f32]| -> Vec<(f32, f32)> {
+        xs.iter().map(|x| (x / 100., y / 100.)).collect()
+    };
+    let k650 = [
+        row(4.6, &[20.9, 25.2, 29.5, 67.5, 71.65, 75.9]),
+        row(
+            14.6,
+            &[
+                11.4, 15.7, 20., 24.3, 29.7, 34.15, 38.5, 42.8, 48.2, 52.6, 57., 61.3, 70.9, 75.1,
+                80.3, 84.5, 88.75, 93.,
+            ],
+        ),
+        row(23.5, &[66.45, 70.9, 75.]),
+        row(33.5, &[70.8, 75.]),
+    ]
+    .concat();
+    let k620 = [
+        row(
+            20.6,
+            &[
+                9.1, 13.6, 18., 22.4, 26.84, 31.25, 35.65, 40.1, 44.5, 48.95, 53.35, 57.75, 62.2,
+                67.3, 71.7, 76.2, 81.3, 85.7, 90.1, 94.55,
+            ],
+        ),
+        row(30.8, &[67.3, 71.7, 76.15]),
+        row(43.95, &[71.7, 76.15]),
+        row(83.5, &[60.2, 60.2]),
+    ]
+    .concat();
+    for markers in [k650, k620] {
+        for pane_w in [MIN_WINDOW_W - KEYS_HORIZONTAL_RESERVE, KEYBOARD_W] {
+            let img_w = pane_w - side_bands_width(&markers);
+            let layout = callout_layout(&markers, img_w, img_w * 728. / 1872.);
+
+            assert_clean_callouts(&layout);
+            for card in &layout.cards {
+                let (left, top, right, bottom) = card_box(card, -0.01);
+                assert!(
+                    left >= 0. && top >= 0. && right <= pane_w && bottom <= layout.pane_h,
+                    "{card:?} leaves the {pane_w} px pane"
+                );
+            }
+        }
+    }
 }
 
 #[test]
