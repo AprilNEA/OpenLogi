@@ -311,7 +311,9 @@ impl Orchestrator {
         // supersedes it. The volatile reapply leaves the DPI out then.
         let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
         let settings = VolatileMouseSettings {
-            wheel: self.wheel_mode_change(dev),
+            // Against the incoming inventory: a mouse first seen on a receiver
+            // changes that receiver's vote.
+            wheel: self.wheel_mode_change_among(dev, devices),
             dpi: device
                 .and_then(|d| d.effective_dpi(&route_key))
                 .filter(|_| !dpi_overridden),
@@ -329,11 +331,16 @@ impl Orchestrator {
                 cycles.reapplied(key, dpi);
             }
         }
+        #[cfg(test)]
+        if let Some(change) = settings.wheel {
+            self.note_wheel_write(dev, change);
+        }
         if !settings.is_empty() {
             crate::hardware::reapply_mouse_volatile_in_background(
                 &self.shared.device(&route),
                 settings,
                 &self.shared.write_orders.report_rate,
+                &self.shared.write_orders.wheel,
                 &self.shared.capture_plans,
             );
         }
@@ -420,7 +427,11 @@ impl Orchestrator {
     /// one wheel-mode read per device — and still recovers a device whose earlier
     /// write timed out while it was waking.
     pub(super) fn apply_native_wheel_modes(&self) {
-        for dev in self.devices.iter().filter(|dev| dev.online) {
+        self.apply_native_wheel_modes_where(|_| true);
+    }
+
+    pub(super) fn apply_native_wheel_modes_where(&self, select: impl Fn(&AgentDevice) -> bool) {
+        for dev in self.devices.iter().filter(|dev| dev.online && select(dev)) {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
@@ -428,8 +439,11 @@ impl Orchestrator {
                 debug!("no configured wheel mode fields — write skipped");
                 continue;
             };
+            #[cfg(test)]
+            self.note_wheel_write(dev, change);
             crate::hardware::write_scroll_wheel_mode_in_background(
                 self.shared.device(&route),
+                self.shared.write_orders.wheel.request(&route),
                 change,
                 self.shared.capture_plans.clone(),
             );
@@ -443,12 +457,31 @@ impl Orchestrator {
         &self,
         dev: &AgentDevice,
     ) -> Option<crate::hardware::WheelModeChange> {
+        self.wheel_mode_change_among(dev, &self.devices)
+    }
+
+    /// Decides the software reversal over `devices`, which may be an inventory not
+    /// yet adopted as `self.devices`.
+    fn wheel_mode_change_among(
+        &self,
+        dev: &AgentDevice,
+        devices: &[AgentDevice],
+    ) -> Option<crate::hardware::WheelModeChange> {
         configured_wheel_mode(
             &self.config,
             dev,
             self.os_mouse_hook_available,
-            self.current_key(),
+            &self.software_scroll_inversion_among(devices),
         )
+    }
+
+    #[cfg(test)]
+    fn note_wheel_write(&self, dev: &AgentDevice, change: crate::hardware::WheelModeChange) {
+        self.publications
+            .wheel_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((dev.config_key.clone(), change));
     }
 
     pub(super) fn sync_disabled_keys_policy(&self, dev: &AgentDevice) -> bool {

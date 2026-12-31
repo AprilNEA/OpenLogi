@@ -99,6 +99,9 @@ pub struct SharedHandles {
 pub(super) struct WriteOrders {
     pub(super) fn_lock: WriteOrder,
     pub(super) report_rate: WriteOrder,
+    /// Shared by the reconnect reapply and the pushes after a config reload or a
+    /// change to the published software reversal.
+    pub(super) wheel: WriteOrder,
     force_sensing: WriteOrder,
     sidetone: WriteOrder,
     backlight: WriteOrder,

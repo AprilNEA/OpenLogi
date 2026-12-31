@@ -2,15 +2,14 @@
 //! capture plans, the DPI cycles, the pointer speeds, and Flow's devices.
 
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use openlogi_core::binding::{ButtonId, GamingButtons, GamingLayout};
 use openlogi_core::bindings::{button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::MouseProfileTarget;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::{DeviceRoute, Dpi};
+use openlogi_hook::ScrollInversion;
 use tokio::sync::watch;
 use tracing::warn;
 
@@ -29,7 +28,8 @@ use crate::watchers::keyboard::KeyboardSpec;
 use crate::watchers::light::WatchedLight;
 
 use super::devices::{
-    configured_dpi, host_switch_links, main_wheel_divert, saved_speed, stable_id, wheel_inverted,
+    configured_dpi, host_switch_links, main_wheel_divert, saved_speed, software_scroll_inversion,
+    wheel_inverted,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -42,8 +42,13 @@ pub(super) struct Publications {
     pub(super) key_display_specs: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
     pub(super) host_switch_links: watch::Sender<Arc<Vec<HostSwitchLink>>>,
     pub(super) watched_lights: watch::Sender<Arc<Vec<WatchedLight>>>,
+    /// Firmware invert bits are written against it, so a change to it is what
+    /// rewrites them ([`Orchestrator::publish_scroll_inversion`]).
+    pub(super) scroll_inversion: Mutex<ScrollInversion>,
+    /// Every native wheel mode the agent wrote, by device config key, so tests can
+    /// see which mice a change reached.
     #[cfg(test)]
-    pub(super) scroll_inversion: AtomicBool,
+    pub(super) wheel_writes: Mutex<Vec<(String, crate::hardware::WheelModeChange)>>,
 }
 
 impl Orchestrator {
@@ -163,43 +168,56 @@ impl Orchestrator {
     }
 
     pub(super) fn rebuild(&self) {
-        let key = self.current_key();
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
-        self.publish_scroll_inversion(key);
+        self.publish_scroll_inversion();
         self.publish_device_runtime();
     }
 
-    /// The wheel's own `0x2121` invert bit is left clear
-    /// ([`configured_wheel_mode`]), because it would reverse the zoom macOS
-    /// derives from the same signal. Reversing here instead keeps the wheel
-    /// settings working and lets the hook leave a zooming wheel alone. A device
-    /// that is disabled, unselected or not asking for inversion turns the flag
-    /// off, so the hook stops transforming as soon as the setting is withdrawn.
+    /// None while the hook cannot reverse a wheel (it is not installed, or this
+    /// platform has no software inversion), so firmware inversion takes over.
+    pub(super) fn software_scroll_inversion_among(
+        &self,
+        devices: &[AgentDevice],
+    ) -> ScrollInversion {
+        if self.os_mouse_hook_available && openlogi_hook::SOFTWARE_SCROLL_INVERSION {
+            software_scroll_inversion(&self.config, devices)
+        } else {
+            ScrollInversion::default()
+        }
+    }
+
+    /// Decided per mouse from the saved settings, never from the selected device:
+    /// the selection moves whenever a device sleeps or wakes, and a reversal that
+    /// followed it would flip direction mid-use.
+    ///
+    /// Each mouse's `0x2121` invert bit is its wish XOR its source's software
+    /// reversal ([`configured_wheel_mode`]), so a source whose reversal changed — a
+    /// receiver whose mice now vote the other way, the hook coming or going — has
+    /// every online mouse on it rewritten here, whether or not that mouse itself
+    /// changed.
     ///
     /// [`configured_wheel_mode`]: super::devices::configured_wheel_mode
-    pub(super) fn publish_scroll_inversion(&self, key: Option<&str>) {
-        let wanted = self.os_mouse_hook_available
-            && openlogi_hook::SOFTWARE_SCROLL_INVERSION
-            && key.is_some_and(|key| {
-                if !self.config.device_enabled(key) {
-                    return false;
-                }
-                self.devices
-                    .iter()
-                    .find(|device| device.config_key == key)
-                    .is_some_and(|dev| {
-                        self.config.devices.get(key).is_some_and(|device| {
-                            device.effective_invert_scroll(&stable_id(dev).route_key())
-                        })
-                    })
-            });
+    pub(super) fn publish_scroll_inversion(&self) {
+        let inversion = self.software_scroll_inversion_among(&self.devices);
+        let previous = std::mem::replace(
+            &mut *self
+                .publications
+                .scroll_inversion
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            inversion.clone(),
+        );
+        if previous == inversion {
+            return;
+        }
+        // Parallel unit tests each observe their own publication instead.
         #[cfg(not(test))]
-        openlogi_hook::set_scroll_inversion(wanted);
-        // Parallel unit tests each observe their own hook publication.
-        #[cfg(test)]
-        self.publications
-            .scroll_inversion
-            .store(wanted, Ordering::Relaxed);
+        openlogi_hook::set_scroll_inversion(inversion.clone());
+        self.apply_native_wheel_modes_where(|dev| {
+            dev.transport.is_some_and(|(vendor, product)| {
+                previous.contains(vendor, product) != inversion.contains(vendor, product)
+            })
+        });
     }
 
     /// One method so the inventory fast path (same set, fresh online flags) can't

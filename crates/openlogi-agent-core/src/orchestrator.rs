@@ -74,6 +74,12 @@ struct AgentDevice {
     settings_revision: u64,
     codename: Option<String>,
     battery: Option<BatteryInfo>,
+    /// The vendor and product id the capture layer's events name as this
+    /// device's source, so software scroll inversion is keyed on it: its own for a
+    /// direct attachment, and what [`devices::PairedInput`] names for a paired one.
+    /// `None` for a standalone raw-HID device, and for a paired one whose source
+    /// cannot be named.
+    transport: Option<(u16, u16)>,
 }
 
 impl AgentDevice {
@@ -248,14 +254,9 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
-        let key = self.current_key();
-        if available {
-            self.apply_native_wheel_modes();
-            self.publish_scroll_inversion(key);
-        } else {
-            self.publish_scroll_inversion(key);
-            self.apply_native_wheel_modes();
-        }
+        // The software reversal appears or goes with the hook, and the
+        // publication rewrites the firmware bit of every mouse it moved.
+        self.publish_scroll_inversion();
     }
 
     /// Show a lock key a keyboard turned on or off, unless the user turned the
