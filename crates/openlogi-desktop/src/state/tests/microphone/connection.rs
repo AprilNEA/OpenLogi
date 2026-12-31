@@ -51,6 +51,18 @@ impl TestContext {
         events
     }
 
+    /// Refuse `write` and return the gain on the next frame, which comes
+    /// before the reading that the refusal asks for has started.
+    fn refuse_write(&self, cx: &mut gpui::TestAppContext, write: WriteId) -> MicGainLoad {
+        cx.update(|cx| {
+            AppState::update(cx, |state, _| {
+                let refusal = Err(WriteError::AgentUnavailable);
+                let _ = state.apply_mic_gain_written(&self.key, write, refusal);
+                state.current_mic_gain_load()
+            })
+        })
+    }
+
     /// The gain reads sent since the last look, unanswered.
     fn gain_reads(&mut self) -> Vec<ReadMicGain> {
         drain(&mut self.commands)
@@ -339,16 +351,7 @@ fn a_refusal_shows_what_the_microphone_reported_during_the_choices(cx: &mut gpui
     answer_read(cx, reading, 55);
     let newest = context.choose_gain(cx, 80);
 
-    let next_frame = cx.update(|cx| {
-        AppState::update(cx, |state, _| {
-            let _ = state.apply_mic_gain_written(
-                &context.key,
-                newest,
-                Err(WriteError::AgentUnavailable),
-            );
-            state.current_mic_gain_load()
-        })
-    });
+    let next_frame = context.refuse_write(cx, newest);
 
     assert_eq!(next_frame, Load::Ready(Arc::new(gain(55))));
 }
@@ -369,6 +372,45 @@ fn a_failed_reading_does_not_hide_an_unanswered_choice(cx: &mut gpui::TestAppCon
     let _ = context.answer_write(cx, write, Ok(gain(69)));
 
     assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(69))));
+}
+
+/// The failed reading does not take back what the microphone reported before
+/// it, so that value stands in for the refused choice.
+#[gpui::test]
+fn a_refusal_after_a_failed_reading_shows_the_last_value(cx: &mut gpui::TestAppContext) {
+    let mut context = create_test_context(cx);
+    reread(cx);
+    let reading = context.gain_read();
+    let write = context.choose_gain(cx, 70);
+    let _ = reading.reply.send(Err(WriteError::AgentUnavailable));
+    cx.run_until_parked();
+    refuse_gain_reads(cx, &mut context.commands);
+
+    let next_frame = context.refuse_write(cx, write);
+
+    assert_eq!(next_frame, Load::Ready(Arc::new(gain(50))));
+    cx.run_until_parked();
+    let again = context.gain_read();
+    assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(50))));
+    answer_read(cx, again, 55);
+    assert_eq!(shown_gain(cx), Load::Ready(Arc::new(gain(55))));
+}
+
+/// The microphone never reported a gain, so there is none to show for the
+/// refused choice.
+#[gpui::test]
+fn a_refusal_with_no_reading_shows_that_the_reading_failed(cx: &mut gpui::TestAppContext) {
+    let mut context = create_unread_test_context(cx);
+    cx.run_until_parked();
+    let first = context.gain_read();
+    let write = context.choose_gain(cx, 70);
+    let _ = first.reply.send(Err(WriteError::AgentUnavailable));
+    cx.run_until_parked();
+    refuse_gain_reads(cx, &mut context.commands);
+
+    let next_frame = context.refuse_write(cx, write);
+
+    assert_eq!(next_frame, Load::Failed(WriteError::AgentUnavailable));
 }
 
 /// The click on the retry line reads again. A choice made while that read
