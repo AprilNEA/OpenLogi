@@ -1027,8 +1027,8 @@ pub struct TrackpadGlide {
 }
 
 impl TrackpadGlide {
-    /// End the glide at its next frame.
-    pub fn stop(&self) {
+    /// End the glide. It has posted its last event when this returns.
+    pub fn stop(self) {
         cfg_select! {
             target_os = "macos" => {
                 self.inner.stop();
