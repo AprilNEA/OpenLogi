@@ -23,8 +23,8 @@ use crate::support::update_feed::{self, MacArch};
 use crate::support::xcode;
 use identity::{Channel, Component};
 
-// The rest of the macOS domain reaches these through `bundle::`, which is the
-// module that owns them conceptually even now that the code sits deeper.
+// The rest of the macOS domain reaches these through `bundle::`, the module
+// that owns them conceptually.
 pub(super) use embed::{EmbeddedHelper, HELPERS, agent_service_label, write_agent_launch_plist};
 pub(super) use provisioning::{AGENT_PROFILE_ENV, AgentProfile};
 pub(super) use signing::{SIGN_IDENTITY_ENV, quoted_identity};

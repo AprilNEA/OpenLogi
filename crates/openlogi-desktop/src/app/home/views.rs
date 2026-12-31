@@ -16,12 +16,11 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::DeviceViewMode;
-use openlogi_core::device::DeviceKind;
 
 use super::{
     AppView, Connectivity, battery_reading, connection_summary, connection_view,
-    custom_model_subtitle, device_card, device_image, device_menu, device_menu_button, device_ring,
-    keyboard_glow, kind_badge,
+    custom_model_subtitle, device_card, device_menu, device_menu_button, device_photo, device_ring,
+    kind_badge,
 };
 use crate::app::widgets::agent_live;
 use crate::state::{AppState, DeviceRecord};
@@ -269,19 +268,13 @@ fn device_card_element(
     let active = idx == active_idx;
     let connectivity = Connectivity::new(record.is_online(), agent_live(state));
     let enabled = state.device_enabled(&record.config_key);
-    let light_enabled =
-        record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
-    let light_settings = state.light_for(&record.device_key());
-    let glow = keyboard_glow(state, record);
 
     let card = device_card(
         record,
         connectivity,
         state.offline_connection(record),
         enabled,
-        glow,
-        light_enabled,
-        light_settings,
+        device_photo(state, record, pal),
         pal,
     );
     device_entry_interaction(card, record, connectivity, active, enabled, view, pal)
@@ -332,10 +325,6 @@ fn device_list_row(
     let active = idx == active_idx;
     let connectivity = Connectivity::new(record.is_online(), agent_live(state));
     let enabled = state.device_enabled(&record.config_key);
-    let light_enabled =
-        record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
-    let light_settings = state.light_for(&record.device_key());
-    let glow = keyboard_glow(state, record);
 
     let row = BaseButton::new((ElementId::from("device-list-row"), record.record_key()))
         .w_full()
@@ -356,15 +345,7 @@ fn device_list_row(
                 .w(px(120.))
                 .h(px(PHOTO_H))
                 .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .opacity(if record.is_online() { 1. } else { 0.38 })
-                .when_some(glow, |this, (geom, color)| {
-                    this.child(super::glow_canvas(geom, color))
-                })
-                .child(device_image(record, light_enabled, light_settings, pal)),
+                .child(device_photo(state, record, pal)),
         )
         .child(
             v_flex()

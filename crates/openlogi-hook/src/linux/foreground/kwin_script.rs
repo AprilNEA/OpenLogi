@@ -72,8 +72,9 @@ const SCRIPT_PLUGIN_ID: &str = "openlogi-frontmost";
 const SCRIPT_SUBPATH: &str = "kwin/scripts/openlogi-frontmost/contents/code/main.js";
 
 /// Cap on every call into KWin. Without it a stalled compositor would block
-/// the polling thread forever — the probe runs inside the `FRONTMOST_SOURCE`
-/// initializer, so a stall there blocks every thread that touches it.
+/// its caller forever — the probe runs inside the
+/// [`FRONTMOST`](super::FRONTMOST) initializer, so a stall there blocks every
+/// thread that touches it.
 const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the companion script has told us so far.
@@ -531,7 +532,7 @@ fn await_first_push(cached: &Cached, pace: &impl Pace) -> Result<(), ReloadError
 
 /// Serve the push endpoint and load the companion script, or `None` when this
 /// is not a KWin session, the script is not installed, or the bus is
-/// unreachable — in which case backend selection falls through as before.
+/// unreachable — in which case backend selection falls through.
 pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
     let path = find_script(&data_dirs(), Path::exists).or_else(|| {
         debug!("kwin-script: no companion script installed under any XDG data directory");

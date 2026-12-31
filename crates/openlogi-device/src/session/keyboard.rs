@@ -43,7 +43,7 @@ use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
 use hidpp::protocol::v20;
 use openlogi_core::binding::{ButtonId, GKey, ModeKey};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use crate::keypad_vendor::{VendorFunction, input_payload};
@@ -52,10 +52,12 @@ use hidpp::channel::HidppChannel;
 use hidpp::feature::root::RootFeature;
 
 use super::capture::{
-    ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, run_capture,
-    subscribe_reporting_changes,
+    ArmedCapture, CaptureHost, Liveness, ReportingChangeStream, open_device, read_until_stopped,
+    run_capture, subscribe_reporting_changes,
 };
-use super::capture_restore::{ArmedReporting, GKeysRestore, ReprogRestore, divert_keyboard_key};
+use super::capture_restore::{
+    ArmedReporting, CaptureSessionStop, GKeysRestore, ReprogRestore, divert_keyboard_key,
+};
 use super::gesture::{
     CaptureError, CaptureSessionFailure, CaptureSessionOutcome, CapturedInput,
     PendingCaptureRestore, enumerate_controls,
@@ -143,10 +145,17 @@ pub struct GamingWanted {
 pub async fn run_keyboard_capture_session(
     route: DeviceRoute,
     wanted: watch::Receiver<KeyboardWanted>,
-    host: CaptureHost<'_>,
+    mut host: CaptureHost<'_>,
 ) -> Result<CaptureSessionOutcome, CaptureSessionFailure> {
+    // Held until the keys are handed back. Waiting for it lets a leak release
+    // that is still running on this keyboard finish before a key is diverted.
+    let ownership = host.registry.key_ownership(&route);
+    let _keys = read_until_stopped(&mut host.shutdown, async {
+        Ok(ownership.lock_owned().await)
+    })
+    .await?;
     let shared = host.channel_for(&route)?;
-    let armed = arm_keyboard(&shared, wanted, host.registry).await?;
+    let armed = arm_keyboard(&shared, wanted, host.registry, &mut host.shutdown).await?;
     Ok(run_capture(shared, armed, host).await)
 }
 
@@ -155,19 +164,37 @@ pub async fn run_keyboard_capture_session(
 /// A failure mid-way tries to hand every possibly-diverted control back to the
 /// firmware. If compensation is incomplete, the returned failure carries an
 /// opaque restore capability for the manager to retain and retry.
+///
+/// A stop on `shutdown` ends arming before the first divert. After that, the
+/// caller hears it once the keys are armed.
 async fn arm_keyboard(
     shared: &SharedChannel,
     wanted: watch::Receiver<KeyboardWanted>,
     registry: &ChannelRegistry,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
 ) -> Result<ArmedKeys, CaptureSessionFailure> {
+    let mut armed = read_until_stopped(shutdown, read_keyboard(shared, wanted)).await?;
+    // Arming is the first change, from no key captured to the wanted set.
+    if let Err(error) = armed.retarget().await {
+        let pending = armed.into_pending(shared);
+        return Err(rollback_start(error, pending, registry).await);
+    }
+    Ok(armed)
+}
+
+/// Look up what arming needs to know about the keyboard behind `shared`, with
+/// no key diverted yet.
+async fn read_keyboard(
+    shared: &SharedChannel,
+    wanted: watch::Receiver<KeyboardWanted>,
+) -> Result<ArmedKeys, CaptureError> {
     let device = open_device(shared).await?;
     let root = device.root();
     // A G713 has the gaming cluster and no `0x1b04` at all: its controls are
     // then simply never divertable.
     let controls = root
         .get_feature(reprog_controls::FEATURE_ID)
-        .await
-        .map_err(CaptureError::from)?
+        .await?
         .map(|info| {
             ReprogControlsV4::new(
                 Arc::clone(shared.channel()),
@@ -182,7 +209,7 @@ async fn arm_keyboard(
     // Subscribed before the first diversion write (see
     // `subscribe_reporting_changes`).
     let reporting_changes = controls.as_ref().map(subscribe_reporting_changes);
-    let mut armed = ArmedKeys {
+    Ok(ArmedKeys {
         controls,
         table,
         reporting: Vec::new(),
@@ -194,13 +221,7 @@ async fn arm_keyboard(
         gaming: Arc::default(),
         reporting_changes,
         wanted,
-    };
-    // Arming is the first change, from no key captured to the wanted set.
-    if let Err(error) = armed.retarget().await {
-        let pending = armed.into_pending(shared);
-        return Err(rollback_start(error, pending, registry).await);
-    }
-    Ok(armed)
+    })
 }
 
 /// The keys a session dispatches, and which of them are held. The report

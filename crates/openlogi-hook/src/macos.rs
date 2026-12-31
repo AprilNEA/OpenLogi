@@ -257,8 +257,8 @@ impl HookBackend for Backend {
     /// reads return owned `Retained` values (no leak by construction), but the
     /// framework still autoreleases internal temporaries and `to_str` borrows its
     /// UTF-8 view from the pool — so an explicit `autoreleasepool` is required off
-    /// the main thread, where no run loop drains one. (Without it the old raw path
-    /// leaked the workspace/app/bundle-id objects: hundreds of MB across a workday.)
+    /// the main thread, where no run loop drains one. Without it those temporaries
+    /// leak: hundreds of MB across a workday.
     fn frontmost_app() -> Option<ForegroundApp> {
         use objc2::rc::autoreleasepool;
 
@@ -457,7 +457,7 @@ fn spawn_callback_watchdog(
 
 /// The kernel's last sleep and wake instants, for [`PowerEpoch`]. A failed
 /// read yields the zero epoch, which never differs from itself, so the
-/// watchdog then charges every gap in full — the behaviour before #952.
+/// watchdog then charges every gap in full.
 fn power_epoch() -> PowerEpoch {
     PowerEpoch {
         slept_us: kernel_instant_us(c"kern.sleeptime"),

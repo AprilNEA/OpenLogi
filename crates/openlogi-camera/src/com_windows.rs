@@ -1,10 +1,9 @@
 //! COM apartment and Media Foundation platform lifetimes, as guards.
 //!
 //! Both Windows backends have to initialize COM — DirectShow enumeration for
-//! controls, Media Foundation for capture — and both used to do it and never
-//! tear it down, so every enumeration and every preview session left a count
-//! behind on a thread that then exited. Initialization is paired here instead,
-//! by types whose drop is the teardown.
+//! controls, Media Foundation for capture — and an initialization that is never
+//! torn down leaves a count behind on its thread. Each one is paired here with
+//! its teardown, by types whose drop performs it.
 //!
 //! The two halves count differently, which is why they are two guards:
 //!

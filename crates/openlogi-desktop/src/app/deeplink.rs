@@ -48,12 +48,6 @@ impl Deeplinks {
         use DeeplinkCommand as Cmd;
         self.pending = None;
         match command {
-            // Flag the IPC client before quitting, or its unreachable→spawn
-            // reflex can resurrect the agent mid-teardown (observed live).
-            Cmd::Quit => {
-                crate::services::ipc::mark_suite_quitting();
-                cx.quit();
-            }
             // Always route Show through `main_window::open`: it re-focuses (and
             // deminiaturizes) an existing window or opens a fresh one, so the tray's
             // "Show Main Window" works whether or not a window is already up.
@@ -131,6 +125,9 @@ impl Deeplinks {
 impl Page {
     /// Show this page in the main window, or return `false` without touching
     /// any window while the device list has nothing it names.
+    ///
+    /// The device becomes active at once, while its page waits for a window
+    /// that is still opening: the next link may be about the active device.
     fn show(&self, cx: &mut App) -> bool {
         let Some(state) = AppState::try_read(cx) else {
             return false;
@@ -145,14 +142,16 @@ impl Page {
                 else {
                     return false;
                 };
-                windows::main_window::navigate(cx, |view, cx| view.open_device(record_key, cx));
+                app::activate_device(&record_key, cx);
+                windows::main_window::navigate(cx, |view, cx| view.show_device(record_key, cx));
             }
             Self::AppProfile(app) => {
                 let Some((record_key, tab)) = profile_page(state) else {
                     return false;
                 };
-                windows::main_window::navigate(cx, |view, cx| {
-                    view.open_device(record_key, cx);
+                app::activate_device(&record_key, cx);
+                windows::main_window::navigate(cx, move |view, cx| {
+                    view.show_device(record_key, cx);
                     view.active_tab = tab;
                 });
                 AppState::apply(cx, |state| state.open_app_profile(app));
@@ -169,8 +168,9 @@ impl Page {
                     return false;
                 };
                 let tab = *tab;
-                windows::main_window::navigate(cx, |view, cx| {
-                    view.open_device(record_key, cx);
+                app::activate_device(&record_key, cx);
+                windows::main_window::navigate(cx, move |view, cx| {
+                    view.show_device(record_key, cx);
                     view.active_tab = tab;
                 });
             }

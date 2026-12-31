@@ -38,17 +38,19 @@ env:
 # so the macOS x86_64 tests run on Apple Silicon under Rosetta 2.
 #
 # Cache policy:
-# - The Linux compile jobs (clippy, MSRV, rustdoc, tests) each attach their own
-#   Namespace cache volume, tagged per job because a shared one would be
-#   overwritten by whichever job finished last. nscloud-cache-action keeps
-#   Cargo's registry, git sources and target/ on it, so unchanged dependencies
-#   are fresh and never reach rustc. Only a push to master commits the volume:
-#   every other run gets nscloud-cache-exp-do-not-commit, because a fork's PR
-#   branch can be called master too.
+# - The Linux and macOS compile jobs (clippy, MSRV, tests, and Linux rustdoc)
+#   each attach their own Namespace cache volume, tagged per job because a
+#   shared one would be overwritten by whichever job finished last.
+#   nscloud-cache-action keeps Cargo's registry, git sources and target/ on it,
+#   so unchanged dependencies are fresh and never reach rustc. Only a push to
+#   master commits the volume: every other run gets
+#   nscloud-cache-exp-do-not-commit, because a fork's PR branch can be called
+#   master too.
 # - rust-cache keeps Cargo's registry/git inputs only for the other jobs;
 #   caching target/ through the GitHub cache produced 0.8-1.4 GB archives
-#   whose transfer often cost more than the cache saved. publish closure and
-#   wasm still save the linux-stable-debug key that stale-allows.yml restores.
+#   whose transfer often cost more than the cache saved. publish closure, wasm
+#   and the Windows jobs still save the linux-stable-debug and
+#   windows-stable-debug keys that stale-allows.yml restores.
 # - sccache stores compiler outputs individually, so jobs fetch only objects
 #   they need and can share unchanged dependencies across Cargo commands.
 # - only master/main writes CI caches; PR-scoped entries cannot warm other PRs.
@@ -167,7 +169,7 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x32-with-cache
       - nscloud-cache-tag-openlogi-clippy
-      - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+      - &commit_from_master ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -176,11 +178,17 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+      - &cargo_volume
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
         with:
           cache: rust
-      - name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
+      # The trailing slash is load-bearing: on macOS the action links target/ to
+      # the volume, and without it `du` measures the link and `find` deletes
+      # nothing.
+      - &bound_target
+        name: Bound the cached target directory
+        shell: bash
+        run: if [ "$(du -sm target/ | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target/ -mindepth 1 -delete; fi
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -206,32 +214,28 @@ jobs:
       # life this check silently ran stable and never once verified the floor.
       # RUSTUP_TOOLCHAIN outranks the file; keep it in step with the version
       # installed above and with `rust-version`.
-      RUSTUP_TOOLCHAIN: "1.99"
+      RUSTUP_TOOLCHAIN: "1.100"
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos
-            runner: nscloud-macos-tahoe-arm64-6x14
+            runner:
+              - nscloud-macos-tahoe-arm64-6x14-with-cache
+              - nscloud-cache-tag-openlogi-msrv-macos
+              - *commit_from_master
           # 32 GB: on 8x16 a rustc in this check was killed by signal 9.
           - os: linux
             runner:
               - nscloud-ubuntu-24.04-amd64-8x32-with-cache
               - nscloud-cache-tag-openlogi-msrv-linux
-              - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+              - *commit_from_master
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.99
+      - uses: dtolnay/rust-toolchain@1.100
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - if: runner.os == 'macOS'
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          shared-key: msrv-debug
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -240,13 +244,8 @@ jobs:
             gcc g++ clang libfontconfig-dev libwayland-dev \
             libxkbcommon-x11-dev libx11-xcb-dev \
             libssl-dev libzstd-dev pkg-config
-      - if: runner.os == 'Linux'
-        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - if: runner.os == 'Linux'
-        name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
+      - *cargo_volume
+      - *bound_target
       - run: cargo check --workspace --all-targets
 
   # Stable Linux typecheck is covered by `clippy` above (clippy subsumes
@@ -258,18 +257,15 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-tag-openlogi-rustdoc
-      - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+      - *commit_from_master
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
+      - *cargo_volume
+      - *bound_target
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -302,18 +298,15 @@ jobs:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-tag-openlogi-tests-linux
-      - ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
+      - *commit_from_master
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      - name: Bound the cached target directory
-        run: if [ "$(du -sm target | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target -mindepth 1 -delete; fi
+      - *cargo_volume
+      - *bound_target
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -328,7 +321,10 @@ jobs:
     # A formatting failure must not suppress tests after successful path detection.
     if: ${{ !cancelled() && needs.fmt.outputs.tests == 'true' }}
     name: tests (macos, ${{ matrix.arch }})
-    runs-on: nscloud-macos-tahoe-arm64-6x14
+    runs-on:
+      - nscloud-macos-tahoe-arm64-6x14-with-cache
+      - nscloud-cache-tag-openlogi-tests-macos-${{ matrix.cache }}
+      - *commit_from_master
     strategy:
       fail-fast: false
       matrix:
@@ -336,8 +332,11 @@ jobs:
         # Silicon, as build.yml does for the Intel DMG, and Rosetta 2 runs the
         # x86_64 test binaries. Cargo builds proc-macro tests for the host.
         include:
+          # `cache` ends a volume tag, and tags cannot contain an underscore.
           - arch: arm64
+            cache: arm64
           - arch: x86_64
+            cache: x64
             target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
@@ -347,14 +346,8 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          # Both legs run on the same arm64 host, and Cargo's registry/git
-          # inputs do not depend on the target triple.
-          shared-key: macos-stable-debug
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+      - *cargo_volume
+      - *bound_target
       # Fails here, not halfway through the suite, when x86_64 code cannot run.
       - name: Ensure Rosetta 2
         if: ${{ matrix.target }}
@@ -443,10 +436,13 @@ jobs:
   # hook, CGEvent synthesis, the AVFoundation camera backend, and the
   # launchd/SMAppService registration, none of which the Linux or Windows
   # clippy jobs compile. The pre-push hook runs the same command on a Mac, but
-  # a hook can be skipped. Same cache key as `tests (macos)`.
+  # a hook can be skipped.
   clippy-macos:
     name: clippy (macos)
-    runs-on: nscloud-macos-tahoe-arm64-6x14
+    runs-on:
+      - nscloud-macos-tahoe-arm64-6x14-with-cache
+      - nscloud-cache-tag-openlogi-clippy-macos
+      - *commit_from_master
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -455,12 +451,8 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          shared-key: macos-stable-debug
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+      - *cargo_volume
+      - *bound_target
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   wasm:

@@ -107,7 +107,7 @@ impl DisableKeysReads {
         )
         .retry_if(|error| !matches!(error, WriteError::FeatureUnsupported { .. }));
         let handle = client.subscribe(query_key(&key), fetcher, QueryOptions::immutable());
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx));
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {

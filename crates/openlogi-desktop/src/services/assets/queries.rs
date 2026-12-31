@@ -9,12 +9,9 @@
 //!   fetcher reads the index entry first. That read is what keeps the probe
 //!   shared instead of paid per device.
 //!
-//! What this replaces is bookkeeping, not behaviour. The retry backoff, the
-//! already-synced set, the "index fetched once" flag, the single-flight
-//! exclusion and the queue holding a manual command behind an in-flight fetch
-//! were all hand-rolled around one global sync. Per key, swr gives the same
-//! properties: concurrent reads join one request, `stale_time` *is* the
-//! already-synced set, and a failure retries on its own schedule.
+//! swr keeps the bookkeeping per key: concurrent reads join one request,
+//! `stale_time` *is* the already-synced set, and a failure retries on its own
+//! schedule.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,8 +61,7 @@ async fn registry(
         .fetch(
             (ROOT, "index"),
             move |_| async move {
-                // Blocking HTTP on a background-executor thread — the same
-                // place the old dedicated sync thread ran.
+                // Blocking HTTP, on a background-executor thread.
                 load_registry(selected_source(preference))
             },
             ReadPolicy::StaleWhileRevalidate,
@@ -114,10 +110,9 @@ pub(crate) fn watch_model(
 
 /// Watch the registry on its own, for the window before any device has appeared.
 ///
-/// The old scheduler special-cased this ("fetch the index even with no
-/// devices") so resolution works the moment a first device shows up. Once
-/// devices exist their own entries depend on this one, and this subscription
-/// just keeps it warm.
+/// It lets resolution work the moment a first device shows up. Once devices
+/// exist their own entries depend on this one, and this subscription just keeps
+/// it warm.
 pub(crate) fn watch_index(
     client: &SwrClient,
     preference: AssetSourcePreference,

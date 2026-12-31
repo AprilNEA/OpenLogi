@@ -48,9 +48,10 @@ jobs:
           - os: windows
             runner: nscloud-windows-2022-amd64-8x16
             cache: windows-stable-debug
+          # No `cache`: ci.yml's macOS jobs keep Cargo's inputs on cache volumes,
+          # so nothing saves a key this lane could restore.
           - os: macos
             runner: nscloud-macos-tahoe-arm64-6x14
-            cache: macos-stable-debug
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -61,7 +62,8 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+      - if: ${{ matrix.cache }}
+        uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-cargo
           shared-key: ${{ matrix.cache }}

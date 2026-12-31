@@ -164,18 +164,12 @@ pub(crate) fn glow_canvas(geom: Arc<GlowGeometry>, color: Hsla) -> impl IntoElem
 /// or keyboard focus; this card paints only the disabled ring itself.
 ///
 /// [`SelectableStyle::selected_border`]: crate::ui::theme::SelectableStyle::selected_border
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one fact the gallery reads from AppState for this card"
-)]
 fn device_card(
     record: &DeviceRecord,
     connectivity: Connectivity,
     saved_transport: Option<ObservedConnection>,
     enabled: bool,
-    glow: Option<(Arc<GlowGeometry>, Hsla)>,
-    light_enabled: bool,
-    light_settings: LightSettings,
+    photo: Div,
     pal: Palette,
 ) -> BaseButton {
     BaseButton::new((ElementId::from("device-card"), record.record_key()))
@@ -195,41 +189,21 @@ fn device_card(
                 .relative()
                 .w_full()
                 .h(px(theme::GALLERY_PHOTO_H))
-                .child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .overflow_hidden()
-                        // The green hardware LED is baked into several product
-                        // renders. Dimming the complete render is the only
-                        // truthful treatment available for an offline card
-                        // without generating a second asset that edits the
-                        // manufacturer's artwork.
-                        .opacity(if record.is_online() { 1. } else { 0.38 })
-                        .when_some(glow, |this, (geom, color)| {
-                            this.child(glow_canvas(geom, color))
-                        })
-                        .child(device_image(record, light_enabled, light_settings, pal)),
-                )
+                .child(photo)
                 // Outside the dimmed render, so an offline card's status
                 // stays legible.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .child(transport_glance(record, connectivity, pal, saved_transport)),
-                )
+                .child(div().absolute().top_0().left_0().child(transport_glance(
+                    record,
+                    connectivity,
+                    pal,
+                    saved_transport,
+                )))
                 .when_some(record.battery.as_ref(), |image, battery| {
-                    image.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .child(battery_glance(battery, record, connectivity)),
-                    )
+                    image.child(div().absolute().top_0().right_0().child(battery_glance(
+                        battery,
+                        record,
+                        connectivity,
+                    )))
                 }),
         )
         .child(
@@ -383,7 +357,9 @@ pub(super) fn kind_badge(kind: DeviceKind, pal: Palette) -> impl IntoElement {
 /// The model name under a custom display name; `None` when the name already
 /// is the model.
 pub(super) fn custom_model_subtitle(record: &DeviceRecord) -> Option<SharedString> {
-    (record.display_name != record.model_name).then(|| record.model_name.clone().into())
+    record
+        .custom_name()
+        .map(|_| record.model_name.clone().into())
 }
 
 /// The card's action menu — rename, and for an offline device, delete. One
@@ -392,12 +368,7 @@ pub(super) fn device_menu(
     record: &DeviceRecord,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let record_key = record.record_key();
-    let custom_name = if record.display_name == record.model_name {
-        String::new()
-    } else {
-        record.display_name.clone()
-    };
-    let model_name = record.model_name.clone();
+    let rename = rename_action(record);
     let display_name = record.display_name.clone();
     // A live device would simply re-register on the next inventory snapshot,
     // so deletion is only offered once it is offline.
@@ -408,18 +379,8 @@ pub(super) fn device_menu(
             PopupMenuItem::new(tr!("common.rename_dialog"))
                 .icon(Icon::empty().path("action-icons/pencil.svg"))
                 .on_click({
-                    let record_key = record_key.clone();
-                    let custom_name = custom_name.clone();
-                    let model_name = model_name.clone();
-                    move |_, window, cx| {
-                        open_rename_dialog(
-                            window,
-                            cx,
-                            record_key.clone(),
-                            custom_name.clone(),
-                            model_name.clone(),
-                        );
-                    }
+                    let rename = rename.clone();
+                    move |_, window, cx| rename(window, cx)
                 }),
         );
         let menu = if has_stale_pairings {
@@ -531,6 +492,25 @@ fn open_stale_pairings_confirmation(
     });
 }
 
+/// Opens the rename dialog for `record`, from the gallery's menu or the device
+/// page.
+pub(super) fn rename_action(
+    record: &DeviceRecord,
+) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
+    let record_key = record.record_key();
+    let custom_name = record.custom_name().unwrap_or_default().to_owned();
+    let model_name = record.model_name.clone();
+    move |window, cx| {
+        open_rename_dialog(
+            window,
+            cx,
+            record_key.clone(),
+            custom_name.clone(),
+            model_name.clone(),
+        );
+    }
+}
+
 pub(super) fn open_rename_dialog(
     window: &mut Window,
     cx: &mut App,
@@ -589,6 +569,29 @@ fn connection_view(
         .child("·")
         .child(transport_icon(record, saved_transport, pal).size_3())
         .child(div().min_w_0().truncate().child(connection_summary(record)))
+}
+
+/// `record`'s photo filling its parent as the gallery and the device page show
+/// it: over a lit keyboard's glow, and dimmed while the device is offline.
+pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette) -> Div {
+    let light_enabled =
+        record.kind == DeviceKind::Light && state.light_enabled_for(&record.device_key());
+    let light_settings = state.light_for(&record.device_key());
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        // The green hardware LED is baked into several product renders.
+        // Dimming the complete render is the only truthful treatment available
+        // for an offline device without generating a second asset that edits
+        // the manufacturer's artwork.
+        .opacity(if record.is_online() { 1. } else { 0.38 })
+        .when_some(keyboard_glow(state, record), |this, (geom, color)| {
+            this.child(glow_canvas(geom, color))
+        })
+        .child(device_image(record, light_enabled, light_settings, pal))
 }
 
 /// The device photo, scaled to fit its container (object-fit contain), or a
@@ -719,6 +722,13 @@ pub(super) fn connection_glyph(
         // Preserve the wired-only fallback; ambiguous offline links stay neutral.
         (Some(DeviceRoute::Direct { .. }) | None, _) => match model.map(|m| m.transports) {
             Some(t) if (t.usb || t.equad) && !t.bluetooth && !t.btle => ConnectionGlyph::Cable,
+            // A 0x0003 v0 snapshot reports no transport bits at all. An
+            // online direct device that cannot report one is an old wired
+            // product (the G302), so show the cable instead of assuming
+            // Bluetooth; a radio-capable table keeps that fallback below.
+            Some(t) if !t.usb && !t.equad && !t.bluetooth && !t.btle && route.is_some() => {
+                ConnectionGlyph::Cable
+            }
             _ if route.is_some() => ConnectionGlyph::Bluetooth,
             _ => ConnectionGlyph::Unknown,
         },

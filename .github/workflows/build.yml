@@ -228,16 +228,6 @@ jobs:
           service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           environment-id: ${{ vars.OP_RELEASE_ENVIRONMENT_ID }}
 
-      - name: Cache Homebrew downloads
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/Library/Caches/Homebrew
-            ~/Library/Caches/Homebrew/downloads
-          key: brew-macos-${{ runner.arch }}-librsvg-create-dmg-cargo-bundle-v2
-          restore-keys: |
-            brew-macos-${{ runner.arch }}-
-
       - name: Install packaging tools
         run: |
           # cargo-bundle has bottles for both hosted macOS architectures.

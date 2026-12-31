@@ -14,11 +14,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use futures_concurrency::future::Join as _;
 use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{FlowConnection, TransportError, message_envelope};
 use openlogi_hid::{
-    ChannelPool, DeviceIoGate, HostSwitchError, PreparedHostSwitch, prepare_host_switch,
+    ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
+    PrepareHostSwitchError, PreparedHostSwitch, prepare_host_switch, prepare_host_switch_on,
 };
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
@@ -27,6 +29,7 @@ use tracing::{debug, warn};
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
 use crate::flow::devices::OutgoingDevice;
+use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
     AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, after_switch,
 };
@@ -47,6 +50,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The agent's device access a sender needs.
 #[derive(Clone)]
 pub(crate) struct FlowHardware {
+    pub(crate) registry: ChannelRegistry,
     /// Opens the device channels.
     pub(crate) channel_pool: ChannelPool,
     /// Orders device I/O with the other receiver users.
@@ -92,6 +96,9 @@ pub(super) struct Negotiation<S> {
     pub(super) switches: Vec<(proto::DeviceIdentity, S)>,
     /// Fed by the actor when the peer's result arrives.
     pub(super) result: oneshot::Receiver<proto::HandoffResult>,
+    /// Set when the devices only follow an earlier crossing. No write starts
+    /// once that plan no longer stands.
+    pub(super) follows: Option<Validity>,
     pub(super) stop: watch::Receiver<bool>,
     /// Closed while the agent suspends device I/O.
     pub(super) device_io: DeviceIoGate,
@@ -109,15 +116,35 @@ pub(super) async fn acquire_and_prepare(
     ),
     SendReport,
 > {
-    let lease = acquire(&hardware.receiver_access)
+    let started = Instant::now();
+    let routes = devices.iter().map(|device| device.route.clone()).collect();
+    let lease = acquire(&hardware.receiver_access, routes)
         .await
         .ok_or(SendReport::NotStarted("the receivers stayed busy"))?;
     if !hardware.device_io.allows_io() {
         return Err(SendReport::NotStarted("device I/O is suspended"));
     }
+    debug!(
+        elapsed_ms = started.elapsed().as_millis(),
+        "Flow receiver lease acquired"
+    );
     let switches = prepare_all(devices, |device| async move {
-        let switch =
-            prepare_host_switch(&hardware.channel_pool, &device.route, device.slot.get()).await?;
+        let started = Instant::now();
+        let switch = if let Some(shared) = hardware.registry.lookup(&device.route) {
+            prepare_host_switch_on(&shared, device.slot.get(), PREPARE_TIMEOUT).await?
+        } else {
+            prepare_host_switch(
+                &hardware.channel_pool,
+                &device.route,
+                device.slot.get(),
+                PREPARE_TIMEOUT,
+            )
+            .await?
+        };
+        debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "Flow device switch prepared"
+        );
         Ok(switch.is_required().then_some(switch))
     })
     .await?;
@@ -129,40 +156,47 @@ pub(super) async fn acquire_and_prepare(
 ///
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
-/// while a keyboard stayed behind its mouse.
+/// while a keyboard stayed behind its mouse. A claimed device that does not
+/// answer in time is left out instead: that is what tells that it is away.
 async fn prepare_all<'a, S, Prepare, Prepared>(
     devices: &'a [OutgoingDevice],
     prepare: Prepare,
 ) -> Result<Vec<(proto::DeviceIdentity, S)>, SendReport>
 where
     Prepare: Fn(&'a OutgoingDevice) -> Prepared,
-    Prepared: Future<Output = Result<Option<S>, HostSwitchError>>,
+    Prepared: Future<Output = Result<Option<S>, PrepareHostSwitchError>>,
 {
+    // Device-addressed reads can overlap across receiver slots. The channel
+    // serializes identical headers; writes still wait for every check and
+    // follow the configured pointing-device-first handoff order.
+    let reads: Vec<_> = devices.iter().map(prepare).collect();
     let mut switches = Vec::with_capacity(devices.len());
-    for device in devices {
-        match tokio::time::timeout(PREPARE_TIMEOUT, prepare(device)).await {
-            Ok(Ok(Some(switch))) => switches.push((device.identity.clone(), switch)),
-            Ok(Ok(None)) => debug!(route = %device.route, "device already on the peer's slot"),
-            Ok(Err(error)) => {
-                warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
-                return Err(SendReport::NotStarted("a device could not be prepared"));
+    for (device, result) in devices.iter().zip(reads.join().await) {
+        match result {
+            Err(PrepareHostSwitchError::NoAnswer(_)) if device.claimed => {
+                debug!(route = %device.route, "a device a Flow peer holds does not answer here");
             }
-            Err(_) => {
-                warn!(route = %device.route, "preparing the Flow switch timed out; no device moves");
+            Ok(Some(switch)) => switches.push((device.identity.clone(), switch)),
+            Ok(None) => debug!(route = %device.route, "device already on the peer's slot"),
+            Err(error) => {
+                warn!(%error, route = %device.route, "cannot prepare the Flow switch; no device moves");
                 return Err(SendReport::NotStarted("a device could not be prepared"));
             }
         }
     }
     if switches.is_empty() {
-        return Err(SendReport::NotStarted("every device is on the peer's slot"));
+        return Err(SendReport::NotStarted("no device here has to switch"));
     }
     Ok(switches)
 }
 
-async fn acquire(access: &ReceiverAccess) -> Option<ExclusiveReceiverLease> {
+async fn acquire(
+    access: &ReceiverAccess,
+    routes: Vec<DeviceRoute>,
+) -> Option<ExclusiveReceiverLease> {
     tokio::time::timeout(
         LEASE_BUDGET,
-        access.acquire_exclusive(ExclusiveAccessReason::HostTransition),
+        access.acquire_exclusive(ExclusiveAccessReason::HostTransition(routes)),
     )
     .await
     .ok()
@@ -180,9 +214,14 @@ pub(super) async fn negotiate<S: Switch>(
         entry,
         switches,
         result,
+        follows,
         mut stop,
         device_io,
     } = negotiation;
+    let withdrawn = || follows.as_ref().is_some_and(|plan| !plan.stands());
+    if withdrawn() {
+        return SendReport::NotStarted("the devices no longer follow");
+    }
     let mut request = proto::HandoffRequest {
         transfer_id,
         devices: switches
@@ -212,15 +251,26 @@ pub(super) async fn negotiate<S: Switch>(
         return await_result(result, accepted_at + NETWORK_SLACK, stop).await;
     }
 
+    debug!(
+        elapsed_ms = requested_at.elapsed().as_millis(),
+        "Flow peer accepted transfer"
+    );
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
-    let mut stopping = false;
+    let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
     for (_, switch) in switches {
-        stopping = stopping || *stop.borrow_and_update();
+        if *stop.borrow_and_update() {
+            unwritten = proto::HandoffCancelReason::Shutdown;
+        } else if withdrawn() {
+            unwritten = proto::HandoffCancelReason::Superseded;
+        }
         // The request's round trip can outlast an open gate. The transport
         // would refuse the write, but a refused write counts as started and
         // leaves the peer waiting out its window instead of disarming.
-        if stopping || !device_io.allows_io() || !schedule.may_write(Instant::now()) {
+        if unwritten != proto::HandoffCancelReason::SwitchFailed
+            || !device_io.allows_io()
+            || !schedule.may_write(Instant::now())
+        {
             outcomes.push(SwitchOutcome::NotWritten);
             continue;
         }
@@ -238,15 +288,21 @@ pub(super) async fn negotiate<S: Switch>(
             },
         );
     }
+    debug!(
+        elapsed_ms = accepted_at.elapsed().as_millis(),
+        "Flow switch writes finished"
+    );
     drop(lease);
 
-    match after_switch(&outcomes, stopping) {
+    match after_switch(&outcomes, unwritten) {
         AfterSwitch::Cancel(reason) => {
             cancel(&connection, transfer_id, reason).await;
             SendReport::Cancelled(reason)
         }
         // Shutting down: nobody is left to act on the result.
-        AfterSwitch::AwaitResult if stopping => SendReport::NoResult,
+        AfterSwitch::AwaitResult if unwritten == proto::HandoffCancelReason::Shutdown => {
+            SendReport::NoResult
+        }
         AfterSwitch::AwaitResult => await_result(result, schedule.give_up(), stop).await,
     }
 }

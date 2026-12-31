@@ -437,7 +437,7 @@ fn newest_release_in(body: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     use crate::{AssetError, DeviceEntry, Index};
 
@@ -446,7 +446,7 @@ mod tests {
     fn one_device_index() -> Index {
         Index {
             schema_version: 1,
-            devices: HashMap::from([(
+            devices: BTreeMap::from([(
                 "mx_master_3s".to_owned(),
                 DeviceEntry {
                     model_id: "2b043".to_owned(),

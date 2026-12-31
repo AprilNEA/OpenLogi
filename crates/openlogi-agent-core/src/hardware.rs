@@ -103,10 +103,10 @@ struct TransportEntry {
 
 /// Per-transport FIFO turns for agent-owned HID requests.
 ///
-/// Callers used to start the device-response timeout before the HID writer
-/// was free. A slow wheel reconciliation could then spend a queued SmartShift
-/// or DPI write's whole budget, including the round trip that confirms the
-/// device's reply. Waiting for the turn happens before that budget starts.
+/// A caller waits for its turn before its device-response budget starts.
+/// Otherwise a slow wheel reconciliation could spend a queued SmartShift or DPI
+/// write's whole budget, including the round trip that confirms the device's
+/// reply.
 #[derive(Clone, Default)]
 pub(crate) struct TransportTurns {
     inner: Arc<Mutex<Vec<TransportEntry>>>,
@@ -395,16 +395,13 @@ impl DeviceOp {
     ///
     /// Lease-then-turn-then-resolve, not the other way around: both waits are
     /// unbounded, and a channel resolved before them could be retired by the
-    /// inventory enumerator while still queued — the write itself would likely
-    /// still succeed on the stale handle, but anything that caches a feature
-    /// off it (see the haptic feature cache's `EpochGuarded` note) would then
-    /// pin a channel the enumerator can never reopen. The response budget
-    /// starts only once the turn is held, so a reply-confirmed SmartShift or
-    /// DPI write queued behind another slot on the same receiver still has the
-    /// whole budget to send its request and check the device's reply. Used by
-    /// the IPC server's ordinary reads and writes and the Actions Ring haptic
-    /// path. Lighting uses [`Self::lighting`] so rollback outlives the
-    /// requester's deadline.
+    /// inventory enumerator while still queued, leaving the write on a stale
+    /// handle. The response budget starts only once the turn is held, so a
+    /// reply-confirmed SmartShift or DPI write queued behind another slot on
+    /// the same receiver still has the whole budget to send its request and
+    /// check the device's reply. Used by the IPC server's ordinary reads and
+    /// writes and the Actions Ring haptic path. Lighting uses
+    /// [`Self::lighting`] so rollback outlives the requester's deadline.
     pub async fn run<F, Fut, T>(self, op: HidppOperation, f: F) -> Result<T, WriteError>
     where
         F: FnOnce(SharedChannel) -> Fut,
@@ -414,7 +411,11 @@ impl DeviceOp {
             return Err(WriteError::DeviceNotFound);
         }
         let turn = self.access.transport_turns.turn_for(&self.route);
-        let _lease = self.access.receiver_access.acquire_for_io().await;
+        let _lease = self
+            .access
+            .receiver_access
+            .acquire_for_io(&self.route)
+            .await;
         after_transport_turn(&turn, async {
             timed(op, async { f(self.reach(op).await?).await }).await
         })
@@ -447,7 +448,11 @@ impl DeviceOp {
             return Err(WriteError::DeviceNotFound);
         }
         let turn = self.access.transport_turns.turn_for(&self.route);
-        let _lease = self.access.receiver_access.acquire_for_io().await;
+        let _lease = self
+            .access
+            .receiver_access
+            .acquire_for_io(&self.route)
+            .await;
         within_turn(
             ticket,
             &turn,
@@ -464,9 +469,9 @@ impl DeviceOp {
     /// receiver, resolve the channel and give `write` the whole
     /// `WRITE_TIMEOUT`.
     ///
-    /// The wait comes before the lease. The lease is a fair `RwLock`, so
-    /// waiting while holding it could deadlock: a queued pairing session
-    /// would block the earlier write's lease, which waits for this one.
+    /// The wait comes before the lease. Waiting while holding it could
+    /// deadlock: a queued pairing session blocks new leases, so the earlier
+    /// write would wait for it, and it would wait for this one.
     pub(crate) async fn run_in_order<W, WriteFut, T>(
         self,
         op: HidppOperation,
@@ -483,7 +488,11 @@ impl DeviceOp {
         let turn = self.access.transport_turns.turn_for(&self.route);
         ticket
             .in_order(|| async {
-                let _lease = self.access.receiver_access.acquire_for_io().await;
+                let _lease = self
+                    .access
+                    .receiver_access
+                    .acquire_for_io(&self.route)
+                    .await;
                 after_transport_turn(&turn, async {
                     timed(op, async { write(self.reach(op).await?).await }).await
                 })
@@ -552,11 +561,12 @@ impl DeviceOp {
             claim,
         };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
+            let _lease =
+                tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io(&route))
+                    .await
+                    .map_err(|_| WriteError::RequestTimedOut {
+                        operation: HidppOperation::Lighting,
+                    })?;
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }
@@ -598,12 +608,14 @@ impl DeviceOp {
             device_io,
             ..
         } = self.access;
-        openlogi_hid::lighting::LightingJob::spawn(&self.route, move |_| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
+        let route = self.route;
+        openlogi_hid::lighting::LightingJob::spawn(&route.clone(), move |_| async move {
+            let _lease =
+                tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io(&route))
+                    .await
+                    .map_err(|_| WriteError::RequestTimedOut {
+                        operation: HidppOperation::Lighting,
+                    })?;
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }
@@ -671,6 +683,24 @@ impl DeviceOp {
         );
     }
 
+    /// [`Self::spawn_timed_write`] for a write of configured values, which
+    /// stands aside for an exclusive operation and can then run again (see
+    /// [`replay`]).
+    fn spawn_replay<F, T>(
+        self,
+        label: &'static str,
+        write: F,
+        log: impl FnOnce(Result<Result<T, WriteError>, Elapsed>) + Send + 'static,
+    ) where
+        F: AsyncFn(&DeviceOp) -> Result<Result<T, WriteError>, Elapsed> + Send + 'static,
+    {
+        self.spawn_leased(
+            label,
+            move |op| async move { replay(&op, write).await },
+            log,
+        );
+    }
+
     /// [`Self::spawn_write`] for a write that bounds its own device I/O, as
     /// `tokio::time::timeout` would: one that first waits its turn behind
     /// the device's earlier writes (see [`within_turn`]) must not spend its
@@ -685,7 +715,7 @@ impl DeviceOp {
         F: FnOnce(DeviceOp) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Result<T, WriteError>, Elapsed>>,
     {
-        let _ = self.spawn_leased_write(label, None, f, log);
+        self.spawn_leased(label, |op| leased_after_turn(op, None, f), log);
     }
 
     /// [`Self::spawn_timed_write`] for a write that must land after every
@@ -702,31 +732,31 @@ impl DeviceOp {
         F: FnOnce(DeviceOp) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Result<T, WriteError>, Elapsed>>,
     {
-        let _ = self.spawn_leased_write(label, Some(ticket), f, log);
+        self.spawn_leased(label, |op| leased_after_turn(op, Some(ticket), f), log);
     }
 
-    fn spawn_leased_write<F, Fut, T>(
+    /// Run `write`, which leases the receiver itself, on the background
+    /// worker. It answers `None` when it did not run because host device I/O
+    /// was suspended.
+    fn spawn_leased<F, Fut, T>(
         self,
         label: &'static str,
-        ticket: Option<WriteTicket>,
-        f: F,
+        write: F,
         log: impl FnOnce(Result<Result<T, WriteError>, Elapsed>) + Send + 'static,
-    ) -> bool
-    where
+    ) where
         F: FnOnce(DeviceOp) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Result<T, WriteError>, Elapsed>>,
+        Fut: Future<Output = Option<Result<Result<T, WriteError>, Elapsed>>>,
     {
         match self.resolve() {
             Ok(shared) => drop(shared),
             Err(reason) => {
                 debug!(route = %self.route, label, %reason, "background write skipped");
-                return false;
+                return;
             }
         }
-        submit_background_write(label, move || {
+        let _ = submit_background_write(label, move || {
             tokio::task::spawn_local(async move {
-                let result = leased_after_turn(self, ticket, f).await;
-                if let Some(result) = result {
+                if let Some(result) = write(self).await {
                     log(result);
                 } else {
                     debug!(
@@ -735,14 +765,15 @@ impl DeviceOp {
                     );
                 }
             });
-        })
+        });
     }
 }
 
 /// Log how one bounded background write ended. Only the success line differs
 /// between writes, because it carries the value written, so `written` logs
 /// it. A failed write and one that timed out (an asleep or unresponsive
-/// device) both warn, naming `what` and the device.
+/// device) both warn, naming `what` and the device. A device that left before
+/// the write's turn, as after a host switch, is nothing to warn about.
 fn log_outcome<T>(
     index: u8,
     what: &str,
@@ -751,6 +782,9 @@ fn log_outcome<T>(
 ) {
     match result {
         Ok(Ok(value)) => written(value),
+        Ok(Err(WriteError::DeviceNotFound)) => {
+            debug!(index, "{what} skipped: nothing to write to");
+        }
         Ok(Err(error)) => warn!(index, ?error, "{what} failed"),
         Err(_) => warn!(index, "{what} timed out (device asleep/unresponsive)"),
     }
@@ -895,9 +929,9 @@ pub(crate) fn switch_host_in_background(
 pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on: bool) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
-    op.spawn_timed_write(
+    op.spawn_replay(
         "Fn-lock write",
-        move |op| async move {
+        async move |op: &DeviceOp| {
             within_turn(
                 &ticket,
                 &turn,
@@ -934,9 +968,9 @@ pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on:
 pub(crate) fn write_force_sensing_in_background(op: DeviceOp, ticket: WriteTicket, force: u16) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
-    op.spawn_timed_write(
+    op.spawn_replay(
         "press-force write",
-        move |op| async move {
+        async move |op: &DeviceOp| {
             within_turn(
                 &ticket,
                 &turn,
@@ -993,16 +1027,16 @@ pub(crate) fn write_pointer_speed_in_background(
 ) {
     let index = op.route.device_index();
     let turn = op.access.transport_turns.turn_for(&op.route);
-    op.spawn_timed_write(
+    op.spawn_replay(
         "pointer-speed write",
-        move |op| async move {
+        async move |op: &DeviceOp| {
             within_turn(
                 &ticket,
                 &turn,
                 || async {
                     let started = tokio::time::Instant::now();
                     let shared = op.resolve()?;
-                    if let Some(before) = before
+                    if let Some(before) = &before
                         && before.get().is_none()
                     {
                         before.set(openlogi_hid::get_dpi_info_on(&shared).await?.current);
@@ -1143,10 +1177,14 @@ pub(crate) fn keep_os_layout_in_background(
     key: String,
 ) {
     let index = op.route.device_index();
-    op.spawn_write(
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_replay(
         "OS layout write",
-        move |c| async move {
-            openlogi_hid::keep_os_layout_on(&c, host, || kept.contains(&key)).await
+        async move |op: &DeviceOp| {
+            timed_on_current_channel(op, &turn, async |shared| {
+                openlogi_hid::keep_os_layout_on(&shared, host, || kept.contains(&key)).await
+            })
+            .await
         },
         move |result| {
             log_outcome(index, "OS layout write", result, |outcome| {
@@ -1204,10 +1242,9 @@ impl<F: FnOnce(Vec<LeadCookie>)> Drop for UnconfirmedReleases<F> {
 /// run `f`. Returns `None`, without running `f`, when host device I/O was
 /// suspended by then.
 ///
-/// The wait comes before the lease. The lease is a fair `RwLock`, so a write
-/// that waited while it held the lease would block a queued pairing session,
-/// and the pairing session would block the earlier write that this one waits
-/// for.
+/// The wait comes before the lease. A write that waited while it held the
+/// lease would block a queued pairing session, and the pairing session would
+/// block the earlier write that this one waits for.
 async fn leased_after_turn<F, Fut>(
     op: DeviceOp,
     ticket: Option<WriteTicket>,
@@ -1218,7 +1255,7 @@ where
     Fut: Future,
 {
     let leased = || async move {
-        let _lease = op.access.receiver_access.acquire_for_io().await;
+        let _lease = op.access.receiver_access.acquire_for_io(&op.route).await;
         if !op.access.device_io.allows_io() {
             return None;
         }
@@ -1227,6 +1264,32 @@ where
     match ticket {
         Some(ticket) => ticket.in_order(leased).await,
         None => leased().await,
+    }
+}
+
+/// Run `write`, which sets configured values, under a receiver lease. Returns
+/// `None`, without running `write`, when host device I/O was suspended by then.
+///
+/// `write` stands aside for an exclusive operation that wants the device: it
+/// stops where it is, even while it waits for an answer, and starts over once
+/// the operation ends. An answer lost while the link came up would otherwise
+/// hold the lease for the whole [`WRITE_TIMEOUT`], longer than a Flow crossing
+/// waits. `write` must therefore be safe to repeat: setting a value is, and
+/// toggling one is not.
+async fn replay<T>(op: &DeviceOp, write: impl AsyncFn(&DeviceOp) -> T) -> Option<T> {
+    let receiver_access = &op.access.receiver_access;
+    loop {
+        let _lease = receiver_access.acquire_for_io(&op.route).await;
+        if !op.access.device_io.allows_io() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = receiver_access.requested_for(&op.route) => {
+                debug!(route = %op.route, "settings write stands aside for an exclusive operation");
+            }
+            written = write(op) => return Some(written),
+        }
     }
 }
 
@@ -1357,19 +1420,18 @@ impl VolatileMouseSettings {
 /// Re-apply every volatile mouse setting for `op`'s device on a **single**
 /// background thread, sequentially, on the current inventory-owned channel.
 ///
-/// Agent-start reapply used to fire DPI / SmartShift / wheel-mode each on its
-/// own thread, and each opened a fresh HID++ channel when capture was not yet
-/// ready. Concurrent opens of the same Bolt/Unifying node share the OS input
+/// This deliberately does NOT decompose into one [`DeviceOp::detach`] call per
+/// setting. Concurrent opens of the same Bolt/Unifying node share the OS input
 /// stream while correlating responses only by software id — they cross-talk and
-/// produce the intermittent SmartShift `InvalidArgument` seen in #485. One
-/// sequential writer removes that self-race, so this deliberately does NOT
-/// decompose into three [`DeviceOp::detach`] calls: the lease is held for the
-/// whole sequence, and every write below runs on the one OS thread spawned
-/// here. Each write resolves the current channel only after it holds the
-/// transport turn, so a connection retired while the sequence is queued is
-/// not pinned. Takes `op` by reference (unlike every other function here)
-/// because it only ever reads its fields — it never hands the operation
-/// itself to [`DeviceOp::run`] or [`DeviceOp::detach`].
+/// produce the intermittent SmartShift `InvalidArgument` seen in #485. So the
+/// lease is held for the whole sequence, and every write below runs on the one
+/// OS thread spawned here. When an exclusive operation wants the mouse, the
+/// sequence stops and starts over afterwards (see [`replay`]). Each write
+/// resolves the current channel only after it holds the transport turn, so a
+/// connection retired while the sequence is queued is not pinned. Takes `op` by
+/// reference (unlike every other function here) because it only ever reads its
+/// fields — it never hands the operation itself to [`DeviceOp::run`] or
+/// [`DeviceOp::detach`].
 ///
 /// The report rate is the one setting here the GUI also writes on its own, so
 /// its write is numbered in `report_rate_order` now, as the reapply is
@@ -1398,71 +1460,70 @@ pub(crate) fn reapply_mouse_volatile_in_background(
     // Numbered only once the reapply will run: a ticket that never writes
     // would still supersede a pick already waiting for its turn.
     let report_rate = report_rate.map(|rate| (rate, report_rate_order.request(&op.route)));
-    let access = op.access.clone();
-    let route = op.route.clone();
-    let index = route.device_index();
+    let op = DeviceOp {
+        access: op.access.clone(),
+        route: op.route.clone(),
+        unit: None,
+    };
+    let index = op.route.device_index();
+    let turn = op.access.transport_turns.turn_for(&op.route);
     let capture_plans = capture_plans.clone();
     let _ = submit_background_write("volatile reapply", move || {
         tokio::task::spawn_local(async move {
-            let _lease = access.receiver_access.acquire_for_io().await;
-            if !access.device_io.allows_io() {
+            let reapplied = replay(&op, async |op: &DeviceOp| {
+                if let Some(change) = wheel {
+                    let result = timed_on_current_channel(op, &turn, |shared| {
+                        reapply_native_wheel(change, shared, &capture_plans, &op.access)
+                    })
+                    .await;
+                    log_wheel_result(index, change, result);
+                }
+                if let Some(dpi) = dpi {
+                    let result = timed_on_current_channel(op, &turn, |shared| async move {
+                        openlogi_hid::set_dpi_on(&shared, dpi).await
+                    })
+                    .await;
+                    log_outcome(index, "DPI write", result, |()| {
+                        debug!(index, %dpi, "DPI written to device");
+                    });
+                }
+                if let Some((rate, ticket)) = &report_rate {
+                    let result = within_turn(
+                        ticket,
+                        &turn,
+                        || async {
+                            let shared = op.resolve()?;
+                            openlogi_hid::set_report_rate_on(&shared, *rate)
+                                .await
+                                .map(Some)
+                        },
+                        || async { Ok(None) },
+                    )
+                    .await;
+                    log_outcome(index, "report-rate write", result, |info| {
+                        if let Some(info) = info {
+                            debug!(index, rate = %info.current, "report rate written to device");
+                        } else {
+                            debug!(index, %rate, "report-rate reapply superseded by a newer write");
+                        }
+                    });
+                }
+                if let Some(ss) = smartshift {
+                    let result = timed_on_current_channel(op, &turn, |shared| async move {
+                        openlogi_hid::set_smartshift_on(&shared, ss).await
+                    })
+                    .await;
+                    log_outcome(index, "SmartShift write", result, |()| {
+                        debug!(index, status = ?ss, "SmartShift config written");
+                    });
+                }
+            })
+            .await;
+            if reapplied.is_none() {
                 debug!(
                     index,
                     "host device I/O suspended — volatile reapply skipped"
                 );
-                return;
-            }
-            let op = DeviceOp {
-                access,
-                route,
-                unit: None,
-            };
-            let turn = op.access.transport_turns.turn_for(&op.route);
-            if let Some(change) = wheel {
-                let result = timed_on_current_channel(&op, &turn, |shared| {
-                    reapply_native_wheel(change, shared, &capture_plans, &op.access)
-                })
-                .await;
-                log_wheel_result(index, change, result);
-            }
-            if let Some(dpi) = dpi {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_dpi_on(&shared, dpi).await
-                })
-                .await;
-                log_outcome(index, "DPI write", result, |()| {
-                    debug!(index, %dpi, "DPI written to device");
-                });
-            }
-            if let Some((rate, ticket)) = report_rate {
-                let result = within_turn(
-                    &ticket,
-                    &turn,
-                    || async {
-                        let shared = op.resolve()?;
-                        openlogi_hid::set_report_rate_on(&shared, rate)
-                            .await
-                            .map(Some)
-                    },
-                    || async { Ok(None) },
-                )
-                .await;
-                log_outcome(index, "report-rate write", result, |info| {
-                    if let Some(info) = info {
-                        debug!(index, rate = %info.current, "report rate written to device");
-                    } else {
-                        debug!(index, %rate, "report-rate reapply superseded by a newer write");
-                    }
-                });
-            }
-            if let Some(ss) = smartshift {
-                let result = timed_on_current_channel(&op, &turn, |shared| async move {
-                    openlogi_hid::set_smartshift_on(&shared, ss).await
-                })
-                .await;
-                log_outcome(index, "SmartShift write", result, |()| {
-                    debug!(index, status = ?ss, "SmartShift config written");
-                });
             }
         });
     });
@@ -1690,11 +1751,14 @@ pub fn write_scroll_wheel_mode_in_background(
     capture_plans: SharedCapturePlans,
 ) {
     let index = op.route.device_index();
-    let route = op.route.clone();
-    op.spawn_write(
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    op.spawn_replay(
         "wheel mode write",
-        move |shared| async move {
-            write_native_wheel_mode(change, &shared, &capture_plans, &route).await
+        async move |op: &DeviceOp| {
+            timed_on_current_channel(op, &turn, async |shared| {
+                write_native_wheel_mode(change, &shared, &capture_plans, &op.route).await
+            })
+            .await
         },
         move |result| log_wheel_result(index, change, result),
     );
@@ -1734,7 +1798,6 @@ async fn reapply_native_wheel(
                 ..
             })
     ) && access.device_io.allows_io()
-        && !access.receiver_access.exclusive_requested()
         && access.registry.is_current(&shared)
     {
         debug!(
@@ -2375,7 +2438,7 @@ mod tests {
             &WriteOrder::default(),
             &no_capture_plans(),
         );
-        wait_until_a_worker_holds_the_receiver(&receiver_access).await;
+        wait_for_worker_lease(&receiver_access, &published.route, true).await;
 
         published.retire_original().await;
         assert!(
@@ -2384,13 +2447,8 @@ mod tests {
         );
 
         drop(held);
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            receiver_access
-                .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
-        )
-        .await
-        .expect("reapply finishes without a connection instead of writing the retired one");
+        // It finishes without a connection instead of writing the retired one.
+        wait_for_worker_lease(&receiver_access, &published.route, false).await;
         assert!(published.retired.upgrade().is_none());
     }
 
@@ -2471,7 +2529,7 @@ mod tests {
                 &plans,
             ),
         }
-        wait_until_a_worker_holds_the_receiver(&receiver_access).await;
+        wait_for_worker_lease(&receiver_access, &published.route, true).await;
         publish.send_replace(wheel_publication(&published.route, divert_while_queued));
         let written = || {
             published
@@ -2483,13 +2541,7 @@ mod tests {
         };
         let before = written();
         drop(held);
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            receiver_access
-                .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
-        )
-        .await
-        .expect("the queued write finishes");
+        wait_for_worker_lease(&receiver_access, &published.route, false).await;
         written() - before
     }
 
@@ -2747,24 +2799,16 @@ mod tests {
         ]
     }
 
-    async fn wait_until_a_worker_holds_the_receiver(access: &ReceiverAccess) {
+    /// Wait until the background worker holds its lease on `route`, or, when
+    /// not `held`, until it is done with it.
+    async fn wait_for_worker_lease(access: &ReceiverAccess, route: &DeviceRoute, held: bool) {
         tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let attempt = tokio::time::timeout(
-                    Duration::from_millis(20),
-                    access
-                        .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
-                )
-                .await;
-                if attempt.is_err() {
-                    break;
-                }
-                drop(attempt);
-                tokio::task::yield_now().await;
+            while access.is_shared(route) != held {
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
-        .expect("the reapply thread reaches the transport queue");
+        .expect("the background write leases the receiver and finishes in time");
     }
 
     /// The timeout every [`DeviceOp::run`] call relies on: a write that never

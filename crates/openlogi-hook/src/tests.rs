@@ -167,9 +167,7 @@ fn source_is_remappable_policy() {
 }
 
 /// On unsupported targets (not macOS, Linux, or Windows), `Hook::start`
-/// returns `Unsupported`. The cfg predates the Windows port (#167) — Windows
-/// belongs with the supported targets below, where this stale form made
-/// `cargo test` fail on every real Windows box.
+/// returns `Unsupported`.
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupported_start_returns_unsupported() {

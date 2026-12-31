@@ -109,8 +109,7 @@ pub fn reveal_cache_in_file_manager() {
 }
 
 /// Open `path` in the platform file manager. `opener` dispatches per OS
-/// (Finder / Explorer / xdg-open), so no `#[cfg]` split — the old macOS-only
-/// gating left the Settings → Assets "Open" button silently dead elsewhere.
+/// (Finder / Explorer / xdg-open), so this needs no `#[cfg]` split.
 fn open_in_file_manager(path: &Path) {
     if let Err(e) = opener::open(path) {
         warn!(error = %e, "could not open cache dir in the file manager");
@@ -637,8 +636,8 @@ fn resolve_metadata(
 /// 3. Suffix match on the bare bolt PID — covers devices like MX
 ///    Master 4 where Logi's registry prefix doesn't line up with HID++
 ///    `extended_model_id` (registry: `"2b042"`, device reports
-///    `ext=01 + b042`). Safe in practice because Logitech reserves PID
-///    ranges per product family.
+///    `ext=01 + b042`). Depots that share a PID are told apart by the
+///    firmware `codename`.
 /// 4. Firmware `codename` ↔ registry `displayName` (case-insensitive): exact
 ///    first, then the codename's model words ([`find_by_model_words`]).
 ///    Last resort for devices whose live PID is absent from the registry
@@ -665,7 +664,10 @@ pub(crate) fn resolve_in_index<'a>(
         return Some((depot, entry));
     }
     let suffix = suffix_candidates(model);
-    if let Some(hit) = suffix.iter().find_map(|m| index.find_by_model_id_suffix(m)) {
+    if let Some(hit) = suffix
+        .iter()
+        .find_map(|m| index.find_by_model_id_suffix(m, codename))
+    {
         debug!(depot = hit.0, "asset matched via bolt-pid suffix fallback");
         return Some(hit);
     }

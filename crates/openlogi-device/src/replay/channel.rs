@@ -475,7 +475,7 @@ impl ReplayRawHidChannel {
     }
 
     /// Present a scripted receiver's product id to HID++ receiver detection.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn presenting_as(mut self, product_id: u16) -> Self {
         self.product_id = product_id;
         self

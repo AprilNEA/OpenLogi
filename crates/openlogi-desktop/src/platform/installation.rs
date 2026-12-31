@@ -87,6 +87,17 @@ pub enum Installation {
 
 impl Global for Installation {}
 
+impl Installation {
+    /// Whether this copy is, or may turn out to be, the portable Windows ZIP.
+    /// True until the probe completes.
+    pub(crate) fn may_be_portable(self) -> bool {
+        matches!(
+            self,
+            Self::Detecting | Self::Detected(InstallationSource::WindowsPortable)
+        )
+    }
+}
+
 impl InstallationSource {
     /// Inspect this process's executable. Does no network I/O or installation writes.
     pub fn detect() -> Self {
@@ -127,5 +138,21 @@ fn same_path(left: &Path, right: &Path) -> bool {
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A found update must not install on quit before the probe has ruled out
+    /// a portable copy.
+    #[test]
+    fn a_copy_may_be_portable_until_the_probe_says_otherwise() {
+        assert!(Installation::Detecting.may_be_portable());
+        assert!(Installation::Detected(InstallationSource::WindowsPortable).may_be_portable());
+        for source in [InstallationSource::WindowsMsi, InstallationSource::Unknown] {
+            assert!(!Installation::Detected(source).may_be_portable());
+        }
     }
 }

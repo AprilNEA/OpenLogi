@@ -33,168 +33,12 @@ pub use succession::Identity;
 /// Independent of the crate version. The GUI checks it via
 /// [`Agent::protocol_version`] on connect and refuses to drive a mismatch
 /// (transient only: both binaries ship in one `.app` and update atomically).
+/// The note below covers the current version only; git history has the earlier
+/// ones.
 ///
-/// v2: `AgentStatus::inventory_ready` added.
-/// v3: `inventory_ready` widened to [`InventoryHealth`] (adds `Unavailable`).
-/// v4: [`Agent::snapshot`] added for atomic status + inventory polling.
-/// v5: [`PairingUpdate::Failed`] carries a typed [`PairingFailure`].
-/// v6: `Capabilities::scroll_inversion` added.
-/// v7: pairing commands return typed acceptance errors.
-/// v8: [`WriteError`] carries typed HID++ operation failures.
-/// v9: `poll_event_monitor` appended + [`MonitorEvent`] (live event monitor).
-/// v10: `Capabilities::hires_wheel` appended.
-/// v11: standalone raw-HID inventory, camera state, and light methods appended.
-/// v12: standalone registry model identity appended to `StandaloneDevice`.
-/// v13: `Capabilities::thumbwheel` appended.
-/// v14: Actions Ring RPCs and haptic capability fields appended.
-/// v15: custom Actions Ring presentation icons and locale appended.
-/// v16: `ActionRingPresentation::literal` inserted (custom labels render
-///      verbatim instead of passing through localization).
-/// v17: `reload_config` returns a typed parse/validation result.
-/// v18: `identity` appended (supervised helpers bind to one agent run).
-/// v19: `observe` appended (level-triggered state channel; see [`Agent::observe`]).
-/// v20: `AgentSnapshot::pairing` appended — the pairing session is state now,
-///      not a stream of steps (see [`PairingPhase`]).
-/// v21: `observe_action_ring` appended — the showing ring is state too (see
-///      [`RingObservation`]).
-/// v22: DPI scalar values use the validated [`Dpi`] type end to end.
-/// v23: SmartShift writes carry one typed [`SmartShiftStatus`] value.
-/// v24: `StandaloneDevice::registry_model_id` is always encoded (bincode fix).
-/// v25: `AgentStatus::input_monitoring_granted` appended.
-/// v26: `AgentStatus::hid_open_failures` appended.
-/// v27: `AgentSnapshot::foreground` appended — the frontmost application the
-///      agent matches per-app profiles against, plus the ones it saw recently.
-/// v28: `Action::HoldShortcut` appended for lifecycle-held keyboard output.
-/// v29: `Agent::declare_client` + [`ClientKind`] appended — typed demand for
-///      the macOS dormancy gate.
-/// v30: `Agent::read_wheel` and `Agent::read_backlight` appended.
-/// v31: `Capabilities::dpi_gestures` appended.
-/// v32: `Agent::read_fn_lock`, `Agent::set_fn_lock` and
-///      `HidppOperation::ReadFnLock` appended.
-/// v33: `Agent::unpair_device` appended.
-/// v34: `KeyCombo` gains the Super modifier bit (`Super`, `Win`, `Meta`).
-/// v35: `HidppOperation::{ReadPointerScaling, WritePointerScaling}` appended.
-/// v36: `Action::TapKeyHoldingModifiers` appended for switcher-style output
-///      that holds the modifiers and taps the ordinary key once;
-///      `WriteError::{DpiUnsupported, DpiNotApplied}` appended — `set_dpi`
-///      rejects unsupported values and reports a write the device kept;
-///      `BatteryInfo::percentage` became `Option<u8>` — `None` when the
-///      device reports only a level (a `0x1004` without the state-of-charge
-///      capability) or has no reading yet; `PairedDevice::settings_revision`
-///      appended — it moves when the device reports a setting changed on it;
-///      `FnLockState::default_fn_lock` became `Option<bool>` — `None` for a
-///      `0x40a0` keyboard, which reports no default;
-///      `WriteError::HapticWaveformUnsupported` appended — a haptic play of a
-///      waveform the device does not advertise is refused before it is sent;
-///      `Capabilities::os_layout` and `HidppOperation::WriteOsLayout`
-///      appended — a `0x4531` keyboard whose platform software can set is kept
-///      on the host OS's key layout; `Agent::{read_report_rate,
-///      set_report_rate}`, `Capabilities::report_rate`,
-///      `HidppOperation::{ReadReportRate, WriteReportRate}` and
-///      `WriteError::{ReportRateUnsupported, ReportRateNotApplied}` appended —
-///      the `0x8061`/`0x8060` report rate in hertz; `BacklightState::{power_save,
-///      controls}` and `WriteError::{BacklightChangeUnsupported,
-///      BacklightNotApplied}` appended — `0x1982` battery saving and the
-///      backlight changes a keyboard offers; `Agent::set_backlight` and
-///      `Capabilities::backlight` appended — the keyboard backlight set from
-///      the settings app; `WriteError::HapticsUnavailable` appended — a
-///      haptic play is refused before it is sent while the device reports a
-///      non-zero `0x19b0` haptic status; `Agent::{read_easy_switch_hosts,
-///      rename_easy_switch_host}`, `Capabilities::easy_switch`,
-///      `HidppOperation::{ReadHosts, RenameHost}` and
-///      `WriteError::{HostRenameUnsupported, HostSlotEmpty, HostNameRejected,
-///      HostNameNotApplied}` appended — the `0x1815` Easy-Switch host names
-///      and OS, and renaming a slot's computer.
-/// v37: `Capabilities::virtual_thumbwheel` appended — Back/Forward can hold
-///      the main wheel as a virtual thumb wheel; `AgentSnapshot::lights`
-///      appended — what each standalone light reached over HID++ `0x1990`
-///      reads back, and the settings changed on the light itself;
-///      `Agent::reload_saved_config` appended — the reload after a save of
-///      the settings app, with the revision of the file it wrote. It keeps a
-///      change made on a light unless the save holds its value, removes the
-///      control's value, or the user chose that control. A file at another
-///      revision loads as a plain reload. `Agent::observe_backlight`
-///      appended — the level a keyboard's backlight keys set, for the
-///      overlay's transient indicator. `Agent::observe_notices`,
-///      [`NoticeObservation`], [`Notice`] and [`NoticeKind`] appended —
-///      the notices the overlay shows, first among them a device's low
-///      battery. `Agent::observe_lock_keys`, [`LockKeyObservation`] and
-///      [`LockKeyChange`] appended — the lock key a keyboard turned on or
-///      off over HID++ `0x4220`, for the overlay's transient indicator.
-/// v38: `AgentStatus::secure_input` and [`SecureInput`] appended — whether
-///      macOS Secure Event Input is hiding key presses from the hook, and
-///      the app macOS attributes it to. `Capabilities::pointer_scaling`
-///      appended — a mouse without adjustable DPI whose speed HID++ `0x2205`
-///      scales; `Agent::{read_pointer_speed, set_pointer_speed}` appended —
-///      that speed read and set from the settings app;
-///      `Action::TogglePrecisionMode` appended — precision mode bound to a
-///      button; `HidppOperation::WriteLed` appended — the `0x1300` DPI LED
-///      that precision mode lights. `ReceiverSelector::ReceiverUid`
-///      appended — a pairing target matched by receiver product ID and
-///      unique ID, never falling back to another receiver.
-/// v39: `AgentStatus::virtual_keyboard` and [`VirtualKeyboardStatus`]
-///      appended — whether the agent types synthesized keys on its macOS
-///      virtual HID keyboard.
-/// v40: `Capabilities::force_sensing` appended — a force-sensing button,
-///      the MX Master 4's Haptic Sense Panel, whose press force HID++
-///      `0x19c0` lets software change; `Agent::{read_force_sensing,
-///      set_force_sensing}` appended — that force read and set from the
-///      settings app, with [`ForceSensingInfo`];
-///      `HidppOperation::{ReadForceSensing, WriteForceSensing}` and
-///      `WriteError::{ForceSensingUnchangeable, ForceSensingNotApplied}`
-///      appended.
-/// v41: Disable Keys capability and read/write methods appended after the
-///      v40 press-force methods, together with raw-preserving masks and
-///      guarded-write/superseded errors; `Agent::reload_saved_config_with_verdict`
-///      and [`SavedConfigVerdict`] appended, so a GUI distinguishes its accepted
-///      saved revision from an external edit that replaced it before reload.
-///      `BacklightControls` became the bit set of the changes the keyboard
-///      offers, and `BacklightState::duration` and
-///      `BacklightChange::Duration` appended — the `0x1982` backlight
-///      timer, five-second steps up to two hours.
-/// v42: `KeyboardUsage` accepts Insert (`0x49`) and Print Screen (`0x46`),
-///      so a `KeyCombo` can carry a usage a v41 agent rejects.
-/// v43: `Capabilities::{onboard_profiles, button_spy}`, the `NextDpiPreset`,
-///      `PreviousDpiPreset`, `DpiShift` and `GShift` actions,
-///      `Agent::read_onboard`, `HidppOperation::ReadOnboard` and
-///      `PairingFailure::ReceiverFull` appended — G-series onboard memory,
-///      host mode and G-Shift. `HidppOperation::WriteKeyImage` appended after
-///      them — an image written to one of the MX Creative Keypad's LCD keys;
-///      `Action::{PreviousKeypadPage, NextKeypadPage}` appended after the
-///      G-series actions, and `ButtonId` grid keys gain page-qualified names
-///      (`page2:gridMiddle`) — the keypad's binding pages. `PairedDevice::hidpp10`
-///      appended, so the GUI can tell a HID++ 1.0 device from one it never
-///      probed.
-/// v44: `Agent::switch_host`, `WriteError::HostOutOfRange` and
-///      `HidppOperation::ChangeHost` appended — software-initiated `0x1814`
-///      host switching of one device. `AgentSnapshot::flow` appended —
-///      whether Flow is enabled, and the coarse link state of each
-///      configured peer. `Capabilities::sidetone`,
-///      `HidppOperation::{ReadSidetone, WriteSidetone}` and
-///      `Agent::{read_sidetone, set_sidetone}` appended after them — a
-///      headset's HID++ `0x8300` sidetone level, as a [`SidetoneLevel`].
-///      `FlowStatus::pairing` with [`FlowPairingPhase`], and
-///      `Agent::{read_flow_identity, start_flow_pairing, pair_flow_peer,
-///      confirm_flow_pairing, cancel_flow_pairing, stop_flow_pairing}`
-///      appended after those — pairing another computer for Flow.
-/// v45: `Agent::action_ring_unhover` appended — the ring's held trigger
-///      chooses on release, so the overlay reports the pointer leaving every
-///      slot as well as entering one. `ActionRingInvocation::size` appended,
-///      the size the overlay draws the ring at.
-/// v46: `Capabilities::{g_keys, m_keys, macro_record}` appended — a G-series
-///      keyboard's HID++ `0x8010` G-keys, `0x8020` M-keys and `0x8030` MR
-///      key. `ButtonId::{GKey, ModeKey}` appended — the G1–G5 slot of an M
-///      profile and M1–M3/MR. `Capabilities::change_host` appended after
-///      them — `0x1814` ChangeHost without `0x1815` HostsInfo.
-///      `Action::HoldModifier` appended for bare-modifier holds.
-///      `AgentSnapshot::config_revision` appended — the revision of
-///      `config.toml` the agent last loaded, so the settings app learns of
-///      a save another writer made.
-///      `Action::{EasySwitchChannel1, EasySwitchChannel2, EasySwitchChannel3}`
-///      and `ActionRingIcon::{Channel1, Channel2, Channel3}` appended after
-///      them — a device's move to another Easy-Switch channel, bound to a
-///      button or an Actions Ring slot.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
+///      pointer off a screen edge cannot switch from this computer.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to
@@ -377,6 +221,26 @@ pub struct FlowStatus {
     /// enabled. `None` while pairing is closed: never started, stopped,
     /// expired, or lost with an agent restart. See [`FlowPairingPhase`].
     pub pairing: Option<FlowPairingPhase>,
+    /// Why moving the pointer off a screen edge cannot switch from this
+    /// computer, or `None` while nothing is known to stop it. Other computers
+    /// can switch to this one either way. See [`FlowEdgeOff`].
+    pub edge_off: Option<FlowEdgeOff>,
+}
+
+/// Why moving the pointer off a screen edge cannot switch from this computer.
+///
+/// Append new variants only: the enum crosses the bincode IPC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlowEdgeOff {
+    /// The session does not let OpenLogi read the pointer: a Wayland
+    /// session, or no display.
+    NoPointer,
+    /// `capture_mouse_events = false` keeps the OS mouse hook off, so
+    /// pointer motion never reaches Flow.
+    MouseCaptureOff,
+    /// The OS mouse hook is not running: Accessibility is not granted on
+    /// macOS, or the hook could not start.
+    NoMouseHook,
 }
 
 /// One configured Flow peer and the state of its session.

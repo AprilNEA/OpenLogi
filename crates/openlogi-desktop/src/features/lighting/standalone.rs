@@ -3,6 +3,8 @@
 use crate::state::{AppState, DeviceKey, DeviceRecord, LightCommandStatus, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::Toggle;
+#[cfg(target_os = "macos")]
+use crate::ui::components::setting_text;
 use crate::ui::slider_row::SliderRow;
 
 use super::visual::LightView;
@@ -307,22 +309,13 @@ fn camera_automation(current: LightSettings, pal: Palette) -> impl IntoElement {
         .bg(pal.muted)
         .p_3()
         .child(
-            v_flex()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(tr!("lighting.auto_on_with_camera")),
-                )
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(tr!("lighting.camera_light_auto_description")),
-                ),
+            setting_text(
+                pal,
+                tr!("lighting.auto_on_with_camera"),
+                tr!("lighting.camera_light_auto_description"),
+            )
+            .flex_1()
+            .min_w_0(),
         )
         .child(
             Toggle::new("standalone-light-camera-automation")

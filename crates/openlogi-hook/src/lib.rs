@@ -53,11 +53,12 @@ pub use probe::{DesktopPoint, DisplayBounds, PointerProbe, PointerState, WarpErr
 /// sources (IOKit, evdev) hand it back as a `u32`.
 pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u32;
 
-/// Cursor position in the operating system's global screen coordinate space,
-/// scaled so it lines up with GPUI's own logical (DIP) display bounds — the
-/// Windows backend divides physical `GetCursorPos` pixels by the cursor's
-/// monitor DPI scale to match; macOS `CGEvent` points and Linux root-window
-/// coordinates are already resolution-independent.
+/// Cursor position in the operating system's global screen coordinate space.
+/// The Windows backend divides physical `GetCursorPos` pixels by the cursor's
+/// monitor DPI scale to line up with GPUI's logical (DIP) display bounds, and
+/// macOS `CGEvent` points already do. Linux root-window coordinates are
+/// physical pixels: GPUI's X11 bounds are those divided by its scale factor,
+/// which `x11_root_size` lets a caller recover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorPosition {
     /// Horizontal screen coordinate.
@@ -255,10 +256,7 @@ pub struct KeyEvent {
     pub modifiers: KeyModifiers,
 }
 
-/// Anything the OS hook can observe. `Mouse` preserves the existing callback
-/// payload; `Key` is the keyboard path added by the function-key remapper.
-/// Wrapping both in a union means `Hook::start`'s callback widens once and
-/// stays stable as further event classes arrive.
+/// Anything the OS hook can observe.
 #[derive(Clone, Debug)]
 pub enum HookEvent {
     /// Mouse button / scroll / move event.
@@ -563,15 +561,15 @@ impl Hook {
     /// Install the input hook and start delivering events to `cb`.
     ///
     /// The callback runs on a private background thread for every mouse
-    /// button, scroll, or (macOS / Windows) keyboard event. It must return
+    /// button, scroll, or keyboard event. On Linux the only keyboard events are
+    /// the function-row keys of a grabbed mouse node. It must return
     /// [`EventDisposition`] quickly — blocking it stalls input delivery
     /// system-wide.
     ///
     /// On macOS, returns [`HookError::AccessibilityDenied`] when Accessibility
     /// permission has not been granted. On Linux, returns
-    /// `HookError::NoDeviceFound` when no mouse device is accessible (key
-    /// events are not yet captured there). On Windows, installs `WH_MOUSE_LL`
-    /// and `WH_KEYBOARD_LL` low-level hooks.
+    /// `HookError::NoDeviceFound` when no mouse device is accessible. On
+    /// Windows, installs `WH_MOUSE_LL` and `WH_KEYBOARD_LL` low-level hooks.
     pub fn start(
         cb: impl Fn(HookEvent) -> EventDisposition + Send + Sync + 'static,
     ) -> Result<Self, HookError> {
@@ -837,6 +835,18 @@ pub fn watch_frontmost_application_activations(
 #[must_use]
 pub fn cursor_position() -> Option<CursorPosition> {
     Backend::cursor_position()
+}
+
+/// Size of the X11 root window in physical pixels, or `None` without a
+/// reachable X server.
+///
+/// GPUI reports the X screen as this size divided by its scale factor, so the
+/// ratio converts [`cursor_position`]'s physical root coordinates to GPUI's
+/// logical pixels.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn x11_root_size() -> Option<(f64, f64)> {
+    linux::x11_root_size()
 }
 
 #[cfg(target_os = "macos")]

@@ -50,13 +50,15 @@ pub enum InventoryError {
     AmbiguousRawDevice,
 }
 
-/// How long a successful feature-table probe is reused.
+/// How long a device's answer is reused before the device is asked again.
 ///
 /// [`probe_cache_is_stale`] stays false through this age and becomes true only
-/// after it. A scan at exactly this age still hits the cache.
+/// after it. A scan at exactly this age still hits the cache. A scan after it
+/// pings the device, and repeats the feature-table walk only when that is due
+/// as well.
 pub const PROBE_CACHE_FRESHNESS: Duration = cache::REFRESH_INTERVAL;
 
-/// Reports whether a probe stamped at `probed_at` must be walked again at `now`.
+/// Reports whether a device that answered at `probed_at` must be asked again at `now`.
 #[must_use]
 pub fn probe_cache_is_stale(probed_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(probed_at) > PROBE_CACHE_FRESHNESS
@@ -130,14 +132,17 @@ struct PreparedNodes {
     retiring: Vec<NodeId>,
 }
 
-fn routes_for_inventories(inventories: &[DeviceInventory]) -> Vec<DeviceRoute> {
+pub(crate) fn routes_for_inventories(
+    inventories: &[DeviceInventory],
+    online: bool,
+) -> Vec<DeviceRoute> {
     inventories
         .iter()
         .flat_map(|inventory| {
             inventory
                 .paired
                 .iter()
-                .filter(|paired| paired.online)
+                .filter(|paired| paired.online == online)
                 .filter_map(|paired| DeviceRoute::for_slot(inventory, paired.slot))
         })
         .collect()
@@ -174,17 +179,18 @@ fn settle_unhealthy_node<Node: Eq + Hash + Clone>(
 /// Enumerate all Logitech HID++ receivers visible to the current process and
 /// the devices paired to each.
 ///
-/// Combines two data sources per receiver:
+/// Combines two data sources per Bolt receiver:
 ///
-/// - `trigger_device_arrival` events — the only path to a device's wireless
-///   PID in hidpp 0.2 (the `wpid` field on `BoltDevicePairingInformation` is
-///   private). Only online, responsive devices show up here.
+/// - `trigger_device_arrival` events — the live link status, kind and wireless
+///   PID of each device that responds.
 /// - `get_device_pairing_information` polled per slot — covers paired-but-
 ///   offline devices (sleeping mice, devices on a different host) that the
-///   arrival ping doesn't wake. No wpid for these.
+///   arrival ping doesn't wake. The inventory reports a wireless PID only from
+///   an event, so these have none.
 ///
 /// We merge the two so an MX Master that's been asleep still shows up with
-/// its codename and kind even before you click it.
+/// its codename and kind even before you click it. A Unifying receiver's slots
+/// come from its arrival events alone.
 pub async fn enumerate(
     backend: Arc<dyn HidBackend>,
 ) -> Result<Vec<DeviceInventory>, InventoryError> {
@@ -440,6 +446,15 @@ impl Enumerator {
         }
     }
 
+    /// Wait for capture to report a failed wake write. The same link
+    /// may have lost the concurrent settings writes without going offline.
+    pub async fn failed_wake_reported(&self) {
+        match &self.registry {
+            Some(registry) => registry.failed_wake_reported().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// Retire the channels capture reported dead the way a node whose probes
     /// keep failing is retired, without first waiting for those probes to
     /// time out. The node replays its last inventory while the channel drains
@@ -532,6 +547,11 @@ impl Enumerator {
                     // Inventory replay remains bounded until a probe produces
                     // a new authoritative snapshot.
                     self.ledger.reset_channel_failures_after_open(&node);
+                    // The OS can give a node id to another device, so a walk
+                    // made over an earlier channel may not be this device's.
+                    if let Some(entry) = self.cache.get_mut(&CacheKey::Direct(node.clone())) {
+                        entry.walked_at = None;
+                    }
                     // Attach before the first feature/register check. Receiver
                     // events are recognizable immediately; per-device feature
                     // indexes are registered during the ensuing table walk.
@@ -690,7 +710,7 @@ impl Enumerator {
             {
                 identities.observe(&node, &inventory.receiver);
             }
-            let settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
+            let mut settled = settle_probe(&mut self.ledger, &node, probe.verdict, probe.inventory);
             // A replacement whose probe exhausted the replay grace with nothing
             // to show surfaces the node offline in this very snapshot: its
             // return is an ordinary offline→online transition. A partial live
@@ -719,18 +739,16 @@ impl Enumerator {
                     warn!("node probe keeps failing — retiring its channel before reopen");
                 }
             } else if let Some(registry) = &self.registry {
-                let routes = settled
-                    .inventory
-                    .as_ref()
-                    .map_or_else(Vec::new, |inventory| {
-                        routes_for_inventories(std::slice::from_ref(inventory))
-                    });
-                if settled.inventory.is_none() {
-                    registry.remove_node(&node);
+                if let Some(inventory) = settled.inventory.as_mut() {
+                    registry.publish_scan(
+                        node.clone(),
+                        inventory,
+                        channel,
+                        now,
+                        probe.verdict.is_healthy(),
+                    );
                 } else {
-                    // A healthy receiver may have no online slots. Keep its
-                    // USB transport published while withdrawing those routes.
-                    registry.replace_node(node.clone(), routes, channel);
+                    registry.remove_node(&node);
                 }
             }
             inventories.extend(settled.inventory);

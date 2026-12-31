@@ -10,7 +10,7 @@ use objc2_foundation::{NSUserDefaults, ns_string};
 use openlogi_core::scroll::ScrollDelta;
 use std::sync::{LazyLock, Mutex};
 
-use super::tag_synthetic;
+use super::{post_event, tag_synthetic};
 
 static PIXEL_SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
@@ -144,7 +144,7 @@ fn post_wheel_event(event: &CGEvent, phase: Option<SmoothScrollPhase>) {
     if phase.is_none() {
         WheelEventKind::current().stamp(event);
     }
-    event.post(CGEventTapLocation::HID);
+    post_event(event, CGEventTapLocation::HID);
 }
 
 /// Post a synthetic scroll event for one tick in direction `(dx, dy)`. Unit

@@ -51,10 +51,10 @@ impl ConnectionKind {
     /// A `Direct` route carries the vendor/product id of the HID node this
     /// session actually enumerated, which — for a multi-transport device —
     /// pinpoints the transport that's live *right now* via
-    /// [`DeviceModelInfo::transport_for_product_id`]. Falling back to the
-    /// static, unordered transport flags (as this used to do unconditionally)
-    /// mislabels a USB-connected multi-transport device as Bluetooth, since a
-    /// device that supports both always has both flags set: see issue #1218.
+    /// [`DeviceModelInfo::transport_for_product_id`]. The static, unordered
+    /// transport flags are only the fallback: a device that supports both
+    /// transports always has both flags set, so they would mislabel a
+    /// USB-connected one as Bluetooth (#1218).
     #[must_use]
     pub fn of(
         route: Option<&DeviceRoute>,
@@ -931,8 +931,8 @@ mod connection_kind_tests {
             vendor_id: 0x046d,
             product_id: 0xdead, // matches none of model_ids
         };
-        // No live match: falls back to the old best-effort guess from the
-        // static transport flags (bluetooth/btle preferred there too).
+        // No live match: falls back to the best-effort guess from the static
+        // transport flags, which prefers bluetooth/btle.
         assert_eq!(
             ConnectionKind::of(Some(&route), None, Some(&model)),
             ConnectionKind::BluetoothDirect

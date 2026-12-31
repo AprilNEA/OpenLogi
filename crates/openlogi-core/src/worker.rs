@@ -2,10 +2,9 @@
 //!
 //! Neither GPUI process owns an async runtime, and the agent keeps its device
 //! watchers and hardware writers off its main runtime, so each of them puts a
-//! current-thread runtime on an OS thread of its own. That choice — which
-//! runtime flavour, with which drivers, failing how — was once written out at
-//! every such site; this module makes it once. Behind the `worker` feature so
-//! the portable core stays free of tokio.
+//! current-thread runtime on an OS thread of its own. This module owns that
+//! choice: which runtime flavour, with which drivers, failing how. Behind the
+//! `worker` feature so the portable core stays free of tokio.
 
 use std::io;
 
