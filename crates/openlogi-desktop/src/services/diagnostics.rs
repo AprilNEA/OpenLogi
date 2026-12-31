@@ -18,8 +18,7 @@ use crate::state::{AppState, DpiLoad};
 pub fn collect(cx: &App) -> DiagnosticsReport {
     let resolver = AssetResolver::new();
     let assets = asset_info(&resolver);
-    let state = AppState::try_global(cx);
-    let state = state.as_ref().map(|state| state.read(cx));
+    let state = AppState::try_read(cx);
     let app = app_info(
         state,
         crate::platform::updater::channel_in_use(cx),
@@ -63,7 +62,7 @@ fn app_info(
         inventory: status.map(|s| inventory_state(s.inventory)),
         os: std::env::consts::OS.to_string(),
         os_version: crate::platform::os::os_version(),
-        arch: arch_label().to_string(),
+        arch: crate::platform::updater::release_arch().to_string(),
         system_locale: sys_locale::get_locale(),
         ui_language: state.and_then(AppState::language).map(str::to_string),
         accessibility_granted: status.map(|s| s.accessibility_granted),
@@ -190,13 +189,6 @@ fn redact_home(path: &Path) -> String {
         }
     }
     shown
-}
-
-fn arch_label() -> &'static str {
-    match std::env::consts::ARCH {
-        "aarch64" => "arm64",
-        other => other,
-    }
 }
 
 #[cfg(test)]

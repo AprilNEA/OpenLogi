@@ -83,3 +83,47 @@ rule:
 constraints:
   NAME:
     regex: '^Read[A-Z]'
+---
+id: gui-camera-asset-target-owner
+language: rust
+severity: error
+message: Runtime::ensure_assets appends camera targets once for every sync path; pass only AppState::asset_models to ensure_assets.
+files:
+  - crates/openlogi-desktop/src/runtime.rs
+rule:
+  all:
+    - pattern: camera_targets($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^ensure_assets$'
+    - not:
+        inside:
+          kind: mod_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^tests$'
+---
+id: gui-release-arch-owner
+language: rust
+severity: error
+message: platform/updater.rs release_arch owns the release architecture label; diagnostics must use the same label.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/platform/updater.rs
+rule:
+  pattern: match std::env::consts::ARCH { $$$ARMS }
+---
+id: gui-state-read-owner
+language: rust
+severity: error
+message: AppState::try_read owns optional access to the state; do not clone a global Entity only to read it.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  pattern: AppState::try_global($CX).map(|$STATE| $STATE.read($CX))

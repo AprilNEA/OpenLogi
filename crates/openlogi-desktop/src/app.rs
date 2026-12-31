@@ -423,8 +423,7 @@ impl AppView {
 
     fn show_device(&mut self, record_key: String, cx: &mut Context<Self>) {
         self.route = Route::Device { record_key };
-        self.active_tab = AppState::try_global(cx)
-            .map(|state| state.read(cx))
+        self.active_tab = AppState::try_read(cx)
             .and_then(AppState::current_record)
             .map_or(DetailTab::Device, DetailTab::default_for);
         cx.notify();
@@ -536,8 +535,8 @@ fn request_accessibility(origin: &ClickEvent, window: &mut Window, cx: &mut App)
     // must name and authorize openlogi-agent — prompting in the GUI would grant the
     // wrong binary), then open the System Settings pane so the user can flip the
     // switch, or drag the agent in when its row is missing.
-    if let Some(state) = AppState::try_global(cx) {
-        state.read(cx).request_accessibility_prompt();
+    if let Some(state) = AppState::try_read(cx) {
+        state.request_accessibility_prompt();
     }
     #[cfg(target_os = "macos")]
     crate::platform::permission_guide::open(
@@ -616,8 +615,7 @@ impl AppView {
             })
         };
 
-        let config_issue = AppState::try_global(cx)
-            .map(|state| state.read(cx))
+        let config_issue = AppState::try_read(cx)
             .and_then(AppState::config_issue)
             .map(gpui::SharedString::from);
         self.config_issue_visible = config_issue.is_some();
@@ -632,9 +630,7 @@ impl AppView {
         // the permission gate (and then the empty state) off assumed-denied defaults
         // flashed both screens at every already-set-up user on launch. A missing global
         // reads the same way — "nothing is known yet".
-        let link = AppState::try_global(cx)
-            .map(|state| state.read(cx))
-            .map_or(AgentLink::Connecting, |s| s.agent_link().clone());
+        let link = AppState::try_read(cx).map_or(AgentLink::Connecting, |s| s.agent_link().clone());
         // A lost connection keeps the last status on screen, marked as not
         // live by the reconnecting bar; an unreachable agent replaces only the
         // content, so the header's Settings stays reachable.
@@ -670,9 +666,7 @@ impl AppView {
                 .into_any_element();
         }
 
-        let has_device = AppState::try_global(cx)
-            .map(|state| state.read(cx))
-            .is_some_and(|s| !s.devices().is_empty());
+        let has_device = AppState::try_read(cx).is_some_and(|s| !s.devices().is_empty());
 
         // A detail route lives only while its device is still the live selection; if a
         // hot-plug dropped or reordered it (or the selection fell back to another
@@ -680,8 +674,7 @@ impl AppView {
         // under the same screen.
         let show_device = match &self.route {
             Route::Home => false,
-            Route::Device { record_key } => AppState::try_global(cx)
-                .map(|state| state.read(cx))
+            Route::Device { record_key } => AppState::try_read(cx)
                 .and_then(AppState::current_record)
                 .is_some_and(|record| record.record_key() == *record_key),
         };
