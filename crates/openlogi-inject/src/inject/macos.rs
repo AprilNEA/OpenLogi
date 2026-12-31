@@ -2,14 +2,9 @@
 
 use core_graphics::event::{CGEventFlags, CGEventType};
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
-
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, MediaKey, MouseButton, NativeAction, Shortcut,
 };
-
-use super::{HeldKey, HeldModifiers, KeyPhase};
 
 #[expect(
     unsafe_code,
@@ -37,6 +32,7 @@ mod browser;
 )]
 mod dock;
 mod event;
+mod keyboard;
 #[expect(
     unsafe_code,
     reason = "Text Input Source Services and UCKeyTranslate have no objc2 bindings"
@@ -72,8 +68,9 @@ use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
 use event::SyntheticEvent;
+use keyboard::post_key;
+pub(super) use keyboard::{hold_keys, press_combo, type_text};
 use keyboard_layout::layout_key;
-use keycode::hid_usage_to_macos;
 pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
 use scroll::dispatch_scroll;
@@ -268,212 +265,6 @@ fn nx_key(key: MediaKey) -> i32 {
         MediaKey::VolumeDown => NX_KEYTYPE_SOUND_DOWN,
         MediaKey::Mute => NX_KEYTYPE_MUTE,
     }
-}
-
-/// The virtual keyboard ignores `flags`, because it already holds the modifier
-/// keys whose edges preceded this one.
-fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
-    if !virtual_keyboard::edge(vk, phase) {
-        post_cg_key_phase(vk, flags, phase);
-    }
-}
-
-fn post_cg_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
-    if let Some(event) = key_event(vk, flags, phase) {
-        event.post();
-    }
-}
-
-fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<SyntheticEvent> {
-    // Include keypad identity in the explicit flag mask for taps, held
-    // edges, and virtual-HID failure recovery alike.
-    if matches!(keycode::macos_to_hid_usage(vk), Some(0x54..=0x63 | 0x67)) {
-        flags |= CGEventFlags::CGEventFlagNumericPad;
-    }
-    SyntheticEvent::key(vk, flags, phase)
-}
-
-/// ⌃←/⌃→ use CGEvents to retain Fn and numeric-pad flags.
-fn post_key(vk: u16, flags: CGEventFlags) {
-    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
-        symbolic_hotkey::post_keystroke(vk, flags);
-    }
-}
-
-/// A, S, D. The unicode payload decides the inserted character, so the key is
-/// only a placeholder.
-const TYPED_TEXT_KEYS: [u16; 3] = [0x00, 0x01, 0x02];
-
-/// The events are built and posted under the held-chord lock, on a key no
-/// held chord keeps down: a key-up on a held key would end that hold early.
-/// Every event is built before the first is posted.
-pub(super) fn type_text(text: &str) {
-    super::with_held_modifiers(|_| {
-        let Some(vk) = typed_text_key() else {
-            tracing::warn!("held chords keep every TypeText key down");
-            return;
-        };
-        let Some(events) = text_events(text, vk) else {
-            return;
-        };
-        for event in events {
-            event.post();
-        }
-    });
-}
-
-/// Only meaningful under the held-chord lock, as [`held_key_down`] is.
-fn typed_text_key() -> Option<u16> {
-    TYPED_TEXT_KEYS.into_iter().find(|&vk| !held_key_down(vk))
-}
-
-/// The flags are cleared, so a modifier the user or a held chord holds cannot
-/// turn a character into a shortcut.
-fn text_events(text: &str, vk: u16) -> Option<Vec<SyntheticEvent>> {
-    let mut events = Vec::new();
-    for ch in text.chars() {
-        let s = ch.to_string();
-        for phase in [KeyPhase::Down, KeyPhase::Up] {
-            let event = key_event(vk, CGEventFlags::empty(), phase)?;
-            event.set_string(&s);
-            events.push(event);
-        }
-    }
-    Some(events)
-}
-
-pub(super) fn press_combo(combo: &KeyCombo) {
-    // Super is Command on macOS, so it selects a layout's Command layer too.
-    let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
-        tracing::warn!(
-            usage = combo.key().code(),
-            "shortcut usage has no macOS mapping"
-        );
-        return;
-    };
-    post_key(vk, combo_flags(combo));
-}
-
-/// Keys a layout never moves, and characters it types only with Shift or
-/// Option, keep their US ANSI position (see [`keyboard_layout`]).
-fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
-    usage
-        .ascii_char()
-        .and_then(|ch| layout_key(ch, command))
-        .or_else(|| hid_usage_to_macos(usage.code()))
-}
-
-pub(super) fn hold_keys(
-    keys: &[HeldKey],
-    phase: KeyPhase,
-    mut modifiers: HeldModifiers,
-) -> HeldModifiers {
-    match phase {
-        KeyPhase::Down => {
-            for &key in keys {
-                post_held_key(key, phase, &mut modifiers);
-            }
-        }
-        KeyPhase::Up => {
-            for &key in keys.iter().rev() {
-                post_held_key(key, phase, &mut modifiers);
-            }
-        }
-    }
-    modifiers
-}
-
-fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut HeldModifiers) {
-    let Some((vk, flags)) = held_key_event(key, phase, modifiers) else {
-        if let HeldKey::Key(usage) = key {
-            tracing::warn!(
-                usage = usage.code(),
-                "held shortcut usage has no macOS mapping — edge ignored"
-            );
-        }
-        return;
-    };
-    post_key_phase(vk, flags, phase);
-}
-
-/// A release lifts the key the press went down on even if the keyboard layout
-/// changed while it was held.
-static HELD_KEY_PRESSES: LazyLock<Mutex<HashMap<KeyboardUsage, u16>>> =
-    LazyLock::new(Mutex::default);
-
-fn held_key_event(
-    key: HeldKey,
-    phase: KeyPhase,
-    modifiers: &mut HeldModifiers,
-) -> Option<(u16, CGEventFlags)> {
-    modifiers.set(key, phase == KeyPhase::Down);
-    let vk = match key {
-        HeldKey::Command => 0x37,
-        HeldKey::Shift => 0x38,
-        HeldKey::Alt => 0x3a,
-        HeldKey::Control => 0x3b,
-        HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
-    };
-    Some((vk, held_modifier_flags(*modifiers)))
-}
-
-fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> Option<u16> {
-    // The map only caches posted keys; a panic elsewhere leaves it consistent.
-    let mut presses = HELD_KEY_PRESSES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let resolve = || key_for(usage, modifiers.contains(HeldKey::Command));
-    match phase {
-        KeyPhase::Down => {
-            let vk = resolve()?;
-            presses.insert(usage, vk);
-            Some(vk)
-        }
-        KeyPhase::Up => presses.remove(&usage).or_else(resolve),
-    }
-}
-
-/// Only meaningful under the held-chord lock, which orders every held-key edge.
-fn held_key_down(vk: u16) -> bool {
-    HELD_KEY_PRESSES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .any(|&held| held == vk)
-}
-
-fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if modifiers.contains(HeldKey::Command) {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if modifiers.contains(HeldKey::Shift) {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if modifiers.contains(HeldKey::Control) {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if modifiers.contains(HeldKey::Alt) {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
-}
-
-fn combo_flags(combo: &KeyCombo) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if combo.has_command() || combo.has_super() {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if combo.has_shift() {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if combo.has_control() {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if combo.has_option() {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
 }
 
 pub(super) fn run_apple_script(src: &str) {
