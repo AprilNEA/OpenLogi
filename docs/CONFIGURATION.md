@@ -600,7 +600,9 @@ The keypad's LCD keys have four more per-device settings:
   meanwhile the two keys under the grid run `decrement` and `increment`
   (the volume keys for a volume source) instead of turning the page. A second
   press ends it. Volume is read on macOS and Linux only, so the app offers it
-  only there; a key set to it elsewhere shows `—`.
+  only there; a key set to it elsewhere shows `—`. Linux reads it with
+  `wpctl` (WirePlumber) or, where that fails, `pactl` (PulseAudio's tool);
+  without either the key shows `—`.
 
 ### Application aliases
 

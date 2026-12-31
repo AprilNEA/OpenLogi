@@ -487,6 +487,35 @@ pub fn parse_output(output: &str) -> LiveValue {
     )
 }
 
+/// Asks WirePlumber for the output volume, and PulseAudio's own tool, which
+/// PipeWire answers too, where `wpctl` is missing or finds no server.
+#[cfg(target_os = "linux")]
+const LINUX_VOLUME: &str = "wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null || { \
+     export LC_ALL=C; \
+     pactl get-sink-volume @DEFAULT_SINK@ && pactl get-sink-mute @DEFAULT_SINK@; }";
+
+/// The percentage in what [`LINUX_VOLUME`] printed; a muted output is at 0.
+/// `wpctl` prints `Volume: 0.45 [MUTED]`; `pactl` prints
+/// `Volume: front-left: 29491 /  45% / -20.81 dB, …` and `Mute: yes`.
+#[cfg(target_os = "linux")]
+fn parse_linux_volume(out: &str) -> Option<u8> {
+    let mut words = out.split_whitespace();
+    let percent = match words.clone().find_map(|word| word.strip_suffix('%')) {
+        Some(percent) => percent.parse().ok()?,
+        None => words.nth(1)?.parse::<f64>().ok()? * 100.0,
+    };
+    if out.contains("[MUTED]") || out.contains("Mute: yes") {
+        return Some(0);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a level clamped to 0–100 before the cast"
+    )]
+    let percent = percent.round().clamp(0.0, 100.0) as u8;
+    Some(percent)
+}
+
 /// Reads live sources and owns the commands that takes. Clones share that
 /// ownership, so the agent can [`stop`](Self::stop) the commands its watcher
 /// started.
@@ -545,19 +574,7 @@ impl LiveSources {
     fn volume(&self) -> Option<u8> {
         #[cfg(target_os = "linux")]
         {
-            // `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
-            let out = self.run_shell("wpctl get-volume @DEFAULT_AUDIO_SINK@")?;
-            let level: f64 = out.split_whitespace().nth(1)?.parse().ok()?;
-            if out.contains("MUTED") {
-                return Some(0);
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "a level clamped to 0–100 before the cast"
-            )]
-            let percent = (level * 100.0).round().clamp(0.0, 100.0) as u8;
-            Some(percent)
+            parse_linux_volume(&self.run_shell(LINUX_VOLUME)?)
         }
         #[cfg(target_os = "macos")]
         {
@@ -586,6 +603,62 @@ mod tests {
     fn the_volume_is_readable_exactly_where_it_has_a_reader() {
         let has_reader = cfg!(any(target_os = "linux", target_os = "macos"));
         assert_eq!(LiveSource::Volume.is_readable_here(), has_reader);
+    }
+
+    /// What the volume source reads where only `tools` are installed, each a
+    /// command name and the shell script it runs.
+    #[cfg(target_os = "linux")]
+    fn volume_with(tools: &[(&str, &str)]) -> Option<u8> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (name, script) in tools {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("tool written");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("tool is executable");
+        }
+        let only_these = format!("PATH='{}'; {LINUX_VOLUME}", dir.path().display());
+        parse_linux_volume(&LiveSources::default().run_shell(&only_these)?)
+    }
+
+    /// A desktop without WirePlumber's `wpctl`, or where it reaches no server,
+    /// still shows the volume, read with `pactl`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn live_volume_without_wpctl() {
+        let pactl = |mute: &str| {
+            format!(
+                "[ \"$LC_ALL\" = C ] || exit 1\n\
+                 case $1 in\n\
+                 get-sink-volume) echo 'Volume: front-left: 29491 /  45% / -20.81 dB,   \
+                 front-right: 29491 /  45% / -20.81 dB'; echo '        balance 0.00';;\n\
+                 get-sink-mute) echo 'Mute: {mute}';;\n\
+                 esac"
+            )
+        };
+        let (on, muted) = (pactl("no"), pactl("yes"));
+        assert_eq!(volume_with(&[("pactl", &on)]), Some(45));
+        assert_eq!(volume_with(&[("pactl", &muted)]), Some(0));
+        assert_eq!(
+            volume_with(&[("wpctl", "echo 'no server' >&2; exit 1"), ("pactl", &on)]),
+            Some(45)
+        );
+        assert_eq!(volume_with(&[]), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_volume_is_read_with_wpctl_first() {
+        let pactl = ("pactl", "echo 'Volume: mono: 1 / 99% / 0 dB'");
+        for (printed, percent) in [
+            ("Volume: 0.45", 45),
+            ("Volume: 1.20", 100),
+            ("Volume: 0.45 [MUTED]", 0),
+        ] {
+            let wpctl = format!("echo '{printed}'");
+            assert_eq!(volume_with(&[("wpctl", &wpctl), pactl]), Some(percent));
+        }
     }
 
     fn id(key: GridKey) -> LiveKeyId {
