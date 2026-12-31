@@ -83,3 +83,100 @@ rule:
 constraints:
   NAME:
     regex: '^Read[A-Z]'
+---
+id: gui-camera-asset-target-owner
+language: rust
+severity: error
+message: Runtime::ensure_assets appends camera targets once for every sync path; pass only AppState::asset_models to ensure_assets.
+files:
+  - crates/openlogi-desktop/src/runtime.rs
+rule:
+  all:
+    - pattern: camera_targets($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^ensure_assets$'
+    - not:
+        inside:
+          kind: mod_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^tests$'
+---
+id: gui-release-arch-owner
+language: rust
+severity: error
+message: platform/updater.rs release_arch owns the release architecture label; diagnostics must use the same label.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/platform/updater.rs
+rule:
+  pattern: match std::env::consts::ARCH { $$$ARMS }
+---
+id: gui-state-read-owner
+language: rust
+severity: error
+message: AppState::try_read owns optional access to the state; do not clone a global Entity only to read it.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  pattern: AppState::try_global($CX).map(|$STATE| $STATE.read($CX))
+---
+id: gui-config-save-owner
+language: rust
+severity: error
+message: ConfigState::try_persist owns saving and rollback; callers must reuse that boundary.
+files:
+  - crates/openlogi-desktop/src/state/config.rs
+rule:
+  all:
+    - pattern: $FILE.save(&self.current)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^try_persist$'
+---
+id: gui-test-read-install-owner
+language: rust
+severity: error
+message: state/tests.rs install owns GPUI device-read setup; reuse the shared fixture instead of another runtime and client.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: swr_core::SwrClient::builder()
+---
+id: gui-test-receiver-owner
+language: rust
+severity: error
+message: state/tests.rs on_receiver owns the Bolt fixture route change; reuse that helper.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: fn on_receiver($$$PARAMS) -> DeviceInventory { $$$BODY }
+---
+id: gui-test-state-builder-owner
+language: rust
+severity: error
+message: state/tests.rs state_with_inventory owns default inventory construction; reuse that helper for ordinary fixtures.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: |
+    {
+      let resolver = AssetResolver::new();
+      let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+      let state = AppState::new(Sources {
+        inventories: $INVENTORIES,
+        ..Sources::in_memory($CONFIG, &resolver, commands)
+      });
+      (state, receiver)
+    }

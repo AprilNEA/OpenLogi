@@ -150,33 +150,25 @@ pub(super) fn editor_card(
         EditorState::Workflow { steps, .. } => {
             workflow_editor_card(target, steps.clone(), view, pal)
         }
-        EditorState::Application { input, invalid, .. } => match input.clone() {
-            Some(state) => application_editor_card(target, state, *invalid, view, pal),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
-        EditorState::CustomShortcut { input, invalid, .. } => match input.clone() {
-            Some(state) => text_editor_card(
-                target,
-                PowerUserKind::CustomShortcut,
-                state,
-                *invalid,
-                view,
-                pal,
-            ),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
-        EditorState::Text { kind, input, .. } => match input.clone() {
-            Some(state) => {
-                text_editor_card(target, kind.power_user_kind(), state, false, view, pal)
-            }
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
+        EditorState::Application { input, invalid, .. } => {
+            application_editor_card(target, input.clone(), *invalid, view, pal)
+        }
+        EditorState::CustomShortcut { input, invalid, .. } => text_editor_card(
+            target,
+            PowerUserKind::CustomShortcut,
+            input.clone(),
+            *invalid,
+            view,
+            pal,
+        ),
+        EditorState::Text { kind, input, .. } => text_editor_card(
+            target,
+            kind.power_user_kind(),
+            input.clone(),
+            false,
+            view,
+            pal,
+        ),
     }
 }
 

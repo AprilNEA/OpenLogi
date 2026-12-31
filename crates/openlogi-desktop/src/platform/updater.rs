@@ -140,7 +140,8 @@ fn minisign_public_key() -> Option<&'static str> {
         .filter(|key| !key.is_empty())
 }
 
-fn release_arch() -> &'static str {
+/// Architecture label shared by the release feed and diagnostics.
+pub(crate) fn release_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         arch => arch,

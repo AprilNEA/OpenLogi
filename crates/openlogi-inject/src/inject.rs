@@ -39,6 +39,9 @@ mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod text;
+
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
@@ -410,7 +413,12 @@ fn finish(command: &mut std::process::Command) -> std::io::Result<std::process::
 fn run_workflow(steps: &[WorkflowStep]) {
     for step in steps {
         match step {
-            WorkflowStep::TypeText(text) => platform::type_text(text),
+            WorkflowStep::TypeText(value) => {
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                text::run(value);
+                #[cfg(target_os = "macos")]
+                platform::type_text(value);
+            }
             WorkflowStep::PressKey(combo) => platform::press_combo(combo),
             WorkflowStep::Delay { millis } => {
                 std::thread::sleep(std::time::Duration::from_millis(*millis));
@@ -418,6 +426,20 @@ fn run_workflow(steps: &[WorkflowStep]) {
             WorkflowStep::RunAppleScript(src) => platform::run_apple_script(src),
             WorkflowStep::RunShellCommand(cmd) => platform::run_shell_command(cmd),
         }
+    }
+}
+
+/// Wait for queued text actions, for example before a short-lived caller exits.
+///
+/// Returns false when the worker does not complete before `timeout`.
+#[must_use]
+pub fn flush_text(timeout: std::time::Duration) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    return text::flush(timeout);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = timeout;
+        true
     }
 }
 

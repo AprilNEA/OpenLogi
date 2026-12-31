@@ -13,8 +13,11 @@
 //! ([`reader`]).
 
 mod reader;
-mod wayland;
+mod typing;
+pub(super) mod wayland;
 mod x11;
+
+pub(super) use typing::{Stroke, text_plan, x11_text_plan};
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -121,7 +124,7 @@ const CHORD_PATIENCE: Duration = Duration::from_millis(250);
 
 /// How long a Wayland or D-Bus request may take. A chord has long gone on by
 /// then, but a late answer still serves the next one.
-const SERVER_TIMEOUT: Duration = Duration::from_secs(1);
+pub(super) const SERVER_TIMEOUT: Duration = Duration::from_secs(1);
 
 static LAYOUT_READER: LazyLock<Option<LayoutReader>> = LazyLock::new(|| {
     LayoutReader::spawn(CHORD_PATIENCE, read_layout)

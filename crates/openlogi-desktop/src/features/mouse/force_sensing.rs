@@ -204,7 +204,8 @@ mod tests {
     use super::super::view::MouseModelView;
     use crate::services::i18n::LOCALE_LOCK;
     use crate::services::ipc::{Command, SetForceSensing};
-    use crate::state::tests::force_sensing::{PANEL, answer_force_read, install, mouse_state};
+    use crate::state::tests::force_sensing::{PANEL, answer_force_read, mouse_state};
+    use crate::state::tests::install;
     use crate::state::{AppState, DeviceRecord};
 
     fn panel(

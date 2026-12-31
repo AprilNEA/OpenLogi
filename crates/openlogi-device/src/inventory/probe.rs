@@ -243,10 +243,9 @@ impl PassContext<'_> {
     }
 }
 
-/// An enum on purpose: a `healthy`/`complete` bool pair could also express
-/// "couldn't check, but the check is complete", which no probe path means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProbeVerdict {
+/// Only an answered probe can publish an inventory. A partial receiver walk
+/// must carry the slots the receiver did answer for.
+pub(super) enum ProbeResult {
     /// The node could not be checked (budget timeout, an unanswered liveness
     /// register, a feature walk that never finished). A receiver that answered
     /// its pairing count is [`Self::Partial`] instead.
@@ -258,44 +257,51 @@ pub(super) enum ProbeVerdict {
     /// The receiver answered its pairing-count register, but not every counted
     /// slot was readable. The walk is not authoritative, but the link is alive,
     /// which the ledger's channel-eviction backoff must see.
-    Partial,
+    Partial(DeviceInventory),
     /// Another OpenLogi process held the node's receiver register phase, so this
     /// probe skipped the node's I/O and has no evidence either way. A channel
     /// that was never asked cannot have failed, and must not be retired for it.
     Deferred,
-    /// The only verdict that counts as stability evidence.
-    Healthy {
-        /// Every expected device was seen, which is what lets the one-shot
-        /// retry stop early.
-        complete: bool,
-    },
+    /// Every expected device was seen, or the node was rejected as a
+    /// non-peripheral. The one-shot retry can stop early.
+    Healthy(Option<DeviceInventory>),
+    /// An authoritative Unifying arrival drain listed fewer slots than the
+    /// pairing count. The one-shot retry waits for a second identical answer.
+    Shortfall(DeviceInventory),
 }
 
-impl ProbeVerdict {
-    pub(super) fn is_healthy(self) -> bool {
-        matches!(self, Self::Healthy { .. })
+impl ProbeResult {
+    /// Only authoritative answers count as stability evidence.
+    pub(super) fn is_healthy(&self) -> bool {
+        matches!(self, Self::Healthy(_) | Self::Shortfall(_))
     }
 
-    pub(super) fn is_deferred(self) -> bool {
+    pub(super) fn is_deferred(&self) -> bool {
         matches!(self, Self::Deferred)
     }
 
-    pub(super) fn is_complete(self) -> bool {
-        matches!(self, Self::Healthy { complete: true })
+    pub(super) fn is_complete(&self) -> bool {
+        matches!(self, Self::Healthy(_))
+    }
+
+    pub(super) fn inventory(&self) -> Option<&DeviceInventory> {
+        match self {
+            Self::Healthy(inventory) => inventory.as_ref(),
+            Self::Shortfall(inventory) | Self::Partial(inventory) => Some(inventory),
+            Self::Failed | Self::AliveButIncomplete | Self::Deferred => None,
+        }
     }
 }
 
 pub(super) struct NodeProbe {
-    pub(super) inventory: Option<DeviceInventory>,
-    pub(super) verdict: ProbeVerdict,
+    pub(super) result: ProbeResult,
     pub(super) outcomes: Vec<CacheOutcome>,
 }
 
 impl NodeProbe {
     pub(super) fn failed() -> Self {
         Self {
-            inventory: None,
-            verdict: ProbeVerdict::Failed,
+            result: ProbeResult::Failed,
             outcomes: Vec::new(),
         }
     }
@@ -304,16 +310,14 @@ impl NodeProbe {
     /// synthetic arrival trigger remains usable for existing control capture.
     fn arrival_replay_failed() -> Self {
         Self {
-            inventory: None,
-            verdict: ProbeVerdict::AliveButIncomplete,
+            result: ProbeResult::AliveButIncomplete,
             outcomes: Vec::new(),
         }
     }
 
     pub(super) fn deferred() -> Self {
         Self {
-            inventory: None,
-            verdict: ProbeVerdict::Deferred,
+            result: ProbeResult::Deferred,
             outcomes: Vec::new(),
         }
     }

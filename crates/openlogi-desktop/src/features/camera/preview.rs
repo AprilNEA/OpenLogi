@@ -131,9 +131,12 @@ impl PreviewLifecycle {
 /// guessing whose settings to use.
 fn saved_mode(target: &str, cx: &App) -> Option<(String, Option<StreamMode>)> {
     let state = AppState::try_read(cx)?;
-    let record = state
-        .current_record()
-        .filter(|record| record.capture_id.as_deref() == Some(target))?;
+    let record = state.current_record().filter(|record| {
+        record
+            .camera
+            .as_ref()
+            .is_some_and(|camera| camera.capture_id == target)
+    })?;
     Some((
         record.config_key.clone(),
         state.camera_stream_mode(&record.config_key),

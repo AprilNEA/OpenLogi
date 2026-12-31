@@ -8,7 +8,7 @@ use hidpp::channel::HidppChannel;
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
 use tracing::debug;
 
-use super::{NodeProbe, PassContext, ProbeVerdict};
+use super::{NodeProbe, PassContext, ProbeResult};
 use crate::backend::NodeInfo;
 use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
@@ -81,7 +81,6 @@ pub(super) async fn probe_direct(
         return failed_probe(info);
     }
     let id = CacheKey::Direct(info.id.clone());
-    let cached = pass.cache.get(&id);
     // A direct device's HID node is present (it is the candidate), so probe it
     // as online. Whether the device behind it is linked is the probe's answer,
     // not this call's.
@@ -92,10 +91,8 @@ pub(super) async fn probe_direct(
             registers: None,
         },
         Some(id),
-        cached,
         true,
-        pass.now,
-        pass.subscriptions,
+        pass,
     )
     .await;
     // A HID++ 1.0 answer settles the node as surely as a completed walk: the
@@ -189,8 +186,7 @@ pub(super) async fn probe_direct(
         }],
     };
     NodeProbe {
-        inventory: Some(inventory),
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(Some(inventory)),
         outcomes: vec![outcome],
     }
 }
@@ -199,8 +195,7 @@ pub(super) async fn probe_direct(
 /// `Unkeyed` lets any prior cache entry for the node be evicted.
 fn rejected_node() -> NodeProbe {
     NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(None),
         outcomes: vec![CacheOutcome::Unkeyed],
     }
 }
@@ -208,8 +203,7 @@ fn rejected_node() -> NodeProbe {
 /// The cache entry is kept so the device's identity survives the outage.
 fn failed_probe(info: &NodeInfo) -> NodeProbe {
     NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Failed,
+        result: ProbeResult::Failed,
         outcomes: vec![seen(Some(CacheKey::Direct(info.id.clone())))],
     }
 }

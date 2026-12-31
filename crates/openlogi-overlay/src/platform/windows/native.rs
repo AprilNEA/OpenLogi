@@ -5,7 +5,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{App, Bounds, DevicePixels, DisplayId, Pixels, Point, Size, Window, point, size};
-use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tracing::{debug, warn};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -134,8 +134,8 @@ fn device_bounds(rect: RECT) -> Bounds<DevicePixels> {
 }
 
 fn configure_window(window: &Window) -> Result<HWND> {
-    let RawWindowHandle::Win32(handle) = window
-        .window_handle()
+    // GPUI's inherent `Window::window_handle` returns its own handle type.
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow::anyhow!("get overlay HWND: {error}"))?
         .as_raw()
     else {

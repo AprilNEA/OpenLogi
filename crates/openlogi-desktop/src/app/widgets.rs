@@ -167,8 +167,7 @@ pub(super) fn main_window_title(show_device: bool, cx: &Context<AppView>) -> Sha
     if !show_device {
         return SharedString::from("OpenLogi");
     }
-    AppState::try_global(cx)
-        .map(|state| state.read(cx))
+    AppState::try_read(cx)
         .and_then(AppState::current_record)
         .map_or_else(
             || SharedString::from("OpenLogi"),

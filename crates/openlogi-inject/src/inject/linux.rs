@@ -28,6 +28,9 @@ use openlogi_core::scroll::ScrollDelta;
 use super::{HeldChordKind, HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
 
 mod layout;
+mod text;
+
+pub(super) use text::type_text;
 
 #[cfg(test)]
 pub(super) use layout::LayoutKey;
@@ -57,7 +60,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(action, native),
         Effect::Script(script) => super::dispatch_script(script),
-        Effect::Text(text) => type_text(text),
+        Effect::Text(text) => super::text::dispatch(text),
         Effect::AgentSide => {
             tracing::debug!(
                 action = action.label(),
@@ -486,14 +489,6 @@ fn dispatch_scroll(direction: ScrollDirection) {
 fn action_scroll(direction: ScrollDirection) -> ScrollDelta {
     let (x, y) = direction.components(3);
     ScrollDelta::wheel_ticks(f64::from(x), f64::from(y))
-}
-
-/// Not implemented yet: unicode text has no uinput encoding without a keymap.
-pub(super) fn type_text(text: &str) {
-    tracing::warn!(
-        chars = text.chars().count(),
-        "TypeText injection is not implemented on Linux yet"
-    );
 }
 
 pub(super) fn run_apple_script(_src: &str) {

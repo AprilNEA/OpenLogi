@@ -48,10 +48,7 @@ pub(super) fn permissions_page(
                     // The agent owns the hook, so this is *its* grant,
                     // reported over IPC; while not connected the state is
                     // genuinely unknown, not denied.
-                    match AppState::try_global(cx)
-                        .map(|state| state.read(cx))
-                        .and_then(AppState::agent_status)
-                    {
+                    match AppState::try_read(cx).and_then(AppState::agent_status) {
                         Some(status) if status.accessibility_granted => PermissionStatus::Granted,
                         Some(_) => PermissionStatus::Denied,
                         None => PermissionStatus::Unknown,
@@ -316,11 +313,7 @@ struct InputMonitoringRow {
 #[cfg(target_os = "macos")]
 impl InputMonitoringRow {
     fn read(cx: &App) -> Self {
-        Self::from_status(
-            AppState::try_global(cx)
-                .map(|state| state.read(cx))
-                .and_then(AppState::agent_status),
-        )
+        Self::from_status(AppState::try_read(cx).and_then(AppState::agent_status))
     }
 
     fn from_status(status: Option<&openlogi_ipc::AgentStatus>) -> Self {

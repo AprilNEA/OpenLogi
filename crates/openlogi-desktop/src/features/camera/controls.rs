@@ -207,7 +207,10 @@ impl CameraControlsPanel {
         if !matches!(record.kind, openlogi_core::device::DeviceKind::Camera) {
             return None;
         }
-        Some((record.config_key.clone(), record.capture_id.clone()?))
+        Some((
+            record.config_key.clone(),
+            record.camera.as_ref()?.capture_id.clone(),
+        ))
     }
 
     /// The parent renders this panel only while the camera is on screen, so
@@ -480,7 +483,13 @@ impl CameraControlsPanel {
     }
 
     fn active_pan_tilt(cx: &App) -> Option<PanTilt> {
-        AppState::try_read(cx)?.current_record()?.camera_pan_tilt
+        Some(
+            AppState::try_read(cx)?
+                .current_record()?
+                .camera
+                .as_ref()?
+                .pan_tilt,
+        )
     }
 
     fn pan_tilt_locked_now(&self, cx: &App) -> bool {

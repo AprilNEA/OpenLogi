@@ -5,6 +5,9 @@
 )]
 
 mod microphone;
+mod text;
+
+pub(super) use text::type_text;
 
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
@@ -120,6 +123,9 @@ fn is_extended_key(vk: u16) -> bool {
             | VK_INSERT
             | VK_DELETE
             | VK_LWIN
+            | VK_RWIN
+            | windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL
+            | windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RMENU
             | VK_DIVIDE
     )
 }
@@ -163,7 +169,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
-        Effect::Text(text) => type_text(text),
+        Effect::Text(text) => super::text::dispatch(text),
         Effect::AgentSide => {
             tracing::debug!(
                 action = action.label(),
@@ -252,14 +258,6 @@ fn dispatch_media(key: MediaKey) {
         MediaKey::Mute => post_vk(VK_VOLUME_MUTE, &[]),
         MediaKey::MicrophoneMute => microphone::toggle(),
     }
-}
-
-/// Not implemented yet: SendInput's KEYEVENTF_UNICODE path is unwired.
-pub(super) fn type_text(text: &str) {
-    tracing::warn!(
-        chars = text.chars().count(),
-        "TypeText injection is not implemented on Windows yet"
-    );
 }
 
 pub(super) fn run_apple_script(_src: &str) {
@@ -561,6 +559,14 @@ fn send_inputs(inputs: &[INPUT]) {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the shared positive 32-bit marker fits every supported Windows pointer width"
+)]
+fn synthetic_marker() -> usize {
+    usize::try_from(super::SYNTHETIC_EVENT_USER_DATA).expect("synthetic marker fits usize")
+}
+
 fn key_input(key: Key, phase: KeyPhase) -> INPUT {
     let mut flags = 0;
     if phase == KeyPhase::Up {
@@ -580,7 +586,7 @@ fn key_input(key: Key, phase: KeyPhase) -> INPUT {
                 wScan: key.scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: synthetic_marker(),
             },
         },
     }
