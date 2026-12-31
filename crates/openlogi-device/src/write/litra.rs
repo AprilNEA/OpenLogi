@@ -286,25 +286,14 @@ fn remember_raw_only(key: LinkKey, route: &DeviceRoute, reason: &dyn std::fmt::D
         .insert(key);
 }
 
-fn check_route(route: &DeviceRoute, model: LitraModel) -> Result<(), WriteError> {
-    let Some(route_model) = litra_model_for_route(route) else {
-        return Err(unsupported("raw_hid_route"));
-    };
-    if route_model != model {
-        return Err(unsupported("litra_model"));
-    }
-    Ok(())
-}
-
 /// Returns the state the light reports afterwards, or `None` when it is reached
 /// only through the raw report, which reads nothing back.
 pub async fn apply(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
     command: LightCommand,
 ) -> Result<Option<LightState>, WriteError> {
-    check_route(route, model)?;
+    let model = litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
     let _guard = DEVICE_LOCKS.lock(route).await;
     let node = match connect(backend, route).await? {
         Link::Illumination { link, state } => {
@@ -333,9 +322,8 @@ pub async fn apply(
 pub async fn read_state(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
 ) -> Result<Option<LightState>, WriteError> {
-    check_route(route, model)?;
+    litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
     let _guard = DEVICE_LOCKS.lock(route).await;
     match connect(backend, route).await? {
         Link::Illumination { state, .. } => Ok(Some(state)),
@@ -349,9 +337,8 @@ pub async fn read_state(
 pub async fn watch(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
 ) -> Result<Option<LightWatch>, WriteError> {
-    check_route(route, model)?;
+    litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
     let _guard = DEVICE_LOCKS.lock(route).await;
     match connect(backend, route).await? {
         Link::Illumination { link, state } => Ok(Some(LightWatch::new(route.clone(), link, state))),

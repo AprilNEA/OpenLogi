@@ -8,7 +8,7 @@ use crate::watchers::light::WatchedLight;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{ChangedOnLight, LightState, LightValueRange, LightValueUnit};
 use openlogi_core::hid::WriteError;
-use openlogi_hid::{LITRA_GLOW_PRODUCT_ID, LightChange, LightCommand, LightControls, LitraModel};
+use openlogi_hid::{LITRA_GLOW_PRODUCT_ID, LightChange, LightCommand, LightControls};
 use openlogi_ipc::{ChosenLight, ObservedLight, SavedConfig};
 use tokio::sync::Mutex;
 
@@ -596,13 +596,7 @@ fn only_online_litra_lights_are_watched() {
     not_a_litra.light_capabilities = Some(capabilities());
     orch.devices.push(not_a_litra);
     orch.devices.push(dev("bolt:mouse", 3, true));
-    assert_eq!(
-        orch.watched_lights(),
-        vec![WatchedLight {
-            route: route(),
-            model: LitraModel::Glow,
-        }]
-    );
+    assert_eq!(orch.watched_lights(), vec![WatchedLight { route: route() }]);
 }
 
 #[test]
@@ -625,10 +619,7 @@ fn the_watcher_is_given_the_online_lights() {
     orch.publish_device_runtime();
     assert_eq!(
         watched.borrow().as_slice(),
-        [WatchedLight {
-            route: route(),
-            model: LitraModel::Glow,
-        }]
+        [WatchedLight { route: route() }]
     );
     orch.devices[0].online = false;
     orch.publish_device_runtime();
