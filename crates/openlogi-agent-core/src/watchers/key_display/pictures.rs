@@ -5,7 +5,8 @@
 //! read on a thread of its own, and a key whose picture is not there yet shows
 //! the rest of its face until it is.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::collections::hash_map::{Entry, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,11 +36,84 @@ type Wanted = (KeyPicture, u16);
 /// Reads a picture; `None` when it cannot be read or decoded.
 type Read = dyn Fn(&Path, u16) -> Option<PictureLayer> + Send + Sync;
 
+/// How far the read of a picture is.
+enum PictureState {
+    Reading,
+    /// Could not be read or decoded.
+    Unavailable,
+    Ready(Arc<PictureLayer>),
+}
+
+/// Every picture whose read was started; the others are unread.
+#[derive(Default)]
+struct PictureStates(HashMap<Wanted, PictureState>);
+
+impl PictureStates {
+    /// An unread picture is being read from now on. `false` for one that is
+    /// already read or being read.
+    fn start(&mut self, picture: Wanted) -> bool {
+        match self.0.entry(picture) {
+            Entry::Vacant(unread) => {
+                unread.insert(PictureState::Reading);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+
+    /// The read of `picture` ended with `layer`. `false`, changing nothing,
+    /// for a picture that is not being read.
+    fn finish(&mut self, picture: &Wanted, layer: Option<PictureLayer>) -> bool {
+        match self.0.get_mut(picture) {
+            Some(state @ PictureState::Reading) => {
+                *state = layer.map_or(PictureState::Unavailable, |layer| {
+                    PictureState::Ready(Arc::new(layer))
+                });
+                true
+            }
+            Some(PictureState::Unavailable | PictureState::Ready(_)) | None => false,
+        }
+    }
+
+    fn is_unread(&self, picture: &Wanted) -> bool {
+        !self.0.contains_key(picture)
+    }
+
+    fn is_reading(&self, picture: &Wanted) -> bool {
+        matches!(self.0.get(picture), Some(PictureState::Reading))
+    }
+
+    /// How many pictures are being read.
+    fn reading(&self) -> usize {
+        let states = self.0.values();
+        states
+            .filter(|state| matches!(state, PictureState::Reading))
+            .count()
+    }
+
+    fn ready(&self, picture: &Wanted) -> Option<&Arc<PictureLayer>> {
+        match self.0.get(picture)? {
+            PictureState::Ready(layer) => Some(layer),
+            PictureState::Reading | PictureState::Unavailable => None,
+        }
+    }
+
+    /// An unreadable picture no key wants any more is read again when one
+    /// does: the share it is on may have come back. A read under way is not
+    /// started twice, so it stays.
+    fn forget_unwanted(&mut self, wanted: &HashSet<Wanted>) {
+        let full = self.0.len() - self.reading() > MAX_PICTURES;
+        self.0.retain(|picture, state| match state {
+            PictureState::Reading => true,
+            PictureState::Unavailable => wanted.contains(picture),
+            PictureState::Ready(_) => !full || wanted.contains(picture),
+        });
+    }
+}
+
 pub(super) struct Pictures {
     read: Arc<Read>,
-    /// `None` for a picture that could not be read.
-    finished: HashMap<Wanted, Option<Arc<PictureLayer>>>,
-    reading: HashSet<Wanted>,
+    states: PictureStates,
     done: mpsc::UnboundedSender<(Wanted, Option<PictureLayer>)>,
     results: mpsc::UnboundedReceiver<(Wanted, Option<PictureLayer>)>,
 }
@@ -57,8 +131,7 @@ impl Pictures {
         let (done, results) = mpsc::unbounded_channel();
         Self {
             read: Arc::new(read),
-            finished: HashMap::new(),
-            reading: HashSet::new(),
+            states: PictureStates::default(),
             done,
             results,
         }
@@ -77,11 +150,14 @@ impl Pictures {
                 pictures.map(move |picture| (picture.clone(), size))
             })
             .collect();
-        self.forget_unwanted(&wanted);
+        self.states.forget_unwanted(&wanted);
 
         let deadline = Instant::now() + PATIENCE;
         let mut awaited = self.start_reads(&wanted);
-        while !awaited.is_disjoint(&self.reading) {
+        while awaited
+            .iter()
+            .any(|picture| self.states.is_reading(picture))
+        {
             if tokio::time::timeout_at(deadline, self.arrived())
                 .await
                 .is_err()
@@ -110,34 +186,23 @@ impl Pictures {
     pub(super) async fn arrived(&mut self) {
         // Never `None`: `self` holds a sender.
         if let Some((wanted, layer)) = self.results.recv().await {
-            self.reading.remove(&wanted);
-            self.finished.insert(wanted, layer.map(Arc::new));
+            self.states.finish(&wanted, layer);
         }
     }
 
     /// The picture `face` is drawn over, once it has been read.
     pub(super) fn layer(&self, face: &KeyFace, size: u16) -> Option<Arc<PictureLayer>> {
         let picture = face.picture()?;
-        self.finished.get(&(picture.clone(), size))?.clone()
-    }
-
-    /// An unreadable picture no key wants any more is read again when one
-    /// does: the share it is on may have come back.
-    fn forget_unwanted(&mut self, wanted: &HashSet<Wanted>) {
-        let full = self.finished.len() > MAX_PICTURES;
-        self.finished
-            .retain(|picture, layer| wanted.contains(picture) || (layer.is_some() && !full));
+        self.states.ready(&(picture.clone(), size)).cloned()
     }
 
     /// Start reading the `wanted` pictures nobody has read yet, up to
     /// [`MAX_READS`] at once, and return those started.
     fn start_reads(&mut self, wanted: &HashSet<Wanted>) -> HashSet<Wanted> {
-        let room = MAX_READS.saturating_sub(self.reading.len());
+        let room = MAX_READS.saturating_sub(self.states.reading());
         let started: HashSet<Wanted> = wanted
             .iter()
-            .filter(|picture| {
-                !self.finished.contains_key(picture) && !self.reading.contains(picture)
-            })
+            .filter(|picture| self.states.is_unread(picture))
             .take(room)
             .cloned()
             .collect();
@@ -151,7 +216,9 @@ impl Pictures {
     /// a runtime waits for its blocking tasks, so a hanging read would keep
     /// the watcher from stopping.
     fn start_read(&mut self, picture: Wanted) {
-        self.reading.insert(picture.clone());
+        if !self.states.start(picture.clone()) {
+            return;
+        }
         let (read, done) = (Arc::clone(&self.read), self.done.clone());
         let unread = picture.clone();
         let started = std::thread::Builder::new()

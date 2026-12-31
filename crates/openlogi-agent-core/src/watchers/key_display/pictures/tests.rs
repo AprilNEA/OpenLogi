@@ -79,6 +79,29 @@ async fn next_picture(pictures: &mut Pictures) {
         .expect("the picture's read reports a result within 5 s");
 }
 
+/// A picture is read once and its read ends once, however often either is
+/// reported.
+#[test]
+fn a_picture_starts_and_finishes_one_read() {
+    let picture: Wanted = (
+        KeyPicture::of(Path::new("logo.png"), &PictureRevisions::default()),
+        8,
+    );
+    let mut states = PictureStates::default();
+    assert!(!states.finish(&picture, layer(8)), "no read was started");
+    assert!(states.is_unread(&picture));
+
+    assert!(states.start(picture.clone()));
+    assert!(!states.start(picture.clone()), "already being read");
+    assert!(states.is_reading(&picture));
+
+    assert!(states.finish(&picture, layer(8)));
+    assert!(!states.finish(&picture, None), "the read already ended");
+    assert!(!states.start(picture.clone()), "already read");
+    assert!(states.ready(&picture).is_some());
+    assert_eq!(states.reading(), 0);
+}
+
 /// The key on the stalled share shows the rest of its face, the others are
 /// complete, and the picture is drawn once the share answers.
 #[tokio::test]
@@ -113,11 +136,11 @@ async fn hanging_reads_are_bounded_and_the_rest_catch_up() {
     let specs = panel((0..9).map(|key| face(&format!("share/{key}.png"))));
 
     pictures.drawable(&specs).await;
-    assert_eq!(pictures.reading.len(), MAX_READS);
+    assert_eq!(pictures.states.reading(), MAX_READS);
 
     drop(answer);
     assert_eq!(pictures.drawable(&specs).await.len(), 1);
-    while !pictures.reading.is_empty() {
+    while pictures.states.reading() > 0 {
         next_picture(&mut pictures).await;
         pictures.drawable(&specs).await;
     }
@@ -155,6 +178,6 @@ async fn the_pictures_kept_stay_bounded() {
     for batch in 0..(MAX_PICTURES / 9 + 3) {
         let specs = panel((0..9).map(|key| face(&format!("{batch}/{key}.png"))));
         assert_eq!(pictures.drawable(&specs).await, specs);
-        assert!(pictures.finished.len() <= MAX_PICTURES + 9);
+        assert!(pictures.states.0.len() <= MAX_PICTURES + 9);
     }
 }
