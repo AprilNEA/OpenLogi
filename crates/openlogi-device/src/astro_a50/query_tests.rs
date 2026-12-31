@@ -283,6 +283,7 @@ async fn measured_undocked_exchange_populates_discovery() {
         .unwrap();
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].display_name, "ASTRO A50 Gen 5");
+    assert_eq!(devices[0].registry_model_id.as_deref(), Some("0b1c"));
     assert_eq!(devices[0].kind, openlogi_core::device::DeviceKind::Headset);
     assert_eq!(devices[0].chat_mix, None);
     let battery = devices[0].battery.as_ref().unwrap();

@@ -24,7 +24,7 @@ pub struct GamingHeadsetDescriptor {
     pub name: &'static str,
     /// Model ID the openlogi-org/assets index lists for this headset, used to
     /// resolve its device image.
-    pub registry_model_id: Option<&'static str>,
+    pub registry_model_id: &'static str,
 }
 
 impl GamingHeadsetDescriptor {
@@ -41,7 +41,7 @@ impl GamingHeadsetDescriptor {
             usage_page,
             usage_id,
             name,
-            registry_model_id: Some(registry_model_id),
+            registry_model_id,
         }
     }
 }
@@ -53,14 +53,8 @@ pub fn matches_astro_a50_gen5(vendor: u16, product: u16, page: u16, usage: u16) 
         .is_some_and(|device| *device == ASTRO_A50_GEN5)
 }
 
-const ASTRO_A50_GEN5: GamingHeadsetDescriptor = GamingHeadsetDescriptor {
-    vendor_id: LOGITECH_VENDOR_ID,
-    product_id: 0x0b1c,
-    usage_page: 0xff32,
-    usage_id: 0x0074,
-    name: "ASTRO A50 Gen 5",
-    registry_model_id: None,
-};
+const ASTRO_A50_GEN5: GamingHeadsetDescriptor =
+    GamingHeadsetDescriptor::logitech(0x0b1c, 0xff32, 0x0074, "ASTRO A50 Gen 5", "0b1c");
 
 /// All standalone gaming-headset raw-HID identities OpenLogi recognizes.
 pub const GAMING_HEADSETS: &[GamingHeadsetDescriptor] = &[

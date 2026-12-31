@@ -143,7 +143,7 @@ pub(super) fn standalone_device(device: &crate::backend::NodeInfo) -> Option<Sta
             capabilities: None,
             light_capabilities: None,
             driver_id: GAMING_HEADSET_DRIVER_ID.to_owned(),
-            registry_model_id: descriptor.registry_model_id.map(str::to_owned),
+            registry_model_id: Some(descriptor.registry_model_id.to_owned()),
             battery: None,
             chat_mix: None,
             headset_volume: None,
