@@ -57,13 +57,13 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
     let selected_profile = shell
         .model
         .editing_app
-        .as_deref()
+        .as_ref()
         .and_then(|app| {
             shell
                 .model
                 .profiles
                 .iter()
-                .find(|profile| profile.app == app)
+                .find(|profile| &profile.app == app)
         })
         .cloned();
     let profile_tabs = shell
@@ -71,7 +71,7 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
         .profiles
         .iter()
         .map(|profile| {
-            let selected = shell.model.editing_app.as_deref() == Some(profile.app.as_str());
+            let selected = shell.model.editing_app.as_ref() == Some(&profile.app);
             let app = profile.app.clone();
             let actions = shell.actions.clone();
             ProfileTab::new(

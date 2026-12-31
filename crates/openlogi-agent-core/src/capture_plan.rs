@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use openlogi_core::app::{AppContext, AppId};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GamingLayout, GestureDirection, default_binding,
 };
@@ -215,7 +216,7 @@ pub type SharedCapturePlans = watch::Receiver<Arc<CapturePublication>>;
 pub(crate) fn hidpp_side_gesture_maps_for(
     config: &Config,
     config_key: &str,
-    app: Option<&str>,
+    app: Option<&AppId>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     if !cfg!(any(
         target_os = "macos",
@@ -225,7 +226,7 @@ pub(crate) fn hidpp_side_gesture_maps_for(
     {
         return BTreeMap::new();
     }
-    oshook_gestures_for(config, Some(config_key), app)
+    oshook_gestures_for(config, Some(config_key), app.map(AppContext::Foreground))
         .into_iter()
         .filter(|(button, _)| {
             matches!(
@@ -250,14 +251,14 @@ pub(crate) fn hidpp_side_gesture_maps_for(
 pub(crate) fn buttons_unlike_focus(
     config: &Config,
     config_key: Option<&str>,
-    hovered: Option<&str>,
-    focused: Option<&str>,
+    hovered: Option<&AppId>,
+    focused: Option<&AppId>,
 ) -> BTreeSet<ButtonId> {
     let Some(key) = config_key.filter(|_| hovered != focused) else {
         return BTreeSet::new();
     };
-    let here = config.effective_bindings(key, hovered);
-    let there = config.effective_bindings(key, focused);
+    let here = config.effective_bindings(key, hovered.map(AppContext::Foreground));
+    let there = config.effective_bindings(key, focused.map(AppContext::Foreground));
     here.keys()
         .chain(there.keys())
         .filter(|button| here.get(button) != there.get(button))
@@ -324,18 +325,19 @@ pub fn plan_for_device(
         route,
         layout,
     }: PlanDevice<'_>,
-    app: Option<&str>,
+    app: Option<&AppId>,
     rearm_generation: u64,
     os_mouse_hook_available: bool,
 ) -> DeviceCapturePlan {
-    let bindings = button_bindings_for(config, Some(config_key), app, layout);
+    let context = app.map(AppContext::Foreground);
+    let bindings = button_bindings_for(config, Some(config_key), context, layout);
     // Gesture-mode OS-hook controls normally stay native so the hook sees the
     // press. Back/Forward may additionally request device-owned HID++ raw XY:
     // macOS uses it exclusively, while Windows and Linux keep the hook as
     // fallback.
-    let oshook = oshook_gestures_for(config, Some(config_key), app);
+    let oshook = oshook_gestures_for(config, Some(config_key), context);
     let side_gesture_bindings = hidpp_side_gesture_maps_for(config, config_key, app);
-    let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), app);
+    let gesture_bindings = hidpp_gesture_maps_for(config, Some(config_key), context);
     let drag_hold_buttons = drag_hold_buttons(config, &bindings, os_mouse_hook_available);
     let mut divert_gesture_buttons = drag_hold_buttons.clone();
     if os_mouse_hook_available {
@@ -534,6 +536,7 @@ mod tests {
         rearm_generation: u64,
         os_mouse_hook_available: bool,
     ) -> DeviceCapturePlan {
+        let app = app.map(AppId::from);
         super::plan_for_device(
             config,
             super::PlanDevice {
@@ -543,7 +546,7 @@ mod tests {
                 route,
                 layout: None,
             },
-            app,
+            app.as_ref(),
             rearm_generation,
             os_mouse_hook_available,
         )
@@ -1003,7 +1006,7 @@ mod tests {
                 cfg.set_binding("2b023", button, Binding::Single(global.clone()));
                 cfg.set_per_app_binding(
                     "2b023",
-                    "com.apple.Safari",
+                    &"com.apple.Safari".into(),
                     button,
                     Some(overridden.clone()),
                 );
@@ -1026,7 +1029,7 @@ mod tests {
                     );
                 }
 
-                cfg.set_per_app_binding("2b023", "com.apple.Safari", button, None);
+                cfg.set_per_app_binding("2b023", &"com.apple.Safari".into(), button, None);
                 let inherited =
                     plan_for_device(&cfg, "2b023", route(), Some("com.apple.Safari"), 0, true);
                 assert_eq!(
@@ -1307,7 +1310,7 @@ mod tests {
         for action in [Action::Paste, Action::None] {
             cfg.set_per_app_binding(
                 "2b042",
-                "com.example.Editor",
+                &"com.example.Editor".into(),
                 ButtonId::DpiToggle,
                 Some(action.clone()),
             );
@@ -1334,7 +1337,12 @@ mod tests {
                 }
             }
         }
-        cfg.set_per_app_binding("2b042", "com.example.Editor", ButtonId::DpiToggle, None);
+        cfg.set_per_app_binding(
+            "2b042",
+            &"com.example.Editor".into(),
+            ButtonId::DpiToggle,
+            None,
+        );
         let restored =
             plan_for_device(&cfg, "2b042", route(), Some("com.example.Editor"), 0, false);
         assert!(

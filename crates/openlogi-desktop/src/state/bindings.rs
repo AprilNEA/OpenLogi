@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use openlogi_core::app::{AppContext, AppId, AppProfileKey};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, DragHoldBinding, GamingLayout, GestureDirection, HeldDrag,
     KeypadPage, LongPressBinding, WheelHoldBinding,
@@ -25,7 +26,7 @@ struct EditingScope {
 
 #[derive(PartialEq, Eq)]
 enum Layer {
-    App(String),
+    App(AppProfileKey),
     GShift,
 }
 
@@ -70,7 +71,7 @@ impl BindingState {
             .map(|scope| &scope.layer)
     }
 
-    fn editing_app<'a>(&'a self, persistent_key: Option<&str>) -> Option<&'a str> {
+    fn editing_app<'a>(&'a self, persistent_key: Option<&str>) -> Option<&'a AppProfileKey> {
         match self.layer(persistent_key)? {
             Layer::App(app) => Some(app),
             Layer::GShift => None,
@@ -108,7 +109,7 @@ impl BindingState {
         let mut button_bindings = bindings_for(
             config,
             persistent_key,
-            self.editing_app(persistent_key),
+            self.editing_app(persistent_key).map(AppContext::Profile),
             layout,
         );
         if self.editing_gshift(persistent_key)
@@ -160,7 +161,7 @@ pub(super) fn apply_thumbwheel_pair(
     button_bindings: &mut BTreeMap<ButtonId, Action>,
     config: &mut openlogi_core::config::Config,
     persistent_key: Option<&str>,
-    app: Option<&str>,
+    app: Option<&AppProfileKey>,
     pair: ThumbwheelPair,
 ) -> bool {
     button_bindings.insert(ButtonId::ThumbwheelScrollDown, pair.backward.clone());
@@ -194,7 +195,7 @@ impl AppState {
     /// The application whose profile the binding panels are editing, or `None`
     /// for the device's global profile.
     #[must_use]
-    pub fn editing_app(&self) -> Option<&str> {
+    pub fn editing_app(&self) -> Option<&AppProfileKey> {
         self.bindings.editing_app(
             self.current_record()
                 .and_then(DeviceRecord::persistent_config_key),
@@ -202,13 +203,13 @@ impl AppState {
     }
 
     /// This window-local choice is not persisted.
-    pub fn set_editing_app(&mut self, app: Option<String>) -> StateEvents {
+    pub fn set_editing_app(&mut self, app: Option<AppProfileKey>) -> StateEvents {
         self.set_editing_layer(app.map(Layer::App))
     }
 
     /// Matched as the agent matches it, so an `exe:` or alias profile that already
     /// covers `app` opens rather than a new draft keyed by `app` itself.
-    pub fn open_app_profile(&mut self, app: &str) -> StateEvents {
+    pub fn open_app_profile(&mut self, app: &AppId) -> StateEvents {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -218,14 +219,14 @@ impl AppState {
         let buttons = self
             .config
             .app_profile_for(key, app)
-            .unwrap_or(app)
-            .to_owned();
+            .cloned()
+            .unwrap_or_else(|| app.into());
         let ring = self
             .config
             .action_ring(key)
             .profile_for(&self.config.apps, app)
-            .unwrap_or(app)
-            .to_owned();
+            .cloned()
+            .unwrap_or_else(|| app.into());
         self.set_editing_app(Some(buttons))
             .and(self.set_editing_action_ring_app(Some(ring)))
     }
@@ -314,11 +315,16 @@ impl AppState {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key);
-        button_bindings_for(&self.config, key, self.editing_app(), None)
-            .into_iter()
-            .filter(|(button, _)| button.grid_slot().is_some())
-            .filter_map(|(button, binding)| Some((button, binding.key_action()?)))
-            .collect()
+        button_bindings_for(
+            &self.config,
+            key,
+            self.editing_app().map(AppContext::Profile),
+            None,
+        )
+        .into_iter()
+        .filter(|(button, _)| button.grid_slot().is_some())
+        .filter_map(|(button, binding)| Some((button, binding.key_action()?)))
+        .collect()
     }
 
     /// A binding in any profile, a styled face or a live key: what removing that
@@ -394,7 +400,7 @@ impl AppState {
             );
             return events;
         };
-        let app = self.editing_app().map(str::to_string);
+        let app = self.editing_app().cloned();
         let gshift = self.binding_layer() == BindingLayer::GShift;
         self.config.edit(|config| {
             // A per-app entry is `Action`-valued, so an override always
@@ -470,7 +476,7 @@ impl AppState {
         else {
             return events;
         };
-        let app = self.editing_app().map(str::to_string);
+        let app = self.editing_app().cloned();
         if app.is_none() && self.binding_layer() == BindingLayer::Normal {
             return events;
         }
@@ -488,14 +494,14 @@ impl AppState {
     }
 
     /// Restores live default inheritance without leaving the application's editor.
-    pub fn reset_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+    pub fn reset_app_profile(&mut self, key: &DeviceKey, app: &AppProfileKey) -> StateEvents {
         self.clear_app_profile(key.as_str(), app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
     /// Both sections go in one save/reload: a failed save restores both and leaves
     /// both editor selections intact.
-    pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+    pub fn remove_all_app_profiles(&mut self, key: &DeviceKey, app: &AppProfileKey) -> StateEvents {
         let changed = self.config.edit(|config| {
             let buttons = config.app_profiles(key.as_str()).any(|saved| saved == app);
             config.remove_app_profile(key.as_str(), app);
@@ -518,10 +524,10 @@ impl AppState {
 
     /// Takes the named profile, not whichever profile is selected when a
     /// confirmation completes.
-    pub fn remove_app_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+    pub fn remove_app_profile(&mut self, key: &DeviceKey, app: &AppProfileKey) -> StateEvents {
         if self.clear_app_profile(key.as_str(), app)
             && self.bindings.editing_scope.as_ref().is_some_and(|scope| {
-                scope.persistent_key == key.as_str() && scope.layer == Layer::App(app.into())
+                scope.persistent_key == key.as_str() && scope.layer == Layer::App(app.clone())
             })
         {
             self.bindings.editing_scope = None;
@@ -530,7 +536,7 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    fn clear_app_profile(&mut self, key: &str, app: &str) -> bool {
+    fn clear_app_profile(&mut self, key: &str, app: &AppProfileKey) -> bool {
         if !self
             .config
             .app_profiles(key)
@@ -570,13 +576,13 @@ impl AppState {
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .map(str::to_string);
-        let app = self.editing_app().map(str::to_string);
+        let app = self.editing_app().cloned();
         let changed = self.config.edit(|config| {
             apply_thumbwheel_pair(
                 &mut self.bindings.button_bindings,
                 config,
                 key.as_deref(),
-                app.as_deref(),
+                app.as_ref(),
                 pair,
             )
         });

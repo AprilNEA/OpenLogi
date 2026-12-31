@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{Config, DeviceConfig, KeyFaceStyle};
-use crate::app::profile_key_across;
+use crate::app::{AppContext, AppId, AppProfileKey, profile_key_across};
 use crate::binding::{Action, Binding, ButtonId};
 
 impl Config {
@@ -13,14 +13,14 @@ impl Config {
     pub fn effective_bindings(
         &self,
         device_key: &str,
-        bundle_id: Option<&str>,
+        app: Option<AppContext<'_>>,
     ) -> BTreeMap<ButtonId, Binding> {
         let Some(device) = self.devices.get(device_key) else {
             return BTreeMap::new();
         };
         let mut out = device.bindings.clone();
-        if let Some(overlay) = bundle_id
-            .and_then(|bid| self.running_profile(device, bid))
+        if let Some(overlay) = app
+            .and_then(|app| self.running_profile(device, app))
             .and_then(|profile| device.per_app_bindings.get(profile))
         {
             for (k, v) in overlay {
@@ -34,14 +34,14 @@ impl Config {
     pub fn set_per_app_binding(
         &mut self,
         device_key: &str,
-        bundle_id: &str,
+        profile: &AppProfileKey,
         button: ButtonId,
         action: Option<Action>,
     ) {
         let entry = self
             .device_mut(device_key)
             .per_app_bindings
-            .entry(bundle_id.to_string())
+            .entry(profile.clone())
             .or_default();
         match action {
             Some(a) => {
@@ -65,7 +65,7 @@ impl Config {
     pub fn per_app_overrides(
         &self,
         device_key: &str,
-        app: &str,
+        app: &AppProfileKey,
     ) -> Option<&BTreeMap<ButtonId, Action>> {
         self.devices
             .get(device_key)?
@@ -76,8 +76,8 @@ impl Config {
 
     /// Every application key `device_key` has a profile for — button
     /// overrides, key faces, or both — in key order.
-    pub fn app_profiles(&self, device_key: &str) -> impl Iterator<Item = &str> {
-        let keys: std::collections::BTreeSet<&str> = self
+    pub fn app_profiles(&self, device_key: &str) -> impl Iterator<Item = &AppProfileKey> {
+        let keys: std::collections::BTreeSet<&AppProfileKey> = self
             .devices
             .get(device_key)
             .into_iter()
@@ -86,7 +86,6 @@ impl Config {
                     .per_app_bindings
                     .keys()
                     .chain(device.per_app_key_faces.keys())
-                    .map(String::as_str)
             })
             .collect();
         keys.into_iter()
@@ -94,7 +93,7 @@ impl Config {
 
     /// Drop `device_key`'s whole profile for `app`: its button overrides and
     /// its key faces.
-    pub fn remove_app_profile(&mut self, device_key: &str, app: &str) {
+    pub fn remove_app_profile(&mut self, device_key: &str, app: &AppProfileKey) {
         if let Some(device) = self.devices.get_mut(device_key) {
             device.per_app_bindings.remove(app);
             device.per_app_key_faces.remove(app);
@@ -115,10 +114,10 @@ impl Config {
         &self,
         device_key: &str,
         slot: ButtonId,
-        app: Option<&str>,
+        app: Option<&AppId>,
     ) -> Option<&KeyFaceStyle> {
         let device = self.devices.get(device_key)?;
-        let profile = app.and_then(|app| self.running_profile(device, app));
+        let profile = app.and_then(|app| self.running_profile(device, AppContext::Foreground(app)));
         let faces = profile.and_then(|profile| device.per_app_key_faces.get(profile));
         let overrides = profile.and_then(|profile| device.per_app_bindings.get(profile));
         face_under_profile(device, slot, faces, overrides)
@@ -132,7 +131,7 @@ impl Config {
         &self,
         device_key: &str,
         slot: ButtonId,
-        profile: Option<&str>,
+        profile: Option<&AppProfileKey>,
     ) -> Option<&KeyFaceStyle> {
         let device = self.devices.get(device_key)?;
         let faces = profile.and_then(|profile| device.per_app_key_faces.get(profile));
@@ -150,7 +149,7 @@ impl Config {
         &mut self,
         device_key: &str,
         slot: ButtonId,
-        profile: Option<&str>,
+        profile: Option<&AppProfileKey>,
         style: Option<KeyFaceStyle>,
     ) {
         let live = self
@@ -166,7 +165,7 @@ impl Config {
             Some(style) => {
                 device
                     .per_app_key_faces
-                    .entry(profile.to_owned())
+                    .entry(profile.clone())
                     .or_default()
                     .insert(slot, style);
             }
@@ -183,9 +182,9 @@ impl Config {
 
     /// Whether `device_key` has a non-empty overlay for the foreground app `app`.
     #[must_use]
-    pub fn has_app_override(&self, device_key: &str, app: &str) -> bool {
+    pub fn has_app_override(&self, device_key: &str, app: &AppId) -> bool {
         self.devices.get(device_key).is_some_and(|d| {
-            self.running_profile(d, app)
+            self.running_profile(d, AppContext::Foreground(app))
                 .and_then(|profile| d.per_app_bindings.get(profile))
                 .is_some_and(|overlay| !overlay.is_empty())
         })
@@ -194,15 +193,19 @@ impl Config {
     /// Matched across button overrides and key faces; `None` when the global
     /// bindings and faces apply.
     #[must_use]
-    pub fn app_profile_for(&self, device_key: &str, app: &str) -> Option<&str> {
-        self.running_profile(self.devices.get(device_key)?, app)
+    pub fn app_profile_for(&self, device_key: &str, app: &AppId) -> Option<&AppProfileKey> {
+        self.running_profile(self.devices.get(device_key)?, AppContext::Foreground(app))
     }
 
     /// The key of the one profile `device` runs `app` under: the most
     /// specific key that holds its button overrides or its key faces. Both
     /// halves are read from that profile alone, so a key it rebinds never
     /// shows a face a less specific profile gave it for another action.
-    fn running_profile<'a>(&self, device: &'a DeviceConfig, app: &str) -> Option<&'a str> {
+    fn running_profile<'a>(
+        &self,
+        device: &'a DeviceConfig,
+        app: AppContext<'_>,
+    ) -> Option<&'a AppProfileKey> {
         profile_key_across(
             &device.per_app_bindings,
             &device.per_app_key_faces,

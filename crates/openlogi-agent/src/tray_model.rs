@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
 use openlogi_core::config::{Config, canonical_device_key};
 use openlogi_core::device::{
@@ -617,7 +617,7 @@ impl AppButtons {
     /// exact key, `exe:` key, or `app:` alias.
     ///
     /// [`ForegroundApp::id`]: openlogi_core::app::ForegroundApp::id
-    fn of(config: &Config, app: &str) -> Self {
+    fn of(config: &Config, app: &AppId) -> Self {
         let buttons: usize = config
             .devices
             .keys()

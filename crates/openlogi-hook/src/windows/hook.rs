@@ -62,7 +62,7 @@ pub(super) fn application_for_process(pid: u32) -> Option<ForegroundApp> {
         .file_stem()
         .map_or_else(|| path.clone(), |stem| stem.to_string_lossy().into_owned());
     Some(ForegroundApp {
-        id: path.to_lowercase(),
+        id: path.to_lowercase().into(),
         display_name,
     })
 }

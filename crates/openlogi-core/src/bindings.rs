@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::app::AppContext;
 use crate::binding::{
     Action, Binding, ButtonId, Cid, GKeyProfile, GKeySlot, GamingLayout, GestureDirection,
     KeypadPage, default_binding_for, default_binding_on,
@@ -22,7 +23,7 @@ use crate::config::{Config, GamingKeyMode};
 pub fn bindings_for(
     config: &Config,
     config_key: Option<&str>,
-    app_bundle: Option<&str>,
+    app_bundle: Option<AppContext<'_>>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Action> {
     button_bindings_for(config, config_key, app_bundle, layout)
@@ -43,7 +44,7 @@ pub fn bindings_for(
 pub fn button_bindings_for(
     config: &Config,
     config_key: Option<&str>,
-    app_bundle: Option<&str>,
+    app_bundle: Option<AppContext<'_>>,
     layout: Option<&GamingLayout>,
 ) -> BTreeMap<ButtonId, Binding> {
     let stored = config_key.map_or_else(Default::default, |key| {
@@ -146,7 +147,7 @@ pub fn gaming_press(button: ButtonId, mode: GamingKeyMode, active: GKeyProfile) 
 pub fn hidpp_gesture_maps_for(
     config: &Config,
     config_key: Option<&str>,
-    app_bundle: Option<&str>,
+    app_bundle: Option<AppContext<'_>>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
         return BTreeMap::new();
@@ -190,7 +191,7 @@ pub fn hidpp_gesture_maps_for(
 pub fn oshook_gestures_for(
     config: &Config,
     config_key: Option<&str>,
-    app_bundle: Option<&str>,
+    app_bundle: Option<AppContext<'_>>,
 ) -> BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
     let Some(key) = config_key else {
         return BTreeMap::new();
@@ -405,17 +406,26 @@ mod tests {
 
         cfg.set_per_app_binding(
             "2b042",
-            "com.apple.Safari",
+            &"com.apple.Safari".into(),
             ButtonId::Back,
             Some(Action::NextTab),
         );
         assert!(
-            oshook_gestures_for(&cfg, Some("2b042"), Some("com.apple.Safari")).is_empty(),
+            oshook_gestures_for(
+                &cfg,
+                Some("2b042"),
+                Some(AppContext::Foreground(&"com.apple.Safari".into()))
+            )
+            .is_empty(),
             "a per-app override of the owner removes it from the gesture set"
         );
         assert!(
-            oshook_gestures_for(&cfg, Some("2b042"), Some("com.other.App"))
-                .contains_key(&ButtonId::Back)
+            oshook_gestures_for(
+                &cfg,
+                Some("2b042"),
+                Some(AppContext::Foreground(&"com.other.App".into()))
+            )
+            .contains_key(&ButtonId::Back)
         );
     }
 
@@ -434,30 +444,47 @@ mod tests {
             for action in [Action::Paste, Action::None] {
                 cfg.set_per_app_binding(
                     "2b042",
-                    "com.example.Editor",
+                    &"com.example.Editor".into(),
                     button,
                     Some(action.clone()),
                 );
                 let mut expected = global.clone();
                 expected.remove(&button);
                 assert_eq!(
-                    hidpp_gesture_maps_for(&cfg, Some("2b042"), Some("com.example.Editor")),
+                    hidpp_gesture_maps_for(
+                        &cfg,
+                        Some("2b042"),
+                        Some(AppContext::Foreground(&"com.example.Editor".into()))
+                    ),
                     expected
                 );
                 assert_eq!(
-                    bindings_for(&cfg, Some("2b042"), Some("com.example.Editor"), None)
-                        .get(&button),
+                    bindings_for(
+                        &cfg,
+                        Some("2b042"),
+                        Some(AppContext::Foreground(&"com.example.Editor".into())),
+                        None
+                    )
+                    .get(&button),
                     Some(&action)
                 );
                 assert_eq!(hidpp_gesture_maps_for(&cfg, Some("2b042"), None), global);
                 assert_eq!(
-                    hidpp_gesture_maps_for(&cfg, Some("2b042"), Some("com.example.Other")),
+                    hidpp_gesture_maps_for(
+                        &cfg,
+                        Some("2b042"),
+                        Some(AppContext::Foreground(&"com.example.Other".into()))
+                    ),
                     global
                 );
             }
-            cfg.set_per_app_binding("2b042", "com.example.Editor", button, None);
+            cfg.set_per_app_binding("2b042", &"com.example.Editor".into(), button, None);
             assert_eq!(
-                hidpp_gesture_maps_for(&cfg, Some("2b042"), Some("com.example.Editor")),
+                hidpp_gesture_maps_for(
+                    &cfg,
+                    Some("2b042"),
+                    Some(AppContext::Foreground(&"com.example.Editor".into()))
+                ),
                 global
             );
         }
@@ -588,7 +615,7 @@ mod tests {
         );
         cfg.set_per_app_binding(
             "keypad",
-            "app",
+            &"app".into(),
             slot(3, GridKey::TopLeft),
             Some(Action::Cut),
         );
@@ -709,7 +736,7 @@ mod tests {
         .into_iter()
         .flatten()
         {
-            cfg.set_key_face_in_profile("keypad", button, Some(app), Some(style));
+            cfg.set_key_face_in_profile("keypad", button, Some(&app.into()), Some(style));
         }
         assert!(cfg.keypad_page_has_settings("keypad", page(3)));
         assert_eq!(cfg.key_picture_paths().len(), 3);
@@ -726,7 +753,7 @@ mod tests {
         );
         assert_eq!(
             cfg.app_profiles("keypad").collect::<Vec<_>>(),
-            ["com.example.kept"]
+            [&"com.example.kept".into()]
         );
         assert_eq!(
             cfg.key_picture_paths(),

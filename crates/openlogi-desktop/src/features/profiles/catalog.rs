@@ -192,7 +192,10 @@ impl AppCatalogPicker {
                 if unavailable(&app) || !seen.insert(app.clone()) {
                     return None;
                 }
-                Some(ProfileChoice::application(app, application.name.clone()))
+                Some(ProfileChoice::application(
+                    app.into(),
+                    application.name.clone(),
+                ))
             })
             .collect::<Vec<_>>();
         profiles.sort_by(|left, right| {

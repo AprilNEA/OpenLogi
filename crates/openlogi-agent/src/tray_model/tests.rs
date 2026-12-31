@@ -93,7 +93,7 @@ const LIGHTSPEED: u16 = 0xc539;
 
 fn app(id: &str, name: &str) -> ForegroundApp {
     ForegroundApp {
-        id: id.to_owned(),
+        id: id.into(),
         display_name: name.to_owned(),
     }
 }
@@ -453,7 +453,12 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
         ("unit:01020304", ButtonId::Forward),
         ("unit:05060708", ButtonId::Back),
     ] {
-        config.set_per_app_binding(device, "com.apple.Safari", button, Some(Action::Undo));
+        config.set_per_app_binding(
+            device,
+            &"com.apple.Safari".into(),
+            button,
+            Some(Action::Undo),
+        );
     }
     let row = TrayMenu::new(&snapshot, &config)
         .app
@@ -468,7 +473,7 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
     assert_eq!(row.summary(), "Buttons of its own: 3");
     assert_eq!(
         row.current.profile,
-        DeeplinkCommand::OpenAppProfile("com.apple.Safari".to_owned())
+        DeeplinkCommand::OpenAppProfile("com.apple.Safari".into())
     );
     assert_eq!(
         row.recent

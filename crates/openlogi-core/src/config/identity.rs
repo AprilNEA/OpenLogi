@@ -936,7 +936,7 @@ mod tests {
         let mut config = Config::default();
         let legacy = DeviceConfig {
             per_app_bindings: std::collections::BTreeMap::from([(
-                "com.example.App".to_string(),
+                "com.example.App".into(),
                 std::collections::BTreeMap::from([(ButtonId::MiddleClick, Action::Copy)]),
             )]),
             ..DeviceConfig::default()

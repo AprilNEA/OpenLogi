@@ -1746,20 +1746,20 @@ fn key_display_faces_follow_the_app_in_front() {
     }
     config.set_per_app_binding(
         "keypad",
-        editor,
+        &editor.into(),
         ButtonId::grid(labelled_key),
         Some(Action::Undo),
     );
     config.set_per_app_binding(
         "keypad",
-        editor,
+        &editor.into(),
         ButtonId::grid(rebound_key),
         Some(Action::Paste),
     );
     config.set_key_face_in_profile(
         "keypad",
         ButtonId::grid(labelled_key),
-        Some(editor),
+        Some(&editor.into()),
         labelled("Best\nPractices"),
     );
     let mut orch = orchestrator(config);

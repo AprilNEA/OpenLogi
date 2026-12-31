@@ -285,14 +285,14 @@ fn a_key_face_edited_in_an_app_profile_stays_in_that_profile() {
         "the device-wide face is untouched"
     );
     assert!(
-        state.app_profiles().any(|(saved, _)| saved == app),
+        state.app_profiles().any(|(saved, _)| saved.as_str() == app),
         "a profile that only styles keys is listed"
     );
 
     let _ = state.commit_key_face(slot, KeyFaceStyle::default());
     assert_eq!(state.current_key_face(slot), labelled("Next tab"));
     state.config.edit(|config| {
-        config.set_per_app_binding(&key, app, ButtonId::Grid(slot), Some(Action::Undo));
+        config.set_per_app_binding(&key, &app.into(), ButtonId::Grid(slot), Some(Action::Undo));
     });
     assert!(
         state.current_key_face(slot).is_default(),
@@ -361,7 +361,7 @@ fn face_profile_changes_refresh_binding_projections() {
     let button = ButtonId::Grid(slot);
     state.config.edit(|config| {
         config.set_binding(&key, button, Binding::Single(Action::Cut));
-        config.set_per_app_binding(&key, "exe:editor.exe", button, Some(Action::Copy));
+        config.set_per_app_binding(&key, &"exe:editor.exe".into(), button, Some(Action::Copy));
     });
     let _ = state.set_editing_app(Some(r"c:\tools\editor.exe".into()));
     assert_eq!(state.button_bindings()[&button], Action::Copy);

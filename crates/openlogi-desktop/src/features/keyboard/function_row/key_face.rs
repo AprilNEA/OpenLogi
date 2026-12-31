@@ -16,6 +16,7 @@ use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use openlogi_core::app::AppProfileKey;
 use openlogi_core::binding::GridSlot;
 use openlogi_core::config::{KeyFaceStyle, KeySymbol, is_local_picture_path};
 use tracing::debug;
@@ -221,7 +222,7 @@ pub(super) struct FacePick {
 
 /// Where a key face edit saves to: the device's config key and the app
 /// profile open on it (`None`: device-wide).
-pub(super) type FaceTarget = (String, Option<String>);
+pub(super) type FaceTarget = (String, Option<AppProfileKey>);
 
 impl FacePick {
     /// A pick for `slot` saving to `target`.
@@ -265,7 +266,7 @@ fn saves_typed_text() -> impl FnMut(&InputEvent) -> bool {
 fn selected_target(cx: &App) -> Option<FaceTarget> {
     let state = AppState::try_read(cx)?;
     let device = state.key_face_device()?.to_owned();
-    Some((device, state.editing_app().map(str::to_owned)))
+    Some((device, state.editing_app().cloned()))
 }
 
 impl FunctionRowView {

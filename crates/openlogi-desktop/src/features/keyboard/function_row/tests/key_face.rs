@@ -504,8 +504,7 @@ fn key_image_pick_rejects_changed_device() {
         page: KeypadPage::FIRST,
         key: GridKey::TopLeft,
     };
-    let target =
-        |device: &str, profile: Option<&str>| (device.to_owned(), profile.map(str::to_owned));
+    let target = |device: &str, profile: Option<&str>| (device.to_owned(), profile.map(Into::into));
     let pick = FacePick::new(target("keypad-a", None), slot);
 
     assert!(pick.is_current(Some(&target("keypad-a", None)), Some(slot)));
@@ -733,7 +732,7 @@ fn profile_reset_does_not_restore_old_face_label(cx: &mut gpui::TestAppContext) 
 
     // The old input is left before the panel is drawn again without it.
     cx.update(|_, cx| {
-        AppState::apply(cx, |state| state.reset_app_profile(&device, APP));
+        AppState::apply(cx, |state| state.reset_app_profile(&device, &APP.into()));
         old.update(cx, |_, cx| cx.emit(InputEvent::Blur));
     });
     assert_eq!(saved_label(cx), None, "leaving the old input saved it");

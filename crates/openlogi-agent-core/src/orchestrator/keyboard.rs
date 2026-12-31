@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use openlogi_core::app::AppContext;
 use openlogi_core::binding::{
     Action, ActionRingIcon, Binding, ButtonId, GridKey, GridSlot, KeypadPage, ModeKey, Rotary,
 };
@@ -121,7 +122,7 @@ impl Orchestrator {
         button_bindings_for(
             &self.config,
             Some(config_key),
-            self.current_app.as_deref(),
+            self.current_app.as_ref().map(AppContext::Foreground),
             None,
         )
     }
@@ -213,7 +214,7 @@ impl Orchestrator {
                         let style = self.config.key_face_in_front(
                             &dev.config_key,
                             slot,
-                            self.current_app.as_deref(),
+                            self.current_app.as_ref(),
                         );
                         let live = self
                             .config

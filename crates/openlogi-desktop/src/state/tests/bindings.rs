@@ -192,8 +192,8 @@ fn transient_thumbwheel_pair_stays_in_memory_without_persistence() {
 
 fn state_editing(app: &str) -> AppState {
     let mut state = state_with_a_known_mouse();
-    let _ = state.set_editing_app(Some(app.to_string()));
-    assert_eq!(state.editing_app(), Some(app), "scope did not take");
+    let _ = state.set_editing_app(Some(app.into()));
+    assert_eq!(state.editing_app(), Some(&app.into()), "scope did not take");
     state
 }
 
@@ -205,7 +205,7 @@ fn a_binding_committed_in_a_per_app_profile_leaves_the_global_one_alone() {
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari"),
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into()),
         Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
     );
     assert!(
@@ -273,19 +273,22 @@ fn removing_an_action_ring_profile_leaves_button_overrides_untouched() {
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
     let _ = state.commit_action_ring_slot(ActionRingSlot::Top, Some(ring_action(Action::NewTab)));
 
-    let _ = state.remove_action_ring_profile(&DeviceKey::from(KNOWN_MOUSE_KEY), "com.apple.Safari");
+    let _ = state.remove_action_ring_profile(
+        &DeviceKey::from(KNOWN_MOUSE_KEY),
+        &"com.apple.Safari".into(),
+    );
 
     assert_eq!(state.editing_action_ring_app(), None);
     assert!(state.current_action_ring().per_app.is_empty());
     assert_eq!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari"),
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into()),
         Some(&BTreeMap::from([(ButtonId::Back, Action::Undo)]))
     );
     assert_eq!(
         state.editing_app(),
-        Some("com.apple.Safari"),
+        Some(&"com.apple.Safari".into()),
         "the Buttons editor keeps its independent scope"
     );
 }
@@ -311,7 +314,7 @@ fn clearing_an_override_falls_back_to_the_global_binding() {
     assert!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari")
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into())
             .is_none(),
         "an emptied profile is pruned, not left behind"
     );
@@ -337,7 +340,7 @@ fn clearing_a_thumbwheel_override_drops_both_directions() {
     assert!(
         state
             .config
-            .per_app_overrides(KNOWN_MOUSE_KEY, "com.apple.Safari")
+            .per_app_overrides(KNOWN_MOUSE_KEY, &"com.apple.Safari".into())
             .is_none(),
         "both halves must be cleared so the empty profile is pruned"
     );

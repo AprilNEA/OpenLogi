@@ -253,7 +253,7 @@ impl Publication {
             let mut state = lock_unpoisoned(&self.state);
             if state
                 .feed
-                .publish(app_id.map(ForegroundApp::unnamed))
+                .publish(app_id.map(|id| ForegroundApp::unnamed(id.into())))
                 .is_none()
             {
                 return;
@@ -398,7 +398,7 @@ impl FrontmostController {
                 .lifecycle
                 .idle_source()
                 .and_then(|source| source.frontmost_app_id())
-                .map(ForegroundApp::unnamed),
+                .map(|id| ForegroundApp::unnamed(id.into())),
         }
     }
 

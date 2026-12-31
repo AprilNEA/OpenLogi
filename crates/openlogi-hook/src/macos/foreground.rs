@@ -129,7 +129,10 @@ pub(super) fn foreground_app_from_running_application(
         )
     };
     let display_name = name.unwrap_or_else(|| id.clone());
-    Some(ForegroundApp { id, display_name })
+    Some(ForegroundApp {
+        id: id.into(),
+        display_name,
+    })
 }
 
 /// Resolves an owner without changing the foreground Safari snapshot.
@@ -192,14 +195,14 @@ mod tests {
                 (
                     foreground_app_from_running_application(&unbundled_app, pool),
                     ForegroundApp {
-                        id: executable_id,
+                        id: executable_id.into(),
                         display_name: unbundled_name,
                     },
                 ),
                 (
                     foreground_app_from_running_application(&bundled_app, pool),
                     ForegroundApp {
-                        id: bundle_id,
+                        id: bundle_id.into(),
                         display_name: bundled_name,
                     },
                 ),

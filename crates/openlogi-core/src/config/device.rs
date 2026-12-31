@@ -14,6 +14,7 @@ use super::settings::{
     ThumbwheelSensitivity, deserialize_gesture_owner,
 };
 use super::{default_true, is_false};
+use crate::app::AppProfileKey;
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
@@ -224,7 +225,7 @@ pub struct DeviceConfig {
     /// `Action`-valued (not `Binding`): a per-app override replaces the whole
     /// button with one action, never a per-direction gesture overlay.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    pub per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
     #[serde(skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
@@ -342,7 +343,7 @@ pub struct DeviceConfig {
     ///
     /// [`Config::key_face_in_front`]: super::Config::key_face_in_front
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app_key_faces: BTreeMap<String, BTreeMap<ButtonId, KeyFaceStyle>>,
+    pub per_app_key_faces: BTreeMap<AppProfileKey, BTreeMap<ButtonId, KeyFaceStyle>>,
     /// Keypad keys that show a live value, by (page-qualified) grid key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub live_keys: BTreeMap<ButtonId, super::LiveKey>,
@@ -558,7 +559,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
-    per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
     #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
@@ -612,7 +613,7 @@ struct RawDeviceConfig {
     #[serde(default, deserialize_with = "deserialize_button_map")]
     key_faces: BTreeMap<ButtonId, KeyFaceStyle>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
-    per_app_key_faces: BTreeMap<String, BTreeMap<ButtonId, KeyFaceStyle>>,
+    per_app_key_faces: BTreeMap<AppProfileKey, BTreeMap<ButtonId, KeyFaceStyle>>,
     #[serde(default, deserialize_with = "deserialize_button_map")]
     live_keys: BTreeMap<ButtonId, super::LiveKey>,
     #[serde(default)]

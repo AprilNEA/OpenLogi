@@ -193,7 +193,12 @@ fn keyboard_native_removes_the_whole_compound_binding_but_not_other_settings() {
     let other_key = ButtonId::control(0x006f);
     config.set_binding(KEY, other_key, Binding::Single(Action::MuteVolume));
     config.set_binding("other-device", CALCULATOR, Binding::Single(Action::Undo));
-    config.set_per_app_binding(KEY, "com.example.Editor", CALCULATOR, Some(Action::Paste));
+    config.set_per_app_binding(
+        KEY,
+        &"com.example.Editor".into(),
+        CALCULATOR,
+        Some(Action::Paste),
+    );
     config.set_fn_lock(KEY, true);
     file.save(&config).unwrap();
     let (mut state, _receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
@@ -211,7 +216,9 @@ fn keyboard_native_removes_the_whole_compound_binding_but_not_other_settings() {
         Some(&Binding::Single(Action::Undo))
     );
     assert_eq!(
-        saved.per_app_overrides(KEY, "com.example.Editor").unwrap()[&CALCULATOR],
+        saved
+            .per_app_overrides(KEY, &"com.example.Editor".into())
+            .unwrap()[&CALCULATOR],
         Action::Paste
     );
     assert_eq!(saved.fn_lock(KEY), Some(true));
@@ -226,8 +233,18 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
         if let Some(action) = &default {
             config.set_binding(KEY, CALCULATOR, Binding::Single(action.clone()));
         }
-        config.set_per_app_binding(KEY, "com.example.Editor", CALCULATOR, Some(Action::Paste));
-        config.set_per_app_binding(KEY, "com.example.Browser", CALCULATOR, Some(Action::Undo));
+        config.set_per_app_binding(
+            KEY,
+            &"com.example.Editor".into(),
+            CALCULATOR,
+            Some(Action::Paste),
+        );
+        config.set_per_app_binding(
+            KEY,
+            &"com.example.Browser".into(),
+            CALCULATOR,
+            Some(Action::Undo),
+        );
         file.save(&config).unwrap();
         let (mut state, mut receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
         let _ = state.set_editing_app(Some("com.example.Editor".into()));
@@ -237,7 +254,7 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
 
         let events = commit_key_action(&mut state, &target, None);
 
-        assert_eq!(state.editing_app(), Some("com.example.Editor"));
+        assert_eq!(state.editing_app(), Some(&"com.example.Editor".into()));
         assert_eq!(bound_action(&state, &target), default);
         assert!(
             selected_key_action(&state, &target).is_none(),
@@ -248,9 +265,15 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
             saved.stored_bindings(KEY).get(&CALCULATOR).cloned(),
             default.map(Binding::Single)
         );
-        assert!(saved.per_app_overrides(KEY, "com.example.Editor").is_none());
+        assert!(
+            saved
+                .per_app_overrides(KEY, &"com.example.Editor".into())
+                .is_none()
+        );
         assert_eq!(
-            saved.per_app_overrides(KEY, "com.example.Browser").unwrap()[&CALCULATOR],
+            saved
+                .per_app_overrides(KEY, &"com.example.Browser".into())
+                .unwrap()[&CALCULATOR],
             Action::Undo
         );
         assert_eq!(events, [StateEvent::BindingsChanged(DeviceKey::from(KEY))]);
@@ -265,11 +288,11 @@ fn keyboard_native_failed_save_keeps_assignment_and_does_not_reload() {
         let mut config = Config::default();
         config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
         if let Some(app) = app {
-            config.set_per_app_binding(KEY, app, CALCULATOR, Some(Action::Paste));
+            config.set_per_app_binding(KEY, &app.into(), CALCULATOR, Some(Action::Paste));
         }
         let (mut state, mut receiver) =
             keyboard_state(config, ConfigPersistence::ReadOnly("read-only".into()));
-        let _ = state.set_editing_app(app.map(str::to_string));
+        let _ = state.set_editing_app(app.map(Into::into));
         let target = KeyTarget::Control(CALCULATOR);
 
         let events = commit_key_action(&mut state, &target, None);
@@ -283,7 +306,12 @@ fn keyboard_native_failed_save_keeps_assignment_and_does_not_reload() {
             })
         );
         assert!(selected_key_action(&state, &target).is_some());
-        assert_eq!(state.editing_app(), app);
+        assert_eq!(
+            state
+                .editing_app()
+                .map(openlogi_core::app::AppProfileKey::as_str),
+            app
+        );
         assert_eq!(state.config_issue(), Some("read-only"));
         assert_eq!(events, [StateEvent::BindingsChanged(DeviceKey::from(KEY))]);
         assert!(

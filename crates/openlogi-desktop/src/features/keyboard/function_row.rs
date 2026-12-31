@@ -278,7 +278,7 @@ pub struct FunctionRowView {
 struct EditScope {
     device: Option<DeviceKey>,
     /// `None` for the device's global one.
-    profile: Option<String>,
+    profile: Option<openlogi_core::app::AppProfileKey>,
 }
 
 impl FunctionRowView {
@@ -548,7 +548,7 @@ impl FunctionRowView {
             device: state
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
-            profile: state.and_then(AppState::editing_app).map(str::to_owned),
+            profile: state.and_then(AppState::editing_app).cloned(),
         };
         if self.edit_scope != scope {
             if self.edit_scope.device != scope.device {

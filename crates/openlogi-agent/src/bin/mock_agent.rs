@@ -517,7 +517,7 @@ impl State {
     /// deduplicated shape the real agent publishes.
     fn foreground(&self) -> ForegroundApps {
         let app = |(id, name): (&str, &str)| ForegroundApp {
-            id: id.to_string(),
+            id: id.into(),
             display_name: name.to_string(),
         };
         let elapsed = self.clock.elapsed().as_secs() / FOREGROUND_SWITCH_PERIOD.as_secs();

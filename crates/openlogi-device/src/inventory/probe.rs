@@ -1,10 +1,11 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
     channel::HidppChannel,
     receiver::{self, Receiver},
@@ -56,6 +57,26 @@ pub(super) fn arrival_wait(
         idle_timeout.min(ARRIVAL_COMPLETE_SETTLE)
     } else {
         idle_timeout
+    }
+}
+
+async fn collect_arrivals<Kind>(
+    events: &mut (impl Stream<Item = receiver::Event<Kind>> + Unpin),
+    pairing_count: u8,
+    idle_timeout: Duration,
+) -> Vec<receiver::DeviceConnection<Kind>> {
+    let mut out = Vec::new();
+    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
+    loop {
+        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
+        match timeout(wait, events.next()).await {
+            Ok(Some(receiver::Event::DeviceConnection(connection))) => {
+                seen_slots.insert(connection.index);
+                out.push(connection);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return out,
+        }
     }
 }
 

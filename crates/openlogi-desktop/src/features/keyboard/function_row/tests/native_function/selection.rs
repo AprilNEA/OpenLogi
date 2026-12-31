@@ -87,7 +87,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .per_app_overrides(KEY, APP)
+            .per_app_overrides(KEY, &APP.into())
             .unwrap()[&CALCULATOR],
         Action::Copy
     );
@@ -96,7 +96,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert!(
         Config::load_from_path(&path)
             .unwrap()
-            .per_app_overrides(KEY, APP)
+            .per_app_overrides(KEY, &APP.into())
             .is_none()
     );
     click(cx, "panel-action-Copy");
@@ -104,7 +104,7 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     click(cx, "panel-action-Copy");
     assert_copy_selection(cx, true);
     let saved = Config::load_from_path(&path).unwrap();
-    assert!(saved.per_app_overrides(KEY, APP).is_none());
+    assert!(saved.per_app_overrides(KEY, &APP.into()).is_none());
     assert_eq!(
         saved.stored_bindings(KEY)[&CALCULATOR],
         Binding::Single(Action::Copy)

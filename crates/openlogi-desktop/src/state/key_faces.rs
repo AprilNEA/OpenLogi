@@ -65,10 +65,10 @@ impl AppState {
             return events;
         }
         let button = ButtonId::Grid(slot);
-        let profile = self.editing_app().map(str::to_owned);
+        let profile = self.editing_app().cloned();
         let style = (!style.is_default()).then_some(style);
         self.config.edit(|config| {
-            config.set_key_face_in_profile(&key, button, profile.as_deref(), style);
+            config.set_key_face_in_profile(&key, button, profile.as_ref(), style);
         });
         self.refresh_binding_projections();
         self.persist_and_reload("key face");

@@ -518,7 +518,7 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     for index in 0..30 {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
-            &format!("com.example.Application{index:02}"),
+            &format!("com.example.Application{index:02}").into(),
             ButtonId::Back,
             Some(Action::Undo),
         );
@@ -1763,7 +1763,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
 
 fn terminal_holds_secure_input() -> openlogi_ipc::SecureInput {
     openlogi_ipc::SecureInput::On(Some(openlogi_core::app::ForegroundApp {
-        id: "com.apple.Terminal".to_string(),
+        id: "com.apple.Terminal".into(),
         display_name: "Terminal".to_string(),
     }))
 }

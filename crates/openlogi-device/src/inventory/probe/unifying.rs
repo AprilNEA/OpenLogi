@@ -3,7 +3,7 @@
 //! answers its pairing count but not the arrival trigger is alive, not failed.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt::Debug,
     future::Future,
     sync::{Arc, Mutex},
@@ -14,8 +14,7 @@ use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
     receiver::unifying::{
-        DeviceConnection as UnifyingDeviceConnection, Event as UnifyingEvent,
-        Receiver as UnifyingReceiver,
+        DeviceConnection as UnifyingDeviceConnection, Receiver as UnifyingReceiver,
     },
 };
 use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -25,7 +24,7 @@ use tracing::debug;
 use super::{
     NodeProbe, PassContext, ProbeResult, ProbeTimeouts, RECEIVER_OPERATION_TIMEOUT,
     RECEIVER_UID_TIMEOUT, UNIFYING_TRIGGER_ATTEMPT_TIMEOUT, UNIFYING_TRIGGER_RETRY_DELAY,
-    arrival_wait,
+    collect_arrivals,
 };
 use crate::backend::NodeInfo;
 use crate::host_lock::ReceiverRegisterPhase;
@@ -206,7 +205,7 @@ async fn drain_device_arrival(
     subscriptions: Option<&EventSubscriptionHandle>,
     idle_timeout: Duration,
 ) -> Option<Vec<UnifyingDeviceConnection>> {
-    let rx = unifying.listen();
+    let mut events = std::pin::pin!(unifying.listen());
     let _receiver_snapshot = subscriptions.map(EventSubscriptionHandle::begin_receiver_snapshot);
     // Newer Lightspeed receivers can already have notifications enabled (or
     // emit the requested arrival event without changing the legacy Unifying
@@ -219,19 +218,7 @@ async fn drain_device_arrival(
         UNIFYING_TRIGGER_RETRY_DELAY,
     )
     .await?;
-    let mut out = Vec::new();
-    let mut seen_slots = HashSet::with_capacity(usize::from(pairing_count));
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
-                seen_slots.insert(connection.index);
-                out.push(connection);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => break,
-        }
-    }
+    let out = collect_arrivals(&mut events, pairing_count, idle_timeout).await;
     // Keep unsolicited lifecycle notifications enabled after the triggered
     // snapshot. This is read-modify-write and a no-op when already enabled.
     let notification_result = timeout(
@@ -267,19 +254,7 @@ async fn drain_device_arrival(
         UNIFYING_TRIGGER_RETRY_DELAY,
     )
     .await?;
-    out.clear();
-    seen_slots.clear();
-    loop {
-        let wait = arrival_wait(seen_slots.len(), pairing_count, idle_timeout);
-        match timeout(wait, rx.recv()).await {
-            Ok(Ok(UnifyingEvent::DeviceConnection(connection))) => {
-                seen_slots.insert(connection.index);
-                out.push(connection);
-            }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) | Err(_) => return Some(out),
-        }
-    }
+    Some(collect_arrivals(&mut events, pairing_count, idle_timeout).await)
 }
 
 /// Retry one transient receiver refusal without hiding persistent failures
