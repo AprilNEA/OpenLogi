@@ -62,10 +62,12 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
+v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
+sync on.
 
 ## Shape
 
-`schema_version` is required and currently `11`. `selected_device` is an
+`schema_version` is required and currently `12`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
@@ -546,6 +548,9 @@ and devices here. Its fields are:
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
   Control is held.
+- `clipboard` (default `true`): text copied here goes with the pointer to the
+  computer it crosses to, and text that comes with it from there replaces this
+  computer's clipboard. See [Copied text](#copied-text).
 - `[[flow.peers]]`: one trusted machine each, with a `name`, its
   `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
   `addresses`. Each address is an IP, a hostname, or `host:port`, tried
@@ -609,8 +614,9 @@ the computer it wakes on.
   connection.
 - A second mouse or a trackball does not follow. Move its pointer off the edge.
 - After the background agent restarts, or after you turn Flow off and on, change
-  a computer in `[[flow.peers]]`, or add the keyboard to `[[flow.devices]]`, a
-  sleeping keyboard has to connect to that computer once before it can follow.
+  `clipboard` or a computer in `[[flow.peers]]`, or add the keyboard to
+  `[[flow.devices]]`, a sleeping keyboard has to connect to that computer once
+  before it can follow.
 
 Over Bluetooth a mouse can take several seconds to connect to the other
 computer. The pointer then moves to the edge you entered through when the mouse
@@ -619,6 +625,18 @@ connects, up to 15 seconds after the switch.
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
+
+#### Copied text
+
+Text you copied goes with the pointer when both computers run Windows and have
+`clipboard` on. macOS and Linux do not send or receive it yet. Only plain text
+goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
+
+It goes over the same encrypted connection as the handoff, and only to the
+computer the pointer crosses to. What a password manager marks as private never
+goes. A password you select and copy yourself carries no such mark, so it does.
+
+Changing `clipboard` reconnects the computers.
 
 ## Actions
 

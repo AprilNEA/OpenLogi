@@ -453,12 +453,12 @@ enum HandoffCancelReason {
   HANDOFF_CANCEL_REASON_SHUTDOWN = 3;
 }
 
-// Lazy model: an announce names what is available; bytes move only when the
-// holder of the announce actually pastes (every target OS supports promised/
-// delayed clipboard rendering). CLIPBOARD_TEXT gates text mimes;
-// CLIPBOARD_FILES additionally gates the file-list mime and FileFetch.
+// Pull model: an announce names what is available, and bytes move only when
+// the peer fetches them. When to announce and when to fetch is each side's own
+// policy. CLIPBOARD_TEXT gates text mimes; CLIPBOARD_FILES additionally gates
+// the file-list mime and FileFetch.
 
-// Notification: my clipboard changed; these representations are available.
+// Notification: these representations of my clipboard are available to you.
 message ClipboardAnnounce {
   // Monotonic per-peer clipboard generation. Fetches quote it; a fetch for a
   // superseded sequence is answered with Error INVALID (the data is gone).

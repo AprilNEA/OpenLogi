@@ -75,9 +75,9 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v11 adds the `[flow]` section for cross-machine device handoff. A file
-/// without it loads as disabled Flow.
-pub const SCHEMA_VERSION: u32 = 11;
+/// v12 adds `clipboard` to the `[flow]` section. A file without it loads with
+/// clipboard sync on.
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
