@@ -687,6 +687,19 @@ fn key_brightness_requires_measured_support() {
         vec![(bolt(1), level)],
         "only the measured keypad is written"
     );
+
+    let mut disabled = config.clone();
+    disabled.set_device_enabled("pad", false);
+    assert_eq!(
+        configured_key_brightness(&disabled, &devices[0]),
+        None,
+        "a disabled keypad is left native, on a reconnect too"
+    );
+    assert_eq!(
+        changed_key_brightness(&disabled, &config, &devices),
+        vec![(bolt(1), level)],
+        "enabling writes the level saved while disabled"
+    );
 }
 
 fn bolt(slot: u8) -> DeviceRoute {

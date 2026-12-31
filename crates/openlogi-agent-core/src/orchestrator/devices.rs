@@ -327,6 +327,9 @@ pub(super) fn configured_key_brightness(
     config: &Config,
     dev: &AgentDevice,
 ) -> Option<KeyDisplayBrightness> {
+    if !config.device_enabled(&dev.config_key) {
+        return None;
+    }
     dev.capabilities
         .is_some_and(|caps| caps.key_brightness)
         .then(|| config.key_display_brightness(&dev.config_key))
@@ -344,7 +347,7 @@ pub(super) fn changed_key_brightness(
 ) -> Vec<(DeviceRoute, KeyDisplayBrightness)> {
     devices
         .iter()
-        .filter(|dev| dev.online && config.device_enabled(&dev.config_key))
+        .filter(|dev| dev.online)
         .filter_map(|dev| {
             let level = configured_key_brightness(config, dev)?;
             (Some(level) != configured_key_brightness(previous, dev))
