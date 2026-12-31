@@ -8,19 +8,20 @@ use openlogi_core::config::ConfigKey;
 
 /// Keeps the active index valid.
 pub(super) struct DeviceStore {
-    selected: Option<usize>,
-    /// The saved device has not been listed yet and nothing was picked since,
-    /// so the selection is a fallback.
-    awaiting_saved: bool,
+    selection: Selection,
     pub(super) records: Vec<DeviceRecord>,
     pub(super) sessions: BTreeMap<ConfigKey, DeviceSession>,
 }
 
 impl DeviceStore {
     pub(super) fn new(records: Vec<DeviceRecord>, saved: Option<&ConfigKey>) -> Self {
+        let selection = if saved.is_some() {
+            Selection::AwaitingSaved { fallback: None }
+        } else {
+            Selection::Settled { selected: None }
+        };
         let mut store = Self {
-            selected: None,
-            awaiting_saved: saved.is_some(),
+            selection,
             records: Vec::new(),
             sessions: BTreeMap::new(),
         };
@@ -29,11 +30,12 @@ impl DeviceStore {
     }
 
     pub(super) fn selected_index(&self) -> Option<usize> {
-        self.selected
+        self.selection.index()
     }
 
     pub(super) fn current(&self) -> Option<&DeviceRecord> {
-        self.selected.and_then(|index| self.records.get(index))
+        self.selected_index()
+            .and_then(|index| self.records.get(index))
     }
 
     pub(super) fn record(&self, key: &ConfigKey) -> Option<&DeviceRecord> {
@@ -45,12 +47,13 @@ impl DeviceStore {
     /// Picking the fallback already shown is a choice too: it ends the wait for
     /// the saved device.
     pub(super) fn select(&mut self, index: usize) -> bool {
-        let already_chosen = self.selected == Some(index) && !self.awaiting_saved;
-        if index >= self.records.len() || already_chosen {
+        let choice = Selection::Settled {
+            selected: Some(index),
+        };
+        if index >= self.records.len() || self.selection == choice {
             return false;
         }
-        self.selected = Some(index);
-        self.awaiting_saved = false;
+        self.selection = choice;
         true
     }
 
@@ -58,11 +61,16 @@ impl DeviceStore {
     /// stack and the camera scan each report on their own time, so the `saved`
     /// device takes the selection the first time it is listed, and only then.
     pub(super) fn refresh(&mut self, records: Vec<DeviceRecord>, saved: Option<&ConfigKey>) {
-        let restored = saved
-            .filter(|_| self.awaiting_saved)
-            .and_then(|key| saved_device_index(&records, key));
+        let restored = match self.selection {
+            Selection::AwaitingSaved { .. } => {
+                saved.and_then(|key| saved_device_index(&records, key))
+            }
+            Selection::Settled { .. } => None,
+        };
         let selected = if let Some(index) = restored {
-            self.awaiting_saved = false;
+            self.selection = Selection::Settled {
+                selected: self.selected_index(),
+            };
             index
         } else {
             self.current()
@@ -74,7 +82,8 @@ impl DeviceStore {
     }
 
     pub(super) fn replace(&mut self, records: Vec<DeviceRecord>, selected: usize) {
-        self.selected = (!records.is_empty()).then(|| selected.min(records.len() - 1));
+        let index = (!records.is_empty()).then(|| selected.min(records.len() - 1));
+        self.selection = self.selection.moved_to(index);
         self.records = records;
         self.observe_connections();
     }
@@ -102,6 +111,35 @@ impl DeviceStore {
                     .or_default()
                     .last_connection = Some(transport);
             }
+        }
+    }
+}
+
+/// The active index, and whether the saved device can still take it. The index
+/// is `None` only while nothing is listed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    /// The saved device has not been listed yet and nothing was picked since.
+    AwaitingSaved {
+        fallback: Option<usize>,
+    },
+    Settled {
+        selected: Option<usize>,
+    },
+}
+
+impl Selection {
+    fn index(self) -> Option<usize> {
+        match self {
+            Self::AwaitingSaved { fallback: index } | Self::Settled { selected: index } => index,
+        }
+    }
+
+    /// The list changed under the selection, which settles nothing.
+    fn moved_to(self, index: Option<usize>) -> Self {
+        match self {
+            Self::AwaitingSaved { .. } => Self::AwaitingSaved { fallback: index },
+            Self::Settled { .. } => Self::Settled { selected: index },
         }
     }
 }
