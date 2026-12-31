@@ -7,10 +7,13 @@ use hidpp::channel::HidppChannel;
 
 use openlogi_core::device::{HeadsetBluetooth, HeadsetReading};
 
-use super::{open_headset_watch, query_battery};
+use super::{
+    OPEN_TIMEOUT, REFRESH_BUDGET, REPLY_TIMEOUT, WRITE_TIMEOUT, open_headset_watch, query_battery,
+};
 use crate::backend::{
     BackendError, HidBackend, HotplugStream, NodeId, NodeInfo, RawChannel, RawWriter,
 };
+use tokio::time::Instant;
 
 type Writes = Arc<Mutex<Vec<Vec<u8>>>>;
 
@@ -178,9 +181,14 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
     queued.push(connected);
     let (backend, writes) = backend(queued);
     let mut initial = Vec::new();
-    let mut watch = open_headset_watch(&backend, &node(), |reading| initial.push(reading))
-        .await
-        .unwrap();
+    let mut watch = open_headset_watch(
+        &backend,
+        &node(),
+        Instant::now() + REFRESH_BUDGET,
+        |reading| initial.push(reading),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         initial,
         [
@@ -302,19 +310,53 @@ async fn measured_volume_reaches_inventory_when_other_queries_time_out() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn no_reply_is_bounded_and_keeps_the_headset_visible_without_a_battery() {
-    let (backend, writes) = backend(Vec::new());
-    let start = tokio::time::Instant::now();
-    let devices = crate::inventory::standalone::enumerate_standalone(&backend)
-        .await
-        .unwrap();
-    assert_eq!(
-        tokio::time::Instant::now() - start,
-        std::time::Duration::from_secs(2)
-    );
-    assert_eq!(devices.len(), 1);
+async fn silent_headset_does_not_delay_other_inventory() {
+    let (mut backend, writes) = backend(Vec::new());
+    backend.nodes.push(NodeInfo {
+        id: NodeId::from("litra-test".to_owned()),
+        product_id: 0xc900,
+        usage_page: 0xff43,
+        usage_id: 0x0202,
+        name: "Litra Glow".into(),
+        ..node()
+    });
+    for channel in [&backend.chat_mix_channel, &backend.volume_channel] {
+        *channel.lock().unwrap() = Some(Channel {
+            reports: VecDeque::new(),
+            writes: writes.clone(),
+            fail_write: false,
+        });
+    }
+    let start = Instant::now();
+    let devices = tokio::time::timeout(
+        std::time::Duration::from_millis(600),
+        crate::inventory::standalone::enumerate_standalone(&backend),
+    )
+    .await
+    .expect("the inventory returns within the headset refresh budget")
+    .unwrap();
+    let commands: Vec<_> = writes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|report| report[4])
+        .collect();
+    assert_eq!(commands, [0x06, 0x0a, 0x08, 0x0e]);
+    let requests = u32::try_from(commands.len()).unwrap();
+    // Battery and ChatMix each open a channel. Volume and Bluetooth share one.
+    let max_round = 3 * OPEN_TIMEOUT + requests * (WRITE_TIMEOUT + REPLY_TIMEOUT);
+    assert!(max_round <= REFRESH_BUDGET);
+    assert_eq!(start.elapsed(), requests * REPLY_TIMEOUT);
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[1].display_name, "Litra Glow");
+    assert!(devices[1].online);
     assert!(devices[0].battery.is_none());
-    assert_eq!(writes.lock().unwrap().len(), 1);
+    assert!(devices[0].chat_mix.is_none());
+    assert!(devices[0].headset_volume.is_none());
+    assert_eq!(
+        devices[0].headset_bluetooth,
+        Some(HeadsetBluetooth::Unknown)
+    );
 }
 
 #[tokio::test]
@@ -322,7 +364,7 @@ async fn write_failure_is_not_retried() {
     let (backend, writes) = backend(Vec::new());
     backend.channel.lock().unwrap().as_mut().unwrap().fail_write = true;
     assert!(matches!(
-        query_battery(&backend, &node()).await,
+        query_battery(&backend, &node(), Instant::now() + REFRESH_BUDGET).await,
         Err(BackendError::Disconnected)
     ));
     assert_eq!(writes.lock().unwrap().len(), 1);
@@ -340,14 +382,14 @@ async fn wrong_collection_and_a50x_are_never_opened() {
             _ => other.usage_id ^= 1,
         }
         assert!(matches!(
-            query_battery(&backend, &other).await,
+            query_battery(&backend, &other, Instant::now() + REFRESH_BUDGET).await,
             Err(BackendError::Backend(_))
         ));
     }
     let mut other = node();
     other.product_id = 0x0b1a;
     assert!(matches!(
-        query_battery(&backend, &other).await,
+        query_battery(&backend, &other, Instant::now() + REFRESH_BUDGET).await,
         Err(BackendError::Backend(_))
     ));
     assert!(writes.lock().unwrap().is_empty());

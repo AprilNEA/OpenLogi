@@ -10,6 +10,7 @@ use openlogi_core::device::{
     A50_VOLUME_MAX, BatteryInfo, BatteryLevel, BatteryStatus, CHAT_MIX_GAME_END, HeadsetBluetooth,
     HeadsetReading,
 };
+use tokio::time::Instant;
 
 use crate::backend::{BackendError, HidBackend, NodeInfo, RawChannel};
 
@@ -20,8 +21,9 @@ use crate::backend::{BackendError, HidBackend, NodeInfo, RawChannel};
 pub async fn query_battery(
     backend: &dyn HidBackend,
     node: &NodeInfo,
+    deadline: Instant,
 ) -> Result<BatteryInfo, BackendError> {
-    let battery = query(backend, node, 0x06, decode_battery_report).await?;
+    let battery = query(backend, node, deadline, 0x06, decode_battery_report).await?;
     Ok(BatteryInfo {
         percentage: Some(battery.percent()),
         level: BatteryLevel::Unknown,
@@ -30,8 +32,12 @@ pub async fn query_battery(
 }
 
 /// Query the headset's hardware Game/Voice balance without changing it.
-pub async fn query_chat_mix(backend: &dyn HidBackend, node: &NodeInfo) -> Result<u8, BackendError> {
-    query(backend, node, 0x0a, decode_chat_mix_report).await
+pub async fn query_chat_mix(
+    backend: &dyn HidBackend,
+    node: &NodeInfo,
+    deadline: Instant,
+) -> Result<u8, BackendError> {
+    query(backend, node, deadline, 0x0a, decode_chat_mix_report).await
 }
 
 const VOLUME_COMMAND: u8 = 0x08;
@@ -39,7 +45,11 @@ const BLUETOOTH_COMMAND: u8 = 0x0e;
 const GET_HANDLE: u8 = 0x0c;
 const BLUETOOTH_GET_HANDLE: u8 = 0x0d;
 const EVENT_HANDLE: u8 = 0x00;
-const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Total advisory HID budget shared across all A50 headsets in one inventory scan.
+pub(crate) const REFRESH_BUDGET: Duration = Duration::from_millis(600);
+const OPEN_TIMEOUT: Duration = Duration::from_millis(50);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(25);
+const REPLY_TIMEOUT: Duration = Duration::from_millis(80);
 
 /// The open A50 vendor channel for volume and Bluetooth changes.
 pub struct HeadsetWatch(Box<dyn RawChannel>);
@@ -57,14 +67,15 @@ impl HeadsetWatch {
 pub async fn open_headset_watch(
     backend: &dyn HidBackend,
     node: &NodeInfo,
+    deadline: Instant,
     mut publish: impl FnMut(HeadsetReading),
 ) -> Result<HeadsetWatch, BackendError> {
-    let mut channel = with_timeout(open_channel(backend, node)).await?;
+    let mut channel = open_channel(backend, node, deadline).await?;
     for (command, handle) in [
         (VOLUME_COMMAND, GET_HANDLE),
         (BLUETOOTH_COMMAND, BLUETOOTH_GET_HANDLE),
     ] {
-        let result = with_timeout(exchange(&mut *channel, command, handle, |report| {
+        let result = exchange(&mut *channel, deadline, command, handle, |report| {
             if let Some(reading) = decode_reading(report, command, handle) {
                 return Ok(reading);
             }
@@ -72,7 +83,7 @@ pub async fn open_headset_watch(
                 publish(reading);
             }
             Err(())
-        }))
+        })
         .await;
         match result {
             Ok(reading) => publish(reading),
@@ -115,19 +126,18 @@ fn decode_reading(report: &[u8], command: u8, handle: u8) -> Option<HeadsetReadi
 async fn query<T, E>(
     backend: &dyn HidBackend,
     node: &NodeInfo,
+    deadline: Instant,
     command: u8,
     decode: impl Fn(&[u8]) -> Result<T, E>,
 ) -> Result<T, BackendError> {
-    with_timeout(async {
-        let mut channel = open_channel(backend, node).await?;
-        exchange(&mut *channel, command, GET_HANDLE, decode).await
-    })
-    .await
+    let mut channel = open_channel(backend, node, deadline).await?;
+    exchange(&mut *channel, deadline, command, GET_HANDLE, decode).await
 }
 
 async fn open_channel(
     backend: &dyn HidBackend,
     node: &NodeInfo,
+    deadline: Instant,
 ) -> Result<Box<dyn RawChannel>, BackendError> {
     if !openlogi_device_registry::headset::matches_astro_a50_gen5(
         node.vendor_id,
@@ -139,27 +149,40 @@ async fn open_channel(
             "not the A50 Gen 5 vendor collection".into(),
         ));
     }
-    backend.open_raw_channel(node).await
+    with_timeout(deadline, OPEN_TIMEOUT, backend.open_raw_channel(node)).await
 }
 
 async fn with_timeout<T>(
+    deadline: Instant,
+    step_budget: Duration,
     operation: impl Future<Output = Result<T, BackendError>>,
 ) -> Result<T, BackendError> {
-    tokio::time::timeout(QUERY_TIMEOUT, operation)
+    let expired = || BackendError::Backend("A50 Gen 5 query timed out".into());
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(expired());
+    }
+    tokio::time::timeout_at(deadline.min(now + step_budget), operation)
         .await
-        .map_err(|_| BackendError::Backend("A50 Gen 5 query timed out".into()))?
+        .map_err(|_| expired())?
 }
 
 async fn exchange<T, E>(
     channel: &mut dyn RawChannel,
+    deadline: Instant,
     command: u8,
     handle: u8,
     decode: impl FnMut(&[u8]) -> Result<T, E>,
 ) -> Result<T, BackendError> {
     let mut request = [0; 64];
     request[..6].copy_from_slice(&[0x02, 0x0c, 0x03, 0, command, handle]);
-    channel.write_output_report(&request).await?;
-    read_matching(channel, decode).await
+    with_timeout(
+        deadline,
+        WRITE_TIMEOUT,
+        channel.write_output_report(&request),
+    )
+    .await?;
+    with_timeout(deadline, REPLY_TIMEOUT, read_matching(channel, decode)).await
 }
 
 async fn read_matching<T, E>(

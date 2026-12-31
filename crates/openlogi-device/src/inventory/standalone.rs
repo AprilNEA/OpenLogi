@@ -8,9 +8,11 @@ use openlogi_core::device::{
 use openlogi_device_registry::g600::{G600_DRIVER_ID, G600_NAME, matches_g600};
 use openlogi_device_registry::headset::{GAMING_HEADSET_DRIVER_ID, find_gaming_headset};
 use openlogi_device_registry::litra::find_litra;
+use tokio::time::Instant;
 
 use super::InventoryError;
 pub use crate::astro_a50::HeadsetWatch;
+use crate::astro_a50::{REFRESH_BUDGET, open_headset_watch, query_battery, query_chat_mix};
 use crate::backend::HidBackend;
 use crate::write::litra_capabilities;
 
@@ -42,6 +44,7 @@ pub async fn enumerate_standalone_with_watches(
     let mut standalone: Vec<_> = devices.iter().filter_map(standalone_device).collect();
     validate_no_ambiguous_nodes(&standalone)?;
     let mut headset_watches = Vec::new();
+    let deadline = Instant::now() + REFRESH_BUDGET;
     for (device, node) in standalone.iter_mut().filter_map(|device| {
         devices
             .iter()
@@ -60,16 +63,16 @@ pub async fn enumerate_standalone_with_watches(
             node.usage_page,
             node.usage_id,
         ) {
-            match crate::astro_a50::query_battery(backend, node).await {
+            match query_battery(backend, node, deadline).await {
                 Ok(battery) => device.battery = Some(battery),
                 Err(error) => tracing::debug!(%error, "A50 battery unavailable"),
             }
-            match crate::astro_a50::query_chat_mix(backend, node).await {
+            match query_chat_mix(backend, node, deadline).await {
                 Ok(step) => device.chat_mix = Some(step),
                 Err(error) => tracing::debug!(%error, "A50 ChatMix unavailable"),
             }
             device.headset_bluetooth = Some(HeadsetBluetooth::Unknown);
-            let watch = crate::astro_a50::open_headset_watch(backend, node, |reading| {
+            let watch = open_headset_watch(backend, node, deadline, |reading| {
                 device.apply_headset_reading(reading);
             })
             .await;
