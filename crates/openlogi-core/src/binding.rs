@@ -37,6 +37,7 @@ pub use application_target::{ApplicationTarget, ApplicationTargetError};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};
 pub use category::Category;
 pub use control::{Cid, KNOWN_CONTROLS, KnownControl, UNKNOWN_CONTROL_TRANSLATION_KEY};
+pub(crate) use defaults::default_gesture_map;
 pub use defaults::{
     default_binding, default_binding_for, default_binding_on, default_gesture_binding,
 };

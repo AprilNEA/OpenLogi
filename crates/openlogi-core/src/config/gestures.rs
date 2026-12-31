@@ -6,7 +6,6 @@
 use super::Config;
 use crate::binding::{
     Action, Binding, ButtonId, GestureDirection, default_binding, default_binding_for,
-    default_gesture_binding,
 };
 
 impl Config {
@@ -31,9 +30,7 @@ impl Config {
     /// the two promote a button into gesture mode identically.
     fn ensure_gesture_binding(&mut self, device_key: &str, button: ButtonId) -> &mut Binding {
         let entry = self
-            .devices
-            .entry(device_key.to_string())
-            .or_default()
+            .device_mut(device_key)
             .bindings
             .entry(button)
             .or_insert_with(|| default_binding_for(button));
@@ -69,7 +66,7 @@ impl Config {
     /// [`DeviceConfig::disabled_gestures`]: super::DeviceConfig::disabled_gestures
     pub fn set_gesture_mode(&mut self, device_key: &str, button: ButtonId, enabled: bool) {
         if enabled {
-            let device = self.devices.entry(device_key.to_string()).or_default();
+            let device = self.device_mut(device_key);
             if let Some(map) = device.disabled_gestures.remove(&button) {
                 device.bindings.insert(button, Binding::Gesture(map));
             } else {
@@ -78,7 +75,7 @@ impl Config {
             }
             return;
         }
-        let device = self.devices.entry(device_key.to_string()).or_default();
+        let device = self.device_mut(device_key);
         match device.bindings.get_mut(&button) {
             Some(binding) => {
                 if let Binding::Gesture(map) = binding {
@@ -87,15 +84,8 @@ impl Config {
                 binding.demote_to_single(default_binding(button));
             }
             None => {
-                if default_binding_for(button).is_gesture() {
-                    device.disabled_gestures.insert(
-                        button,
-                        GestureDirection::ALL
-                            .iter()
-                            .copied()
-                            .map(|d| (d, default_gesture_binding(d)))
-                            .collect(),
-                    );
+                if let Binding::Gesture(map) = default_binding_for(button) {
+                    device.disabled_gestures.insert(button, map);
                     device
                         .bindings
                         .insert(button, Binding::Single(default_binding(button)));

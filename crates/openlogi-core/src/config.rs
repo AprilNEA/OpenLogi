@@ -131,6 +131,10 @@ impl Default for Config {
 }
 
 impl Config {
+    fn device_mut(&mut self, key: &str) -> &mut DeviceConfig {
+        self.devices.entry(key.to_owned()).or_default()
+    }
+
     /// A default configuration for in-memory callers. Persistence belongs to
     /// the caller's `ConfigFile`, not to this document.
     #[must_use]

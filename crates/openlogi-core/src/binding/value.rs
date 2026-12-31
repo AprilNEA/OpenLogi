@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::action::Action;
-use super::defaults::default_gesture_binding;
+use super::defaults::default_gesture_map;
 use super::gesture::GestureDirection;
 
 /// How long a button must stay down before its long action fires.
@@ -262,9 +262,8 @@ impl Binding {
     /// never dispatches.
     pub fn fill_gesture_defaults(&mut self) {
         if let Binding::Gesture(map) = self {
-            for dir in GestureDirection::ALL {
-                map.entry(dir)
-                    .or_insert_with(|| default_gesture_binding(dir));
+            for (direction, action) in default_gesture_map() {
+                map.entry(direction).or_insert(action);
             }
         }
     }

@@ -176,10 +176,7 @@ impl Config {
         let legacy = (route_key != canonical.as_str())
             .then(|| self.devices.remove(route_key))
             .flatten();
-        let device = self
-            .devices
-            .entry(canonical.as_str().to_string())
-            .or_default();
+        let device = self.device_mut(canonical.as_str());
         if !device.links.contains_key(route_key) {
             changed = true;
         }
