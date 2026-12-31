@@ -950,6 +950,7 @@ jobs:
           done
 
       - name: Collect packages
+        shell: bash
         env:
           PKG_ARCH: ${{ matrix.arch }}
         run: |
