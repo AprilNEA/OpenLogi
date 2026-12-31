@@ -874,6 +874,14 @@ On Linux and Windows, a dedicated worker serializes complete text actions, so lo
 
 X11 changes all spare-key mappings for a batch in one request, waits for clients to fetch the keymap, and keeps that mapping stable until the batch finishes and settles. The original map is restored once at the end. A client slower than the settling interval can still read a later mapping and type a wrong character, particularly between batches. X11 provides no acknowledgement that an application consumed a keymap change. Wayland applications must also handle Unicode keymaps correctly: native GTK accepted Chinese and emoji in testing, while the tested Chromium build truncated a non-BMP emoji even though its key event named the correct character.
 
+### Workflows
+
+Select **Workflow…** from a keyboard key's Power User list, a mouse button's action picker, or an Actions Ring slot. Existing workflow bindings show **Edit workflow…** in the mouse and ring pickers. All three use the same step editor.
+
+Use **Add Step** to insert typed text, a key or shortcut, a delay in milliseconds, or a shell command. AppleScript steps can be added only on macOS. Existing AppleScript steps remain visible and editable on other platforms, with a warning that they run only on macOS. [Type Text](#type-text) has the same platform and session limits inside workflows as it does in a standalone binding.
+
+Edit a step's field directly. Text and script fields accept multiple lines. The arrow buttons move a step one position; the remove button deletes only that step. **Save Workflow** commits the complete ordered list. **Cancel** discards the draft. An empty list, empty text, an invalid shortcut, a blank command, or a delay outside the unsigned 64-bit whole-millisecond range disables saving and shows an inline explanation. Zero milliseconds is valid.
+
 ### Custom shortcuts
 
 In the desktop app, `CustomShortcut` can also be bound directly without editing
@@ -883,8 +891,7 @@ and choose **Custom Shortcut**. Both editors accept the `Modifier+Key` (or
 single-key) chord syntax below — such as `Cmd+Shift+P`, `Ctrl+Alt+T`,
 `Super+End`, or `PageUp`. The keyboard editor shows an inline error on Save
 for bare modifiers (such as `Ctrl+Shift`) or unrecognised key names and keeps
-the draft open. The Actions Ring editor uses **Add** and leaves invalid input
-unchanged without showing an error.
+the draft open. The Actions Ring editor uses **Add** and shows an inline error while keeping invalid input available to correct.
 
 On Linux, `OpenApplication` decides how to run `path` in this order:
 
