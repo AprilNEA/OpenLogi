@@ -25,7 +25,7 @@ use identity::{Channel, Component};
 
 pub(super) use embed::{EmbeddedHelper, HELPERS, agent_service_label, write_agent_launch_plist};
 pub(super) use provisioning::{AGENT_PROFILE_ENV, AgentProfile};
-pub(super) use signing::{SIGN_IDENTITY_ENV, quoted_identity};
+pub(super) use signing::SIGN_IDENTITY_ENV;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum DistributionTarget {
