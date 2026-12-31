@@ -803,6 +803,24 @@ mod tests {
         }
     }
 
+    /// The check is the inverse lookup because the layout decides where `.` and
+    /// `A` sit.
+    #[test]
+    fn system_panel_keys_carry_the_layouts_scan_code() {
+        let layout = ForegroundLayout::current();
+        for action in [NativeAction::EmojiPicker, NativeAction::QuickSettings] {
+            let (vk, _) = native_chord(action).expect("both panels have a Windows chord");
+            let key = Key::for_vk(vk, layout);
+            assert_ne!(key.scan, 0, "{action:?} must carry a scan code");
+            assert_eq!(
+                layout.virtual_key(key.scan),
+                vk,
+                "{action:?} must carry the scan code of its own key"
+            );
+            assert!(!key.extended, "{action:?} must not use an extended key");
+        }
+    }
+
     /// The hardware scan codes are the left keys'.
     const MODIFIERS_AND_THEIR_SCAN_CODES: &[(u16, HeldKey, u16)] = &[
         (VK_LCONTROL, HeldKey::Control, 0x1D),
