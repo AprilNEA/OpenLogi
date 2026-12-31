@@ -43,18 +43,15 @@ pub enum LabelDistribution {
 /// is typically narrower than the full image (Logi pads transparent strips on
 /// both sides); sizing by origin causes `ObjectFit::Contain` to letterbox
 /// vertically and pulls every hotspot off the rendered button.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
-)]
 pub fn asset_dimensions_for_png(asset: &ResolvedAsset, target_h: f32, max_w: f32) -> (f32, f32) {
-    if asset.png_height == 0 {
+    let Some(size) = asset.image_size else {
         return MOUSE_MODEL_SIZE;
-    }
-    let side_w = asset.side_view.as_ref().map_or(0., |side| {
-        side.png_width as f32 * asset.png_height as f32 / side.png_height.max(1) as f32
-    });
-    let aspect = (asset.png_width as f32 + side_w) / (asset.png_height as f32);
+    };
+    let aspect = size.aspect()
+        + asset
+            .side_view
+            .as_ref()
+            .map_or(0., |side| side.image_size.aspect());
     let w = target_h * aspect;
     if w > max_w {
         (max_w, max_w / aspect)
@@ -79,14 +76,11 @@ pub fn asset_has_button_labels(asset: &ResolvedAsset, layout: Option<&GamingLayo
         })
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
-)]
 pub fn side_view_width(asset: &ResolvedAsset, mouse_h: f32) -> f32 {
-    asset.side_view.as_ref().map_or(0., |side| {
-        side.png_width as f32 * mouse_h / side.png_height.max(1) as f32
-    })
+    asset
+        .side_view
+        .as_ref()
+        .map_or(0., |side| side.image_size.aspect() * mouse_h)
 }
 
 fn gaming_controls(image: &ImageEntry, layout: &GamingLayout) -> Vec<(ButtonId, f32, f32)> {
@@ -192,19 +186,17 @@ pub fn asset_hotspots_for_png(
     reason = "device images are < 4096 px on either axis — well within f32 mantissa"
 )]
 fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<Hotspot> {
-    let png_w = asset.png_width as f32;
-    let png_h = asset.png_height as f32;
-    let origin_w = asset
-        .metadata
-        .origin()
-        .filter(|o| png_h > 0. && (o.height - png_h).abs() <= png_h * ORIGIN_HEIGHT_TOLERANCE)
-        .map_or(png_w, |o| o.width)
-        .min(png_w);
-    let bbox_w_rendered = if png_w > 0. {
+    let bbox_w_rendered = asset.image_size.map_or(mouse_w, |size| {
+        let png_w = size.width() as f32;
+        let png_h = size.height() as f32;
+        let origin_w = asset
+            .metadata
+            .origin()
+            .filter(|o| (o.height - png_h).abs() <= png_h * ORIGIN_HEIGHT_TOLERANCE)
+            .map_or(png_w, |o| o.width)
+            .min(png_w);
         mouse_w * origin_w / png_w
-    } else {
-        mouse_w
-    };
+    });
     let bbox_x_offset = (mouse_w - bbox_w_rendered) / 2.;
     let marker_to_canvas = |mx: f32, my: f32| -> (f32, f32) {
         let cx = bbox_x_offset + mx / 100. * bbox_w_rendered;
@@ -484,12 +476,10 @@ mod tests {
             hero_image_path: None,
             glow: None,
             metadata,
-            png_width: 1391,
-            png_height: 2700,
+            image_size: crate::services::assets::ImageSize::new(1391, 2700),
             side_view: Some(crate::services::assets::SideView {
                 image_path: "side.png".into(),
-                png_width: 936,
-                png_height: 2700,
+                image_size: crate::services::assets::ImageSize::new(936, 2700).unwrap(),
             }),
         }
     }
@@ -543,8 +533,7 @@ mod tests {
             display_name: "G203 Lightsync".into(),
             image_path: "front_black.png".into(),
             metadata,
-            png_width: 1440,
-            png_height: 2791,
+            image_size: crate::services::assets::ImageSize::new(1440, 2791),
             side_view: None,
             ..g502_asset()
         };
@@ -950,8 +939,7 @@ mod tests {
                     },
                 ],
             },
-            png_width: png.0,
-            png_height: png.1,
+            image_size: crate::services::assets::ImageSize::new(png.0, png.1),
             side_view: None,
         }
     }

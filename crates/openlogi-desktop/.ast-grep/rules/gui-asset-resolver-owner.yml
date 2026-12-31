@@ -193,3 +193,14 @@ constraints:
   FIELD:
     not:
       regex: '^(launch_at_login|app_icon|language)$'
+---
+id: gui-image-size-owner
+language: rust
+severity: error
+message: services/assets/images.rs owns nonzero ImageSize; represent unknown dimensions as Option<ImageSize> instead of zero-valued width and height fields.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - kind: field_declaration
+    - regex: '\bpng_(width|height):'

@@ -1606,8 +1606,7 @@ fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
         hero_image_path: None,
         glow: None,
         metadata: openlogi_assets::Metadata::default(),
-        png_width: 1872,
-        png_height: 728,
+        image_size: crate::services::assets::ImageSize::new(1872, 728),
         side_view: None,
     });
     assert!(DetailTab::tabs_for(&keyboard).contains(&DetailTab::Keys));
