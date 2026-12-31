@@ -120,7 +120,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     let (result_tx, _result) = oneshot::channel();
     actor.outgoing = Some(Outgoing {
         peer: PEER,
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         result: Some(result_tx),
         task: tokio::spawn(std::future::pending()),
         _departures: tokio::task::JoinSet::new(),
@@ -149,7 +149,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     );
     actor.handle(peer_state(3, &[]));
     actor.handle(Event::Sent {
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         report: SendReport::Finished(result),
     });
 

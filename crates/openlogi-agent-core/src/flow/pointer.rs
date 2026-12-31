@@ -20,7 +20,6 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use openlogi_core::config::FlowEdge;
-use openlogi_flow::generated as proto;
 use openlogi_hook::{
     DesktopPoint, EdgeSegment, ExposedEdges, KeyModifiers, PointerProbe, Sighting, WarpError,
     connect_pointer_probe,
@@ -28,7 +27,7 @@ use openlogi_hook::{
 use tokio::sync::{mpsc as async_mpsc, watch};
 use tracing::{debug, warn};
 
-use super::edge::{ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams};
+use super::edge::{ArmedSides, EdgeCrossing, EdgeDetector, EdgeDetectorParams, EntrySpot};
 
 pub(crate) const GEOMETRY_REFRESH: Duration = Duration::from_secs(2);
 /// The hook reports motion before the desktop applies it, and on Linux before
@@ -50,7 +49,7 @@ pub(crate) struct PointerSettings {
 
 enum Command {
     Configure(PointerSettings),
-    Place(proto::EntryPoint),
+    Place(EntrySpot),
     Stop,
 }
 
@@ -138,7 +137,7 @@ impl PointerThread {
         self.send(Command::Configure(settings));
     }
 
-    pub(crate) fn place(&self, entry: proto::EntryPoint) {
+    pub(crate) fn place(&self, entry: EntrySpot) {
         self.send(Command::Place(entry));
     }
 
@@ -347,7 +346,7 @@ impl PointerLoop {
         open
     }
 
-    fn place(&mut self, entry: &proto::EntryPoint) {
+    fn place(&mut self, entry: &EntrySpot) {
         // A session that just became usable has not shown its layout yet, and
         // the entry point must not come from an outdated one.
         self.read_layout();
@@ -373,23 +372,14 @@ impl PointerLoop {
 /// lands [`ENTRY_INSET`] inside the display and at least as far from either
 /// end of its segment, so it touches no edge: at a corner, the neighboring
 /// edge could otherwise start a dwell toward another peer.
-fn entry_position(edges: &ExposedEdges, entry: &proto::EntryPoint) -> Option<DesktopPoint> {
-    let side = match entry.side.as_known()? {
-        proto::Side::Left => FlowEdge::Left,
-        proto::Side::Right => FlowEdge::Right,
-        proto::Side::Top => FlowEdge::Top,
-        proto::Side::Bottom => FlowEdge::Bottom,
-        proto::Side::Unspecified => return None,
-    };
-    if !entry.t.is_finite() {
-        return None;
-    }
+fn entry_position(edges: &ExposedEdges, entry: &EntrySpot) -> Option<DesktopPoint> {
+    let side = entry.side();
     let segments: Vec<_> = edges.for_side(side).copied().collect();
     let total: f64 = segments.iter().map(|segment| segment.length()).sum();
     if total <= 0.0 {
         return None;
     }
-    let mut remaining = entry.t.clamp(0.0, 1.0) * total;
+    let mut remaining = entry.fraction() * total;
     let mut chosen = *segments.last()?;
     let mut offset = chosen.length();
     for segment in &segments {

@@ -38,3 +38,14 @@ rule:
               context: 'type Deadline = Option<Instant>;'
               selector: generic_type
             stopBy: end
+---
+id: agent-flow-entry-owner
+language: rust
+severity: error
+message: Validate Flow wire entry points through edge::EntrySpot before storing or placing them.
+files:
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/flow/edge.rs
+rule:
+  pattern: $ENTRY.t.is_finite()

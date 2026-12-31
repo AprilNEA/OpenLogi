@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use super::{
     GEOMETRY_REFRESH, PointerLoop, PointerSettings, PointerThread, PointerWaker, entry_position,
 };
-use crate::flow::edge::{ArmedSides, EdgeCrossing};
+use crate::flow::edge::{ArmedSides, EdgeCrossing, EntrySpot};
 
 #[derive(Default)]
 struct FakeState {
@@ -140,12 +140,13 @@ fn spawn(
     (thread, seen)
 }
 
-fn entry(side: proto::Side, t: f64) -> proto::EntryPoint {
-    proto::EntryPoint {
+fn entry(side: proto::Side, t: f64) -> EntrySpot {
+    EntrySpot::try_from(&proto::EntryPoint {
         side: side.into(),
         t,
         ..Default::default()
-    }
+    })
+    .unwrap()
 }
 
 fn right_edge(require_modifier: bool) -> PointerSettings {
@@ -215,8 +216,6 @@ fn entry_lands_inside_the_display_at_the_cumulative_position() {
         98.0,
     );
 
-    assert!(entry_position(&edges, &entry(proto::Side::Unspecified, 0.5)).is_none());
-    assert!(entry_position(&edges, &entry(proto::Side::Left, f64::NAN)).is_none());
     assert!(entry_position(&ExposedEdges::default(), &entry(proto::Side::Left, 0.5)).is_none());
 }
 
@@ -281,7 +280,6 @@ fn place_moves_the_cursor_to_the_entry_point() {
     let fake = Fake::with_displays(ONE_DISPLAY);
     let mut state = pointer_loop(&fake);
     state.place(&entry(proto::Side::Left, 0.5));
-    state.place(&entry(proto::Side::Unspecified, 0.5));
     assert_eq!(fake.warps(), [(2.0, 50.0)]);
 }
 

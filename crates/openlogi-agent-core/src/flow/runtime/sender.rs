@@ -32,7 +32,7 @@ use super::unix_millis;
 use crate::flow::devices::OutgoingDevice;
 use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
-    AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, after_switch,
+    AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, TransferId, after_switch,
 };
 use crate::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease, ReceiverAccess};
 
@@ -78,7 +78,7 @@ impl Switch for PreparedHostSwitch {
 
 pub(super) struct Negotiation<S> {
     pub(super) connection: Arc<FlowConnection>,
-    pub(super) transfer_id: u64,
+    pub(super) transfer_id: TransferId,
     pub(super) entry: proto::EntryPoint,
     /// In request order.
     pub(super) switches: Vec<(proto::DeviceIdentity, S)>,
@@ -209,7 +209,7 @@ pub(super) async fn negotiate<S: Switch>(
         return SendReport::NotStarted("the devices no longer follow");
     }
     let mut request = proto::HandoffRequest {
-        transfer_id,
+        transfer_id: transfer_id.get(),
         devices: switches
             .iter()
             .map(|(identity, _)| identity.clone())
@@ -220,7 +220,7 @@ pub(super) async fn negotiate<S: Switch>(
     *request.entry.get_or_insert_default() = entry;
     let requested_at = Instant::now();
     let accept = match call(&connection, &request).await {
-        Ok(Answer::Accept(accept)) if accept.transfer_id == transfer_id => accept,
+        Ok(Answer::Accept(accept)) if accept.transfer_id == transfer_id.get() => accept,
         Ok(Answer::Reject(reason)) => return SendReport::Rejected(reason),
         Ok(Answer::Accept(_)) | Err(()) => {
             // The peer may have armed; no write started.
@@ -267,11 +267,11 @@ pub(super) async fn negotiate<S: Switch>(
             match tokio::time::timeout(WRITE_TIMEOUT, switch.apply()).await {
                 Ok(Ok(_)) => SwitchOutcome::Written,
                 Ok(Err(error)) => {
-                    warn!(%error, transfer = transfer_id, "Flow switch write failed");
+                    warn!(%error, transfer = transfer_id.get(), "Flow switch write failed");
                     SwitchOutcome::Failed
                 }
                 Err(_) => {
-                    warn!(transfer = transfer_id, "Flow switch write timed out");
+                    warn!(transfer = transfer_id.get(), "Flow switch write timed out");
                     SwitchOutcome::Failed
                 }
             },
@@ -330,9 +330,13 @@ async fn call(connection: &FlowConnection, request: &proto::HandoffRequest) -> R
     }
 }
 
-async fn cancel(connection: &FlowConnection, transfer_id: u64, reason: proto::HandoffCancelReason) {
+async fn cancel(
+    connection: &FlowConnection,
+    transfer_id: TransferId,
+    reason: proto::HandoffCancelReason,
+) {
     let cancel = proto::HandoffCancel {
-        transfer_id,
+        transfer_id: transfer_id.get(),
         reason: reason.into(),
         ..Default::default()
     };
@@ -343,7 +347,7 @@ async fn cancel(connection: &FlowConnection, transfer_id: u64, reason: proto::Ha
     })
     .await;
     if let Err(error) = delivered {
-        debug!(%error, transfer = transfer_id, "Flow handoff cancel not delivered");
+        debug!(%error, transfer = transfer_id.get(), "Flow handoff cancel not delivered");
     }
 }
 
@@ -362,12 +366,12 @@ async fn await_result(
 
 /// Ids must be unique, not secret: `RandomState` keys are random per process,
 /// and each id hashes a counter and the clock.
-pub(super) fn new_transfer_id() -> u64 {
+pub(super) fn new_transfer_id() -> TransferId {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     loop {
         let id = RandomState::new()
             .hash_one((COUNTER.fetch_add(1, Ordering::Relaxed), SystemTime::now()));
-        if id != 0 {
+        if let Some(id) = TransferId::new(id) {
             return id;
         }
     }

@@ -31,6 +31,7 @@
 //! - Once any write was attempted the sender must not cancel. The device may
 //!   already be on its way, and the receiver reports the outcome.
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use openlogi_core::config::FlowEdge;
@@ -40,7 +41,7 @@ use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
 use super::devices::{LocalDevices, names_pointing_device};
-use super::edge::EdgeCrossing;
+use super::edge::{EdgeCrossing, EntrySpot};
 
 pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
 /// Arrivals took 2 to 6 s on Linux and up to 9 s on macOS (#2358, #2546). Much
@@ -51,11 +52,27 @@ pub(crate) const NETWORK_SLACK: Duration = Duration::from_secs(2);
 /// Finished incoming transfers are remembered for retransmissions.
 const COMPLETED_LIMIT: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TransferId(NonZeroU64);
+
+impl TransferId {
+    pub(crate) const fn new(raw: u64) -> Option<Self> {
+        match NonZeroU64::new(raw) {
+            Some(id) => Some(Self(id)),
+            None => None,
+        }
+    }
+
+    pub(crate) const fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct IncomingLedger {
     watched: Watched,
-    completed: HashMap<(PublicKey, u64), CompletedIncoming>,
-    completion_order: VecDeque<(PublicKey, u64)>,
+    completed: HashMap<(PublicKey, TransferId), CompletedIncoming>,
+    completion_order: VecDeque<(PublicKey, TransferId)>,
 }
 
 #[derive(Debug, Default)]
@@ -70,8 +87,8 @@ enum Watched {
 #[derive(Debug)]
 struct PendingIncoming {
     peer: PublicKey,
-    transfer_id: u64,
-    entry: proto::EntryPoint,
+    transfer_id: TransferId,
+    entry: EntrySpot,
     devices: Vec<PendingDevice>,
     accepted_at: Instant,
     deadline: Instant,
@@ -86,7 +103,7 @@ struct PendingDevice {
 }
 
 impl PendingIncoming {
-    fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Option<proto::EntryPoint> {
+    fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Option<EntrySpot> {
         let mut entry = None;
         for expected in &mut self.devices {
             if expected.arrived_after.is_some() {
@@ -103,7 +120,7 @@ impl PendingIncoming {
             // known only now.
             if arrived.is_pointing() && !self.entry_placed {
                 self.entry_placed = true;
-                entry = Some(self.entry.clone());
+                entry = Some(self.entry);
             }
         }
         entry
@@ -162,7 +179,7 @@ pub(crate) struct CompletedTransfer {
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Observation {
-    pub(crate) entry: Option<proto::EntryPoint>,
+    pub(crate) entry: Option<EntrySpot>,
     pub(crate) completed: Option<CompletedTransfer>,
 }
 
@@ -182,14 +199,18 @@ impl IncomingLedger {
         enabled: bool,
         now: Instant,
     ) -> ArmDecision {
-        let transfer_id = request.transfer_id;
-        let rejected =
-            |reason, detail: &str| ArmDecision::Rejected(reject(transfer_id, reason, detail));
+        let rejected = |reason, detail: &str| {
+            ArmDecision::Rejected(reject(request.transfer_id, reason, detail))
+        };
         if !enabled {
             return rejected(proto::HandoffRejectReason::Disabled, "Flow is disabled");
         }
-        let Some(entry) =
-            valid_entry(request).filter(|_| transfer_id != 0 && !request.devices.is_empty())
+        let Some((entry, transfer_id)) = request
+            .entry
+            .as_option()
+            .and_then(|entry| EntrySpot::try_from(entry).ok())
+            .zip(TransferId::new(request.transfer_id))
+            .filter(|_| !request.devices.is_empty())
         else {
             return rejected(
                 proto::HandoffRejectReason::NotReady,
@@ -317,6 +338,9 @@ impl IncomingLedger {
     }
 
     pub(crate) fn cancel(&mut self, peer: PublicKey, transfer_id: u64) -> CancelOutcome {
+        let Some(transfer_id) = TransferId::new(transfer_id) else {
+            return CancelOutcome::Unknown;
+        };
         let Watched::Armed(transfer) = &self.watched else {
             return CancelOutcome::Unknown;
         };
@@ -338,7 +362,7 @@ impl IncomingLedger {
         outcome: proto::HandoffOutcome,
     ) -> CompletedTransfer {
         let result = proto::HandoffResult {
-            transfer_id: pending.transfer_id,
+            transfer_id: pending.transfer_id.get(),
             outcome: outcome.into(),
             arrivals: pending
                 .devices
@@ -457,24 +481,9 @@ pub(crate) fn entry_point(crossing: &EdgeCrossing) -> proto::EntryPoint {
     entry
 }
 
-fn valid_entry(request: &proto::HandoffRequest) -> Option<proto::EntryPoint> {
-    request
-        .entry
-        .as_option()
-        .filter(|entry| {
-            entry
-                .side
-                .as_known()
-                .is_some_and(|side| side != proto::Side::Unspecified)
-                && entry.t.is_finite()
-                && (0.0..=1.0).contains(&entry.t)
-        })
-        .cloned()
-}
-
-fn accept(transfer_id: u64, window: Duration) -> proto::HandoffAccept {
+fn accept(transfer_id: TransferId, window: Duration) -> proto::HandoffAccept {
     proto::HandoffAccept {
-        transfer_id,
+        transfer_id: transfer_id.get(),
         arm_timeout_ms: millis(window),
         ..Default::default()
     }

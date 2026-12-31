@@ -26,7 +26,7 @@ use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing};
 use crate::flow::follow_up::{FollowUp, Validity};
 use crate::flow::handoff::{
-    ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, entry_point,
+    ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, TransferId, entry_point,
 };
 use crate::flow::pointer::{PointerSettings, PointerThread};
 use crate::observable::ObservableState;
@@ -74,7 +74,7 @@ pub(super) struct ActorInputs {
 
 struct Outgoing {
     peer: PublicKey,
-    transfer_id: u64,
+    transfer_id: TransferId,
     /// Taken when the peer's result arrives.
     result: Option<oneshot::Sender<proto::HandoffResult>>,
     task: JoinHandle<()>,
@@ -384,7 +384,7 @@ impl Actor {
         let transfer_id = sender::new_transfer_id();
         info!(
             peer = %peer.name,
-            transfer = transfer_id,
+            transfer = transfer_id.get(),
             devices = devices.len(),
             "Flow handoff starting"
         );
@@ -428,7 +428,7 @@ impl Actor {
         }
     }
 
-    fn sent(&mut self, transfer_id: u64, report: &SendReport) {
+    fn sent(&mut self, transfer_id: TransferId, report: &SendReport) {
         if self
             .outgoing
             .as_ref()
@@ -436,7 +436,7 @@ impl Actor {
         {
             self.outgoing = None;
         }
-        info!(transfer = transfer_id, ?report, "Flow handoff sent");
+        info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
     }
 
     fn request(&mut self, peer: PublicKey, rpc: IncomingRpc) {
@@ -555,7 +555,7 @@ impl Actor {
                     .outgoing
                     .as_mut()
                     .filter(|outgoing| {
-                        outgoing.peer == peer && outgoing.transfer_id == result.transfer_id
+                        outgoing.peer == peer && outgoing.transfer_id.get() == result.transfer_id
                     })
                     .and_then(|outgoing| outgoing.result.take());
                 if let Some(waiting) = waiting {

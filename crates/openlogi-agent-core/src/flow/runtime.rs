@@ -35,6 +35,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::devices::InventoryDevice;
+use super::handoff::TransferId;
 use super::identity::{self, IdentityLoadError};
 use super::pointer::{PointerThread, PointerWaker};
 use crate::observable::ObservableState;
@@ -78,7 +79,7 @@ enum Event {
         envelope: Envelope,
     },
     Sent {
-        transfer_id: u64,
+        transfer_id: TransferId,
         report: SendReport,
     },
 }
