@@ -1,0 +1,18 @@
+id: agent-background-channel-owner
+language: rust
+severity: error
+message: Use timed_on_current_channel or timed_in_turn for late background channel resolution.
+files:
+  - crates/openlogi-agent-core/src/hardware.rs
+rule:
+  all:
+    - pattern: $OP.resolve()
+    - inside:
+        kind: closure_expression
+        stopBy: end
+    - inside:
+        kind: function_item
+        has:
+          field: name
+          regex: '^(write_.*_in_background|switch_host_in_background|keep_os_layout_in_background|reapply_mouse_volatile_in_background)$'
+        stopBy: end

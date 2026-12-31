@@ -134,19 +134,42 @@ async fn after_transport_turn<T>(turn: &TransportTurn, work: impl Future<Output 
 /// already retired.
 async fn timed_on_current_channel<T, F, Fut>(
     op: &DeviceOp,
-    turn: &TransportTurn,
     write: F,
 ) -> Result<Result<T, WriteError>, Elapsed>
 where
     F: FnOnce(SharedChannel) -> Fut,
     Fut: Future<Output = Result<T, WriteError>>,
 {
-    after_transport_turn(turn, async move {
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    after_transport_turn(&turn, async move {
         match op.resolve() {
             Ok(shared) => tokio::time::timeout(WRITE_TIMEOUT, write(shared)).await,
             Err(_) => Ok(Err(WriteError::DeviceNotFound)),
         }
     })
+    .await
+}
+
+/// Resolve only after newest-wins admission and both turns. Callers hold the receiver lease.
+async fn timed_in_turn<V, T, W, WriteFut, S, SupersededFut>(
+    op: &DeviceOp,
+    ticket: &WriteTicket<V>,
+    write: W,
+    superseded: S,
+) -> Result<Result<T, WriteError>, Elapsed>
+where
+    W: FnOnce(SharedChannel) -> WriteFut,
+    WriteFut: Future<Output = Result<T, WriteError>>,
+    S: FnOnce() -> SupersededFut,
+    SupersededFut: Future<Output = Result<T, WriteError>>,
+{
+    let turn = op.access.transport_turns.turn_for(&op.route);
+    within_turn(
+        ticket,
+        &turn,
+        || async { write(op.resolve()?).await },
+        superseded,
+    )
     .await
 }
 
@@ -423,20 +446,7 @@ impl DeviceOp {
         if !self.access.device_io.allows_io() {
             return Err(WriteError::DeviceNotFound);
         }
-        let turn = self.access.transport_turns.turn_for(&self.route);
-        ticket
-            .in_order(|| async {
-                let _lease = self
-                    .access
-                    .receiver_access
-                    .acquire_for_io(&self.route)
-                    .await;
-                after_transport_turn(&turn, async {
-                    timed(op, async { write(self.reach(op).await?).await }).await
-                })
-                .await
-            })
-            .await
+        ticket.in_order(|| self.run(op, write)).await
     }
 
     /// Owns the whole lighting transaction outside the requester runtime: the
@@ -556,13 +566,9 @@ impl DeviceOp {
         F: FnOnce(SharedChannel) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, WriteError>>,
     {
-        let turn = self.access.transport_turns.turn_for(&self.route);
         self.spawn_timed_write(
             label,
-            move |op| {
-                let turn = Arc::clone(&turn);
-                async move { timed_on_current_channel(&op, &turn, f).await }
-            },
+            move |op| async move { timed_on_current_channel(&op, f).await },
             log,
         );
     }
@@ -758,17 +764,12 @@ pub(crate) fn switch_host_in_background(
     unit_id: [u8; 4],
 ) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_timed_write_in_order(
         "Easy-Switch host switch",
         ticket,
         move |op| async move {
-            after_transport_turn(&turn, async {
-                tokio::time::timeout(WRITE_TIMEOUT, async {
-                    let shared = op.resolve()?;
-                    Ok(openlogi_hid::switch_host_on_unit(&shared, slot, unit_id).await?)
-                })
-                .await
+            timed_on_current_channel(&op, async |shared| {
+                Ok(openlogi_hid::switch_host_on_unit(&shared, slot, unit_id).await?)
             })
             .await
         },
@@ -786,17 +787,13 @@ pub(crate) fn switch_host_in_background(
 
 pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on: bool) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_replay(
         "Fn-lock write",
         async move |op: &DeviceOp| {
-            within_turn(
+            timed_in_turn(
+                op,
                 &ticket,
-                &turn,
-                || async {
-                    let shared = op.resolve()?;
-                    openlogi_hid::set_fn_lock_on(&shared, on).await.map(Some)
-                },
+                async |shared| openlogi_hid::set_fn_lock_on(&shared, on).await.map(Some),
                 || async { Ok(None) },
             )
             .await
@@ -820,15 +817,13 @@ pub(crate) fn write_fn_lock_in_background(op: DeviceOp, ticket: WriteTicket, on:
 
 pub(crate) fn write_force_sensing_in_background(op: DeviceOp, ticket: WriteTicket, force: u16) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_replay(
         "press-force write",
         async move |op: &DeviceOp| {
-            within_turn(
+            timed_in_turn(
+                op,
                 &ticket,
-                &turn,
-                || async {
-                    let shared = op.resolve()?;
+                async |shared| {
                     openlogi_hid::set_force_sensing_on(&shared, force)
                         .await
                         .map(Some)
@@ -869,16 +864,14 @@ pub(crate) fn write_pointer_speed_in_background(
     on_failed: impl FnOnce() + Send + 'static,
 ) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_replay(
         "pointer-speed write",
         async move |op: &DeviceOp| {
-            within_turn(
+            timed_in_turn(
+                op,
                 &ticket,
-                &turn,
-                || async {
+                async |shared| {
                     let started = tokio::time::Instant::now();
-                    let shared = op.resolve()?;
                     if let Some(before) = &before
                         && before.get().is_none()
                     {
@@ -1000,11 +993,10 @@ pub(crate) fn keep_os_layout_in_background(
     key: String,
 ) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_replay(
         "OS layout write",
         async move |op: &DeviceOp| {
-            timed_on_current_channel(op, &turn, async |shared| {
+            timed_on_current_channel(op, async |shared| {
                 openlogi_hid::keep_os_layout_on(&shared, host, || kept.contains(&key)).await
             })
             .await
@@ -1117,27 +1109,21 @@ pub(crate) fn write_follower_cookies_in_background(
 ) {
     let index = op.route.device_index();
     let mut unconfirmed = UnconfirmedReleases::new(release.clone(), requeue);
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_timed_write_in_order(
         "linked device cookie write",
         ticket,
         move |op| async move {
-            after_transport_turn(&turn, async {
-                tokio::time::timeout(WRITE_TIMEOUT, async {
-                    let shared = op.resolve()?;
-                    let mut outcomes = Vec::with_capacity(release.len() + link.len());
-                    for lead in release {
-                        let outcome =
-                            openlogi_hid::release_follower_cookies_on(&shared, lead).await;
-                        outcomes.push(CookieOutcome::Released(lead, outcome));
-                    }
-                    for lead in link {
-                        let outcome = openlogi_hid::link_follower_cookies_on(&shared, lead).await;
-                        outcomes.push(CookieOutcome::Linked(lead, outcome));
-                    }
-                    Ok(outcomes)
-                })
-                .await
+            timed_on_current_channel(&op, async |shared| {
+                let mut outcomes = Vec::with_capacity(release.len() + link.len());
+                for lead in release {
+                    let outcome = openlogi_hid::release_follower_cookies_on(&shared, lead).await;
+                    outcomes.push(CookieOutcome::Released(lead, outcome));
+                }
+                for lead in link {
+                    let outcome = openlogi_hid::link_follower_cookies_on(&shared, lead).await;
+                    outcomes.push(CookieOutcome::Linked(lead, outcome));
+                }
+                Ok(outcomes)
             })
             .await
         },
@@ -1268,17 +1254,15 @@ pub(crate) fn reapply_mouse_volatile_in_background(
         unit: None,
     };
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     let capture_plans = capture_plans.clone();
     let _ = submit_background_write("volatile reapply", move || {
         tokio::task::spawn_local(async move {
             let reapplied = replay(&op, async |op: &DeviceOp| {
                 if let Some((change, ticket)) = &wheel {
-                    let result = within_turn(
+                    let result = timed_in_turn(
+                        op,
                         ticket,
-                        &turn,
-                        || async {
-                            let shared = op.resolve()?;
+                        async |shared| {
                             reapply_native_wheel(*change, shared, &capture_plans, &op.access).await
                         },
                         || async { Ok(NativeWheelWrite::Superseded) },
@@ -1287,7 +1271,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                     log_wheel_result(index, *change, result);
                 }
                 if let Some(dpi) = dpi {
-                    let result = timed_on_current_channel(op, &turn, |shared| async move {
+                    let result = timed_on_current_channel(op, |shared| async move {
                         openlogi_hid::set_dpi_on(&shared, dpi).await
                     })
                     .await;
@@ -1296,11 +1280,10 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                     });
                 }
                 if let Some((rate, ticket)) = &report_rate {
-                    let result = within_turn(
+                    let result = timed_in_turn(
+                        op,
                         ticket,
-                        &turn,
-                        || async {
-                            let shared = op.resolve()?;
+                        async |shared| {
                             openlogi_hid::set_report_rate_on(&shared, *rate)
                                 .await
                                 .map(Some)
@@ -1317,7 +1300,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                     });
                 }
                 if let Some(ss) = smartshift {
-                    let result = timed_on_current_channel(op, &turn, |shared| async move {
+                    let result = timed_on_current_channel(op, |shared| async move {
                         openlogi_hid::set_smartshift_on(&shared, ss).await
                     })
                     .await;
@@ -1438,19 +1421,17 @@ pub(crate) fn step_dpi_in_background(
     on_failed: impl FnOnce(Dpi) + Send + 'static,
 ) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     let picked = Arc::new(Mutex::new(None));
     let picked_by_step = Arc::clone(&picked);
     op.spawn_timed_write(
         "DPI step",
         move |op| async move {
             let recheck = ticket.clone();
-            within_turn(
+            timed_in_turn(
+                &op,
                 &ticket,
-                &turn,
-                || async move {
+                async move |shared| {
                     let started = tokio::time::Instant::now();
-                    let shared = op.resolve()?;
                     let reading = openlogi_hid::get_dpi_info_on(&shared).await?.current;
                     // A write requested during the read holds the newer DPI;
                     // `step` must not overwrite what it cached.
@@ -1505,15 +1486,13 @@ pub(crate) fn write_scroll_wheel_mode_in_background(
     capture_plans: SharedCapturePlans,
 ) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
     op.spawn_replay(
         "wheel mode write",
         async move |op: &DeviceOp| {
-            within_turn(
+            timed_in_turn(
+                op,
                 &ticket,
-                &turn,
-                || async {
-                    let shared = op.resolve()?;
+                async |shared| {
                     write_native_wheel_mode(change, &shared, &capture_plans, &op.route).await
                 },
                 || async { Ok(NativeWheelWrite::Superseded) },
