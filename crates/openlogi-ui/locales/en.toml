@@ -1033,6 +1033,7 @@ sidetone_unsupported = "This headset does not report an adjustable sidetone."
 [tray]
 icon_missing = "The OpenLogi icon is missing from the menu bar"
 check_menu_bar = "In System Settings → Menu Bar, make sure OpenLogi is allowed to show its icon. Then try again."
+open_menu_bar_settings = "Open Menu Bar Settings…"
 accessibility_needed = "Accessibility permission needed"
 input_monitoring_needed = "Input Monitoring permission needed"
 devices_unavailable = "Some devices can't be opened"

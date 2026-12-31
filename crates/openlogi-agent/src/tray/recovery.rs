@@ -2,7 +2,7 @@
 //! it. Only a new status item gets a fresh decision. Keep the menu and target.
 
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadOnly};
+use objc2::{DefinedClass, MainThreadOnly, sel};
 use tracing::{info, warn};
 
 use super::{MenuTarget, TRAY, TrayState, activity_macos, draw_icon, status_item};
@@ -66,7 +66,7 @@ impl MenuTarget {
         // presenting it and recheck the installation after the user responds.
         warn!("menu-bar item requested visibility but has no host window");
         let mtm = self.mtm();
-        if !status_item::confirm_retry(mtm) {
+        if !status_item::confirm_retry(mtm, sel!(openMenuBarSettings:), self) {
             return;
         }
         TRAY.with_borrow_mut(|tray| {

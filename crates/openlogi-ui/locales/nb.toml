@@ -1033,6 +1033,7 @@ sidetone_unsupported = "Dette headsettet oppgir ikke støtte for justerbar sidet
 [tray]
 icon_missing = "OpenLogi-symbolet mangler i menylinjen"
 check_menu_bar = "Sjekk at OpenLogi har lov til å vise symbolet sitt under Systeminnstillinger → Menylinje. Prøv deretter på nytt."
+open_menu_bar_settings = "Åpne innstillinger for menylinjen…"
 accessibility_needed = "Tillatelse for Tilgjengelighet kreves"
 input_monitoring_needed = "Tillatelse for Inndataovervåking kreves"
 devices_unavailable = "Noen enheter kan ikke åpnes"

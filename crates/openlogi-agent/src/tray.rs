@@ -64,9 +64,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSColor, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventModifierFlags, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSRunningApplication,
-    NSStatusItem, NSWindowDidChangeScreenNotification, NSWorkspace,
+    NSApplicationTerminateReply, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn,
+    NSEventModifierFlags, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSNormalWindowLevel,
+    NSRunningApplication, NSStatusItem, NSWindowDidChangeScreenNotification, NSWorkspace,
     NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_foundation::{
@@ -300,6 +300,15 @@ define_class!(
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             open_command(&DeeplinkCommand::OpenSettings);
+        }
+
+        #[unsafe(method(openMenuBarSettings:))]
+        fn open_menu_bar_settings(&self, sender: &NSButton) {
+            // A modal panel otherwise floats above the System Settings controls.
+            if let Some(window) = sender.window() {
+                window.setLevel(NSNormalWindowLevel);
+            }
+            open_url("x-apple.systempreferences:com.apple.ControlCenter-Settings.extension");
         }
 
         #[unsafe(method(openAbout:))]

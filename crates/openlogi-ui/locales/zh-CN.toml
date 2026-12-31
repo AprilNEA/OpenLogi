@@ -1033,6 +1033,7 @@ sidetone_unsupported = "此耳机未报告可调侧音支持。"
 [tray]
 icon_missing = "菜单栏中未显示 OpenLogi 图标"
 check_menu_bar = "请在「系统设置」→「菜单栏」中确认 OpenLogi 开关已打开，然后重试。"
+open_menu_bar_settings = "打开菜单栏设置…"
 accessibility_needed = "需要“辅助功能”权限"
 input_monitoring_needed = "需要“输入监控”权限"
 devices_unavailable = "有设备无法打开"

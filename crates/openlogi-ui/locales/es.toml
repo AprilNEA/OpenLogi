@@ -1033,6 +1033,7 @@ sidetone_unsupported = "Estos auriculares no indican que admitan efecto local aj
 [tray]
 icon_missing = "El icono de OpenLogi no aparece en la barra de menús"
 check_menu_bar = "En Ajustes del Sistema → Barra de menús, comprueba que OpenLogi tenga permiso para mostrar su icono. Luego vuelve a intentarlo."
+open_menu_bar_settings = "Abrir ajustes de la barra de menús…"
 accessibility_needed = "Se necesita el permiso de Accesibilidad"
 input_monitoring_needed = "Se necesita el permiso de Monitorización de entrada"
 devices_unavailable = "Algunos dispositivos no se pueden abrir"

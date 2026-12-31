@@ -15,8 +15,8 @@ use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSAttributedStringAttachmentConveniences,
-    NSAttributedStringNSStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSFont,
-    NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSAttributedStringNSStringDrawing, NSBezierPath, NSButton, NSColor, NSCompositingOperation,
+    NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyle,
     NSParagraphStyleAttributeName, NSStatusBar, NSStatusItem, NSTextAlignment, NSTextAttachment,
     NSTextTab,
@@ -67,11 +67,24 @@ pub(crate) fn missing_host(item: &NSStatusItem, mtm: MainThreadMarker) -> bool {
 
 /// Ask the user to check the system setting. The host ID cannot tell us the
 /// user's choice, and changing the setting may leave the old item unhosted.
-pub(crate) fn confirm_retry(mtm: MainThreadMarker) -> bool {
+pub(crate) fn confirm_retry(mtm: MainThreadMarker, open_settings: Sel, target: &AnyObject) -> bool {
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Informational);
     alert.setMessageText(&NSString::from_str(&t!("tray.icon_missing")));
     alert.setInformativeText(&NSString::from_str(&t!("tray.check_menu_bar")));
+    // An accessory opens Settings without ending the modal session.
+    // SAFETY: The caller supplies MenuTarget's single-sender action and
+    // keeps the target alive until runModal returns.
+    let settings = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(&t!("tray.open_menu_bar_settings")),
+            Some(target),
+            Some(open_settings),
+            mtm,
+        )
+    };
+    settings.sizeToFit();
+    alert.setAccessoryView(Some(&settings));
     alert.addButtonWithTitle(&NSString::from_str(&t!("common.try_again")));
     alert
         .addButtonWithTitle(&NSString::from_str(&t!("common.cancel")))

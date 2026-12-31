@@ -73,8 +73,9 @@ optional physical device key.
 - startup, update, input-capture, and asset-download toggles
 - `show_in_menu_bar` controls the macOS menu-bar icon and the Windows tray icon.
   On macOS, if the icon stays enabled but has no host window, OpenLogi can offer
-  to recreate it once. Check **System Settings → Menu Bar** before choosing
-  **Try again**. OpenLogi never changes the system setting. To retry later,
+  to recreate it once. Click **Open Menu Bar Settings…** to check the OpenLogi
+  switch without dismissing the alert. Return to the alert and click **Try again**.
+  OpenLogi never changes the system setting. To retry later,
   turn **Show in menu bar** off and back on in OpenLogi.
 - `asset_source`: `automatic`, `openlogi`, `cloudflare`, or `fastly`
 - `language`, `appearance`, `device_view_mode` (`grid`, `list`, or `carousel`),
