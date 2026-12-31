@@ -16,6 +16,7 @@ use crate::ui::components::control_button;
 use crate::ui::theme;
 use crate::windows::{self, AuxWindow};
 
+/// Standalone first-run update-consent window root view.
 pub struct UpdateConsentView {
     focus_handle: FocusHandle,
     manifest_host: Result<String, url::ParseError>,
@@ -44,6 +45,7 @@ impl AuxWindow for UpdateConsentView {
     }
 }
 
+/// Open the first-run update-consent window.
 pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.update_consent,

@@ -19,18 +19,25 @@ use crate::macos::probe as platform;
 #[cfg(target_os = "windows")]
 use crate::windows::probe as platform;
 
+/// A point in the native desktop coordinate space (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopPoint {
+    /// Horizontal coordinate, increasing rightward.
     pub x: f64,
     /// Increasing downward.
     pub y: f64,
 }
 
+/// One display's bounds in the native desktop coordinate space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayBounds {
+    /// Left edge.
     pub x: f64,
+    /// Top edge.
     pub y: f64,
+    /// Width, extending rightward from `x`.
     pub width: f64,
+    /// Height, extending downward from `y`.
     pub height: f64,
 }
 
@@ -46,18 +53,23 @@ impl DisplayBounds {
     }
 }
 
+/// The cursor position and the held modifier keys, read together.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerState {
+    /// Where the cursor is.
     pub position: DesktopPoint,
+    /// Which modifier keys are held.
     pub modifiers: KeyModifiers,
 }
 
+/// Why [`PointerProbe::warp`] did not move the cursor.
 #[derive(Debug, Error)]
 pub enum WarpError {
     /// No display contains the target, so the window system would clamp the
     /// cursor somewhere else.
     #[error("no display contains the warp target")]
     OutsideDisplays,
+    /// The window system rejected the request.
     #[error("the window system rejected the cursor warp")]
     Rejected(#[source] std::io::Error),
 }

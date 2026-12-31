@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use crate::sync::lock;
 
+/// A simple event emitter sending a single event to multiple MPSC channels.
 #[derive(Debug)]
 pub struct EventEmitter<T: Clone> {
     senders: Mutex<Vec<async_channel::Sender<T>>>,
@@ -14,6 +15,8 @@ impl<T: Clone> EventEmitter<T> {
         }
     }
 
+    /// Creates a new receiver and adds the corresponding sender to the sender
+    /// list.
     pub fn create_receiver(&self) -> async_channel::Receiver<T> {
         let mut senders = lock(&self.senders);
         senders.retain(|sender| sender.receiver_count() > 0);

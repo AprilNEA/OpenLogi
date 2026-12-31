@@ -151,6 +151,8 @@ impl AppState {
         self.persist_config("UI radius setting");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist the Home device-gallery layout. An already-set value writes
+    /// nothing and is still reported.
     pub fn commit_device_view_mode(&mut self, mode: DeviceViewMode) -> StateEvents {
         if self.config.app_settings.device_view_mode == mode {
             return StateEvent::SettingsChanged.into();
@@ -160,6 +162,7 @@ impl AppState {
         self.persist_config("device view mode");
         StateEvent::SettingsChanged.into()
     }
+    /// Whether OpenLogi manages `key` (capture + volatile re-apply).
     #[must_use]
     pub fn device_enabled(&self, key: &str) -> bool {
         self.config.device_enabled(key)
@@ -211,6 +214,8 @@ impl AppState {
         events
     }
 
+    /// The effective thumb-wheel sensitivity for `key` (its per-device
+    /// override, else the app-wide default).
     #[must_use]
     pub fn device_thumbwheel_sensitivity(&self, key: &str) -> ThumbwheelSensitivity {
         self.config.thumbwheel_sensitivity(key)
@@ -258,6 +263,9 @@ impl AppState {
         self.persist_and_reload("thumbwheel sensitivity");
         StateEvent::SettingsChanged.into()
     }
+    /// Persist the application target for mouse button profiles and reload the
+    /// agent. An unchanged value writes nothing; failed saves restore the
+    /// previous selection through the shared configuration rollback boundary.
     pub fn commit_mouse_profile_target(&mut self, target: MouseProfileTarget) -> StateEvents {
         if self.config.app_settings.mouse_profile_target == target {
             return StateEvent::SettingsChanged.into();
@@ -289,11 +297,14 @@ impl AppState {
         StateEvent::SettingsChanged.into()
     }
 
+    /// The effective momentum-scrolling settings for `key` (its per-device
+    /// override, else the app-wide default).
     #[must_use]
     pub fn device_momentum_scrolling(&self, key: &str) -> MomentumScrolling {
         self.config.momentum_scrolling(key)
     }
 
+    /// Whether `key` has its own momentum-scrolling settings.
     #[must_use]
     pub fn has_device_momentum_scrolling(&self, key: &str) -> bool {
         self.config

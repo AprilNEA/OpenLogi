@@ -23,17 +23,22 @@ use super::poll::{self, Cause, Poll};
 /// A privacy notification, which a grant edit posts, still asks at once.
 const PROBE_HEARTBEAT: Duration = Duration::from_secs(60);
 
+/// Where the agent stands with Input Monitoring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMonitoring {
+    /// This process holds the grant and can open HID devices.
     Held,
     /// The grant exists, but this process asked before it was made, and macOS
     /// applies it only to a process started after it. Only a relaunched
     /// agent can open HID devices.
     NeedsRelaunch,
+    /// No grant.
     Missing,
 }
 
 impl InputMonitoring {
+    /// Whether this process holds the grant — what
+    /// `AgentStatus::input_monitoring_granted` reports.
     #[must_use]
     pub fn held(self) -> bool {
         matches!(self, Self::Held)

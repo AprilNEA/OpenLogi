@@ -72,6 +72,7 @@ const MAX_STREAM_READS: usize = 8;
 const COMMAND_QUEUE: usize = 8;
 const EVENT_QUEUE: usize = 32;
 
+/// Flow pairing for the agent's lifetime. Cloning shares it.
 #[derive(Clone)]
 pub struct FlowPairing {
     inner: Arc<Inner>,
@@ -142,6 +143,7 @@ impl FlowPairing {
         }
     }
 
+    /// Changes each time pairing saves a peer in `config.toml`.
     #[must_use]
     pub fn saved(&self) -> watch::Receiver<u64> {
         self.inner.saved.subscribe()
@@ -156,6 +158,7 @@ impl FlowPairing {
         })
     }
 
+    /// Open pairing, or keep it open when it already is.
     pub async fn start(&self) -> Result<(), FlowPairingCommandError> {
         let mut open = self.inner.open.lock().await;
         if let Some(running) = open.as_ref()
@@ -180,10 +183,12 @@ impl FlowPairing {
         Ok(())
     }
 
+    /// Pair with `target`.
     pub async fn pair(&self, target: FlowPairTarget) -> Result<(), FlowPairingCommandError> {
         self.ask(|reply| Command::Pair(target, reply)).await
     }
 
+    /// The user confirmed that both computers show the same code.
     pub async fn confirm(&self) -> Result<(), FlowPairingCommandError> {
         self.ask(Command::Confirm).await
     }
@@ -193,6 +198,8 @@ impl FlowPairing {
         self.ask(Command::Cancel).await
     }
 
+    /// Close pairing, cancelling an attempt in progress, and wait until it
+    /// has closed.
     pub async fn stop(&self) {
         // Held until the session closed: a `start` meanwhile waits, then
         // opens a new one.

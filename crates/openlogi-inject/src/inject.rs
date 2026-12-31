@@ -437,8 +437,11 @@ pub fn execute(action: &Action) {
     }
 }
 
+/// How [`Action::PreviousDesktop`] and [`Action::NextDesktop`] reach the
+/// neighbouring desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DesktopSwitch {
+    /// Switch at once, with no slide.
     Instant,
     /// macOS types the user's Space shortcut for the Dock's own slide, or posts
     /// swipe frames when that shortcut is off. Elsewhere this switches like
@@ -492,6 +495,8 @@ impl HeldChord {
         hold_transition(Some(&old), Some(&self.kind));
     }
 
+    /// Replace this hold with a bare-modifier set, preserving outputs shared
+    /// by both.
     pub fn replace_modifier(&mut self, mods: BareModifiers) {
         let old = std::mem::replace(&mut self.kind, HeldChordKind::Modifiers(mods));
         hold_transition(Some(&old), Some(&self.kind));
@@ -610,10 +615,14 @@ pub fn press_mouse_hold(button: MouseButton) -> Option<HeldMouseButton> {
     Some(held)
 }
 
+/// One synthetic mouse edge. A hold posts a single down and, later, a single
+/// up. A one-shot click posts both when no owner keeps the button down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)]
 pub enum MouseEdge {
+    /// The button went down.
     Down(MouseButton),
+    /// The button went up.
     Up(MouseButton),
 }
 
@@ -675,6 +684,7 @@ pub struct MouseEdgeRecorder {
 }
 
 impl MouseEdgeRecorder {
+    /// The edges posted through this recorder, oldest first.
     #[must_use]
     pub fn edges(&self) -> Vec<MouseEdge> {
         self.session.borrow().edges.clone()
@@ -689,6 +699,7 @@ impl Drop for MouseEdgeRecorder {
     }
 }
 
+/// Install a fake mouse-edge sender on this thread.
 #[doc(hidden)]
 pub fn record_mouse_edges() -> MouseEdgeRecorder {
     let session = Rc::new(RefCell::new(MouseSession {
@@ -897,6 +908,11 @@ pub fn natural_scrolling() -> bool {
     }
 }
 
+/// Synthesise a typed scroll distance at the current focus.
+///
+/// Fractional wheel ticks are retained until the platform can represent them,
+/// so a sequence of high-resolution frames preserves its cumulative distance.
+/// Non-finite input is rejected at this I/O boundary.
 pub fn post_scroll(delta: ScrollDelta) {
     if !delta.is_finite() || (delta.x() == 0.0 && delta.y() == 0.0) {
         return;
@@ -926,6 +942,7 @@ pub fn post_scroll(delta: ScrollDelta) {
 /// no equivalent field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmoothScrollPhase {
+    /// First output frame of a new animation.
     Began,
     /// Includes frames after retargeting.
     Changed,

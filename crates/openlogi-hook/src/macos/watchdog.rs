@@ -239,6 +239,9 @@ impl WatchdogSignals {
         TapPhase::decode(self.phase.load(Ordering::Acquire)).unwrap_or(TapPhase::Armed)
     }
 
+    /// Take `transition`, or refuse it when the phase is not one it may
+    /// follow: the phase keeps its value and the refusal is logged with the
+    /// caller's location.
     #[track_caller]
     pub fn publish(&self, transition: Transition) {
         if let Err(OutOfOrder { found }) = self.try_publish(transition) {
@@ -283,10 +286,12 @@ impl WatchdogSignals {
         self.stop_requested.load(Ordering::Acquire)
     }
 
+    /// Latch that the OS disabled the tap, for the next slice to re-arm.
     pub fn note_os_disabled(&self) {
         self.os_disabled.store(true, Ordering::Release);
     }
 
+    /// Whether the OS disabled the tap since the last call, which consumes it.
     pub fn take_os_disabled(&self) -> bool {
         self.os_disabled.swap(false, Ordering::AcqRel)
     }
@@ -506,6 +511,8 @@ impl LifecycleWatchdog {
         }
     }
 
+    /// The longest gap between two evaluations of the stall being timed;
+    /// zero when there is none.
     pub fn largest_gap(&self) -> Duration {
         self.stall.map_or(Duration::ZERO, |stall| stall.largest_gap)
     }

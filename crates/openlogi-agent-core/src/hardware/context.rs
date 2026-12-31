@@ -24,6 +24,8 @@ pub struct HardwareContext {
 }
 
 impl HardwareContext {
+    /// Build the production context over this process's native backend and
+    /// lifecycle gate, with the usual file-backed probe cache when available.
     #[must_use]
     pub fn production() -> Self {
         let probe_cache = FileProbeCacheStore::in_data_dir()
@@ -41,22 +43,28 @@ impl HardwareContext {
         Self::from_parts(backend, device_io, None)
     }
 
+    /// Supply an explicit persistent probe-cache store.
     #[must_use]
     pub fn with_probe_cache(mut self, store: Arc<dyn ProbeCacheStore>) -> Self {
         self.probe_cache = Some(store);
         self
     }
 
+    /// A read capability for the shared host-lifecycle gate.
     #[must_use]
     pub fn device_io(&self) -> DeviceIoGate {
         self.device_io.clone()
     }
 
+    /// The shared route-opening channel pool derived from this context's
+    /// backend.
     #[must_use]
     pub fn channel_pool(&self) -> ChannelPool {
         self.channel_pool.clone()
     }
 
+    /// Apply one explicit semantic command to a standalone light through this
+    /// context's backend and lifecycle gate.
     pub async fn apply_light(
         &self,
         route: &DeviceRoute,
@@ -110,6 +118,7 @@ impl HardwareContext {
         .await
     }
 
+    /// Remove the device `route` reaches from its receiver's pairing table.
     pub async fn unpair(&self, route: &DeviceRoute) -> Result<(), PairingError> {
         openlogi_hid::pairing::unpair(&*self.backend, route).await
     }

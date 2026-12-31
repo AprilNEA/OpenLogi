@@ -96,9 +96,12 @@ impl Drop for MotionTracking {
     }
 }
 
+/// Native window identity under the pointer, or an explicit non-window outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerTarget {
+    /// A window identified by both its owner and native window-server handle.
     Window {
+        /// Native process identifier.
         process_id: i32,
         /// CGWindowID, HWND, or X11 client-window XID. Not durable across restarts.
         window_id: u64,
@@ -111,6 +114,7 @@ pub enum PointerTarget {
     Unsupported,
 }
 
+/// Application identity and native window captured by one pointer lookup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointerContext {
     /// Uses exactly the same profile ID namespace as the foreground app lookup.

@@ -14,7 +14,9 @@ pub(crate) struct NativeFormat {
     /// For the reader's `GetNativeMediaType`, which is how the chosen type is found
     /// again to select it.
     pub index: u32,
+    /// Frame width in pixels.
     pub width: u32,
+    /// Frame height in pixels.
     pub height: u32,
     /// `0` when the type names no rate, which makes it no mode.
     pub fps: u32,

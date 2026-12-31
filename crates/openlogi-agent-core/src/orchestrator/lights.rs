@@ -23,7 +23,9 @@ use crate::watchers::light::WatchedLight;
 /// when the light went offline during the write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenLightChange {
+    /// Config key of the light the change was taken from.
     pub key: String,
+    /// The values taken.
     pub changed: ChangedOnLight,
 }
 
@@ -47,6 +49,7 @@ impl Orchestrator {
             .collect()
     }
 
+    /// Record what a watched light read as its watch began.
     pub fn light_read(&mut self, route: &DeviceRoute, state: LightState) {
         let Some(key) = self.online_light_key(route) else {
             return;
@@ -277,7 +280,10 @@ pub enum ConfigSource<'a> {
     /// copy of an earlier report and the change stands. Only the controls
     /// in `chosen`, which the user set without a write, give way, and the
     /// values the save removed: a copy of a report always holds a value.
-    Saved { chosen: &'a [ChosenLight] },
+    Saved {
+        /// The controls the user set without a write, by light.
+        chosen: &'a [ChosenLight],
+    },
 }
 
 impl<'a> ConfigSource<'a> {

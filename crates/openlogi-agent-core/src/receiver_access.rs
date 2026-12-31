@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use openlogi_hid::DeviceRoute;
 use tokio::sync::{Notify, watch};
 
+/// Coordinates exclusive access to the devices behind the receiver HID nodes.
 #[derive(Clone, Default)]
 pub struct ReceiverAccess {
     inner: Arc<ReceiverAccessInner>,
@@ -45,10 +46,13 @@ struct ExclusiveRequest {
     reason: ExclusiveAccessReason,
 }
 
+/// Operation requiring sole ownership of a receiver transport or of some of
+/// the devices on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExclusiveAccessReason {
     /// Takes every device.
     Pairing,
+    /// Coordinated movement of these devices to another host.
     HostTransition(Vec<DeviceRoute>),
 }
 
@@ -71,11 +75,13 @@ impl ExclusiveAccessReason {
 }
 
 impl ReceiverRequestState {
+    /// Whether any exclusive operation is queued or active.
     #[must_use]
     pub fn any(&self) -> bool {
         !self.requests.is_empty()
     }
 
+    /// Whether an exclusive operation that takes `route` is queued or active.
     #[must_use]
     pub fn covers(&self, route: &DeviceRoute) -> bool {
         self.requests
@@ -161,6 +167,7 @@ impl ReceiverAccessInner {
     }
 }
 
+/// Shared lease on the devices one HID++ session or device write talks to.
 pub struct SessionReceiverLease {
     access: Arc<ReceiverAccessInner>,
     routes: Vec<DeviceRoute>,
@@ -199,6 +206,8 @@ impl ReceiverAccess {
         self.inner.state().requests.subscribe()
     }
 
+    /// Wait until an exclusive operation wants the device at `route`. Returns
+    /// at once when one already does.
     pub async fn requested_for(&self, route: &DeviceRoute) {
         self.inner
             .wait_until(|state| state.requests.borrow().covers(route))

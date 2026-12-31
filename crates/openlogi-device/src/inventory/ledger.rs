@@ -67,7 +67,12 @@ const _: () = assert!(
 );
 
 pub(crate) struct SettledNode {
+    /// The inventory to report for the node: the live result, or the replayed
+    /// last-good snapshot while the failure is within grace.
     pub inventory: Option<DeviceInventory>,
+    /// What to do with the node's cached channel. A retirement comes once the
+    /// current failure kind reaches its threshold, so a persistently sick node
+    /// keeps getting a fresh channel.
     pub channel: ChannelAction,
 }
 

@@ -96,6 +96,7 @@ fn manifest_host_from_url(manifest_url: &str) -> Result<String, url::ParseError>
 /// artifact.
 const MINISIGN_PUBLIC_KEY: Option<&str> = option_env!("OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY");
 
+/// App-global handle to the shared updater entity.
 #[derive(Clone)]
 pub struct SharedUpdater(pub Entity<Updater>);
 
@@ -210,6 +211,7 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
     cx.set_global(SharedUpdater(updater));
 }
 
+/// The shared updater entity, if [`install`] has run.
 pub fn shared(cx: &App) -> Option<Entity<Updater>> {
     cx.try_global::<SharedUpdater>().map(|g| g.0.clone())
 }

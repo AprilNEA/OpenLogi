@@ -33,6 +33,8 @@ use serde::Deserialize;
 use crate::error::AssetError;
 use crate::http;
 
+/// Filename of the registry at the asset host's root, and of its cached
+/// copy in every asset root on disk.
 pub const INDEX_NAME: &str = "index.json";
 
 #[derive(Debug, Deserialize)]
@@ -89,6 +91,9 @@ impl DeviceEntry {
         )
     }
 
+    /// First of `candidates` this depot's registry file list contains —
+    /// the concrete filename for a schema slot (metadata / hero render /
+    /// buttons render). `None` when the depot ships none of them.
     #[must_use]
     pub fn preferred_file(&self, candidates: &[&'static str]) -> Option<&'static str> {
         candidates
@@ -112,10 +117,12 @@ impl DeviceEntry {
 }
 
 impl Index {
+    /// Load and parse an `index.json` from disk.
     pub fn load_from(path: &Path) -> Result<Self, AssetError> {
         http::load_json(path)
     }
 
+    /// Find the depot one of whose model ids matches `model_id` exactly.
     #[must_use]
     pub fn find_by_model_id(&self, model_id: &str) -> Option<(&str, &DeviceEntry)> {
         self.devices

@@ -809,6 +809,8 @@ impl ScaledImageCache {
         }
     }
 
+    /// Mark cached textures so their next request rechecks on-disk [`FileStamp`]
+    /// freshness on the background executor after an asset download completes.
     pub fn mark_for_refresh(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             let _ = guard.transition(CacheTransition::MarkForRefresh);
@@ -913,6 +915,8 @@ impl ScaledImageCache {
         Some((stamp, built))
     }
 
+    /// Synchronous lookup-or-build helper that drives the same [`begin_request`] +
+    /// [`run_ticket`] state machine.
     #[cfg(test)]
     #[must_use]
     pub fn get_or_build(&self, path: &Path, max_w: u32, max_h: u32) -> Option<ScaledImageEntry> {
@@ -1036,6 +1040,8 @@ pub(crate) struct ScaledImage {
 }
 
 impl ScaledImage {
+    /// Fit `path` dynamically to the full runtime bounds of its parent stage
+    /// (`size_full`), sharing [`contain_fit_bounds`] with `glow_canvas`.
     #[must_use]
     pub fn fill_stage(path: PathBuf) -> Self {
         Self {
@@ -1044,6 +1050,7 @@ impl ScaledImage {
         }
     }
 
+    /// Fit `path` inside `(max_w, max_h)` logical pixels while preserving aspect ratio.
     #[must_use]
     pub fn contain(path: PathBuf, max_w: f32, max_h: f32) -> Self {
         Self {
@@ -1055,6 +1062,7 @@ impl ScaledImage {
         }
     }
 
+    /// Render `path` into an already aspect-fitted logical box `(width, height)`.
     #[must_use]
     pub fn exact(path: PathBuf, width: f32, height: f32) -> Self {
         Self {

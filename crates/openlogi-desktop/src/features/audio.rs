@@ -14,8 +14,10 @@ use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
+/// The Audio tab's icon, from the shared action-icon set.
 pub const AUDIO_ICON: &str = "action-icons/volume-2.svg";
 
+/// The Audio tab's body, kept across frames for its slider.
 pub struct AudioPanel {
     sidetone: Option<SidetoneSlider>,
     _state_obs: Subscription,

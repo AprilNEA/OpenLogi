@@ -133,15 +133,25 @@ pub struct SharedHandles {
     /// Read without taking the orchestrator/config lock.
     pub scroll_preferences: Arc<ScrollPreferences>,
     pub dpi_cycle: Arc<RwLock<DpiCycles>>,
+    /// Capture plans for online enabled devices, plus the latest route of
+    /// every online physical device. A disabled device stays out of the plans
+    /// so capture leaves it native, but its route remains for restoration.
     pub capture_plans: SharedCapturePlans,
     pub capture_channel: CaptureChannelSlot,
+    /// Exact-route channels owned and published by the inventory enumerator.
     pub channel_registry: ChannelRegistry,
+    /// Host-lifecycle gate shared by every producer of proactive device I/O.
     pub device_io: DeviceIoGate,
+    /// Shared transport pool used by long-running host-switch sessions.
     pub channel_pool: ChannelPool,
+    /// The keyboard key-capture watcher's targets + bindings: one per enabled
+    /// keyboard-family device with bound keys, empty while none has any.
     pub keyboard_specs: SharedKeyboardSpecs,
     /// The mouse-oriented [`Self::capture_channel`] points elsewhere. Last writer
     /// wins; a write uses it only when it matches the write's route.
     pub keyboard_channel: CaptureChannelSlot,
+    /// What every online keypad's LCD keys should show; empty while no
+    /// keypad with display keys is present.
     pub key_display_specs: SharedKeyDisplaySpecs,
     /// Incremented when a device reconnects or the system wakes, so capture
     /// sessions re-arm volatile HID++ control diversion even when route and
@@ -155,8 +165,12 @@ pub struct SharedHandles {
     /// Shared by every device access built from these handles, so two slots of one
     /// receiver queue behind each other before either starts its response timeout.
     transport_turns: crate::hardware::TransportTurns,
+    /// Keyboard → pointing-device routes resolved from `config.toml`.
     pub host_switch_links: HostSwitchLinks,
+    /// Moves a linked keyboard and its pointing devices together, for an
+    /// Easy-Switch action fired on either.
     pub linked_host_switch: LinkedHostSwitch,
+    /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
     fn_lock_order: WriteOrder,
     report_rate_order: WriteOrder,
@@ -177,16 +191,23 @@ pub struct SharedHandles {
 }
 
 impl SharedHandles {
+    /// The hardware context these handles were built on.
     #[must_use]
     pub fn hardware(&self) -> HardwareContext {
         self.hardware.clone()
     }
 
+    /// Device access through the mouse/pointer capture channel — the
+    /// registry-confirmed capture channel or the exact current inventory
+    /// channel that every device write already resolves through.
     #[must_use]
     pub fn device_access(&self) -> DeviceAccess {
         self.access_through(&self.capture_channel)
     }
 
+    /// Same, but through the keyboard capture channel — Fn-lock writes run on
+    /// the keyboard's own capture session, not the mouse-oriented
+    /// [`Self::capture_channel`].
     #[must_use]
     pub fn keyboard_access(&self) -> DeviceAccess {
         self.access_through(&self.keyboard_channel)
@@ -215,11 +236,13 @@ impl SharedHandles {
         }
     }
 
+    /// Bind a device operation to `route` through [`Self::device_access`].
     #[must_use]
     pub fn device(&self, route: &DeviceRoute) -> DeviceOp {
         self.device_access().op(route).confirming(self.reaching)
     }
 
+    /// Bind a device operation to `route` through [`Self::keyboard_access`].
     #[must_use]
     pub fn keyboard_device(&self, route: &DeviceRoute) -> DeviceOp {
         self.keyboard_access().op(route).confirming(self.reaching)
@@ -232,6 +255,8 @@ impl SharedHandles {
         crate::hardware::release_session_rgb_control(&self.device_access()).await;
     }
 
+    /// Read the Fn-lock state of the keyboard at `route`, through the
+    /// keyboard's own capture channel, as its writes go.
     pub async fn read_fn_lock(&self, route: &DeviceRoute) -> Result<FnLockState, WriteError> {
         self.keyboard_device(route)
             .run(HidppOperation::ReadFnLock, |c| async move {
@@ -240,6 +265,7 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the backlight of the keyboard at `route`.
     pub async fn read_backlight(&self, route: &DeviceRoute) -> Result<BacklightState, WriteError> {
         self.device(route)
             .run(HidppOperation::ReadBacklight, |c| async move {
@@ -248,6 +274,7 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the sidetone level of the headset at `route`.
     pub async fn read_sidetone(&self, route: &DeviceRoute) -> Result<SidetoneLevel, WriteError> {
         self.device(route)
             .run(HidppOperation::ReadSidetone, |c| async move {
@@ -256,6 +283,7 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the DPI and the DPI values of the mouse at `route`.
     pub async fn read_dpi(&self, route: &DeviceRoute) -> Result<DpiInfo, WriteError> {
         self.device(route)
             .run(HidppOperation::ReadDpiCapabilities, |c| async move {
@@ -264,6 +292,7 @@ impl SharedHandles {
             .await
     }
 
+    /// Read the SmartShift wheel of the mouse at `route`.
     pub async fn read_smartshift(
         &self,
         route: &DeviceRoute,
@@ -319,6 +348,7 @@ impl SharedHandles {
             .await
     }
 
+    /// The precision-mode state the action runtime toggles.
     #[must_use]
     pub fn pointer_speeds(&self) -> Arc<PointerSpeeds> {
         Arc::clone(&self.pointer_speeds)
@@ -441,6 +471,7 @@ impl SharedHandles {
         result
     }
 
+    /// Write `status` to the SmartShift wheel of the mouse at `route`.
     pub async fn set_smartshift(
         &self,
         route: &DeviceRoute,
@@ -542,6 +573,7 @@ impl SharedHandles {
         )
     }
 
+    /// Hand requests to the inventory watcher started at arming.
     pub fn publish_inventory_refresh(&self, refresh: InventoryRefresh) {
         write_value(&self.inventory_refresh, Some(refresh), "inventory refresh");
     }
@@ -575,6 +607,7 @@ impl SharedHandles {
     }
 }
 
+/// Owns the config + device selection and keeps [`SharedHandles`] in sync.
 pub struct Orchestrator {
     config: Config,
     devices: Vec<AgentDevice>,
@@ -737,6 +770,12 @@ impl ForcedReapply {
 }
 
 impl Orchestrator {
+    /// Build from a loaded config. Creates the shared handles and seeds
+    /// them from the config with no devices yet; the first inventory tick fills
+    /// in the routes and presets.
+    ///
+    /// `observable` is the cell the IPC server answers from; the config facts
+    /// it carries are seeded here.
     #[must_use]
     pub fn new(config: Config, observable: Arc<ObservableState>) -> Self {
         Self::with_hardware(config, observable, HardwareContext::production())
@@ -849,6 +888,7 @@ impl Orchestrator {
         orch
     }
 
+    /// A cheap clone of the shared `Arc`s to hand to the watchers and hook.
     #[must_use]
     pub fn shared(&self) -> SharedHandles {
         self.shared.clone()
@@ -1098,6 +1138,9 @@ impl Orchestrator {
             .unwrap_or(KeypadPage::FIRST)
     }
 
+    /// Move `device_key`'s keypad one page in `turn`'s direction, wrapping
+    /// within its configured pages, and republish what its keys dispatch and
+    /// show. A device with a single page (or no key) has nothing to turn.
     pub fn turn_keypad_page(&mut self, device_key: Option<&str>, turn: PageTurn) {
         let Some(key) = device_key else {
             debug!("keypad page turn without a device — ignored");
@@ -1654,11 +1697,14 @@ impl Orchestrator {
         }
     }
 
+    /// Whether device settings still need a delayed inventory confirmation.
     #[must_use]
     pub fn needs_reapply_confirmation(&self) -> bool {
         !self.reapply_followup.is_empty() || !self.disabled_keys_recovery.is_empty()
     }
 
+    /// Show a lock key a keyboard turned on or off, unless the user turned the
+    /// indicator off or this platform gives the key no meaning.
     pub fn announce_lock_key(&self, change: LockKeyChange) {
         if self
             .observable
@@ -2005,6 +2051,7 @@ impl Orchestrator {
         }
     }
 
+    /// The latest standalone raw-HID inventory snapshot.
     #[must_use]
     pub fn standalone(&self) -> Vec<StandaloneDevice> {
         match &self.inventory {
@@ -2050,6 +2097,7 @@ impl Orchestrator {
         })
     }
 
+    /// Where enumeration stands, as the IPC `AgentStatus` reports it.
     #[must_use]
     pub fn inventory_health(&self) -> InventoryHealth {
         match self.inventory {

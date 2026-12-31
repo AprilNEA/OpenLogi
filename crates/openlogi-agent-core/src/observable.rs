@@ -33,6 +33,7 @@ use tokio::sync::watch;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 
+/// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
     /// Each writer holds it across its write, so the published
@@ -122,16 +123,19 @@ impl ObservableState {
         }
     }
 
+    /// The notices the overlay shows.
     #[must_use]
     pub fn notices(&self) -> &NoticeBoard {
         &self.notices
     }
 
+    /// The lock-key indicator the overlay shows.
     #[must_use]
     pub fn lock_keys(&self) -> &LockKeyIndicator {
         &self.lock_keys
     }
 
+    /// Clone the whole current state.
     #[must_use]
     pub fn snapshot(&self) -> AgentSnapshot {
         self.tx.borrow().snapshot.clone()
@@ -196,6 +200,7 @@ impl ObservableState {
         });
     }
 
+    /// Publish the latest aggregate camera-use sample.
     pub fn set_camera_active(&self, active: bool) {
         self.update(|snapshot| {
             if snapshot.camera_active == active {
@@ -206,6 +211,8 @@ impl ObservableState {
         });
     }
 
+    /// Publish what the online standalone lights read back, and what was
+    /// changed on them. The same lights read the same way notify nobody.
     pub fn set_lights(&self, lights: Vec<ObservedLight>) {
         self.update(|snapshot| {
             if snapshot.lights == lights {
@@ -216,6 +223,9 @@ impl ObservableState {
         });
     }
 
+    /// Publish whether Flow is enabled and each configured peer's link state,
+    /// leaving the pairing session alone. The same state twice notifies
+    /// nobody.
     pub fn set_flow_peers(&self, enabled: bool, peers: Vec<FlowPeerStatus>) {
         self.update(|snapshot| {
             if snapshot.flow.enabled == enabled && snapshot.flow.peers == peers {
@@ -238,6 +248,8 @@ impl ObservableState {
         });
     }
 
+    /// Publish the revision of the `config.toml` the agent just loaded. A
+    /// reload of the same file notifies nobody.
     pub fn set_config_revision(&self, revision: ConfigRevision) {
         self.update(|snapshot| {
             if snapshot.config_revision == revision {
@@ -248,6 +260,7 @@ impl ObservableState {
         });
     }
 
+    /// Publish the autostart state the current config asks for.
     pub fn set_launch_at_login(&self, enabled: bool) {
         self.update(|snapshot| {
             if snapshot.status.launch_at_login == enabled {
@@ -310,6 +323,8 @@ impl ObservableState {
         });
     }
 
+    /// Publish an Input Monitoring trust change, as observed by
+    /// [`watchers::input_monitoring`](crate::watchers::input_monitoring).
     pub fn set_input_monitoring_granted(&self, granted: bool) {
         self.update(|snapshot| {
             if snapshot.status.input_monitoring_granted == granted {
@@ -320,6 +335,8 @@ impl ObservableState {
         });
     }
 
+    /// Publish a Secure Event Input change, as observed by
+    /// [`watchers::secure_input`](crate::watchers::secure_input).
     pub fn set_secure_input(&self, secure_input: SecureInput) {
         self.update(|snapshot| {
             if snapshot.status.secure_input == secure_input {
@@ -330,6 +347,7 @@ impl ObservableState {
         });
     }
 
+    /// Publish whether synthesized keys type on the virtual HID keyboard.
     pub fn set_virtual_keyboard(&self, status: VirtualKeyboardStatus) {
         self.update(|snapshot| {
             if snapshot.status.virtual_keyboard == status {

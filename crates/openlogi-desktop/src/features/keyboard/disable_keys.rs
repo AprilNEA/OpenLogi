@@ -16,6 +16,7 @@ use crate::ui::components::{PanelCard, divided_rows};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, Palette, Typography as _};
 
+/// Long-lived Disable Keys panel in the generic Device tab.
 pub struct DisableKeysPanel {
     _state_obs: Subscription,
 }

@@ -23,22 +23,31 @@ use crate::hardware::HardwareContext;
 #[cfg(test)]
 mod replay_tests;
 
+/// Commands the UI sends to the pairing watcher.
 #[derive(Debug)]
 pub enum PairingControl {
+    /// Begin a pairing session against the chosen receiver.
     Start {
+        /// Identity assigned by the agent when it admits the session.
         session: PairingSessionId,
+        /// Receiver the session should open.
         selector: ReceiverSelector,
     },
     /// Bolt only.
     Pair {
+        /// Session that discovered the device.
         session: PairingSessionId,
+        /// Full device data retained inside the agent.
         device: DiscoveredDevice,
     },
+    /// Abort the in-progress session.
     Cancel {
+        /// Session to cancel.
         session: PairingSessionId,
     },
 }
 
+/// Process-local identity for one admitted pairing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingSessionId(u64);
 
@@ -50,9 +59,12 @@ impl PairingSessionId {
     }
 }
 
+/// Pairing event tagged with the session that produced it.
 #[derive(Debug)]
 pub struct PairingSessionEvent {
+    /// Session that produced `event`.
     pub session: PairingSessionId,
+    /// Progress or terminal result from the HID pairing flow.
     pub event: PairingEvent,
 }
 
@@ -66,6 +78,9 @@ pub fn spawn() -> (
     spawn_with_hardware(HardwareContext::production())
 }
 
+/// Spawn the watcher over one coherent hardware context. Production callers
+/// normally obtain this context from the agent's shared runtime; tests may
+/// inject a replay backend and lifecycle gate.
 #[must_use]
 pub fn spawn_with_hardware(
     hardware: HardwareContext,

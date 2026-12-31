@@ -52,17 +52,24 @@ pub struct DeviceRecord {
     pub route_key: String,
     /// Used only for asset/model lookup and diagnostics.
     pub model_key: String,
+    /// Hardware model name, unaffected by the user's per-device alias.
     pub model_name: String,
     /// The configured alias, or [`Self::model_name`].
     pub display_name: String,
     pub asset: Option<ResolvedAsset>,
     pub model_info: Option<DeviceModelInfo>,
     pub codename: Option<String>,
+    /// The agent's [`PairedDevice::wpid`]. `None` when the agent read none,
+    /// and for a record with no paired device behind it: a camera, a
+    /// standalone device, an offline placeholder, the dev-only demo keyboard.
+    ///
+    /// [`PairedDevice::wpid`]: openlogi_core::device::PairedDevice::wpid
     pub wpid: Option<u16>,
     pub serial_number: Option<String>,
     pub unit_id: [u8; 4],
     /// `None` for a HID++ record.
     pub driver_id: Option<String>,
+    /// Model-level asset registry identity for standalone devices.
     pub registry_model_id: Option<String>,
     pub route: Option<DeviceRoute>,
     /// Kept separate from the Unifying-compatible protocol used to address Nano and
@@ -71,6 +78,8 @@ pub struct DeviceRecord {
     /// AVFoundation uniqueID / DirectShow path. Distinct from [`Self::config_key`],
     /// which prefers the port-stable USB serial.
     pub capture_id: Option<String>,
+    /// How a camera's pan and tilt move its picture ([`Camera::pan_tilt`]).
+    /// `None` for every record that is not a camera.
     pub camera_pan_tilt: Option<PanTilt>,
     pub kind: DeviceKind,
     /// Continuity across sleep lives in the hid layer: its probe cache keeps
@@ -81,6 +90,7 @@ pub struct DeviceRecord {
     /// The device answered as HID++ 1.0, so [`Self::capabilities`] is `None`
     /// although it was probed.
     pub hidpp10: bool,
+    /// Capabilities for standalone non-HID++ controls such as Litra lights.
     pub light_capabilities: Option<LightCapabilities>,
     pub slot: u8,
     /// Read it through [`Self::is_online`] and [`Self::addressable_route`].
@@ -96,6 +106,8 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    /// The user's own name for the device, or `None` while it goes by its
+    /// [`Self::model_name`].
     #[must_use]
     pub fn custom_name(&self) -> Option<&str> {
         (self.display_name != self.model_name).then_some(self.display_name.as_str())

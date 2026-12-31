@@ -34,22 +34,27 @@ const INCOMING_QUEUE: usize = 4;
 /// the endpoint's handshake deadline.
 const MAX_PENDING_HANDSHAKES: usize = 16;
 
+/// Churn-safe state of a configured peer session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LinkState {
     /// Liveness is healthy or in its initial grace period.
     Connected,
     /// QUIC remains established, but no valid application-level Pong arrived within the limit.
     Degraded,
+    /// No established QUIC connection exists.
     Lost,
 }
 
+/// Timing policy for dialing and application-level liveness.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionPolicy {
     /// Doubled for each consecutive failure.
     pub retry_base: Duration,
     /// After deterministic ±25% per-peer jitter.
     pub retry_max: Duration,
+    /// Interval between Ping datagrams.
     pub ping_interval: Duration,
+    /// Time without a valid Pong before [`LinkState::Degraded`].
     pub degraded_after: Duration,
 }
 
@@ -90,7 +95,9 @@ impl SessionPolicy {
     }
 }
 
+/// Discovery configuration for one pinned peer identity.
 pub struct PeerConfig {
+    /// TLS-authenticated Ed25519 peer key.
     pub public_key: PublicKey,
     /// Untrusted address hints.
     pub sources: Vec<Arc<dyn CandidateSource>>,
@@ -109,15 +116,19 @@ impl fmt::Debug for PeerConfig {
 /// Sent once at the start of every connection.
 #[derive(Clone, Debug, Default)]
 pub struct TrustedInitialState {
+    /// Complete current device inventory.
     pub announce_devices: proto::AnnounceDevices,
+    /// Complete current coarse peer state.
     pub peer_state: proto::PeerState,
 }
 
 /// The state has no dependency on OpenLogi device types.
 pub trait TrustedStateProvider: Send + Sync {
+    /// Returns the current whole-state notifications for `peer_key`.
     fn initial_state(&self, peer_key: PublicKey) -> TrustedInitialState;
 }
 
+/// Watchable state and current connection for one configured peer.
 #[derive(Clone, Debug)]
 pub struct PeerSessionHandle {
     public_key: PublicKey,
@@ -126,16 +137,19 @@ pub struct PeerSessionHandle {
 }
 
 impl PeerSessionHandle {
+    /// Returns the configured peer identity.
     #[must_use]
     pub const fn public_key(&self) -> PublicKey {
         self.public_key
     }
 
+    /// Returns the most recently published coarse state.
     #[must_use]
     pub fn state(&self) -> LinkState {
         *self.state.borrow()
     }
 
+    /// Subscribes to coarse state changes.
     #[must_use]
     pub fn subscribe_state(&self) -> watch::Receiver<LinkState> {
         self.state.clone()
@@ -147,12 +161,14 @@ impl PeerSessionHandle {
         self.connection.borrow().clone()
     }
 
+    /// Subscribes to live-connection replacement.
     #[must_use]
     pub fn subscribe_connection(&self) -> watch::Receiver<Option<Arc<FlowConnection>>> {
         self.connection.clone()
     }
 }
 
+/// Owns one reconnecting session worker per configured peer key.
 pub struct SessionManager {
     shutdown: watch::Sender<bool>,
     accept_task: Option<JoinHandle<()>>,
@@ -236,11 +252,13 @@ impl SessionManager {
         })
     }
 
+    /// Returns the handle for one configured peer.
     #[must_use]
     pub fn peer(&self, public_key: PublicKey) -> Option<&PeerSessionHandle> {
         self.peers.get(&public_key)
     }
 
+    /// Iterates all configured peer handles in public-key order.
     pub fn peers(&self) -> impl ExactSizeIterator<Item = &PeerSessionHandle> {
         self.peers.values()
     }
@@ -278,14 +296,19 @@ impl Drop for SessionManager {
     }
 }
 
+/// Configuration errors that prevent a session manager from starting.
 #[derive(Debug, Error)]
 pub enum SessionManagerError {
+    /// A timing relationship would make retry or liveness behavior invalid.
     #[error("invalid session policy: {0}")]
     InvalidPolicy(&'static str),
+    /// One peer key appeared more than once.
     #[error("duplicate configured peer key {0:?}")]
     DuplicatePeer(PublicKey),
+    /// The local machine key was incorrectly configured as a peer.
     #[error("local machine key cannot be configured as peer {0:?}")]
     LocalPeer(PublicKey),
+    /// The manager was started outside a Tokio runtime.
     #[error("Tokio runtime is unavailable: {0}")]
     Runtime(String),
 }

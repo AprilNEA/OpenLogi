@@ -64,12 +64,16 @@ impl Default for EndpointLimits {
     }
 }
 
+/// Whether the local endpoint initiated a Flow connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectionDirection {
+    /// The local endpoint dialed the peer.
     Outgoing,
+    /// The local endpoint accepted the peer's dial.
     Incoming,
 }
 
+/// A local QUIC endpoint configured for pinned-key mutual authentication.
 #[derive(Debug)]
 pub struct FlowEndpoint {
     endpoint: Endpoint,
@@ -101,6 +105,7 @@ impl FlowEndpoint {
         Self::bind_with_limits(address, identity, trust, hello, EndpointLimits::default())
     }
 
+    /// Binds a Flow endpoint with explicit handshake and stream deadlines.
     pub fn bind_with_limits(
         address: SocketAddr,
         identity: MachineIdentity,
@@ -141,15 +146,19 @@ impl FlowEndpoint {
         })
     }
 
+    /// Returns the bound local socket address.
     pub fn local_addr(&self) -> Result<SocketAddr, TransportError> {
         self.endpoint.local_addr().map_err(TransportError::from)
     }
 
+    /// Returns this endpoint's stable machine identity.
     #[must_use]
     pub fn public_key(&self) -> PublicKey {
         self.shared.identity.public_key()
     }
 
+    /// Dials and performs the control-stream Hello exchange within the
+    /// handshake deadline.
     pub async fn connect(&self, address: SocketAddr) -> Result<FlowConnection, TransportError> {
         self.dial(address).await?.establish().await
     }
@@ -193,6 +202,7 @@ impl FlowEndpoint {
         self.accept_incoming().await?.establish().await
     }
 
+    /// Gracefully closes all connections owned by this endpoint.
     pub async fn close(self) {
         self.endpoint.close(VarInt::from_u32(0), b"endpoint closed");
         self.endpoint.wait_idle().await;
@@ -232,6 +242,7 @@ impl DialedConnection {
     }
 }
 
+/// An inbound dial whose TLS and `Hello` handshake has not run yet.
 #[derive(Debug)]
 pub struct IncomingConnection {
     incoming: quinn::Incoming,
@@ -250,6 +261,7 @@ impl IncomingConnection {
         self.incoming.refuse();
     }
 
+    /// Runs TLS and the `Hello` exchange within the handshake deadline.
     pub async fn establish(self) -> Result<FlowConnection, TransportError> {
         let Self { incoming, shared } = self;
         timeout(shared.limits.handshake_timeout, async {
@@ -368,6 +380,7 @@ async fn establish(
     })
 }
 
+/// An authenticated Flow connection after Hello negotiation.
 #[derive(Debug)]
 pub struct FlowConnection {
     connection: Connection,
@@ -403,11 +416,13 @@ impl InboundPolicy {
 }
 
 impl FlowConnection {
+    /// Returns whether this connection was dialed or accepted locally.
     #[must_use]
     pub const fn direction(&self) -> ConnectionDirection {
         self.direction
     }
 
+    /// Returns this endpoint's own key.
     #[must_use]
     pub const fn local_key(&self) -> PublicKey {
         self.local_key
@@ -419,21 +434,26 @@ impl FlowConnection {
         self.peer_key
     }
 
+    /// Returns the peer's negotiated Hello message.
     #[must_use]
     pub const fn peer_hello(&self) -> &proto::Hello {
         &self.peer_hello
     }
 
+    /// Returns the negotiated protocol version and capability intersection.
     #[must_use]
     pub const fn negotiated(&self) -> &Negotiated {
         &self.negotiated
     }
 
+    /// Returns this connection's current trust classification.
     #[must_use]
     pub fn trust(&self) -> SessionTrust {
         self.inbound.trust()
     }
 
+    /// Creates the idle pairing ceremony bound to this connection's identities
+    /// and `Hello` transcript.
     #[must_use]
     pub const fn pairing_session(&self) -> PairingSession {
         PairingSession::new(
@@ -491,6 +511,7 @@ impl FlowConnection {
             .map_err(TransportError::from)
     }
 
+    /// Calls one single-response RPC and validates its paired response kind.
     pub async fn call(&self, request: Envelope) -> Result<Envelope, TransportError> {
         self.ensure_send_allowed(request.kind)?;
         if is_bulk_request(request.kind) {
@@ -511,6 +532,7 @@ impl FlowConnection {
         Ok(response)
     }
 
+    /// Calls a clipboard/file RPC and validates its ordered bulk response sequence.
     pub async fn call_bulk(&self, request: Envelope) -> Result<BulkRpcResponse, TransportError> {
         self.ensure_send_allowed(request.kind)?;
         if !is_bulk_request(request.kind) {
@@ -555,6 +577,7 @@ impl FlowConnection {
         self.accept_rpc_stream().await?.read().await
     }
 
+    /// Sends one notification frame on its own unidirectional stream.
     pub async fn notify(&self, notification: Envelope) -> Result<(), TransportError> {
         self.ensure_send_allowed(notification.kind)?;
         if !is_notification_kind(notification.kind) {
@@ -582,6 +605,7 @@ impl FlowConnection {
         self.accept_notification_stream().await?.read().await
     }
 
+    /// Sends a `Ping` or `Pong` envelope as a QUIC datagram.
     pub fn send_datagram(&self, datagram: &Envelope) -> Result<(), TransportError> {
         if !matches!(datagram.kind, FrameKind::Ping | FrameKind::Pong) {
             return Err(TransportError::InvalidDatagramKind(datagram.kind));
@@ -593,6 +617,7 @@ impl FlowConnection {
         Ok(())
     }
 
+    /// Reads and validates one `Ping` or `Pong` QUIC datagram.
     pub async fn read_datagram(&self) -> Result<Envelope, TransportError> {
         let bytes = self.connection.read_datagram().await?;
         let datagram = Envelope::from_bytes(&bytes)?;
@@ -603,11 +628,14 @@ impl FlowConnection {
         Ok(datagram)
     }
 
+    /// Closes this QUIC connection.
     pub fn close(&self) {
         self.connection
             .close(VarInt::from_u32(0), b"Flow connection closed");
     }
 
+    /// Whether the peer closed this connection because another unknown peer
+    /// holds its pairing slot.
     #[must_use]
     pub fn closed_as_pairing_busy(&self) -> bool {
         matches!(
@@ -640,6 +668,7 @@ impl Drop for FlowConnection {
     }
 }
 
+/// An accepted RPC stream whose request has not been read yet.
 #[derive(Debug)]
 pub struct InboundRpc {
     send: SendStream,
@@ -709,6 +738,7 @@ impl InboundRpc {
     }
 }
 
+/// An accepted notification stream whose frame has not been read yet.
 #[derive(Debug)]
 pub struct InboundNotification {
     receive: RecvStream,
@@ -716,6 +746,7 @@ pub struct InboundNotification {
 }
 
 impl InboundNotification {
+    /// Reads and validates the notification within the stream-read deadline.
     pub async fn read(self) -> Result<NotificationEvent, TransportError> {
         let Self {
             mut receive,
@@ -759,25 +790,32 @@ impl InboundNotification {
     }
 }
 
+/// Result of accepting an RPC stream.
 #[derive(Debug)]
 pub enum RpcEvent {
+    /// A validated request requiring an application response.
     Request(IncomingRpc),
     /// Already answered by the transport.
     Rejected(proto::ErrorCode),
 }
 
+/// A validated request and its response-bearing QUIC stream direction.
 #[derive(Debug)]
 pub struct IncomingRpc {
     request: Envelope,
     send: SendStream,
 }
 
+/// The head of a validated response to `ClipboardFetch` or `FileFetch`.
 #[derive(Debug)]
 pub enum BulkRpcResponse {
+    /// The peer rejected the request with one generic error frame.
     Error(Envelope),
+    /// A streaming data response beginning with `ClipboardData`.
     Data(BulkResponse),
 }
 
+/// A streaming bulk response after its `ClipboardData` head was validated.
 #[derive(Debug)]
 pub struct BulkResponse {
     head: Envelope,
@@ -786,6 +824,7 @@ pub struct BulkResponse {
 }
 
 impl BulkResponse {
+    /// Returns the `ClipboardData` response head.
     #[must_use]
     pub const fn head(&self) -> &Envelope {
         &self.head
@@ -812,11 +851,13 @@ impl BulkResponse {
 }
 
 impl IncomingRpc {
+    /// Returns the decoded envelope supplied by the peer.
     #[must_use]
     pub const fn request(&self) -> &Envelope {
         &self.request
     }
 
+    /// Sends the request's paired response or a generic `Error`.
     pub async fn respond(mut self, response: Envelope) -> Result<(), TransportError> {
         let expected = expected_response(self.request.kind)
             .ok_or(TransportError::InvalidRequestKind(self.request.kind))?;
@@ -832,6 +873,7 @@ impl IncomingRpc {
         Ok(())
     }
 
+    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`.
     pub async fn respond_bulk(
         mut self,
         head: Envelope,
@@ -854,13 +896,16 @@ impl IncomingRpc {
     }
 }
 
+/// Result of accepting a unidirectional notification stream.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NotificationEvent {
+    /// A valid notification for application handling.
     Notification(Envelope),
     /// Carries the diagnostic code that would apply to an RPC.
     Dropped(proto::ErrorCode),
 }
 
+/// Encodes a generated protobuf message into a zero-flags envelope.
 pub fn message_envelope(
     kind: FrameKind,
     message: &impl Message,
@@ -869,6 +914,7 @@ pub fn message_envelope(
     Envelope::new(kind, 0, payload).map_err(TransportError::from)
 }
 
+/// Builds the generated generic error payload used in an RPC response position.
 pub fn error_envelope(
     code: proto::ErrorCode,
     detail: impl Into<String>,
@@ -884,73 +930,106 @@ pub fn error_envelope(
     )
 }
 
+/// Errors from identity setup, QUIC, framing, negotiation, or stream binding.
 #[derive(Debug, Error)]
 pub enum TransportError {
+    /// Machine identity setup failed.
     #[error(transparent)]
     Identity(#[from] IdentityError),
+    /// Socket or endpoint setup failed.
     #[error("endpoint I/O failed: {0}")]
     Io(#[from] io::Error),
+    /// A QUIC dial could not be started.
     #[error("QUIC connect setup failed: {0}")]
     Connect(#[from] quinn::ConnectError),
+    /// The QUIC handshake or connection failed.
     #[error("QUIC connection failed: {0}")]
     Connection(#[from] quinn::ConnectionError),
+    /// Finishing a stream failed because it was already closed.
     #[error("QUIC stream is already closed")]
     ClosedStream(#[from] quinn::ClosedStream),
+    /// Reading a QUIC stream failed.
     #[error("QUIC stream read failed: {0}")]
     Read(#[from] quinn::ReadError),
+    /// Sending a QUIC datagram failed.
     #[error("QUIC datagram send failed: {0}")]
     SendDatagram(#[from] quinn::SendDatagramError),
+    /// Frame encoding or decoding failed.
     #[error(transparent)]
     Frame(#[from] FrameError),
+    /// Protobuf encoding failed.
     #[error("protobuf encoding failed: {0}")]
     ProtobufEncode(#[from] buffa::EncodeError),
+    /// Rustls rejected the local certificate/key configuration.
     #[error("TLS identity configuration failed: {0}")]
     Rustls(#[from] rustls::Error),
+    /// TLS/QUIC configuration could not be constructed.
     #[error("TLS configuration failed: {0}")]
     Config(String),
     /// The authenticated key no longer satisfies the endpoint trust policy.
     #[error("peer trust classification failed: {0}")]
     Trust(String),
+    /// The endpoint was closed before another connection arrived.
     #[error("endpoint is closed")]
     EndpointClosed,
+    /// The negotiated TLS session did not select `olf/1`.
     #[error("TLS did not negotiate the Flow ALPN")]
     AlpnMismatch,
+    /// Quinn did not expose exactly one peer certificate.
     #[error("TLS peer identity is missing or malformed")]
     MissingPeerIdentity,
+    /// The local Hello does not match the local TLS identity or wire invariants.
     #[error("invalid local Hello: {0}")]
     InvalidLocalHello(&'static str),
+    /// The peer's control stream violated the Hello binding.
     #[error("invalid Flow control stream")]
     InvalidControlFrame,
+    /// Local negotiation rejected the peer's Hello.
     #[error(transparent)]
     HelloRejected(#[from] HelloRejection),
+    /// The peer sent a generated HelloReject reason.
     #[error("peer rejected Hello with reason {0}")]
     PeerHelloRejected(i32),
+    /// The caller attempted to send a kind excluded by negotiation.
     #[error("negotiation does not permit sending {0:?}")]
     SendGated(FrameKind),
+    /// The caller attempted to send a post-trust kind before pairing completed.
     #[error("cannot send {0:?} before the peer is paired")]
     NotPaired(FrameKind),
+    /// A kind does not occupy an RPC request position.
     #[error("{0:?} is not an RPC request kind")]
     InvalidRequestKind(FrameKind),
+    /// A response does not match its request stream.
     #[error("unexpected RPC response kind {0:?}")]
     UnexpectedResponse(FrameKind),
+    /// A clipboard/file RPC must use the ordered bulk-response API.
     #[error("{0:?} requires a ClipboardData + Chunk* + ChunkEnd response")]
     BulkResponseRequired(FrameKind),
+    /// The protobuf payload does not match its frame kind.
     #[error("invalid protobuf payload for {0:?}")]
     InvalidPayload(FrameKind),
+    /// A kind does not occupy a notification stream.
     #[error("{0:?} is not a notification kind")]
     InvalidNotificationKind(FrameKind),
+    /// A kind is not legal in a Flow datagram.
     #[error("{0:?} is not a Ping/Pong datagram kind")]
     InvalidDatagramKind(FrameKind),
+    /// A stream contained bytes after its one permitted frame.
     #[error("one-frame stream contained trailing data")]
     TrailingStreamData,
+    /// The pairing session did not authenticate this connection's peer key.
     #[error("pairing is not complete for this peer")]
     PairingNotComplete,
+    /// The operating system's secure random generator failed.
     #[error(transparent)]
     Random(#[from] RandomError),
+    /// TLS plus the `Hello` exchange did not finish within the handshake deadline.
     #[error("Flow handshake did not finish in time")]
     HandshakeTimeout,
+    /// An inbound stream did not deliver its frame and FIN within the read deadline.
     #[error("inbound stream did not finish in time")]
     StreamTimeout,
+    /// Another unknown peer holds the single pairing slot.
     #[error("another unknown peer is already pairing")]
     PairingBusy,
 }
@@ -966,6 +1045,8 @@ impl TransportError {
         )
     }
 
+    /// Whether this is the peer's `Hello` rejection for a disjoint protocol
+    /// range, or the local one.
     #[must_use]
     pub fn is_version_disjoint(&self) -> bool {
         match self {

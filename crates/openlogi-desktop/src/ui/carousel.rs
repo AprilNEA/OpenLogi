@@ -44,6 +44,7 @@ const ROW_PAD: Rems = rems(1.5);
 /// strength, so the fade grows in while scrolling rather than popping.
 const FADE_RAMP: Rems = rems(2.);
 
+/// A controlled equal-size card carousel. See the module docs.
 #[derive(IntoElement)]
 pub struct Carousel {
     id: ElementId,
@@ -71,6 +72,7 @@ impl Carousel {
         }
     }
 
+    /// Total number of items.
     #[must_use]
     pub fn len(mut self, len: usize) -> Self {
         self.len = len;
@@ -95,6 +97,7 @@ impl Carousel {
         self
     }
 
+    /// Gap between items. Default 1rem.
     #[must_use]
     pub fn gap(mut self, gap: Rems) -> Self {
         self.gap = gap;
@@ -108,6 +111,7 @@ impl Carousel {
         self
     }
 
+    /// Called with the new index when an arrow is activated.
     #[must_use]
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));

@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 use openlogi_ui::action_icons::ActionIcons;
 
+/// Asset path [`AppAssets`] resolves to the embedded app logo.
 pub const LOGO: &str = "openlogi.png";
 
 /// Not the 1024×1024 master: GPUI draws an image by sampling its
@@ -18,6 +19,8 @@ const LOGO_BYTES: &[u8] = include_bytes!(concat!(
     "/../../design/icon/openlogi-512.png"
 ));
 
+/// GPUI asset source: the app logo, the shared ring glyphs, then
+/// gpui-component's bundled icons for everything else.
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {

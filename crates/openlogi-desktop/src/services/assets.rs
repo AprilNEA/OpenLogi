@@ -136,6 +136,7 @@ pub struct ResolvedAsset {
     /// and hotspot percentages drift off the real buttons.
     pub png_width: u32,
     pub png_height: u32,
+    /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
 }
 
@@ -257,10 +258,12 @@ impl AssetResolver {
         }
     }
 
+    /// The per-user cache root, where [`sync`] writes.
     pub fn cache_root(&self) -> &Path {
         &self.write_root
     }
 
+    /// `true` when the binary is running from a populated app bundle.
     pub fn has_bundle_root(&self) -> bool {
         self.has_bundle
     }
@@ -270,10 +273,13 @@ impl AssetResolver {
         self.index.is_some()
     }
 
+    /// Number of device models in the loaded index, or `None` if no index loaded.
     pub fn index_entry_count(&self) -> Option<usize> {
         self.index.as_ref().map(|index| index.devices.len())
     }
 
+    /// The asset for a HID++ model, read from disk the first time this
+    /// resolver is asked for it and from memory after that.
     pub fn resolve(
         &self,
         model: &DeviceModelInfo,

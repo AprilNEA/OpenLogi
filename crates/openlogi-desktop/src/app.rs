@@ -199,6 +199,7 @@ impl DetailTab {
     }
 }
 
+/// Root application view.
 pub struct AppView {
     focus_handle: FocusHandle,
     route: Route,
@@ -265,6 +266,7 @@ impl Focusable for AppView {
 }
 
 impl AppView {
+    /// Construct the root view and its child entities.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -409,6 +411,7 @@ impl AppView {
         }
     }
 
+    /// Keep the OS-appearance observer alive.
     pub fn set_appearance_obs(&mut self, sub: Subscription) {
         self.appearance_obs = Some(sub);
     }

@@ -41,36 +41,52 @@ pub const SESSION_LIFETIME: Duration = DISPLAY_LIFETIME.saturating_add(SESSION_G
 /// it only passed over.
 pub const HOLD_TO_CHOOSE: Duration = Duration::from_millis(250);
 
+/// Immutable input used to open one ring session.
 pub struct ActionRingSessionSpec {
+    /// Config key of the device whose control opened the ring.
     pub device_key: String,
     /// `None` when config or capabilities do not allow feedback.
     pub haptic_route: Option<DeviceRoute>,
+    /// Exact layout the agent will execute for this session.
     pub layout: ActionRingLayout,
     /// `None` follows the overlay host's system locale.
     pub language: Option<String>,
+    /// How large the overlay draws the ring.
     pub size: ActionRingSize,
 }
 
+/// A validated slot activation returned to the action dispatcher.
 pub struct ActionRingActivation {
+    /// Config key of the device whose control opened the ring.
     pub device_key: String,
+    /// Action snapshotted when the ring opened.
     pub action: Action,
+    /// Route of the triggering device when activation feedback is available.
     pub haptic_route: Option<DeviceRoute>,
 }
 
+/// A validated hover transition that may play feedback.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ActionRingHover {
+    /// Route of the triggering device when hover feedback is available.
     pub haptic_route: Option<DeviceRoute>,
 }
 
+/// What releasing the trigger that opened the ring did to it.
 pub enum ActionRingRelease {
     /// The press was a click, which leaves the ring open for the pointer, or no
     /// ring was waiting on a held trigger.
     Kept,
+    /// Held with no slot highlighted, so the ring closed without an action.
     Cancelled {
+        /// The session that closed.
         session_id: u64,
     },
+    /// Held over a slot, so the ring closed and that slot's action runs.
     Activated {
+        /// The session that closed.
         session_id: u64,
+        /// The action to run.
         activation: ActionRingActivation,
     },
 }
@@ -124,6 +140,7 @@ impl State {
     }
 }
 
+/// Shared ring state used by input dispatch and IPC handlers.
 pub struct ActionRingManager {
     next_session: AtomicU64,
     state: Mutex<State>,
@@ -150,6 +167,7 @@ impl Default for ActionRingManager {
 }
 
 impl ActionRingManager {
+    /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
         let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
         let mut actions = BTreeMap::new();
@@ -207,6 +225,8 @@ impl ActionRingManager {
         dismissed
     }
 
+    /// Whether a ring is showing that a trigger press would dismiss — the
+    /// same test [`Self::dismiss_active`] makes, without dismissing.
     pub fn is_showing(&self) -> bool {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
@@ -219,6 +239,7 @@ impl ActionRingManager {
         self.published.subscribe()
     }
 
+    /// Serve one [`Agent::observe_action_ring`](openlogi_ipc::Agent::observe_action_ring).
     pub async fn observe(&self, since: Generation) -> RingObservation {
         let mut rx = self.published.subscribe();
         let changed = rx.wait_for(|observed| observed.generation != since);
@@ -276,6 +297,7 @@ impl ActionRingManager {
         Ok(())
     }
 
+    /// Consume a session and return the snapshotted action for `slot`.
     pub fn activate(
         &self,
         session_id: u64,
@@ -324,6 +346,7 @@ impl ActionRingManager {
         }
     }
 
+    /// Cancel `session_id` if it is still active.
     pub fn cancel(&self, session_id: u64) {
         let mut state = self.state();
         if state

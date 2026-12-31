@@ -176,6 +176,7 @@ impl<'a> MouseWorkspaceData<'a> {
     }
 }
 
+/// Interactive mouse model with button hotspots.
 pub struct MouseModelView {
     focus_handle: FocusHandle,
     current_device_key: Option<DeviceKey>,
@@ -193,6 +194,7 @@ pub struct MouseModelView {
 }
 
 impl MouseModelView {
+    /// Create the mouse model view.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let action_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("actions.search_actions")));

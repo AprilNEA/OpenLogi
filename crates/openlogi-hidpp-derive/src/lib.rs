@@ -32,6 +32,7 @@ use syn::{
     Data, DeriveInput, Fields, GenericArgument, LitInt, PathArguments, Type, parse_macro_input,
 };
 
+/// See the crate-level docs.
 #[proc_macro_derive(Feature, attributes(creatable))]
 pub fn derive_feature(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

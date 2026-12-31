@@ -44,18 +44,24 @@ use crate::ui::components::control_button;
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 use crate::windows::{self, AuxWindow};
 
+/// The pairing flow as the window renders it: the agent's [`PairingPhase`]
+/// plus local command failures and cancellation awaiting acknowledgement.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub enum PairingUi {
+    /// No session in flight (initial, or after Done / dismissing a failure).
     #[default]
     Idle,
     /// Discovery (Bolt) or the pairing lock (Unifying) is open.
     Searching,
+    /// Bolt: devices discovered so far, awaiting the user's pick.
     Found(Vec<FoundDevice>),
+    /// A device was picked; waiting for the receiver's next step.
     Pairing,
+    /// Bolt: the device asks the user to enter a passkey.
     Passkey(PasskeyMethod),
-    Paired {
-        slot: u8,
-    },
+    /// A device paired into `slot`.
+    Paired { slot: u8 },
+    /// The session ended without pairing.
     Failed(PairingFailure),
     /// A command failed without an agent session to carry its explanation.
     /// Empty snapshots cannot dismiss this local result.
@@ -73,6 +79,8 @@ struct PairingSelection(Option<ReceiverInfo>);
 
 impl Global for PairingSelection {}
 
+/// Open the Add Device window. The user chooses a receiver before discovery
+/// starts; re-opening an active session just focuses the existing window.
 pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.add_device,
@@ -194,6 +202,7 @@ fn cancel_search(cx: &mut App) {
     send(cx, CancelPairing);
 }
 
+/// Standalone Add Device window root view.
 pub struct AddDeviceView {
     focus_handle: FocusHandle,
     /// The step last shown, to tell a new step from an update within one.

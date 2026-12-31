@@ -46,6 +46,10 @@ const fn idle_recovery() -> IdleRecovery {
 /// even when nothing else is).
 pub type ForegroundUpdate = Option<ForegroundApp>;
 
+/// Watch foreground application changes.
+///
+/// macOS, Linux, and Windows use native platform events plus a slow idle
+/// recovery pass. Unsupported targets return a receiver that never yields.
 #[must_use]
 pub fn spawn() -> mpsc::UnboundedReceiver<ForegroundUpdate> {
     if !cfg!(any(

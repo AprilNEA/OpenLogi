@@ -49,6 +49,8 @@ use openlogi_hid::DpiTarget;
 
 use crate::hardware::{WriteOrder, WriteTicket};
 
+/// The precision mode of every mouse whose speed OpenLogi sets, and the
+/// order of its pointer-speed writes.
 #[derive(Default)]
 pub struct PointerSpeeds {
     order: WriteOrder,

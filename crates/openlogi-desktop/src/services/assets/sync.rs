@@ -222,13 +222,18 @@ fn pick_variant_filename(
     None
 }
 
+/// A manual asset action requested from the Settings → Assets tab, pushed to
+/// the main event loop via [`AssetControl`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetCommand {
     /// Bypasses the automatic download policy.
     Refresh,
+    /// Delete the per-user cache, then re-fetch.
     ClearCache,
 }
 
+/// Global handle the Settings window uses to push [`AssetCommand`]s into the
+/// main loop.
 pub struct AssetControl(pub tokio::sync::mpsc::UnboundedSender<AssetCommand>);
 
 impl gpui::Global for AssetControl {}

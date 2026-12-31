@@ -100,18 +100,23 @@ const SPEED_WINDOW: Duration = Duration::from_millis(120);
 /// Enough for every window above.
 const HISTORY: Duration = Duration::from_millis(400);
 
+/// Why a free spin was judged stopped by hand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
+    /// No report for longer than the current speed allows.
     Silence,
+    /// The short-window speed collapsed.
     Brake,
     /// The speed fell faster than friction can slow the wheel.
     Decel,
 }
 
+/// What changed on this update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WheelPhase {
     /// Also when there is not yet enough evidence of a free spin.
     Ratchet,
+    /// The wheel spins freely.
     FreeSpin,
     /// Reports until the gesture ends are the wheel settling and must not
     /// scroll.
@@ -145,6 +150,7 @@ impl Settle {
     }
 }
 
+/// One wheel's detector.
 pub struct FreeSpinDetector {
     reports: VecDeque<Report>,
     gesture_start: Option<Instant>,
@@ -176,6 +182,7 @@ impl Default for FreeSpinDetector {
 }
 
 impl FreeSpinDetector {
+    /// The current phase.
     #[must_use]
     pub const fn phase(&self) -> WheelPhase {
         self.phase

@@ -37,17 +37,22 @@ pub mod render;
 pub use render::KeyFace;
 use render::{RenderError, render_tile};
 
+/// What one keypad's LCD keys should show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyDisplaySpec {
+    /// The keypad.
     pub route: DeviceRoute,
+    /// Where its keys sit on its panel.
     pub display: KeyDisplay,
     /// Moves whenever the keypad's volatile settings re-apply — it came online
     /// or reconnected, or the system woke — and a moved generation means the
     /// panel must be assumed to have lost what was painted on it.
     pub generation: u64,
+    /// Every key's face.
     pub faces: BTreeMap<GridKey, KeyFace>,
 }
 
+/// Read-only, coalescing view of the published key-display specs.
 pub type SharedKeyDisplaySpecs = watch::Receiver<Arc<Vec<KeyDisplaySpec>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +241,7 @@ impl Tiles {
     }
 }
 
+/// Spawn the key-display manager thread.
 #[must_use]
 pub fn spawn(specs: &SharedKeyDisplaySpecs, access: DeviceAccess) -> WatcherHandle {
     let specs = specs.clone();

@@ -30,6 +30,8 @@ mod tests;
 
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
+/// The OS hook's entry into Flow: wakes the current generation's pointer
+/// thread after cursor motion.
 #[derive(Clone, Debug, Default)]
 pub struct FlowInput {
     waker: Arc<RwLock<Option<PointerWaker>>>,
@@ -52,6 +54,7 @@ impl FlowInput {
     }
 }
 
+/// Owns Flow for the agent's lifetime. Cloning shares the same controller.
 #[derive(Clone)]
 pub struct FlowController {
     inner: Arc<Inner>,
@@ -101,11 +104,13 @@ impl FlowController {
         }
     }
 
+    /// The handle the OS hook calls on cursor motion.
     #[must_use]
     pub fn input(&self) -> FlowInput {
         self.inner.input.clone()
     }
 
+    /// Pairing other computers, which the GUI opens while the user pairs.
     #[must_use]
     pub fn pairing(&self) -> &FlowPairing {
         &self.inner.pairing
@@ -146,6 +151,8 @@ impl FlowController {
         *supervisor = Some(tokio::spawn(supervise(Arc::clone(&self.inner))));
     }
 
+    /// Stop the running generation, the supervisor, and pairing, and wait
+    /// for all of them.
     pub async fn shutdown(&self) {
         self.inner.stop.send_replace(true);
         self.inner.pairing.stop().await;

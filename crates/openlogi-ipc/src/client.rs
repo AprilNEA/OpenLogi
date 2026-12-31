@@ -38,6 +38,7 @@ use crate::{
     NoticeObservation, OBSERVE_HOLD, Observation, PROTOCOL_VERSION, RingObservation, transport,
 };
 
+/// Why a client could not be established.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
     /// It is not running, not listening yet, or the endpoint name could not be
@@ -48,6 +49,8 @@ pub enum ConnectError {
     /// handshake — a hung or dying agent rather than an absent one.
     #[error("the agent did not complete the IPC handshake: {0}")]
     Handshake(#[from] RpcError),
+    /// The agent answered, but speaks a different protocol. The variant says
+    /// which side is stale.
     #[error(transparent)]
     Skew(#[from] ProtocolSkew),
     /// A wedged agent, or an endpoint that accepts and never answers, and best
@@ -68,14 +71,22 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// stale side, and only its relaunch helps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProtocolSkew {
+    /// The agent is behind this build.
     #[error(
         "the agent speaks protocol v{agent}, older than this client's v{PROTOCOL_VERSION}; it is waiting to be replaced"
     )]
-    AgentOlder { agent: u32 },
+    AgentOlder {
+        /// What the agent answered to `protocol_version`.
+        agent: u32,
+    },
+    /// The agent is ahead of this build.
     #[error(
         "the agent speaks protocol v{agent}, newer than this client's v{PROTOCOL_VERSION}; this process needs a relaunch"
     )]
-    AgentNewer { agent: u32 },
+    AgentNewer {
+        /// What the agent answered to `protocol_version`.
+        agent: u32,
+    },
 }
 
 impl ProtocolSkew {
@@ -90,6 +101,7 @@ impl ProtocolSkew {
         }
     }
 
+    /// The version the agent reported.
     #[must_use]
     pub const fn agent(self) -> u32 {
         match self {
@@ -169,6 +181,7 @@ async fn handshake(client: AgentClient, kind: ClientKind) -> Result<AgentClient,
 /// Public only because it bounds [`Observer`]; the ledger that reads the stamp
 /// is not.
 pub trait Stamped {
+    /// The generation this answer describes.
     fn generation(&self) -> Generation;
 }
 
@@ -212,11 +225,13 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
+    /// A ledger that has seen nothing.
     #[must_use]
     pub const fn new() -> Self {
         Self { seen: 0 }
     }
 
+    /// What to pass as `since` on the next observe call.
     #[must_use]
     pub const fn seen(self) -> Generation {
         self.seen
@@ -263,6 +278,7 @@ pub struct Observer<T: Stamped> {
 }
 
 impl Observer<Observation> {
+    /// Observe the agent's state over `client`.
     #[must_use]
     pub fn state(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -273,6 +289,7 @@ impl Observer<Observation> {
 }
 
 impl Observer<RingObservation> {
+    /// Observe the ring the overlay should be showing over `client`.
     #[must_use]
     pub fn action_ring(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -283,6 +300,7 @@ impl Observer<RingObservation> {
 }
 
 impl Observer<BacklightObservation> {
+    /// Observe transient keyboard-backlight indicators over `client`.
     #[must_use]
     pub fn backlight(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -293,6 +311,7 @@ impl Observer<BacklightObservation> {
 }
 
 impl Observer<NoticeObservation> {
+    /// Observe the notices the overlay should be showing over `client`.
     #[must_use]
     pub fn notices(client: AgentClient) -> Self {
         Self::new(client, |client, since| {
@@ -303,6 +322,7 @@ impl Observer<NoticeObservation> {
 }
 
 impl Observer<LockKeyObservation> {
+    /// Observe the transient lock-key indicator over `client`.
     #[must_use]
     pub fn lock_keys(client: AgentClient) -> Self {
         Self::new(client, |client, since| {

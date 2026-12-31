@@ -11,6 +11,7 @@ use openlogi_ipc::{InventoryHealth, PROTOCOL_VERSION, VirtualKeyboardStatus};
 use crate::services::assets::AssetResolver;
 use crate::state::{AppState, DpiLoad};
 
+/// Build the report from the current app state, defaulting to an empty report before the entity is installed.
 #[must_use]
 pub fn collect(cx: &App) -> DiagnosticsReport {
     let resolver = AssetResolver::new();

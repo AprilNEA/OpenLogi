@@ -53,6 +53,7 @@ use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollInputHandle;
 use crate::runtime::{ActionDispatcher, HidppSessionId};
 
+/// Output capabilities shared by every HID++ gesture capture session.
 #[derive(Clone)]
 pub struct GestureOutputs {
     actions: ActionDispatcher,
@@ -61,6 +62,7 @@ pub struct GestureOutputs {
 }
 
 impl GestureOutputs {
+    /// Build gesture outputs backed by the shared action and scroll runtimes.
     #[must_use]
     pub fn new(
         actions: ActionDispatcher,
@@ -101,6 +103,9 @@ impl GestureOutputs {
     }
 }
 
+/// Spawn the capture-manager thread. It owns a current-thread tokio runtime that
+/// keeps one capture session per device in the capture plans and dispatches
+/// each captured input.
 #[must_use]
 pub fn spawn(
     capture_plans: &SharedCapturePlans,

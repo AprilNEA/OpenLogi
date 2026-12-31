@@ -172,13 +172,18 @@ pub(super) fn apply_thumbwheel_pair(
     true
 }
 
+/// Which bindings the mouse editor edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingLayer {
+    /// The normal bindings, or an app profile's.
     Normal,
+    /// The bindings used while G-Shift is held.
     GShift,
 }
 
 impl AppState {
+    /// The application whose profile the binding panels are editing, or `None`
+    /// for the device's global profile.
     #[must_use]
     pub fn editing_app(&self) -> Option<&str> {
         self.bindings.editing_app(
@@ -216,6 +221,7 @@ impl AppState {
             .and(self.set_editing_action_ring_app(Some(ring)))
     }
 
+    /// Which bindings the mouse editor edits.
     #[must_use]
     pub fn binding_layer(&self) -> BindingLayer {
         if self.bindings.editing_gshift(
@@ -243,16 +249,19 @@ impl AppState {
         self.for_current_device(StateEvent::BindingsChanged)
     }
 
+    /// The hotspot most recently armed in the mouse editor.
     #[must_use]
     pub fn active_button(&self) -> Option<ButtonId> {
         self.bindings.active_button
     }
 
+    /// Effective mouse bindings for the selected device and open profile.
     #[must_use]
     pub fn button_bindings(&self) -> &BTreeMap<ButtonId, Action> {
         &self.bindings.button_bindings
     }
 
+    /// Device-global gesture direction maps for the selected device.
     #[must_use]
     pub fn gesture_bindings(&self) -> &BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> {
         &self.bindings.gesture_bindings
@@ -265,11 +274,14 @@ impl AppState {
         &self.bindings.wheel_hold_buttons
     }
 
+    /// Global keyboard F-key bindings.
     #[must_use]
     pub fn keyboard_bindings(&self) -> &BTreeMap<KeyTrigger, Action> {
         &self.bindings.keyboard_bindings
     }
 
+    /// The last of the selected device's keypad binding pages — its page
+    /// count; one for any device that never had more.
     #[must_use]
     pub fn current_keypad_pages(&self) -> KeypadPage {
         self.current_record()
@@ -340,6 +352,16 @@ impl AppState {
         self.bindings.restore(&self.config, key.as_deref(), layout);
     }
 
+    /// Update a single binding in memory, on disk, and (via reload) in the
+    /// agent for the currently selected device — in whichever profile
+    /// [`AppState::editing_app`] has open.
+    ///
+    /// In the global profile a long-press button keeps its long action and a
+    /// wheel-hold button keeps holding the wheel: the picked action replaces
+    /// only the short or click action.
+    ///
+    /// Disk failures restore the persisted projection and surface a config
+    /// error instead of crashing the UI thread.
     pub fn commit_binding(&mut self, button: ButtonId, action: Action) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         self.bindings.button_bindings.insert(button, action.clone());
@@ -414,6 +436,7 @@ impl AppState {
         self.clear_app_bindings([button])
     }
 
+    /// Drop both halves of a thumb-wheel override together.
     pub fn clear_app_thumbwheel(&mut self) -> StateEvents {
         self.clear_app_bindings([ButtonId::ThumbwheelScrollDown, ButtonId::ThumbwheelScrollUp])
     }
@@ -517,6 +540,8 @@ impl AppState {
             .and_then(|app| self.config.per_app_overrides(key, app))
     }
 
+    /// Apply one paired thumb-wheel preset atomically. Both directional
+    /// bindings are updated before the single config persistence/reload.
     pub fn commit_thumbwheel_preset(&mut self, preset: ThumbwheelPreset) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let pair = preset.pair();
@@ -583,6 +608,9 @@ impl AppState {
             })
     }
 
+    /// Turn gesture mode on or off for one button of the current device —
+    /// independently of every other button. Persists, tells the agent to
+    /// rebuild, and refreshes the projected maps the UI reads.
     pub fn commit_gesture_mode(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         if enabled && !button.supports_gesture_mode() {
@@ -626,6 +654,10 @@ impl AppState {
         events
     }
 
+    /// Turn wheel-hold on or off for one button of the current device:
+    /// holding it then turns the main wheel into a horizontal scroll, and a
+    /// press without scrolling still runs its action. Persists, tells the
+    /// agent to rebuild, and refreshes the projections the UI reads.
     pub fn commit_wheel_hold(&mut self, button: ButtonId, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         if !button.supports_wheel_hold() {
@@ -666,6 +698,8 @@ impl AppState {
         events
     }
 
+    /// Update one direction of `button`'s gesture binding in memory, on disk,
+    /// and (via reload) in the maps the agent dispatches from.
     pub fn commit_gesture_binding(
         &mut self,
         button: ButtonId,

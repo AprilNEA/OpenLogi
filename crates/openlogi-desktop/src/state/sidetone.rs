@@ -15,6 +15,7 @@ use super::load::SidetoneLoad;
 use super::{AppState, StateEvent};
 
 impl AppState {
+    /// Whether the active device is a headset with HID++ `0x8300` sidetone.
     #[must_use]
     pub fn current_sidetone_supported(&self) -> bool {
         self.current_record().is_some_and(has_sidetone)
@@ -34,6 +35,7 @@ impl AppState {
         Some((record, record.addressable_route()?))
     }
 
+    /// What is known of the active headset's sidetone reading.
     #[must_use]
     pub fn current_sidetone_load(&self) -> SidetoneLoad {
         self.current_record()
@@ -42,6 +44,10 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// Write `level` to the active headset through the agent. The slider
+    /// shows `level` at once; the headset's confirmation arrives as
+    /// [`Self::apply_sidetone_written`]. No-op when no device is selected,
+    /// it has no `0x8300`, or it is offline.
     pub fn commit_sidetone(&mut self, level: SidetoneLevel) -> StateEvents {
         let events = self.for_current_device(StateEvent::SidetoneChanged);
         let Some((key, route)) = self
@@ -55,6 +61,10 @@ impl AppState {
         events
     }
 
+    /// The headset's answer to a [`Self::commit_sidetone`] write: show the
+    /// confirmed level, or — when the headset refused or could not be
+    /// reached — read it again so the optimistic value does not stand in for
+    /// its own.
     pub fn apply_sidetone_written(
         &mut self,
         key: &DeviceKey,

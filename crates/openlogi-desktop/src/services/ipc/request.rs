@@ -186,6 +186,8 @@ fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable
     }
 }
 
+/// Write a DPI value to a device now, answered as [`GuiUpdate::DpiWritten`]
+/// with the device's verdict.
 pub struct SetDpi {
     pub route: DeviceRoute,
     pub dpi: Dpi,
@@ -213,6 +215,7 @@ impl Request for SetDpi {
     }
 }
 
+/// Apply a keyboard lighting configuration now.
 pub struct SetLighting {
     pub route: DeviceRoute,
     pub lighting: Lighting,
@@ -236,6 +239,8 @@ impl Request for SetLighting {
     }
 }
 
+/// Write keyboard Fn-lock now, answered as [`GuiUpdate::FnLockWritten`] with
+/// the state the keyboard echoes back.
 pub struct SetFnLock {
     pub route: DeviceRoute,
     pub fn_lock: bool,
@@ -259,6 +264,8 @@ impl Request for SetFnLock {
     }
 }
 
+/// Write a mouse's report rate now, answered as
+/// [`GuiUpdate::ReportRateWritten`] with what the mouse reads back.
 pub struct SetReportRate {
     pub route: DeviceRoute,
     pub rate: ReportRate,
@@ -283,6 +290,8 @@ impl Request for SetReportRate {
     }
 }
 
+/// Write a mouse's pointer speed now, answered as
+/// [`GuiUpdate::PointerSpeedWritten`] with what the mouse reads back.
 pub struct SetPointerSpeed {
     pub route: DeviceRoute,
     pub speed: PointerSpeed,
@@ -306,6 +315,8 @@ impl Request for SetPointerSpeed {
     }
 }
 
+/// Write a headset's sidetone level now, answered as
+/// [`GuiUpdate::SidetoneWritten`] with the level the headset confirms.
 pub struct SetSidetone {
     pub route: DeviceRoute,
     pub level: SidetoneLevel,
@@ -329,6 +340,8 @@ impl Request for SetSidetone {
     }
 }
 
+/// Write the press force of a force-sensing button now, answered as
+/// [`GuiUpdate::ForceSensingWritten`] with what the device reads back.
 pub struct SetForceSensing {
     pub route: DeviceRoute,
     pub force: u16,
@@ -356,6 +369,8 @@ impl Request for SetForceSensing {
     }
 }
 
+/// Apply one backlight change to a keyboard now, answered as
+/// [`GuiUpdate::BacklightWritten`] with what the keyboard reads back.
 pub struct SetBacklight {
     pub route: DeviceRoute,
     pub change: BacklightChange,
@@ -383,6 +398,8 @@ impl Request for SetBacklight {
     }
 }
 
+/// Name the computer on one Easy-Switch slot of a device now, answered as
+/// [`GuiUpdate::EasySwitchHostRenamed`] with the slots the device reads back.
 pub struct RenameEasySwitchHost {
     pub route: DeviceRoute,
     /// Zero-based.
@@ -417,6 +434,7 @@ impl Request for RenameEasySwitchHost {
     }
 }
 
+/// Apply a SmartShift configuration now.
 pub struct SetSmartShift {
     pub route: DeviceRoute,
     pub status: SmartShiftStatus,
@@ -453,6 +471,8 @@ fn report_light_result(
     });
 }
 
+/// One standalone-light control write, answered as a
+/// [`GuiUpdate::LightCommandResult`] for the edit `key`/`request_id` names.
 pub struct SetLight {
     pub route: DeviceRoute,
     pub command: LightCommand,
@@ -474,6 +494,8 @@ impl Request for SetLight {
     }
 }
 
+/// Switch a standalone light's manual power, answered like [`SetLight`] under
+/// [`LightCommand::Power`].
 pub struct SetLightManualPower {
     pub route: DeviceRoute,
     pub enabled: bool,
@@ -501,6 +523,7 @@ impl Request for SetLightManualPower {
     }
 }
 
+/// Read a device's DPI state; the answer goes back over `reply`.
 pub struct ReadDpi {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<DpiInfo, WriteError>>,
@@ -520,11 +543,13 @@ impl Request for ReadDpi {
     }
 }
 
+/// Read a device's SmartShift state; the answer goes back over `reply`.
 pub struct ReadSmartShift {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<SmartShiftStatus, WriteError>>,
 }
 
+/// Read a device's Disable Keys state; the answer goes back over `reply`.
 pub struct ReadDisableKeys {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<DisableKeysState, WriteError>>,
@@ -544,6 +569,8 @@ impl Request for ReadDisableKeys {
     }
 }
 
+/// Guardedly replace a device's Disable Keys mask and report the confirmed
+/// device state to the transaction that requested it.
 pub struct SetDisableKeys {
     pub context: DisableKeysRequestContext,
     pub desired: DisableKeysMask,
@@ -580,6 +607,7 @@ impl Request for ReadSmartShift {
     }
 }
 
+/// Read a mouse's report rate; the answer goes back over `reply`.
 pub struct ReadReportRate {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<ReportRateInfo, WriteError>>,
@@ -599,6 +627,7 @@ impl Request for ReadReportRate {
     }
 }
 
+/// Read a mouse's pointer speed; the answer goes back over `reply`.
 pub struct ReadPointerSpeed {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<PointerSpeed, WriteError>>,
@@ -618,6 +647,7 @@ impl Request for ReadPointerSpeed {
     }
 }
 
+/// Read a headset's sidetone level; the answer goes back over `reply`.
 pub struct ReadSidetone {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<SidetoneLevel, WriteError>>,
@@ -637,6 +667,8 @@ impl Request for ReadSidetone {
     }
 }
 
+/// Read the press force of a force-sensing button, with the range the device
+/// accepts; the answer goes back over `reply`.
 pub struct ReadForceSensing {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<ForceSensingInfo, WriteError>>,
@@ -656,6 +688,7 @@ impl Request for ReadForceSensing {
     }
 }
 
+/// Read a keyboard's backlight; the answer goes back over `reply`.
 pub struct ReadBacklight {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<BacklightState, WriteError>>,
@@ -675,6 +708,8 @@ impl Request for ReadBacklight {
     }
 }
 
+/// Read a device's Easy-Switch host slots; the answer goes back over
+/// `reply`.
 pub struct ReadEasySwitchHosts {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<EasySwitchHosts, WriteError>>,
@@ -694,6 +729,7 @@ impl Request for ReadEasySwitchHosts {
     }
 }
 
+/// Read a keyboard's Fn-lock state; the answer goes back over `reply`.
 pub struct ReadFnLock {
     pub route: DeviceRoute,
     pub reply: oneshot::Sender<Result<FnLockState, WriteError>>,
@@ -931,6 +967,7 @@ fn report_pairing_refusal(
     let _ = updates.send(GuiUpdate::PairingUndeliverable(failure));
 }
 
+/// Begin a pairing session on a receiver.
 pub struct StartPairing {
     pub selector: ReceiverSelector,
 }
@@ -949,6 +986,7 @@ impl Request for StartPairing {
     }
 }
 
+/// Pair a discovered device by address.
 pub struct PairDevice {
     pub address: [u8; 6],
 }
@@ -1014,6 +1052,7 @@ impl Request for StartFlowPairing {
     }
 }
 
+/// Pair with a nearby computer or one at an address.
 pub struct PairFlowPeer {
     pub target: FlowPairTarget,
 }
@@ -1078,6 +1117,7 @@ impl Request for StopFlowPairing {
 /// Local state changes only once the receiver has let the pairing go.
 pub struct UnpairDevice {
     pub route: DeviceRoute,
+    /// What the pairing's removal is for.
     pub intent: UnpairIntent,
 }
 
@@ -1128,6 +1168,7 @@ impl Request for PollEventMonitor {
 /// sent.
 macro_rules! commands {
     ($($(#[$cfg:meta])* $variant:ident),* $(,)?) => {
+        /// A request from the GPUI thread to the client thread.
         pub enum Command {
             $($(#[$cfg])* $variant($variant),)*
         }

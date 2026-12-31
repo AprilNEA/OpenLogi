@@ -52,6 +52,7 @@ pub struct KeyboardSpec {
     /// Settings adoption may change this without cycling an unchanged hardware
     /// target.
     pub config_key: String,
+    /// HID++ route of the keyboard.
     pub route: DeviceRoute,
     /// As inventory last saw it. Paces arming only: a running session outlives
     /// the keyboard's naps.
@@ -68,6 +69,7 @@ pub struct KeyboardSpec {
     pub gaming: GamingWanted,
     /// Applies only to a keyboard whose G-key row is taken.
     pub gaming_mode: GamingKeyMode,
+    /// Effective per-key immediate or threshold map (per-app overlay applied).
     pub bindings: BTreeMap<ButtonId, Binding>,
 }
 
@@ -152,6 +154,9 @@ struct KeyboardManagerContext {
     shutdown: oneshot::Receiver<()>,
 }
 
+/// Spawn the keyboard-capture manager thread. It owns a current-thread tokio
+/// runtime that keeps one capture session pointed at each bound keyboard and
+/// dispatches each captured key press.
 #[must_use]
 pub fn spawn(
     specs: &SharedKeyboardSpecs,

@@ -99,6 +99,7 @@ pub(crate) enum ConfigReloadContext {
 /// timer. Short enough that a just-started agent is picked up immediately.
 const RECONNECT_DELAY: Duration = Duration::from_millis(250);
 
+/// What the client thread tells the GPUI loop.
 pub enum GuiUpdate {
     /// As of a generation this client had not seen.
     Snapshot(Box<AgentSnapshot>),
@@ -118,69 +119,115 @@ pub enum GuiUpdate {
     /// The typed failure reaches the GPUI state model instead of being reduced to a
     /// log line.
     LightCommandResult {
+        /// The light that issued the command.
         key: DeviceKey,
         /// Monotonic; used to ignore stale results.
         request_id: u64,
+        /// The control whose write produced this result.
         command: LightCommand,
+        /// Agent acceptance or typed device failure.
         result: Result<(), WriteError>,
     },
+    /// Result of a guarded Disable Keys replacement.
     DisableKeysWriteResult {
         context: DisableKeysRequestContext,
         result: Result<DisableKeysState, WriteError>,
     },
+    /// Result of a plain config load, such as startup recovery.
     ConfigLoadResult {
         result: Result<(), ConfigReloadError>,
     },
+    /// Whether the agent accepted the exact revision a GUI save wrote.
     ConfigReloadResult {
         context: ConfigReloadContext,
         result: Result<SavedConfigVerdict, ConfigReloadError>,
     },
+    /// The device's verdict on a DPI write the GUI asked for: taken, or the
+    /// typed refusal. Answers [`SetDpi`].
     DpiWritten {
+        /// The device that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetDpi::write`].
         write: u64,
+        /// The DPI that was written.
         dpi: Dpi,
+        /// `Ok` once the device took `dpi`, or why it did not.
         result: Result<(), WriteError>,
     },
+    /// What a keyboard reports after an Fn-lock write the GUI asked for: the
+    /// state it took, or the typed refusal. Answers [`SetFnLock`].
     FnLockWritten {
+        /// The keyboard that was written.
         key: DeviceKey,
+        /// The echoed state, or why the write did not land.
         result: Result<FnLockState, WriteError>,
     },
+    /// What a mouse reports after a report-rate write the GUI asked for: the
+    /// rate it took, or the typed refusal. Answers [`SetReportRate`].
     ReportRateWritten {
+        /// The mouse that was written.
         key: DeviceKey,
         /// The rate list belongs to the connection the write went out on, so an answer
         /// is stale once the mouse moves.
         route: DeviceRoute,
+        /// The read-back, or why the write did not land.
         result: Result<ReportRateInfo, WriteError>,
     },
+    /// What a mouse reports after a pointer-speed write the GUI asked for:
+    /// the speed it took, or the typed refusal. Answers [`SetPointerSpeed`].
     PointerSpeedWritten {
+        /// The mouse that was written.
         key: DeviceKey,
+        /// The read-back, or why the write did not land.
         result: Result<PointerSpeed, WriteError>,
     },
+    /// What a headset confirms after a sidetone write the GUI asked for: the
+    /// level it took, or the typed refusal. Answers [`SetSidetone`].
     SidetoneWritten {
+        /// The headset that was written.
         key: DeviceKey,
+        /// The confirmed level, or why the write did not land.
         result: Result<SidetoneLevel, WriteError>,
     },
+    /// What a force-sensing button reports after a press-force write the GUI
+    /// asked for: the force it took, or the typed refusal. Answers
+    /// [`SetForceSensing`].
     ForceSensingWritten {
+        /// The device that was written.
         key: DeviceKey,
+        /// Which write this answers: [`SetForceSensing::write`].
         write: u64,
+        /// The force that was written: [`SetForceSensing::force`].
         force: u16,
         /// A write the agent superseded before its turn answers with a plain read.
         result: Result<ForceSensingInfo, WriteError>,
     },
+    /// What a keyboard reports after a backlight change the GUI asked for:
+    /// the backlight it reads back, or the typed refusal. Answers
+    /// [`SetBacklight`].
     BacklightWritten {
+        /// The keyboard that was written.
         key: DeviceKey,
         /// An answer is stale once the keyboard moves, like
         /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
+        /// Which change this answers: [`SetBacklight::write`].
         write: u64,
+        /// The read-back, or why the write did not land.
         result: Result<BacklightState, WriteError>,
     },
+    /// What a device reports after an Easy-Switch host rename the GUI asked
+    /// for: the slots it reads back, or the typed refusal. Answers
+    /// [`RenameEasySwitchHost`].
     EasySwitchHostRenamed {
+        /// The device that was written.
         key: DeviceKey,
         /// An answer is stale once the device moves, like
         /// [`Self::ReportRateWritten`]'s.
         route: DeviceRoute,
+        /// Which rename this answers: [`RenameEasySwitchHost::write`].
         write: u64,
+        /// The read-back, or why the rename did not land.
         result: Result<EasySwitchHosts, WriteError>,
     },
     /// No session will ever appear in the observed state to explain the silence.
@@ -188,19 +235,28 @@ pub enum GuiUpdate {
     PairingUndeliverable(PairingFailure),
     /// The receiver is available for a new choice.
     PairingCancelled,
+    /// The agent did not take a Flow pairing command, or could not be
+    /// reached for it.
     FlowPairingRefused(FlowPairingRefusal),
+    /// Whether the receiver let a pairing go. Answers [`UnpairDevice`].
     DeviceUnpaired {
+        /// The pairing the receiver was asked to drop.
         route: DeviceRoute,
+        /// What the removal was for.
         intent: UnpairIntent,
         result: Result<(), UnpairFailure>,
     },
 }
 
+/// Why the GUI asked a receiver to drop a pairing, which decides what the
+/// answer changes locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnpairIntent {
     /// The device's card and settings go once the receiver lets it go.
     Forget {
+        /// The record the user asked to forget.
         record_key: String,
+        /// Where its settings live.
         config_key: Option<String>,
         /// Pairings still to drop after this one. The settings go only once
         /// the last of them is gone.
@@ -216,18 +272,25 @@ pub enum UnpairIntent {
     },
 }
 
+/// Why a forgotten device kept its receiver pairing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnpairFailure {
     /// The agent refused, or the receiver failed the write.
     Refused(PairingFailure),
+    /// No agent could be reached to ask.
     AgentUnreachable,
 }
 
+/// Handle the GUI holds to talk to the agent: a stream of state updates and a
+/// sender for device commands. Pairing progress arrives through the same state
+/// updates as everything else.
 pub struct Handle {
     pub updates: mpsc::UnboundedReceiver<GuiUpdate>,
     pub commands: mpsc::UnboundedSender<Command>,
 }
 
+/// Spawn the IPC client thread. Returns immediately; the thread connects (and
+/// reconnects) on its own.
 #[must_use]
 pub fn spawn() -> Handle {
     let (update_tx, updates) = mpsc::unbounded_channel();

@@ -14,6 +14,8 @@ pub trait AppIconExt {
     /// replaces the bundle.
     fn restore(self);
 
+    /// Apply a choice the user just made. Picking the default clears whatever
+    /// the bundle is wearing.
     fn apply(self);
 
     /// `None` outside a bundle that ships the icon.

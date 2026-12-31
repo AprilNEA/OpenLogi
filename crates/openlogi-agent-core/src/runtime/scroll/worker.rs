@@ -39,6 +39,7 @@ pub struct ScrollPreferences {
 }
 
 impl ScrollPreferences {
+    /// Create a live settings cell from validated config values.
     #[must_use]
     pub fn new(smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) -> Self {
         Self {
@@ -46,6 +47,7 @@ impl ScrollPreferences {
         }
     }
 
+    /// Publish both settings as one snapshot.
     pub fn publish(&self, smooth_scroll: bool, vertical_sensitivity: VerticalScrollSensitivity) {
         self.encoded.store(
             Self::encode(smooth_scroll, vertical_sensitivity),
@@ -53,11 +55,13 @@ impl ScrollPreferences {
         );
     }
 
+    /// Whether finite smooth scrolling is currently enabled.
     #[must_use]
     pub fn smooth_scroll_enabled(&self) -> bool {
         self.load().smooth_scroll
     }
 
+    /// The current traditional vertical wheel sensitivity.
     #[must_use]
     pub fn vertical_sensitivity(&self) -> VerticalScrollSensitivity {
         self.load().vertical_sensitivity
@@ -353,6 +357,7 @@ impl ScrollInputHandle {
         }
     }
 
+    /// Invalidate every accepted OS-hook animation without blocking.
     pub fn cancel_hooks(&self) {
         self.cancel_all();
     }
@@ -394,6 +399,7 @@ impl ScrollInputHandle {
     }
 }
 
+/// Unique owner of the scroll output worker and its graceful shutdown.
 pub struct ScrollRuntime {
     input: ScrollInputHandle,
     controls: mpsc::Sender<ScrollControl>,
@@ -401,6 +407,7 @@ pub struct ScrollRuntime {
 }
 
 impl ScrollRuntime {
+    /// Start the dedicated output worker using the live scroll settings.
     pub fn spawn(preferences: Arc<ScrollPreferences>) -> io::Result<Self> {
         Self::spawn_with(preferences, ScrollFrame::post, WheelDelta::post)
     }
@@ -439,11 +446,13 @@ impl ScrollRuntime {
         })
     }
 
+    /// Clone the non-owning input capability for physical input producers.
     #[must_use]
     pub fn input(&self) -> ScrollInputHandle {
         self.input.clone()
     }
 
+    /// Reject new input, cancel active output, and join the worker.
     pub fn shutdown(&mut self) {
         let _ = self.shutdown_with_timeout(SHUTDOWN_TIMEOUT);
     }

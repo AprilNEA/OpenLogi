@@ -25,7 +25,9 @@ const DEPARTURE_TIMEOUT: Duration = Duration::from_secs(10);
 /// moves the targets and then the keyboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostSwitchLink {
+    /// Keyboard whose host switch keys initiate the transition.
     pub keyboard: DeviceRoute,
+    /// Pointing devices that follow the keyboard.
     pub targets: Vec<DeviceRoute>,
 }
 
@@ -39,6 +41,7 @@ impl HostSwitchLink {
     }
 }
 
+/// Read-only, lossless, coalescing view of resolved links.
 pub type HostSwitchLinks = watch::Receiver<std::sync::Arc<Vec<HostSwitchLink>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +65,7 @@ pub struct LinkedHostSwitch {
 }
 
 impl LinkedHostSwitch {
+    /// A handle over `links`, for the manager [`spawn`] starts.
     #[must_use]
     pub fn new(links: &HostSwitchLinks) -> Self {
         Self {
@@ -116,6 +120,8 @@ struct HostSwitchManagerContext {
     shutdown: oneshot::Receiver<()>,
 }
 
+/// Spawn the host switch session manager. It also serves the requests made
+/// through `linked`.
 #[must_use]
 pub fn spawn(
     links: &HostSwitchLinks,

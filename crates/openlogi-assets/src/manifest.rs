@@ -45,6 +45,7 @@ pub struct DepotManifest {
     pub resources: Vec<ManifestResource>,
 }
 
+/// One device variant — base model or a colour SKU.
 #[derive(Debug, Deserialize)]
 pub struct ManifestDevice {
     #[serde(rename = "modelId")]
@@ -62,6 +63,7 @@ pub struct ManifestResource {
 }
 
 impl DepotManifest {
+    /// Load and parse a `manifest.json` from disk.
     pub fn load_from(path: &Path) -> Result<Self, AssetError> {
         http::load_json(path)
     }
@@ -73,6 +75,9 @@ impl DepotManifest {
         self.resource_for(model_id, "device_image")
     }
 
+    /// Returns the `src` filename of the manifest resource whose `key`
+    /// equals `resource_key` (e.g. `"device_buttons_image"`) for the
+    /// variant matching `model_id`. Case-insensitive on the model id.
     #[must_use]
     pub fn resource_for(&self, model_id: &str, resource_key: &str) -> Option<&str> {
         self.devices
@@ -88,6 +93,11 @@ impl DepotManifest {
             })
     }
 
+    /// Resolve `resource_key`'s `src` filename for the colour variant
+    /// identified by `ext` (`0` = the base model). Combines
+    /// [`variant_model_id`] with [`Self::resource_for`] — the
+    /// `(base_model_id, ext, key)` → filename lookup the GUI does at both
+    /// download and render time.
     #[must_use]
     pub fn resource_for_variant(
         &self,

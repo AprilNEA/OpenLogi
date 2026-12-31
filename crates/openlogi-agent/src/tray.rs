@@ -170,6 +170,9 @@ pub fn set_config(config: Arc<Config>) {
     DispatchQueue::main().exec_async(move || CONFIG.set(config));
 }
 
+/// Keep the icon's attention mark in step with the agent state for as long as
+/// the state lives: the mark shows while [`needs_attention`] says so, and the
+/// main thread redraws the icon only when that verdict changes.
 pub async fn watch_attention(mut changes: watch::Receiver<Observation>) {
     // What `ATTENTION` starts as.
     let mut marked = false;

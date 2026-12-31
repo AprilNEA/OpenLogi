@@ -56,11 +56,13 @@ pub(crate) enum FrameTiming {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Selection {
+    /// The mode the camera will stream at.
     pub mode: StreamMode,
     /// Index into the device's `formats`.
     pub format: usize,
     /// Index into that format's `videoSupportedFrameRateRanges`.
     pub range: usize,
+    /// How to set the frame duration.
     pub timing: FrameTiming,
 }
 

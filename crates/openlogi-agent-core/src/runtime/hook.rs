@@ -37,6 +37,7 @@ pub(crate) use diverted::DivertedButtons;
 /// with another device's capture state.
 #[derive(Default)]
 pub struct HookMaps {
+    /// Per-button immediate or threshold binding — the non-gesture dispatch path.
     pub bindings: BTreeMap<ButtonId, Binding>,
     /// HID++ gesture sources use the gesture watcher's separate map instead.
     pub gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
@@ -122,6 +123,8 @@ impl DivertedPress {
     }
 }
 
+/// Shared, atomically-published [`HookMaps`], threaded between the config owner
+/// (orchestrator), the OS-hook callback, and the gesture watcher.
 pub type SharedHookMaps = Arc<RwLock<HookMaps>>;
 
 /// Unlike mouse bindings these are not per-app-profile (M1 scope — per the

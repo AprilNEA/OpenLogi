@@ -20,6 +20,7 @@ use x509_parser::{oid_registry::OID_SIG_ED25519, parse_x509_certificate};
 
 use crate::sas::{FixedBytesError, PublicKey};
 
+/// The application-layer protocol negotiated by every Flow QUIC connection.
 pub const ALPN: &[u8] = b"olf/1";
 
 /// Persist [`Self::private_key_pkcs8`] as machine-local secret state. Reloading
@@ -43,23 +44,27 @@ impl fmt::Debug for MachineIdentity {
 }
 
 impl MachineIdentity {
+    /// Generates a new persistent Ed25519 machine identity.
     pub fn generate() -> Result<Self, IdentityError> {
         let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
         let private_key_pkcs8 = key_pair.serialize_der();
         Self::from_key_pair(&key_pair, private_key_pkcs8)
     }
 
+    /// Reloads a persistent identity from an Ed25519 PKCS#8 private key.
     pub fn from_pkcs8(private_key_pkcs8: Vec<u8>) -> Result<Self, IdentityError> {
         let der = PrivatePkcs8KeyDer::from(private_key_pkcs8.as_slice());
         let key_pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&der, &rcgen::PKCS_ED25519)?;
         Self::from_key_pair(&key_pair, private_key_pkcs8)
     }
 
+    /// Returns the stable raw Ed25519 public key used as Flow peer identity.
     #[must_use]
     pub const fn public_key(&self) -> PublicKey {
         self.public_key
     }
 
+    /// Returns the current self-signed certificate in DER form.
     #[must_use]
     pub fn certificate_der(&self) -> &[u8] {
         self.certificate.as_ref()
@@ -95,16 +100,21 @@ impl MachineIdentity {
     }
 }
 
+/// Failure generating, loading, or parsing an Ed25519 machine identity.
 #[derive(Debug, Error)]
 pub enum IdentityError {
+    /// Certificate or private-key generation failed.
     #[error("identity generation failed: {0}")]
     Rcgen(#[from] rcgen::Error),
+    /// An Ed25519 key did not have its required fixed width.
     #[error(transparent)]
     KeyWidth(#[from] FixedBytesError),
+    /// A peer certificate was not a canonical Ed25519 leaf certificate.
     #[error("peer certificate is not a canonical Ed25519 certificate")]
     InvalidCertificate,
 }
 
+/// Whether the TLS-authenticated peer key was already trusted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionTrust {
     /// The peer key was in the configured pin set before this connection, or
@@ -155,6 +165,7 @@ impl PeerTrust {
         }))
     }
 
+    /// Returns the unknown key whose live connection holds the pairing slot.
     #[must_use]
     pub fn pairing_candidate(&self) -> Option<PublicKey> {
         self.0
@@ -215,6 +226,7 @@ pub struct CandidateLease {
 }
 
 impl CandidateLease {
+    /// Returns the unknown key holding the slot.
     #[must_use]
     pub const fn key(&self) -> PublicKey {
         self.key
@@ -236,6 +248,7 @@ impl Drop for CandidateLease {
     }
 }
 
+/// Extracts the raw Ed25519 identity from a DER certificate's SPKI.
 pub fn public_key_from_certificate(certificate: &[u8]) -> Result<PublicKey, IdentityError> {
     let (remaining, certificate) =
         parse_x509_certificate(certificate).map_err(|_| IdentityError::InvalidCertificate)?;

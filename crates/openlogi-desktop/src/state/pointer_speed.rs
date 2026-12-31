@@ -18,6 +18,8 @@ use super::load::PointerSpeedLoad;
 use super::{AppState, StateEvent};
 
 impl AppState {
+    /// Whether the active mouse scales its pointer with HID++ `0x2205`
+    /// instead of adjustable DPI.
     #[must_use]
     pub fn current_pointer_speed_supported(&self) -> bool {
         self.current_record()
@@ -25,6 +27,7 @@ impl AppState {
             .is_some_and(|capabilities| capabilities.pointer_scaling)
     }
 
+    /// What is known of the active mouse's pointer-speed reading.
     #[must_use]
     pub fn current_pointer_speed_load(&self) -> PointerSpeedLoad {
         self.current_record()
@@ -33,6 +36,8 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// The speed the slider shows for the active mouse: its saved speed, or
+    /// its reading when nothing is saved. `None` while it has neither.
     #[must_use]
     pub fn current_pointer_speed(&self) -> Option<PointerSpeed> {
         let record = self.current_record()?;
@@ -77,6 +82,10 @@ impl AppState {
         }
     }
 
+    /// Persist `speed` for the active mouse and write it through the agent.
+    /// The slider shows `speed` at once; the mouse's read-back arrives as
+    /// [`Self::apply_pointer_speed_written`]. No-op when no device is
+    /// selected or it has no `0x2205`.
     pub fn commit_pointer_speed(&mut self, speed: PointerSpeed) -> StateEvents {
         let events = self.for_current_device(StateEvent::PointerSpeedChanged);
         if !self.current_pointer_speed_supported() {

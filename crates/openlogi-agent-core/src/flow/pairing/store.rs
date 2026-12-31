@@ -16,6 +16,7 @@ const UNNAMED_PEER: &str = "Computer";
 /// In characters.
 const MAX_PEER_NAME: usize = 64;
 
+/// A computer to save as a Flow peer.
 #[derive(Clone, Copy, Debug)]
 pub struct PairedPeer<'a> {
     /// The key the pairing ceremony authenticated.
@@ -29,10 +30,13 @@ pub struct PairedPeer<'a> {
     pub address: Option<&'a str>,
 }
 
+/// Why a paired computer could not be saved.
 #[derive(Debug, Error)]
 pub enum SavePeerError {
+    /// Reading or writing `config.toml` failed.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// The `[flow]` section with the peer added does not validate.
     #[error(transparent)]
     Flow(#[from] FlowConfigError),
 }

@@ -49,8 +49,12 @@ pub(super) struct BindingInspectorData<'a> {
     pub wheel_hold: &'a BTreeSet<ButtonId>,
     pub editing_app: Option<&'a str>,
     pub overridden: Option<&'a BTreeMap<ButtonId, Action>>,
+    /// The haptic panel's press-force row, present only while
+    /// [`ForceSensingFacts::current`](super::force_sensing::ForceSensingFacts::current)
+    /// says it shows.
     pub press_force: Option<PressForce<'a>>,
     pub extra_actions: &'a [Action],
+    /// Catalog actions the picker leaves out.
     pub hidden_actions: &'a [Action],
 }
 
@@ -62,7 +66,9 @@ pub(super) struct ActionPickerContext<'a> {
     pub application_input: &'a Entity<InputState>,
     pub command_input: &'a Entity<InputState>,
     pub shortcut_mode: ShortcutMode,
+    /// The thumb-wheel direction the custom thumb-wheel editor binds.
     pub wheel_direction: ThumbwheelDirection,
+    /// Whether Record is waiting for the next key press.
     pub shortcut_recording: bool,
     /// Holds focus while recording.
     pub shortcut_record_focus: &'a FocusHandle,

@@ -219,16 +219,26 @@ fn choose_authoritative<T>(
     }
 }
 
+/// The handles every device read and write goes through: the capture
+/// session's channel slot, inventory's channel registry, the receiver lease,
+/// the host device-I/O gate, and the per-transport request turns. Cheap to
+/// clone; bind it to a device with [`Self::op`].
 #[derive(Clone)]
 pub struct DeviceAccess {
+    /// The capture session's open channel, preferred for as long as inventory
+    /// still publishes it.
     pub channel: CaptureChannelSlot,
+    /// Exact-route channels owned and published by the inventory enumerator.
     pub registry: ChannelRegistry,
+    /// Receiver access shared with HID++ sessions and pairing.
     pub receiver_access: ReceiverAccess,
+    /// Host-lifecycle gate shared by every producer of proactive device I/O.
     pub device_io: DeviceIoGate,
     pub(crate) transport_turns: TransportTurns,
 }
 
 impl DeviceAccess {
+    /// Bind a device operation to `route`.
     #[must_use]
     pub fn op(&self, route: &DeviceRoute) -> DeviceOp {
         DeviceOp {
@@ -245,6 +255,10 @@ pub(crate) fn known_unit(unit: [u8; 4]) -> Option<[u8; 4]> {
     (unit != [0; 4]).then_some(unit)
 }
 
+/// One device's HID++ write or read, bound to the agent's capture and
+/// inventory channels for `route`. Built via [`DeviceAccess::op`], usually
+/// through [`crate::orchestrator::SharedHandles::device`] or
+/// [`crate::orchestrator::SharedHandles::keyboard_device`].
 pub struct DeviceOp {
     access: DeviceAccess,
     route: DeviceRoute,
@@ -716,6 +730,10 @@ fn submit_background_write(label: &str, job: impl FnOnce() + Send + 'static) -> 
     true
 }
 
+/// Schedule a background write that toggles SmartShift (free ↔ ratchet) on
+/// `op`'s device via its current shared channel. Returns immediately; failures
+/// (incl. devices that expose neither `0x2111` nor the older `0x2110`
+/// SmartShift feature) are logged.
 pub fn toggle_smartshift_in_background(op: DeviceOp) {
     let index = op.route.device_index();
     op.spawn_write(
@@ -1187,15 +1205,19 @@ fn log_cookie_outcome(index: u8, outcome: CookieOutcome) {
 /// setting alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VolatileMouseSettings {
+    /// Native HiResWheel resolution and inversion.
     pub wheel: Option<WheelModeChange>,
+    /// Sensor DPI.
     pub dpi: Option<Dpi>,
     /// Written only when the device lists it, and skipped when the device already
     /// reports at it.
     pub report_rate: Option<ReportRate>,
+    /// SmartShift mode and thresholds.
     pub smartshift: Option<SmartShiftStatus>,
 }
 
 impl VolatileMouseSettings {
+    /// Whether there is nothing to push.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -1309,10 +1331,15 @@ pub(crate) fn reapply_mouse_volatile_in_background(
 /// What a variant leaves out keeps the device's current value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WheelModeChange {
+    /// Set the resolution and preserve the inversion bit.
     Resolution(ScrollResolution),
+    /// Set the inversion bit and preserve the resolution.
     Inversion(bool),
+    /// Set both.
     ResolutionAndInversion {
+        /// The resolution to set.
         resolution: ScrollResolution,
+        /// The inversion bit to set.
         inverted: bool,
     },
 }
@@ -1500,6 +1527,10 @@ pub(crate) fn step_dpi_in_background(
     );
 }
 
+/// Reconcile the configured native HiResWheel mode for `op`'s device in the
+/// background. Unsupported devices are expected and only logged at debug
+/// level. The write stands down if, by its turn, `capture_plans` hands
+/// the wheel to a capture session (see `write_native_wheel_mode`).
 pub fn write_scroll_wheel_mode_in_background(
     op: DeviceOp,
     change: WheelModeChange,
@@ -1590,6 +1621,12 @@ async fn write_native_wheel_mode(
     Ok(NativeWheelWrite::Written)
 }
 
+/// Apply `lighting` to the keyboard at `op`'s device on a background thread.
+///
+/// Resolves the configured colour (scaled by brightness, or black when the
+/// lighting is off) and writes every key over HID++ via
+/// [`openlogi_hid::set_keyboard_color_on`]. A registry miss and write
+/// failures are logged, not surfaced.
 pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     match op.lighting(lighting) {
         Ok(job) => job.detach(),
@@ -1597,6 +1634,8 @@ pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     }
 }
 
+/// Resolve a [`Lighting`] config to an `(r, g, b)` triple: the configured
+/// colour scaled by brightness, or black when lighting is off.
 #[must_use]
 pub fn lighting_rgb(lighting: &Lighting) -> (u8, u8, u8) {
     if !lighting.enabled {

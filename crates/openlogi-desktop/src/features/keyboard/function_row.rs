@@ -228,6 +228,7 @@ pub(crate) enum EditorOutcome {
     Commit { target: KeyTarget, action: Action },
 }
 
+/// The function-row remapper view.
 pub struct FunctionRowView {
     selected_key: Option<usize>,
     hovered_key: Option<usize>,
@@ -260,6 +261,7 @@ struct EditScope {
 }
 
 impl FunctionRowView {
+    /// Create the view.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));

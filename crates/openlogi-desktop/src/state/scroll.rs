@@ -10,6 +10,8 @@ use super::events::StateEvents;
 use super::{AppState, StateEvent};
 
 impl AppState {
+    /// Whether the active device's scroll wheel is inverted (issue #126).
+    /// `false` when no device is selected or the device hasn't opted in.
     #[must_use]
     pub fn current_invert_scroll(&self) -> bool {
         self.current_record().is_some_and(|record| {
@@ -19,6 +21,7 @@ impl AppState {
                 .is_some_and(|device| device.effective_invert_scroll(&record.route_key))
         })
     }
+    /// Whether the active device reports native HID++ wheel inversion support.
     #[must_use]
     pub fn current_scroll_inversion_supported(&self) -> bool {
         self.current_record()
@@ -38,10 +41,17 @@ impl AppState {
                     .and_then(|record| record.capabilities)
                     .is_some())
     }
+    /// Whether inverting the active device's wheel goes through the capture
+    /// layer rather than the firmware — the case the GUI labels as a software
+    /// fallback.
     #[must_use]
     pub fn current_scroll_inversion_is_software(&self) -> bool {
         self.current_scroll_inversion_available() && !self.current_scroll_inversion_supported()
     }
+    /// Set the active device's scroll-wheel inversion, persist it, and reload
+    /// the agent so it applies it — as a native HID++ write where the firmware
+    /// supports it, otherwise through the capture layer. No-op when no device
+    /// is selected or neither route is available.
     pub fn commit_invert_scroll(&mut self, invert: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         if !self.current_scroll_inversion_available() {
@@ -71,6 +81,7 @@ impl AppState {
                 .and_then(|device| device.effective_scroll_resolution(&record.route_key))
         })
     }
+    /// Whether the active device exposes HID++ `0x2121 HiResWheel`.
     #[must_use]
     pub fn current_hires_wheel_supported(&self) -> bool {
         self.current_record()
@@ -124,6 +135,9 @@ impl AppState {
         self.persist_and_reload("wheel resolution");
         events
     }
+    /// Whether the active device's main wheel is smoothed by OpenLogi through
+    /// its diverted HID++ reports. `false` when no device is selected or it
+    /// hasn't opted in.
     #[must_use]
     pub fn current_smooth_wheel(&self) -> bool {
         self.current_record()
@@ -131,6 +145,9 @@ impl AppState {
             .is_some_and(|key| self.config.smooth_wheel(key))
     }
 
+    /// The active device's effective momentum-scrolling settings: its own,
+    /// else Settings → General's, which also answer when no persistent device
+    /// is selected.
     #[must_use]
     pub fn current_momentum_scrolling(&self) -> MomentumScrolling {
         self.current_record()
@@ -140,6 +157,7 @@ impl AppState {
             })
     }
 
+    /// Whether the active device has its own momentum-scrolling settings.
     #[must_use]
     pub fn current_has_momentum_override(&self) -> bool {
         self.current_record()
@@ -147,6 +165,9 @@ impl AppState {
             .is_some_and(|key| self.has_device_momentum_scrolling(key))
     }
 
+    /// Persist the active device's own momentum-scrolling settings; settings
+    /// equal to Settings → General's clear its override. Without a persistent
+    /// device selected nothing is saved.
     pub fn commit_current_momentum_scrolling(
         &mut self,
         momentum: MomentumScrolling,

@@ -14,6 +14,8 @@ use super::{AppState, StateEvent};
 use crate::state::devices::DeviceRecord;
 
 impl AppState {
+    /// Whether the active device reports an Fn-lock control (HID++ `0x40a2`
+    /// or `0x40a3`).
     #[must_use]
     pub fn current_fn_lock_supported(&self) -> bool {
         self.current_record()
@@ -29,6 +31,7 @@ impl AppState {
             .and_then(|key| self.config.fn_lock(key))
     }
 
+    /// What is known of the active keyboard's own Fn-lock state.
     #[must_use]
     pub fn current_fn_lock_load(&self) -> FnLockLoad {
         self.current_record()
@@ -37,6 +40,8 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// The Fn-lock state the toggle should show: the keyboard's own reading
+    /// when it has landed, else the persisted preference, else off.
     #[must_use]
     pub fn current_fn_lock_shown(&self) -> bool {
         match self.current_fn_lock_load() {
@@ -48,6 +53,10 @@ impl AppState {
         }
     }
 
+    /// Persist `fn_lock` for the active keyboard and write it to the keyboard
+    /// through the agent. The toggle shows `fn_lock` at once; the keyboard's
+    /// echo arrives as [`Self::apply_fn_lock_written`]. No-op when no device
+    /// is selected or it reports no Fn-lock control.
     pub fn commit_fn_lock(&mut self, fn_lock: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::FnLockChanged);
         if !self.current_fn_lock_supported() {

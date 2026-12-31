@@ -19,6 +19,8 @@ pub(crate) struct HostRenameRefusal {
 }
 
 impl AppState {
+    /// Whether the active device reports Easy-Switch host slots (HID++
+    /// `0x1815`).
     #[must_use]
     pub fn current_easy_switch_supported(&self) -> bool {
         self.current_record()
@@ -34,6 +36,7 @@ impl AppState {
             .is_some_and(|record| record.addressable_route().is_some())
     }
 
+    /// What is known of the active device's Easy-Switch hosts.
     #[must_use]
     pub fn current_easy_switch_load(&self) -> EasySwitchLoad {
         self.current_record()

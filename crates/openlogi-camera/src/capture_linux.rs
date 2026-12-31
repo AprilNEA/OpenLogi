@@ -519,6 +519,7 @@ fn clamp_u8(scaled: i32) -> u8 {
     (scaled / 256).clamp(0, 255) as u8
 }
 
+/// Whether this process can open the camera nodes it can see.
 #[must_use]
 pub fn camera_access_granted() -> bool {
     camera_authorization() == CameraAuthorization::Granted
@@ -544,6 +545,7 @@ pub fn camera_authorization() -> CameraAuthorization {
     }
 }
 
+/// No-op: Linux has no consent prompt — access is device-node permissions.
 pub fn request_camera_access() {}
 
 #[cfg(test)]

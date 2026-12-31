@@ -38,8 +38,10 @@ pub use openlogi_ui::color::{ACCENT_BLUE, accent};
 pub const STATUS_CONNECTED: u32 = 0x0022_c55e;
 pub const STATUS_CONNECTING: u32 = 0x00ea_b308;
 pub const STATUS_OFFLINE: u32 = 0x006b_7280;
+/// Ring color for a device the user disabled ("Manage this device" off).
 pub const STATUS_DISABLED: u32 = 0x00ef_4444;
 
+/// Sizes that several components need to agree on.
 pub const HEADER_H: f32 = 48.;
 pub const FOOTER_H: f32 = 40.;
 pub const DETAIL_RAIL_W: f32 = 168.;
@@ -51,17 +53,25 @@ pub const CONTROL_H: f32 = 30.;
 
 const BASE_REM_SIZE: f32 = 16.;
 
+/// Maximum-width scale for detail-tab content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentWidth {
+    /// Compact explanatory copy and empty-state text (440 px at 100%).
     Narrow,
+    /// A single compact settings card (560 px at 100%).
     Small,
+    /// A wider single panel (680 px at 100%).
     Medium,
+    /// A two-column settings layout (920 px at 100%).
     Large,
+    /// A device visual beside its controls (980 px at 100%).
     ExtraLarge,
+    /// The widest workspace layout (1040 px at 100%).
     DoubleExtraLarge,
 }
 
 impl ContentWidth {
+    /// Resolve this semantic width in scalable rem units.
     #[must_use]
     pub const fn rems(self) -> Rems {
         match self {
@@ -108,15 +118,23 @@ pub const GALLERY_PHOTO_H: f32 = 196.;
 /// Settings → Appearance — the same `cx.theme()` the framework widgets read.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// Window and page background.
     pub page: Hsla,
+    /// Raised card / panel fill.
     pub panel: Hsla,
+    /// Resting fill for bespoke interactive controls.
     pub control: Hsla,
+    /// Hover fill for bespoke interactive controls.
     pub control_hover: Hsla,
     /// Deeper than hover, so a press shows before the button is released.
     pub control_active: Hsla,
+    /// Muted, non-interactive fill for tracks and disabled illustrations.
     pub muted: Hsla,
+    /// Hairline border between cards and surface.
     pub border: Hsla,
+    /// Foreground text.
     pub text_primary: Hsla,
+    /// De-emphasised labels / metadata.
     pub text_muted: Hsla,
     /// Derived from the active gpui-component theme radius (`cx.theme().radius`) so
     /// the hand-painted cards follow the Appearance → radius slider.
@@ -127,6 +145,7 @@ pub struct Palette {
     pub card_radius: Pixels,
     /// The same radius the framework's own controls use.
     pub control_radius: Pixels,
+    /// The theme's keyboard-focus colour; see [`FocusRingStyle::focus_ring`].
     pub ring: Hsla,
     /// The theme's `danger` hue, darkened or lightened until it reads at 4.5:1 on
     /// both the page and a card. `danger` itself is tuned as a fill and fails as
@@ -276,6 +295,16 @@ fn normalize_theme_accent(theme: &mut Theme) {
     theme.tokens.accent = fill.into();
 }
 
+/// Derive the app palette from the active gpui-component theme's semantic
+/// tokens, so the hand-painted surfaces (window, cards, mouse model) re-skin
+/// with the selected theme exactly as the framework widgets do.
+///
+/// - `page` ← `background` (window and page canvas)
+/// - `panel` ← `group_box` (content cards)
+/// - `control` / `control_hover` / `control_active` ← `secondary` /
+///   `secondary_hover` / `secondary_active`
+/// - `muted` ← `muted` (non-interactive tracks and disabled illustrations)
+/// - `border`, `text_primary` ← `foreground`, `text_muted` ← `muted_foreground`.
 #[must_use]
 pub fn palette(cx: &App) -> Palette {
     let t = cx.theme();
@@ -301,6 +330,7 @@ const OPENLOGI_THEME_JSON: &str = include_str!("../../themes/openlogi.json");
 // Defines `static UPSTREAM_THEME_JSON: &[&str]` from build-time-embedded copies.
 include!(concat!(env!("OUT_DIR"), "/builtin_themes.rs"));
 
+/// The default brand theme names — slots [`apply_from_settings`] falls back to.
 pub const OPENLOGI_LIGHT: &str = "OpenLogi Light";
 pub const OPENLOGI_DARK: &str = "OpenLogi Dark";
 
@@ -435,6 +465,7 @@ pub fn accent_tint() -> Hsla {
     hsla(0.6, 0.9, 0.6, 0.12)
 }
 
+/// [`accent_tint`] deepened for hover on an already-selected row.
 #[must_use]
 pub fn accent_tint_hover() -> Hsla {
     hsla(0.6, 0.9, 0.6, 0.18)
@@ -450,6 +481,8 @@ fn accent_tint_active() -> Hsla {
 /// accent tint and deepens that instead, so the choice stays readable under the
 /// pointer.
 pub trait PressableStyle: StatefulInteractiveElement + Sized {
+    /// The hover and pressed fills of a control whose resting fill is
+    /// [`Palette::control`], or [`accent_tint`] when `selected`.
     #[must_use]
     fn pressable_fill(self, selected: bool, pal: Palette) -> Self {
         let (hover, active) = if selected {
@@ -469,6 +502,7 @@ impl<E: StatefulInteractiveElement> PressableStyle for E {}
 /// [`SelectableStyle::selected_segment`] instead, since they have no border of
 /// their own to colour.
 pub trait SelectableStyle: Styled + Sized {
+    /// A 1px accent border when `selected`, the neutral hairline otherwise.
     #[must_use]
     fn selected_border(self, selected: bool, pal: Palette) -> Self {
         self.border_1()
@@ -525,6 +559,7 @@ const FOCUS_RING_WIDTH: Pixels = px(3.);
 /// The halo is a spread shadow rather than the framework's extra child, so it
 /// fits inside a `focus_visible` refinement and never shifts layout.
 pub trait FocusRingStyle: Styled + Sized {
+    /// Style a `focus_visible` refinement with the shared focus ring.
     #[must_use]
     fn focus_ring(self, pal: Palette) -> Self {
         self.border_color(pal.ring).shadow(vec![BoxShadow {
@@ -544,6 +579,8 @@ impl<E: Styled> FocusRingStyle for E {}
 /// scale, more generous and higher-contrast than the raw Tailwind steps it
 /// replaces. Colour stays a separate axis the caller picks.
 pub trait Typography: Styled + Sized {
+    /// Page / dialog hero title (empty states, connection notices). The
+    /// heaviest, largest step — the one place Bold is used.
     #[must_use]
     fn text_title(self) -> Self {
         self.text_size(rems(1.625))
@@ -551,6 +588,8 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.2))
     }
 
+    /// Screen / section heading — the Home title, a device name, a window's
+    /// primary heading.
     #[must_use]
     fn text_heading(self) -> Self {
         self.text_size(rems(1.25))
@@ -567,6 +606,8 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.4))
     }
 
+    /// Group title and item names — a heading at the body size, for a compact
+    /// region or a name in a list.
     #[must_use]
     fn text_subheading(self) -> Self {
         self.text_size(rems(0.875))
@@ -574,6 +615,7 @@ pub trait Typography: Styled + Sized {
             .line_height(relative(1.4))
     }
 
+    /// Default body copy — control labels, descriptions, values.
     #[must_use]
     fn text_body(self) -> Self {
         self.text_size(rems(0.875)).line_height(relative(1.45))

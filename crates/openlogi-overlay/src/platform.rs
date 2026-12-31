@@ -330,7 +330,9 @@ pub struct CursorDisplay {
     /// On macOS the `CGDirectDisplayID`, numerically equal to GPUI's `DisplayId`
     /// for the same display.
     pub id: u64,
+    /// Global origin (top-left corner) of the display, in points.
     pub origin: (f64, f64),
+    /// Display size in points.
     pub size: (f64, f64),
 }
 

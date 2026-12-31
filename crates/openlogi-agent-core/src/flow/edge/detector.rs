@@ -3,13 +3,17 @@ use std::time::Duration;
 
 use super::{DesktopPoint, EdgeSegment, EdgeSide, ExposedEdges};
 
+/// Set of display sides enabled for Flow handoff.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ArmedSides(u8);
 
 impl ArmedSides {
+    /// No sides armed.
     pub const NONE: Self = Self(0);
+    /// Every side armed.
     pub const ALL: Self = Self(0b1111);
 
+    /// Construct a set from side values.
     #[must_use]
     pub fn from_sides(sides: impl IntoIterator<Item = EdgeSide>) -> Self {
         sides
@@ -17,6 +21,7 @@ impl ArmedSides {
             .fold(Self::NONE, |set, side| Self(set.0 | (1 << side.index())))
     }
 
+    /// Whether one side is armed.
     #[must_use]
     pub const fn contains(self, side: EdgeSide) -> bool {
         self.0 & (1 << side.index()) != 0
@@ -43,8 +48,10 @@ impl EdgeSide {
     }
 }
 
+/// One screen-edge crossing reported to the Flow orchestrator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeCrossing {
+    /// Exiting side.
     pub side: EdgeSide,
     /// In `0..=1` over the cumulative exposed length of this side.
     ///
@@ -70,15 +77,24 @@ pub struct EdgeDetectorParams {
     cooldown: Duration,
 }
 
+/// Why [`EdgeDetectorParams::new`] refused a set of thresholds.
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 pub enum InvalidEdgeDetectorParams {
+    /// A distance or speed that is NaN, infinite or negative.
     #[error("{field} must be a finite, non-negative number, not {value}")]
-    NotFiniteOrNegative { field: &'static str, value: f64 },
+    NotFiniteOrNegative {
+        /// The threshold that was refused.
+        field: &'static str,
+        /// The refused value.
+        value: f64,
+    },
     /// A cursor still touching the edge already reaches such a distance, so a
     /// crossing would repeat without the cursor leaving.
     #[error("rearm distance {rearm_distance} must exceed edge tolerance {edge_tolerance}")]
     RearmWithinTolerance {
+        /// The refused rearm distance.
         rearm_distance: f64,
+        /// The edge tolerance it must exceed.
         edge_tolerance: f64,
     },
 }
@@ -152,6 +168,7 @@ pub struct EdgeDetector {
 }
 
 impl EdgeDetector {
+    /// Construct a detector for one display layout and configured side set.
     #[must_use]
     pub const fn new(
         edges: ExposedEdges,
@@ -193,6 +210,11 @@ impl EdgeDetector {
         }))
     }
 
+    /// Consume one cursor sample and return at most one crossing.
+    ///
+    /// At a corner, an existing contact remains selected. A new contact chooses
+    /// the side with the greater outward velocity; an exact tie uses the stable
+    /// priority Left, Right, Top, Bottom.
     pub fn update(&mut self, position: DesktopPoint, timestamp: Duration) -> Option<EdgeCrossing> {
         let velocity = self
             .previous

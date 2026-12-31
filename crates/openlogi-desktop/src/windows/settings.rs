@@ -66,6 +66,8 @@ mod permissions;
 mod receivers;
 mod updates;
 
+/// Which sidebar page the window opens to. Maps to the page order in
+/// [`SettingsView::render`]; menu items deep-link here (About / Updates).
 #[derive(Clone, Copy, Default)]
 pub enum SettingsPage {
     #[default]
@@ -107,6 +109,7 @@ pub(super) enum ThemeFilter {
     Dark,
 }
 
+/// Standalone Settings window root view.
 pub struct SettingsView {
     focus_handle: FocusHandle,
     appearance_obs: Option<Subscription>,
@@ -388,6 +391,8 @@ impl AuxWindow for SettingsView {
     }
 }
 
+/// Open the Settings window on its default (General) page, or focus it if it's
+/// already open.
 pub fn open(cx: &mut App) {
     open_at(SettingsPage::General, cx);
 }

@@ -9,12 +9,16 @@ const BASE_REM_SIZE_IN_PX: f32 = 16.;
 /// to use pixels directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DynamicSpacing {
+    /// 12 px at standard scale.
     Base12,
+    /// 16 px at standard scale.
     Base16,
+    /// 20 px at standard scale.
     Base20,
 }
 
 impl DynamicSpacing {
+    /// Resolve this token in rems so the window's interface scale applies it.
     #[must_use]
     pub const fn rems(self) -> Rems {
         rems(self.base_pixels() / BASE_REM_SIZE_IN_PX)

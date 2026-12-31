@@ -22,9 +22,12 @@ pub(crate) const DEFAULT_RESOLUTION: (u32, u32) = (1280, 720);
 
 pub(crate) const DEFAULT_FPS: u32 = 30;
 
+/// One frame size and rate a camera can stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StreamMode {
+    /// Frame width in pixels.
     pub width: u32,
+    /// Frame height in pixels.
     pub height: u32,
     /// Drivers report a frame *interval*; it is rounded to the nearest whole rate,
     /// so an NTSC `29.97` reads as `30`.
@@ -32,6 +35,7 @@ pub struct StreamMode {
 }
 
 impl StreamMode {
+    /// The frame size as `(width, height)`.
     #[must_use]
     pub const fn resolution(self) -> (u32, u32) {
         (self.width, self.height)
@@ -107,15 +111,18 @@ impl StreamModes {
         self.0.is_empty()
     }
 
+    /// Whether the camera offers exactly `mode`.
     #[must_use]
     pub fn contains(&self, mode: StreamMode) -> bool {
         self.0.contains(&mode)
     }
 
+    /// Every mode, in the order described on [`StreamModes`].
     pub fn iter(&self) -> impl Iterator<Item = StreamMode> + '_ {
         self.0.iter().copied()
     }
 
+    /// The distinct frame sizes on offer, largest first.
     #[must_use]
     pub fn resolutions(&self) -> Vec<(u32, u32)> {
         let mut sizes: Vec<(u32, u32)> = Vec::new();
@@ -127,6 +134,8 @@ impl StreamModes {
         sizes
     }
 
+    /// The frame rates on offer at `resolution`, fastest first. Empty when the
+    /// camera does not offer that size.
     #[must_use]
     pub fn rates_at(&self, resolution: (u32, u32)) -> Vec<u32> {
         self.iter()
@@ -157,6 +166,10 @@ impl StreamModes {
             .or_else(|| self.default_mode())
     }
 
+    /// The mode to move to when the user picks `resolution` while streaming at
+    /// `current`: the same rate if the new size offers it, else the nearest
+    /// one it does (the slower on a tie). `None` when the camera does not offer
+    /// that size.
     #[must_use]
     pub fn with_resolution(
         &self,

@@ -19,20 +19,25 @@ use tracing::debug;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::HardwareContext;
 
+/// An online light the agent watches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchedLight {
     pub route: DeviceRoute,
     pub model: LitraModel,
 }
 
+/// The lights to watch, as the orchestrator publishes them.
 pub type WatchedLights = watch::Receiver<Arc<Vec<WatchedLight>>>;
 
+/// What a watched light reported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LightEvent {
+    /// The light was read as its watch began.
     Read {
         route: DeviceRoute,
         state: LightState,
     },
+    /// The light announced a change.
     Changed {
         route: DeviceRoute,
         change: LightChange,
@@ -43,6 +48,7 @@ const RETRY: Duration = Duration::from_secs(5);
 /// For a light whose link was replaced.
 const REWATCH: Duration = Duration::from_millis(250);
 
+/// Spawn the light watcher manager.
 #[must_use]
 pub fn spawn(
     hardware: HardwareContext,

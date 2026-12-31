@@ -14,6 +14,8 @@ use super::load::ReportRateLoad;
 use super::{AppState, StateEvent};
 
 impl AppState {
+    /// Whether the active device reports a report-rate control (HID++
+    /// `0x8060` or `0x8061`).
     #[must_use]
     pub fn current_report_rate_supported(&self) -> bool {
         self.current_record()
@@ -21,6 +23,7 @@ impl AppState {
             .is_some_and(|capabilities| capabilities.report_rate)
     }
 
+    /// What is known of the active mouse's report rate.
     #[must_use]
     pub fn current_report_rate_load(&self) -> ReportRateLoad {
         self.current_record()

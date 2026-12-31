@@ -7,8 +7,11 @@
 
 use gpui::{Hsla, rgb};
 
+/// Primary action / selection blue. The brand colour, identical in both
+/// appearances.
 pub const ACCENT_BLUE: u32 = 0x003b_82f6;
 
+/// [`ACCENT_BLUE`] as an [`Hsla`], so callers stop re-`rgb()`-ing the constant.
 #[must_use]
 pub fn accent() -> Hsla {
     rgb(ACCENT_BLUE).into()

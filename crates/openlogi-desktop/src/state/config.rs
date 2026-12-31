@@ -11,6 +11,7 @@ pub enum ConfigPersistence {
     UserFile(ConfigFile),
     /// A load error made the config unsafe to write for this process lifetime.
     ReadOnly(String),
+    /// Keep changes in the in-memory [`Config`] only.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "test-only persistence boundary")

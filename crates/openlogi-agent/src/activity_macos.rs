@@ -44,8 +44,10 @@ use objc2_io_kit::{IOReturn, kIOReturnSuccess};
 use openlogi_hid::DeviceIoSignal;
 use tracing::{debug, error, info, warn};
 
+/// The system power states that matter to hardware access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerState {
+    /// The CPU is off in this state: sleep or hibernation.
     Sleep,
     /// The CPU runs with graphics down: a maintenance or notification wake the user
     /// cannot see. HID activity here is what #656 is about.
@@ -94,6 +96,7 @@ pub struct ActivityGate {
 }
 
 impl ActivityGate {
+    /// Close `signal` and hold it closed until [`Self::finish_startup`].
     pub fn new(signal: DeviceIoSignal) -> Arc<Self> {
         // `main` closes the gate before spawning the core thread; repeating
         // the idempotent close keeps the launch hold self-contained.

@@ -17,10 +17,14 @@ const fn camera_policy_applies(light: LightSettings) -> bool {
     cfg!(target_os = "macos") && light.auto_camera
 }
 
+/// Result state of the latest standalone-light command for one device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LightCommandStatus {
+    /// The command has been queued for the agent.
     Pending,
+    /// The device or agent rejected the command.
     Failed(String),
+    /// No route is available because the device is offline.
     Offline,
 }
 
@@ -262,12 +266,14 @@ impl SettledLightWrite {
 }
 
 impl AppState {
+    /// Effective power state for the selected standalone light.
     #[must_use]
     pub fn light_enabled(&self) -> bool {
         self.current_record()
             .is_some_and(|record| self.light_enabled_for(&record.device_key()))
     }
 
+    /// Effective power state for any standalone-light key.
     #[must_use]
     pub fn light_enabled_for(&self, key: &DeviceKey) -> bool {
         let light = self.light_for(key);
@@ -282,6 +288,9 @@ impl AppState {
         }
     }
 
+    /// Update the runtime camera state used by camera-linked light rendering.
+    /// A real transition clears every transient manual override, and is the
+    /// only case reported.
     pub fn set_camera_active(&mut self, active: bool) -> StateEvents {
         let changed = self.lights.camera_active != active;
         if changed {
@@ -300,6 +309,7 @@ impl AppState {
         camera_policy_applies(self.light())
     }
 
+    /// Latest light-command status for the selected device, if one exists.
     #[must_use]
     pub fn light_command_status(&self) -> Option<LightCommandStatus> {
         let key = self.current_record()?.device_key();
@@ -471,6 +481,8 @@ impl AppState {
         }
     }
 
+    /// The standalone-light settings for the active device, or defaults when
+    /// no light config has been stored yet.
     #[must_use]
     pub fn light(&self) -> LightSettings {
         self.current_record()
@@ -479,6 +491,7 @@ impl AppState {
             })
     }
 
+    /// The standalone-light settings for any persistent or runtime device key.
     #[must_use]
     pub fn light_for(&self, key: &DeviceKey) -> LightSettings {
         self.saved_light_for(key).unwrap_or_default()

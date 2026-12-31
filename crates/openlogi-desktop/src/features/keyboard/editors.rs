@@ -39,6 +39,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::binding::{Action, KeyCombo, WorkflowStep};
 
+/// Which power-user editor is showing for the selected key.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PowerUserKind {
     CustomShortcut,

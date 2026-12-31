@@ -66,10 +66,15 @@ fn asset_line_patch(version: &str) -> Option<u64> {
     patch.parse().ok()
 }
 
+/// Asset endpoint selected for one synchronization run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AssetSource {
+    /// Mutable production custom domain.
     Production,
+    /// Cloudflare Pages alias of this build's asset release line.
     Pages,
+    /// Newest npm release of this build's asset release line, served through
+    /// jsDelivr.
     JsDelivr,
     /// Explicit `OPENLOGI_ASSETS` or CLI `--base` override.
     Override(String),
@@ -109,6 +114,7 @@ impl fmt::Display for AssetSource {
     }
 }
 
+/// A parsed registry and the client pinned to the mirror that supplied it.
 pub struct AssetRegistry {
     client: AssetClient,
     index: Index,
@@ -132,16 +138,19 @@ impl AssetRegistry {
         }
     }
 
+    /// Client pinned to the selected mirror for the lifetime of this registry.
     #[must_use]
     pub fn client(&self) -> &AssetClient {
         &self.client
     }
 
+    /// Parsed `index.json` returned by the selected mirror.
     #[must_use]
     pub fn index(&self) -> &Index {
         &self.index
     }
 
+    /// Mirror selected by the source probes.
     #[must_use]
     pub fn source(&self) -> &AssetSource {
         &self.source

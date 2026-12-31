@@ -22,6 +22,10 @@ struct Cli {
     cmd: Option<cmd::Command>,
 }
 
+/// Initialise logging, parse arguments, and dispatch the chosen subcommand.
+///
+/// Returns the exit status the process should terminate with — `list` uses a
+/// distinct one to report that no hardware is connected.
 pub async fn run() -> Result<ExitCode> {
     openlogi_core::logging::init_stderr();
 

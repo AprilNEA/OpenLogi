@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+/// One adjustable camera control, mapped to a UVC selector by each backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraControl {
     Zoom,
@@ -61,6 +62,7 @@ impl CameraControl {
         }
     }
 
+    /// The auto-mode toggle that gates this control, if the device has one.
     #[must_use]
     pub fn auto_toggle(self) -> Option<AutoToggle> {
         match self {
@@ -85,6 +87,8 @@ impl CameraControl {
     }
 }
 
+/// An auto-mode toggle paired with a manual control (focus / exposure / white
+/// balance).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoToggle {
     Focus,
@@ -93,6 +97,7 @@ pub enum AutoToggle {
 }
 
 impl AutoToggle {
+    /// Every toggle, matching [`CameraControl::auto_toggle`] pairs.
     pub const ALL: [Self; 3] = [Self::Focus, Self::Exposure, Self::WhiteBalance];
 
     /// Stable identifier used for config persistence and the CLI.
@@ -106,6 +111,7 @@ impl AutoToggle {
     }
 }
 
+/// One auto toggle's live and default state, read from the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoState {
     pub current: bool,
@@ -119,6 +125,7 @@ pub struct CameraState {
     pub autos: Vec<(AutoToggle, AutoState)>,
 }
 
+/// The device's reported range and current value for a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlRange {
     pub min: i32,
@@ -131,6 +138,7 @@ pub struct ControlRange {
 }
 
 impl ControlRange {
+    /// Whether the device reports `value` as supported.
     #[must_use]
     pub fn supports(self, value: i32) -> bool {
         if !(self.min..=self.max).contains(&value) {
@@ -145,6 +153,7 @@ impl ControlRange {
     }
 }
 
+/// Why a UVC control operation failed.
 #[derive(Debug, Clone, Error)]
 pub enum ControlError {
     /// Also when the camera exposes no controllable unit.
@@ -158,6 +167,7 @@ pub enum ControlError {
     /// Also when the platform has no UVC control backend at all.
     #[error("camera does not support that control")]
     Unsupported,
+    /// A platform API call failed (open, bind, or the control transfer).
     #[error("platform error: {0}")]
     Io(String),
 }

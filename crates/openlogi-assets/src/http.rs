@@ -65,13 +65,17 @@ enum AssetLocation {
     },
 }
 
+/// Outcome of a cache-checked fetch ([`AssetClient::fetch_entry_if_stale`]).
 #[derive(Debug)]
 pub enum FetchOutcome {
+    /// The on-disk file already matched the registry `sha256`; no download.
     CacheHit,
+    /// The file was (re)downloaded; carries the byte count written.
     Fetched { bytes: usize },
 }
 
 impl AssetClient {
+    /// Build a client for `base` (e.g. `https://assets.openlogi.org`).
     #[must_use]
     pub fn new(base: &str) -> Self {
         Self {
@@ -117,6 +121,7 @@ impl AssetClient {
             .into()
     }
 
+    /// GET `<base>/index.json` and parse it.
     pub fn fetch_index(&self) -> Result<Index, AssetError> {
         Ok(self.fetch_index_raw()?.1)
     }
@@ -134,6 +139,7 @@ impl AssetClient {
         Ok((body, parsed))
     }
 
+    /// Fetch `<base>/index.json`, write it into `dir`, and return the parsed index.
     pub fn fetch_index_to_dir(&self, dir: &Path) -> Result<Index, AssetError> {
         let (raw, index) = self.fetch_index_raw()?;
         write_replace(&dir.join(INDEX_NAME), &raw)?;
@@ -261,6 +267,8 @@ pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, AssetErro
     })
 }
 
+/// Raw bytes of `path`. Avoid for very large files — held entirely in
+/// memory.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, AssetError> {
     fs::read(path).map_err(|source| AssetError::ReadFile {
         path: path.to_owned(),
@@ -307,11 +315,13 @@ pub(crate) fn write_replace(dst: &Path, bytes: &[u8]) -> Result<(), AssetError> 
     file.commit().map_err(fail)
 }
 
+/// Hex SHA-256 of an in-memory blob.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Streamed hex SHA-256 of `path`.
 pub fn sha256_of_file(path: &Path) -> Result<String, AssetError> {
     let fail = |source| AssetError::ReadFile {
         path: path.to_owned(),

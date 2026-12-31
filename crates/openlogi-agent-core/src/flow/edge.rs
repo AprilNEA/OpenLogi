@@ -18,6 +18,7 @@ pub use detector::{
 };
 pub use geometry::{DisplayRect, EdgeSegment, ExposedEdges};
 
+/// A point in the desktop coordinate space of [`DisplayRect`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DesktopPoint {
     /// Increases rightward.
@@ -26,11 +27,17 @@ pub struct DesktopPoint {
     pub y: f64,
 }
 
+/// A side of a display in a coordinate space where x increases rightward and y
+/// increases downward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EdgeSide {
+    /// The minimum-x side.
     Left,
+    /// The maximum-x side.
     Right,
+    /// The minimum-y side.
     Top,
+    /// The maximum-y side.
     Bottom,
 }
 

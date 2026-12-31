@@ -45,6 +45,7 @@ pub const PROTOCOL_VERSION: u32 = 47;
 /// for a hand-started helper, which then adopts whichever run answers first.
 pub const RUN_ENV: &str = "OPENLOGI_RUN";
 
+/// Why the agent refused to adopt the config currently on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigReloadError {
     /// Includes the path and TOML location when known.
@@ -60,6 +61,7 @@ pub struct ConfigReloadError {
 /// [`Agent`] trait methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InventoryHealth {
+    /// The first enumeration hasn't completed yet — the device set is unknown.
     Scanning,
     /// The inventory list is authoritative (an empty list really means no
     /// devices).
@@ -100,9 +102,12 @@ pub enum VirtualKeyboardStatus {
     /// the `com.apple.developer.hid.virtual.device` entitlement), is not armed
     /// yet, or removed it after it rejected a report.
     Unavailable,
+    /// macOS, and synthesized keys type on the device.
     Active,
 }
 
+/// Agent health the GUI surfaces: the Accessibility gate, whether the hook is
+/// live, the autostart toggle state, and enumeration progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -112,15 +117,19 @@ pub struct AgentStatus {
     pub accessibility_granted: bool,
     pub hook_installed: bool,
     pub launch_at_login: bool,
+    /// See [`InventoryHealth`]; the GUI picks its empty-state body off this.
     pub inventory: InventoryHealth,
     pub protocol_version: u32,
     pub agent_version: String,
+    /// Whether the agent process holds Input Monitoring (HID) access.
     pub input_monitoring_granted: bool,
     /// Covers the last enumeration tick. Paired with
     /// [`Self::input_monitoring_granted`] it distinguishes a missing grant from an
     /// exclusive open or a stale permission session.
     pub hid_open_failures: bool,
+    /// See [`SecureInput`].
     pub secure_input: SecureInput,
+    /// See [`VirtualKeyboardStatus`].
     pub virtual_keyboard: VirtualKeyboardStatus,
 }
 
@@ -148,13 +157,22 @@ impl AgentStatus {
 pub struct AgentSnapshot {
     pub status: AgentStatus,
     pub inventory: Vec<DeviceInventory>,
+    /// Recognized standalone raw-HID devices, kept separate from receiver
+    /// pairing inventories.
     pub standalone: Vec<StandaloneDevice>,
+    /// Whether at least one host camera stream is currently in use.
+    /// Runtime-only state used by camera-linked light rendering.
     pub camera_active: bool,
+    /// The pairing session the agent has open, if any. See [`PairingPhase`].
     pub pairing: Option<PairingPhase>,
+    /// Which application per-app profiles are resolving against. See
+    /// [`ForegroundApps`].
     pub foreground: ForegroundApps,
     /// Read over HID++ `0x1990`. A light reached only through its raw report
     /// reads nothing back and is not listed.
     pub lights: Vec<ObservedLight>,
+    /// Whether cross-machine Flow is enabled, and the coarse link state of
+    /// each configured peer. See [`FlowStatus`].
     pub flow: FlowStatus,
     /// Moves when the agent reloads any writer's save. The default revision until
     /// the agent first reloads the file. A client holding the file at another
@@ -162,8 +180,10 @@ pub struct AgentSnapshot {
     pub config_revision: ConfigRevision,
 }
 
+/// A standalone light as it reported itself to the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObservedLight {
+    /// The route the light is reached on, as in [`AgentSnapshot::standalone`].
     pub route: DeviceRoute,
     /// Read back when its watch began, after each of its notifications, and
     /// after each write OpenLogi made.
@@ -178,6 +198,7 @@ pub struct ObservedLight {
 /// and each change would publish a new observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowStatus {
+    /// The loaded config enables Flow.
     pub enabled: bool,
     /// In config order.
     pub peers: Vec<FlowPeerStatus>,
@@ -201,10 +222,14 @@ pub enum FlowEdgeOff {
     NoMouseHook,
 }
 
+/// One configured Flow peer and the state of its session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowPeerStatus {
+    /// The peer's name in `[[flow.peers]]`.
     pub name: FlowPeerName,
+    /// The peer's pinned identity key.
     pub public_key: FlowPublicKey,
+    /// The state of the application session with the peer.
     pub state: FlowLinkState,
 }
 
@@ -216,13 +241,17 @@ pub enum FlowLinkState {
     Connected,
     /// The QUIC connection stays open, but the peer's pongs are late.
     Degraded,
+    /// No Flow connection to the peer exists.
     Lost,
 }
 
+/// This computer's Flow identity: what another computer shows and pins for
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowIdentity {
     /// This computer's host name.
     pub machine_name: String,
+    /// The key other computers pin for this one.
     pub public_key: FlowPublicKey,
 }
 
@@ -233,7 +262,9 @@ pub struct FlowIdentity {
 pub struct FlowPairingPeer {
     /// Possibly empty.
     pub name: String,
+    /// The computer's Flow identity key.
     pub public_key: FlowPublicKey,
+    /// The operating system the computer runs.
     pub platform: FlowPlatform,
 }
 
@@ -242,8 +273,11 @@ pub struct FlowPairingPeer {
 pub enum FlowPlatform {
     /// The computer did not say, or named a platform this build does not know.
     Unknown,
+    /// macOS.
     Macos,
+    /// Windows.
     Windows,
+    /// Linux, on X11 or Wayland.
     Linux,
 }
 
@@ -263,23 +297,18 @@ pub enum FlowPairTarget {
 /// Append new variants only: the enum crosses the bincode IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowPairingPhase {
+    /// Pairing is open and no other computer with pairing open is found.
     Searching,
     /// In the order they appeared.
     Found(Vec<FlowPairingPeer>),
     /// Also while another computer is connecting to this one. `peer` is `None`
     /// until an address answers.
-    Connecting {
-        peer: Option<FlowPairingPeer>,
-    },
+    Connecting { peer: Option<FlowPairingPeer> },
     /// `code` is six ASCII digits.
-    ShowingCode {
-        peer: FlowPairingPeer,
-        code: String,
-    },
-    WaitingForPeer {
-        peer: FlowPairingPeer,
-        code: String,
-    },
+    ShowingCode { peer: FlowPairingPeer, code: String },
+    /// This computer's user confirmed `code`; the other computer's user has
+    /// not yet.
+    WaitingForPeer { peer: FlowPairingPeer, code: String },
     /// The agent saved the computer in `config.toml` as the `[[flow.peers]]`
     /// entry `name`, with no screen edge.
     Paired {
@@ -298,6 +327,7 @@ pub enum FlowPairingPhase {
 /// Append new variants only: the enum crosses the bincode IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowPairingFailure {
+    /// The other computer's user cancelled or declined.
     PeerCancelled,
     /// The other computer reported that the codes differ, or its reply did
     /// not match what it had committed to.
@@ -307,15 +337,16 @@ pub enum FlowPairingFailure {
     TimedOut,
     /// Also when the address did not resolve.
     Unreachable,
+    /// The other computer is pairing with another computer.
     PeerBusy,
     /// One of the two computers needs an update.
     IncompatibleVersion,
     /// The connection closed, or the other computer broke the pairing
     /// protocol, before both users confirmed.
     ConnectionLost,
-    SaveFailed {
-        message: String,
-    },
+    /// Both users confirmed, but this computer could not save the other in
+    /// `config.toml`.
+    SaveFailed { message: String },
 }
 
 /// Progress after an accepted command shows in [`FlowStatus::pairing`].
@@ -323,14 +354,16 @@ pub enum FlowPairingFailure {
 /// Append new variants only: the enum crosses the bincode IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlowPairingCommandError {
+    /// Pairing is not open.
     NotStarted,
+    /// A pairing attempt is already in progress.
     Busy,
+    /// The key is not among the computers [`FlowPairingPhase::Found`] lists.
     UnknownPeer,
+    /// No code is waiting for this computer's answer.
     NothingToConfirm,
     /// The Flow identity or the pairing endpoint is unavailable.
-    Unavailable {
-        message: String,
-    },
+    Unavailable { message: String },
 }
 
 /// The user set these controls in the GUI without a write to the light. A
@@ -340,22 +373,28 @@ pub struct ChosenLight {
     /// The `[lights.<key>]` config key, which names the light whether it is
     /// online or not.
     pub device: String,
+    /// The user set the power.
     pub power: bool,
+    /// The user set the brightness.
     pub brightness: bool,
+    /// The user set the colour temperature.
     pub temperature: bool,
 }
 
+/// A save of the GUI, which [`Agent::reload_saved_config`] reloads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedConfig {
     /// The revision that the GUI wrote. A file at another revision was edited
     /// after the save, so the agent loads it as [`Agent::reload_config`] does.
     pub revision: ConfigRevision,
+    /// The controls of lights the user set in the save without a write.
     pub chosen: Vec<ChosenLight>,
 }
 
 /// Variants are append-only because this type crosses the IPC boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SavedConfigVerdict {
+    /// The agent read the exact revision the GUI saved.
     Accepted,
     /// The agent applied the external revision without restoring the GUI's
     /// older save.
@@ -403,12 +442,13 @@ pub enum PairingPhase {
     Searching,
     /// Bolt only, in discovery order.
     Found(Vec<FoundDevice>),
+    /// A discovered device was picked; the agent is driving the receiver.
     Pairing,
     /// Bolt only.
     Passkey(PasskeyMethod),
-    Paired {
-        slot: u8,
-    },
+    /// A device paired into `slot`.
+    Paired { slot: u8 },
+    /// The session ended without pairing.
     Failed(PairingFailure),
 }
 
@@ -424,9 +464,12 @@ pub const OBSERVE_HOLD: Duration = Duration::from_secs(20);
 /// waiting out the hold for a change that already happened.
 pub type Generation = u64;
 
+/// The agent's observable state together with the generation it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
+    /// See [`Generation`]. Pass it back to the next [`Agent::observe`].
     pub generation: Generation,
+    /// The complete state at that generation — never a delta.
     pub snapshot: AgentSnapshot,
 }
 
@@ -446,21 +489,21 @@ pub struct FoundDevice {
 /// [`Agent`] trait methods.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PairingFailure {
-    Hid {
-        message: String,
-    },
+    /// The HID transport returned an error.
+    Hid { message: String },
     /// No connected receiver supports pairing.
     ReceiverNotFound,
-    Register {
-        message: String,
-    },
+    /// HID++ receiver register access failed.
+    Register { message: String },
+    /// The device or receiver did not complete pairing before its deadline.
     Timeout,
     /// The receiver reported a protocol-level pairing error code.
-    Device {
-        code: u8,
-    },
+    Device { code: u8 },
+    /// The user cancelled the pairing session.
     Cancelled,
+    /// The agent could not obtain exclusive receiver ownership for pairing.
     ReceiverBusy,
+    /// The pairing watcher is unavailable inside the agent process.
     WatcherUnavailable,
     /// No longer produced by the agent: a restart is now visible as the absence
     /// of a session in [`PairingPhase`], so nothing has to synthesize this. The
@@ -468,9 +511,13 @@ pub enum PairingFailure {
     AgentRestarted,
     /// The agent could not store its exclusive receiver ownership lease.
     ReceiverAccessUnavailable,
+    /// A pairing session is already active.
     AlreadyActive,
+    /// The GUI asked to pair an address that is not in the current discovery cache.
     UnknownDevice,
+    /// There is no pairing session to receive this command.
     NoActiveSession,
+    /// The receiver has no free slot.
     ReceiverFull,
 }
 
@@ -482,10 +529,15 @@ pub enum PairingFailure {
 /// [`Agent`] trait methods.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PairingCommandError {
+    /// A pairing session is already active.
     AlreadyActive,
+    /// The agent could not obtain exclusive receiver ownership for pairing.
     ReceiverBusy,
+    /// The pairing watcher is unavailable inside the agent process.
     WatcherUnavailable,
+    /// The GUI asked to pair an address that is not in the current discovery cache.
     UnknownDevice,
+    /// There is no pairing session to receive this command.
     NoActiveSession,
 }
 
@@ -528,14 +580,15 @@ impl From<PairingError> for PairingFailure {
 /// Mirrors `openlogi_hid::PairingEvent` in a wire-safe form.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PairingUpdate {
+    /// Discovery (Bolt) / the pairing lock (Unifying) is open.
     Searching,
     /// Bolt only.
     DeviceFound(FoundDevice),
     /// Bolt only.
     Passkey(PasskeyMethod),
-    Paired {
-        slot: u8,
-    },
+    /// A device paired into `slot`.
+    Paired { slot: u8 },
+    /// The flow ended without pairing a device.
     Failed(PairingFailure),
 }
 
@@ -554,6 +607,7 @@ pub enum MonitorEvent {
     CaptureInterrupted,
 }
 
+/// Non-executable presentation data for one populated Actions Ring slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionRingPresentation {
     /// Localization key or user-defined label.
@@ -566,14 +620,17 @@ pub struct ActionRingPresentation {
     pub icon: ActionRingIcon,
 }
 
+/// One request for the overlay helper to display an Actions Ring.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionRingInvocation {
+    /// Opaque session identity used by hover/activate/cancel commands.
     pub session_id: u64,
     /// Executable actions never cross into the overlay helper and remain in the
     /// agent-owned session.
     pub slots: BTreeMap<ActionRingSlot, ActionRingPresentation>,
     /// `None` to follow the overlay host's system locale.
     pub language: Option<String>,
+    /// How large the overlay draws this ring.
     pub size: ActionRingSize,
 }
 
@@ -583,14 +640,17 @@ pub struct ActionRingInvocation {
 /// helper whose only job is to paint a ring the instant a button goes down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RingObservation {
+    /// See [`Generation`]. Pass it back to the next [`Agent::observe_action_ring`].
     pub generation: Generation,
     /// `None` is also how a dismissal arrives, so there is no "closed" message
     /// to invent.
     pub invocation: Option<ActionRingInvocation>,
 }
 
+/// A transient keyboard backlight level indicator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BacklightObservation {
+    /// Generation of this observation on the backlight channel.
     pub generation: Generation,
     /// Zero is off.
     pub current_level: u8,
@@ -603,6 +663,7 @@ pub struct BacklightObservation {
 /// The agent owns how long the indicator shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyObservation {
+    /// See [`Generation`]. Pass it back to the next [`Agent::observe_lock_keys`].
     pub generation: Generation,
     /// `None` is also how the indicator ends.
     pub shown: Option<LockKeyChange>,
@@ -610,9 +671,12 @@ pub struct LockKeyObservation {
     pub language: Option<String>,
 }
 
+/// A lock key that a keyboard reported turning on or off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyChange {
+    /// The key that changed.
     pub key: LockKey,
+    /// Whether the key is now on.
     pub engaged: bool,
 }
 
@@ -627,15 +691,18 @@ pub enum NoticeKind {
         name: Option<String>,
         /// For that fallback name.
         kind: DeviceKind,
+        /// The reading that made the battery low.
         battery: BatteryInfo,
     },
 }
 
+/// One notice the overlay is showing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
     /// Unique among the notices of one agent run, so a notice that is still
     /// showing keeps its place while others come and go.
     pub id: u64,
+    /// What the notice says.
     pub kind: NoticeKind,
 }
 
@@ -644,6 +711,7 @@ pub struct Notice {
 /// is still current.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeObservation {
+    /// See [`Generation`]. Pass it back to the next [`Agent::observe_notices`].
     pub generation: Generation,
     /// Oldest first. Empty is also how the last one ends.
     pub notices: Vec<Notice>,
@@ -656,6 +724,7 @@ pub struct NoticeObservation {
 pub enum ActionRingCommandError {
     /// Replaced, cancelled, expired, or never existed.
     SessionNotFound,
+    /// The selected position has no action.
     SlotEmpty,
 }
 
@@ -664,6 +733,7 @@ pub enum ActionRingCommandError {
 pub enum ClientKind {
     /// The only kind whose declaration arms a dormant agent.
     Gui,
+    /// The `openlogi` CLI reading a snapshot; served without arming.
     Cli,
     /// Served without arming — one that connects on its own is an orphan of a
     /// previous run.
@@ -682,19 +752,25 @@ pub trait Agent {
     /// is replaced, so strict equality plus a clean refusal is the whole
     /// contract (see [`PROTOCOL_VERSION`]).
     async fn protocol_version() -> u32;
+    /// Accessibility / hook / autostart state for the GUI gate + settings.
     async fn status() -> AgentStatus;
+    /// Latest device inventory snapshot.
     async fn inventory() -> Vec<DeviceInventory>;
     /// A saved light value that differs from the one the agent had replaces a
     /// change made on the light, as a hand edit does.
     async fn reload_config() -> Result<(), ConfigReloadError>;
+    /// Apply a DPI value to `route` now (slider preview / commit).
     async fn set_dpi(route: DeviceRoute, dpi: Dpi) -> Result<(), WriteError>;
+    /// Apply a lighting config to `route` now.
     async fn set_lighting(route: DeviceRoute, lighting: Lighting) -> Result<(), WriteError>;
+    /// Apply a full SmartShift config to `route` now.
     async fn set_smartshift(route: DeviceRoute, status: SmartShiftStatus)
     -> Result<(), WriteError>;
     /// A permanent error (`FeatureUnsupported` / `EmptyDpiList`) reaches the GUI
     /// intact so it can stop re-probing a device that genuinely lacks the
     /// feature.
     async fn read_dpi(route: DeviceRoute) -> Result<DpiInfo, WriteError>;
+    /// Read the current SmartShift config from `route`.
     async fn read_smartshift(route: DeviceRoute) -> Result<SmartShiftStatus, WriteError>;
     /// Prompts from the agent, so the system dialog names the agent — the
     /// actually-trusted binary — rather than the GUI.
@@ -705,6 +781,7 @@ pub trait Agent {
     async fn start_pairing(selector: ReceiverSelector) -> Result<(), PairingCommandError>;
     /// Bolt: `address` is one that [`PairingPhase::Found`] lists.
     async fn pair_device(address: [u8; 6]) -> Result<(), PairingCommandError>;
+    /// Abort the in-progress pairing session.
     async fn cancel_pairing() -> Result<(), PairingCommandError>;
     /// `None` when the agent's hold window elapses with no event.
     ///
@@ -721,6 +798,7 @@ pub trait Agent {
     /// panel or died), so there is no explicit stop. Its position is retained
     /// before the Actions Ring methods appended by protocol v13/v14.
     async fn poll_event_monitor() -> Vec<MonitorEvent>;
+    /// Apply a semantic standalone-light command to a raw HID route.
     async fn set_light(route: DeviceRoute, command: LightCommand) -> Result<(), WriteError>;
     /// Overrides a camera-linked light until the next aggregate camera-use
     /// transition.
@@ -741,6 +819,7 @@ pub trait Agent {
         session_id: u64,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError>;
+    /// Close a ring without executing an action.
     async fn action_ring_cancel(session_id: u64);
     /// The Actions Ring overlay latches this identity of the agent *run* and exits
     /// when it changes, so a helper orphaned by an agent restart yields the
@@ -772,8 +851,11 @@ pub trait Agent {
     /// never declares — it speaks only [`Agent::protocol_version`] — and so never
     /// arms.
     async fn declare_client(kind: ClientKind);
+    /// Read the current HiResWheel reporting mode from `route`.
     async fn read_wheel(route: DeviceRoute) -> Result<ScrollWheelMode, WriteError>;
+    /// Read the current keyboard-backlight state from `route`.
     async fn read_backlight(route: DeviceRoute) -> Result<BacklightState, WriteError>;
+    /// Read the current keyboard Fn-lock state from `route`.
     async fn read_fn_lock(route: DeviceRoute) -> Result<FnLockState, WriteError>;
     /// Answers with the state the keyboard echoes back, so the GUI shows what the
     /// keyboard took rather than what it asked for.
@@ -860,7 +942,9 @@ pub trait Agent {
         route: DeviceRoute,
         force: u16,
     ) -> Result<ForceSensingInfo, WriteError>;
+    /// Read raw Disable Keys capabilities and current state for `route`.
     async fn read_disable_keys(route: DeviceRoute) -> Result<DisableKeysState, WriteError>;
+    /// Replace the desired known disabled-key set for `route`.
     async fn set_disable_keys(
         route: DeviceRoute,
         desired: DisableKeysMask,
@@ -873,6 +957,7 @@ pub trait Agent {
         saved: SavedConfig,
     ) -> Result<SavedConfigVerdict, ConfigReloadError>;
 
+    /// Read a G-series mouse's onboard memory.
     async fn read_onboard(route: DeviceRoute) -> Result<OnboardState, WriteError>;
 
     /// `host` is zero-based. HID++ `0x1814 ChangeHost`.

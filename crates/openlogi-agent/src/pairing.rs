@@ -67,6 +67,7 @@ impl PublishedSession {
     }
 }
 
+/// Owns the pairing watcher and translates its event stream for the IPC layer.
 pub struct PairingManager {
     ctrl: mpsc::UnboundedSender<PairingControl>,
     updates: Mutex<mpsc::UnboundedReceiver<PairingUpdate>>,
@@ -91,6 +92,7 @@ impl PairingManager {
         }
     }
 
+    /// Begin a session: forget the previous discovery, pause capture, then start.
     pub async fn start(&self, selector: ReceiverSelector) -> Result<(), PairingCommandError> {
         if !self.shared.device_io.allows_io() {
             return Err(PairingCommandError::ReceiverBusy);
@@ -150,6 +152,7 @@ impl PairingManager {
         }
     }
 
+    /// Pair with a previously discovered device by address.
     pub fn pair(&self, address: [u8; 6]) -> Result<(), PairingCommandError> {
         let result = self.session.transition(|owner| {
             owner.select(address, |session, device| {

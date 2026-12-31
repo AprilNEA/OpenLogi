@@ -48,6 +48,7 @@ fn overlay_command(binary: &Path, run: Run) -> Command {
     command
 }
 
+/// Start the overlay supervisor on a dedicated thread.
 pub fn spawn() {
     let Some(binary) = overlay_binary_path() else {
         warn!("Actions Ring overlay binary not found — overlay disabled");

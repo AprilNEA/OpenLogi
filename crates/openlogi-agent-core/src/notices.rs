@@ -18,6 +18,7 @@ use openlogi_ipc::{Generation, Notice, NoticeKind, NoticeObservation, OBSERVE_HO
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+/// How long a notice shows.
 pub const NOTICE_LIFETIME: Duration = Duration::from_secs(8);
 
 const RECHARGED_PERCENT: u8 = 30;
@@ -34,6 +35,7 @@ enum Locale {
     Set(Option<String>),
 }
 
+/// The notices the overlay should be showing, and the cell it observes.
 pub struct NoticeBoard {
     next_id: AtomicU64,
     posted: Mutex<Vec<Posted>>,
@@ -57,6 +59,8 @@ impl Default for NoticeBoard {
 }
 
 impl NoticeBoard {
+    /// Show `kind` for [`NOTICE_LIFETIME`], in the UI locale `language`
+    /// (`None` follows the overlay host's system locale).
     pub fn post(&self, kind: NoticeKind, language: Option<String>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let now = Instant::now();
@@ -71,6 +75,9 @@ impl NoticeBoard {
         self.publish(&posted, Locale::Set(language));
     }
 
+    /// Serve one [`Agent::observe_notices`](openlogi_ipc::Agent::observe_notices):
+    /// answer once the notices differ from generation `since`, including when
+    /// one ends, or with the unchanged notices after [`OBSERVE_HOLD`].
     pub async fn observe(&self, since: Generation) -> NoticeObservation {
         let hold_ends = Instant::now() + OBSERVE_HOLD;
         let mut rx = self.published.subscribe();

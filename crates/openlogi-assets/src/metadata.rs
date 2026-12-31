@@ -115,6 +115,7 @@ pub struct Point {
 }
 
 impl Metadata {
+    /// Load and parse a metadata JSON file from disk.
     pub fn load_from(path: &Path) -> Result<Self, AssetError> {
         http::load_json(path)
     }
@@ -125,6 +126,7 @@ impl Metadata {
         self.images.first().map(|i| i.origin)
     }
 
+    /// The image entry for `key`.
     #[must_use]
     pub fn image(&self, key: &str) -> Option<&ImageEntry> {
         self.images.iter().find(|i| i.key == key)

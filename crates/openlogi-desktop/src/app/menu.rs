@@ -70,6 +70,7 @@ impl RootPlugin for WindowActions {
     }
 }
 
+/// Wire global action handlers, key equivalents, and publish the menu bar.
 pub fn install(cx: &mut App) {
     Root::register_plugin(cx, |_, _| WindowActions);
     #[cfg(target_os = "macos")]

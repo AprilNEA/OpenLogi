@@ -38,6 +38,9 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+/// Reconcile the agent's autostart state with `enabled`.
+///
+/// Reconciles never overlap; a second caller waits for the first to finish.
 pub fn reconcile(enabled: bool) {
     serialized(|| reconcile_unlocked(enabled));
 }

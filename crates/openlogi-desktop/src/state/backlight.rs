@@ -20,8 +20,11 @@ use super::{AppState, StateEvent};
 /// anything.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DurationSteps {
+    /// The short timers Logi Options+ offers by default.
     #[default]
     Short,
+    /// The short timers plus the longer steps, up to the two hours `0x1982`
+    /// stores.
     Extended,
 }
 
@@ -41,6 +44,7 @@ impl DurationSteps {
         }
     }
 
+    /// Whether `seconds` is one of the steps this choice shows.
     #[must_use]
     pub const fn contains(self, seconds: u16) -> bool {
         match self {
@@ -65,6 +69,8 @@ const fn listed(seconds: u16, steps: &[u16]) -> bool {
 }
 
 impl AppState {
+    /// Whether the active device reports a backlight control (HID++
+    /// `0x1982`).
     #[must_use]
     pub fn current_backlight_supported(&self) -> bool {
         self.current_record()
@@ -72,6 +78,7 @@ impl AppState {
             .is_some_and(|capabilities| capabilities.backlight)
     }
 
+    /// What is known of the active keyboard's backlight.
     #[must_use]
     pub fn current_backlight_load(&self) -> BacklightLoad {
         self.current_record()
@@ -148,11 +155,13 @@ impl AppState {
         StateEvent::BacklightChanged(key.clone()).into()
     }
 
+    /// Which timer steps the backlight card is showing.
     #[must_use]
     pub fn duration_steps(&self) -> DurationSteps {
         self.duration_steps
     }
 
+    /// Show or hide timers past 30 seconds. Writes nothing to the keyboard.
     pub fn set_duration_steps(&mut self, steps: DurationSteps) -> StateEvents {
         self.duration_steps = steps;
         self.for_current_device(StateEvent::BacklightChanged)

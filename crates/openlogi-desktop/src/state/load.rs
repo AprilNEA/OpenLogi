@@ -5,11 +5,17 @@ use openlogi_core::hid::{
     OnboardState, PointerSpeed, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
 };
 
+/// State projected from an swr-backed device query: unqueried, in flight,
+/// resolved, transiently failed, or permanently unsupported.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Load<T> {
+    /// The selected device has not been queried yet. Also what a device
+    /// nobody has asked about reads as.
     #[default]
     Unknown,
+    /// A background HID++ read is in flight.
     Loading,
+    /// The device reported its value.
     Ready(T),
     /// Transient errors (read timeouts, busy device) exhausted the retry budget.
     /// Distinct from [`Self::Unsupported`] because the device may well support
@@ -19,6 +25,7 @@ pub enum Load<T> {
     Unsupported(String),
 }
 
+/// Per-device DPI capability load state. See [`Load`].
 pub type DpiLoad = Load<Arc<DpiInfo>>;
 
 /// HID++ `0x2111`.
@@ -46,6 +53,7 @@ pub type BacklightLoad = Load<Arc<BacklightState>>;
 /// the read is the only record.
 pub type EasySwitchLoad = Load<Arc<EasySwitchHosts>>;
 
+/// Per-device Disable Keys capability/current-state load.
 pub type DisableKeysLoad = Load<Arc<DisableKeysState>>;
 
 pub type OnboardLoad = Load<Arc<OnboardState>>;

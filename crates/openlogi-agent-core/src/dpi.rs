@@ -8,7 +8,9 @@ use openlogi_hid::{DeviceRoute, Dpi, DpiCapabilities};
 /// selection — the same behavior the runtime had when this was a single state.
 #[derive(Debug, Clone, Default)]
 pub struct DpiCycles {
+    /// Config key of the GUI-selected device (the OS hook's dispatch target).
     pub selected: Option<String>,
+    /// One cycle state per online device, keyed by config key.
     pub by_key: HashMap<String, DpiCycleState>,
 }
 
@@ -19,6 +21,8 @@ impl DpiCycles {
         self.by_key.get_mut(key)
     }
 
+    /// The config key, DPI and write target of a held DPI shift on `key`
+    /// (same fallback as [`Self::state_for`]).
     #[must_use]
     pub fn target_for_shift(&self, key: Option<&str>) -> Option<(&str, Dpi, DeviceRoute)> {
         let key = key.or(self.selected.as_deref())?;
@@ -26,11 +30,14 @@ impl DpiCycles {
         Some((key, state.lowest()?, state.target.clone()?))
     }
 
+    /// The DPI config or an action last set on `key`'s sensor, when known.
     #[must_use]
     pub fn current(&self, key: &str) -> Option<Dpi> {
         self.by_key.get(key)?.current
     }
 
+    /// `key`'s mouse was set back to its saved `dpi`; see
+    /// [`DpiCycleState::reapplied`].
     pub fn reapplied(&mut self, key: &str, dpi: Dpi) {
         if let Some(state) = self.by_key.get_mut(key) {
             state.reapplied(dpi);
@@ -110,6 +117,9 @@ pub struct DpiCycleState {
 }
 
 impl DpiCycleState {
+    /// Advance to the next preset (wrapping last → first) and return the new
+    /// DPI + the device target to write to. Returns `None` if `presets` is
+    /// empty.
     pub fn cycle(&mut self) -> Option<(Dpi, Option<DeviceRoute>)> {
         if self.presets.is_empty() {
             return None;
@@ -118,6 +128,8 @@ impl DpiCycleState {
         Some(self.select())
     }
 
+    /// Jump to preset `i`, clamping to the list length. Returns the DPI +
+    /// target, or `None` if `presets` is empty.
     pub fn set(&mut self, i: usize) -> Option<(Dpi, Option<DeviceRoute>)> {
         if self.presets.is_empty() {
             return None;
@@ -126,12 +138,14 @@ impl DpiCycleState {
         Some(self.select())
     }
 
+    /// Steps one preset up, stopping at the last.
     pub fn step_up(&mut self) -> Option<(Dpi, Option<DeviceRoute>)> {
         let last = self.presets.len().checked_sub(1)?;
         self.index = (self.index + 1).min(last);
         Some(self.select())
     }
 
+    /// Steps one preset down, stopping at the first.
     pub fn step_down(&mut self) -> Option<(Dpi, Option<DeviceRoute>)> {
         self.presets.len().checked_sub(1)?;
         self.index = self.index.saturating_sub(1);
@@ -150,6 +164,8 @@ impl DpiCycleState {
         Some(self.select())
     }
 
+    /// Steps to the highest preset below `reading`, stopping at the lowest;
+    /// see [`Self::step_up_from`].
     pub fn step_down_from(&mut self, reading: Dpi) -> Option<(Dpi, Option<DeviceRoute>)> {
         let reading = self.normalize(reading);
         let dpis = self.normalized_presets();
@@ -167,6 +183,7 @@ impl DpiCycleState {
             .collect()
     }
 
+    /// The lowest preset, which a held DPI shift drops to.
     #[must_use]
     pub fn lowest(&self) -> Option<Dpi> {
         let low = self.presets.iter().copied().min()?;

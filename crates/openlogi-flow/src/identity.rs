@@ -3,9 +3,12 @@ use crate::proto::openlogi::flow::v1::{
 };
 use thiserror::Error;
 
+/// A validated device identifier in its canonical wire representation.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum CanonicalDeviceIdentifier {
+    /// A serial number represented by its exact UTF-8 bytes.
     Serial(String),
+    /// A HID++ unit ID represented canonically as a 32-bit value.
     UnitId(u32),
     /// In transmission order (most-significant byte first).
     BluetoothAddress([u8; 6]),
@@ -18,16 +21,19 @@ impl CanonicalDeviceIdentifier {
         Self::Serial(serial.into())
     }
 
+    /// Creates a canonical HID++ unit-ID identifier.
     #[must_use]
     pub const fn unit_id(unit_id: u32) -> Self {
         Self::UnitId(unit_id)
     }
 
+    /// Creates a canonical Bluetooth-address identifier from MSB-first bytes.
     #[must_use]
     pub const fn bluetooth_address(address: [u8; 6]) -> Self {
         Self::BluetoothAddress(address)
     }
 
+    /// Returns the generated protocol identifier kind.
     #[must_use]
     pub const fn kind(&self) -> IdentifierKind {
         match self {
@@ -37,6 +43,7 @@ impl CanonicalDeviceIdentifier {
         }
     }
 
+    /// Returns this identifier's canonical wire bytes.
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
         match self {
@@ -95,20 +102,29 @@ impl From<CanonicalDeviceIdentifier> for WireDeviceIdentifier {
     }
 }
 
+/// A validation error for a generated device identifier.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum DeviceIdentifierError {
+    /// The required identifier kind was omitted.
     #[error("identifier kind is unspecified")]
     UnspecifiedKind,
+    /// The identifier kind is newer than this implementation understands.
     #[error("unknown identifier kind {0}")]
     UnknownKind(i32),
+    /// A serial identifier does not contain valid UTF-8.
     #[error("serial identifier is not valid UTF-8")]
     InvalidSerialUtf8,
+    /// A serial identifier contains no bytes and cannot identify a device.
     #[error("serial identifier is empty")]
     EmptySerial,
+    /// A fixed-width identifier has a noncanonical byte count.
     #[error("{kind:?} identifier must be {expected} bytes, received {actual}")]
     InvalidLength {
+        /// The kind whose value was malformed.
         kind: IdentifierKind,
+        /// The canonical byte count.
         expected: usize,
+        /// The supplied byte count.
         actual: usize,
     },
 }

@@ -21,9 +21,11 @@ use crate::hardware::known_unit;
 /// The agent binary owns the reload, since it also restyles its menu-bar item
 /// and reconciles its launch at login.
 pub trait ConfigReload: Send + Sync {
+    /// Load `config.toml` into the running agent.
     fn reload_config_file(&self) -> impl Future<Output = Result<(), ConfigReloadError>> + Send;
 }
 
+/// Why a setting was not changed and saved.
 #[derive(Debug, Error)]
 pub enum SettingError {
     /// Also when the agent knows another device there than the one the change is
@@ -42,6 +44,7 @@ pub enum SettingError {
     /// the setting it took.
     #[error("config.toml was not saved: {0}")]
     NotSaved(ConfigError),
+    /// `config.toml` was saved, but the agent did not reload it.
     #[error("config.toml was saved, but the agent did not reload it: {}", .0.message)]
     NotReloaded(ConfigReloadError),
 }
@@ -51,10 +54,14 @@ pub enum SettingError {
 /// ID, which a device never probed has, tells no device apart.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RoutedDevice {
+    /// Where the agent reads and writes the device.
     pub route: DeviceRoute,
+    /// Its `0x0003` unit ID.
     pub unit: [u8; 4],
 }
 
+/// Changes, saves and reloads the settings of the devices the agent knows.
+/// Cheap to clone.
 #[derive(Clone)]
 pub struct DeviceSettings<R> {
     orchestrator: Arc<Mutex<Orchestrator>>,
@@ -65,6 +72,8 @@ pub struct DeviceSettings<R> {
 }
 
 impl<R: ConfigReload> DeviceSettings<R> {
+    /// Change the settings of the devices `orchestrator` knows, writing them
+    /// through `shared` and reloading the user's config through `reload`.
     #[must_use]
     pub fn new(orchestrator: Arc<Mutex<Orchestrator>>, shared: SharedHandles, reload: R) -> Self {
         Self {
@@ -83,6 +92,8 @@ impl<R: ConfigReload> DeviceSettings<R> {
         }
     }
 
+    /// Set the DPI of the mouse `device` — one of its `dpi_presets`, or any
+    /// other value it supports — and save it.
     pub async fn set_dpi(&self, device: &RoutedDevice, dpi: Dpi) -> Result<(), SettingError> {
         let (edit, online) = self.stage(device, DeviceSetting::Dpi(dpi)).await?;
         if online {
@@ -91,6 +102,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.save(edit).await
     }
 
+    /// Set the SmartShift wheel of the mouse `device` and save it.
     pub async fn set_smartshift(
         &self,
         device: &RoutedDevice,

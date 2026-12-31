@@ -13,12 +13,16 @@ use tracing::warn;
 
 type WorkerBody = Box<dyn FnOnce(Runtime) + Send>;
 
+/// Whether a watcher manager acknowledged that it no longer owns live
+/// firmware-writing tasks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopOutcome {
+    /// The manager completed its requested graceful stop.
     Stopped,
     /// The manager ended through another control-plane channel before it could
     /// perform the requested graceful stop.
     Unclean,
+    /// The manager thread ended without sending its acknowledgement.
     CompletionLost,
 }
 
@@ -30,12 +34,14 @@ pub(super) enum ManagerCompletion {
 }
 
 impl StopOutcome {
+    /// Whether the manager explicitly acknowledged that it stopped.
     #[must_use]
     pub const fn is_stopped(self) -> bool {
         matches!(self, Self::Stopped)
     }
 }
 
+/// Process-lifecycle handle for one HID++ watcher manager.
 pub struct WatcherHandle {
     stop: oneshot::Sender<()>,
     done: oneshot::Receiver<ManagerCompletion>,

@@ -28,6 +28,7 @@ pub(super) const LABEL_H: f32 = 56.;
 
 const LABEL_GAP: f32 = 12.;
 
+/// Whether label cards occupy one or both sides of the device render.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelDistribution {
     LeftOnly,
@@ -304,6 +305,8 @@ fn left_side_count(count: usize, distribution: LabelDistribution) -> usize {
     }
 }
 
+/// Whether `count` labels of `card_h` fit `room_h` with every gap between
+/// them kept, on their busier side.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a side holds a handful of cards — well within f32 mantissa"

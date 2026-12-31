@@ -49,9 +49,12 @@ fn receive_command<T>(
     )
 }
 
+/// Which way a keypad page action turns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageTurn {
+    /// [`Action::PreviousKeypadPage`].
     Previous,
+    /// [`Action::NextKeypadPage`].
     Next,
 }
 
@@ -59,15 +62,24 @@ pub enum PageTurn {
 /// `device_key` is `None` when the source does not know the pressing device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionRequest {
+    /// Open the Actions Ring ([`Action::ShowActionsRing`]).
     ShowActionsRing {
+        /// The pressing device.
         device_key: Option<String>,
     },
+    /// A button whose press opened the Actions Ring was released.
     ActionsRingTriggerReleased,
+    /// Turn the pressing keypad's binding page.
     TurnKeypadPage {
+        /// The pressing device.
         device_key: Option<String>,
+        /// Which way.
         turn: PageTurn,
     },
+    /// Move the pressing device to Easy-Switch `slot`
+    /// ([`Action::easy_switch_host`]).
     SwitchHost {
+        /// The pressing device.
         device_key: Option<String>,
         /// Zero-based.
         slot: u8,
@@ -76,6 +88,7 @@ pub enum ActionRequest {
     /// and clients read the mouse's settings again instead of showing what they
     /// read before (#2425).
     SettingsWritten {
+        /// The mouse written.
         route: DeviceRoute,
     },
 }
@@ -763,6 +776,8 @@ impl ButtonEventHandler {
     }
 }
 
+/// Runtime dependencies shared by every action source: the OS hook, HID++
+/// controls, keyboard capture, and Actions Ring slot activation.
 #[derive(Clone)]
 pub struct ActionDispatcher {
     executor: ActionExecutor,
@@ -777,6 +792,7 @@ pub struct ActionRuntime {
 }
 
 impl ActionRuntime {
+    /// Build the action executor and its source-independent button worker.
     pub fn new(
         dpi_cycle: Arc<RwLock<DpiCycles>>,
         pointer_speeds: Arc<PointerSpeeds>,
@@ -801,11 +817,13 @@ impl ActionRuntime {
         })
     }
 
+    /// Clone the non-owning dispatcher for hooks, watchers, and the IPC server.
     #[must_use]
     pub fn dispatcher(&self) -> ActionDispatcher {
         self.dispatcher.clone()
     }
 
+    /// Reject new button input, emit terminal cancellation, and join the worker.
     pub fn shutdown(&mut self) {
         let _ = self.buttons.shutdown();
     }

@@ -54,6 +54,7 @@ pub struct Hotspot {
 }
 
 impl Hotspot {
+    /// Returns the center point — convenient for leader lines.
     #[inline]
     #[must_use]
     pub fn center(&self) -> (f32, f32) {

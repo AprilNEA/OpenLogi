@@ -117,10 +117,12 @@ mod capture {
     use crate::StreamMode;
     use crate::capture_types::{CaptureError, Frame};
 
+    /// Stub: returns [`CaptureError::Unsupported`] on this platform.
     pub fn capture_frame(_unique_id: &str, _timeout: Duration) -> Result<Frame, CaptureError> {
         Err(CaptureError::Unsupported)
     }
 
+    /// Stub live stream (never yields a frame on this platform).
     pub struct CameraStream;
 
     impl CameraStream {
@@ -140,6 +142,7 @@ mod capture {
         }
     }
 
+    /// Stub: returns [`CaptureError::Unsupported`] on this platform.
     pub fn start_stream(
         _unique_id: &str,
         _mode: Option<StreamMode>,
@@ -147,16 +150,19 @@ mod capture {
         Err(CaptureError::Unsupported)
     }
 
+    /// Stub: camera access is never granted on this platform.
     #[must_use]
     pub fn camera_access_granted() -> bool {
         false
     }
 
+    /// Stub: camera permission is always undetermined on this platform.
     #[must_use]
     pub fn camera_authorization() -> crate::CameraAuthorization {
         crate::CameraAuthorization::Undetermined
     }
 
+    /// Stub: no consent prompt exists on this platform.
     pub fn request_camera_access() {}
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -169,26 +175,32 @@ pub use capture::{
 mod uvc {
     use crate::controls::{AutoToggle, CameraControl, CameraState, ControlError, ControlRange};
 
+    /// Stub: no UVC backend on this platform.
     pub fn control_range(_id: &str, _c: CameraControl) -> Result<ControlRange, ControlError> {
         Err(ControlError::Unsupported)
     }
 
+    /// Stub: no UVC backend on this platform.
     pub fn control_ranges(_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
         Ok(Vec::new())
     }
 
+    /// Stub: no UVC backend on this platform.
     pub fn read_camera_state(_id: &str) -> Result<CameraState, ControlError> {
         Ok(CameraState::default())
     }
 
+    /// Stub: no UVC backend on this platform.
     pub fn set_control(_id: &str, _c: CameraControl, _value: i32) -> Result<(), ControlError> {
         Err(ControlError::Unsupported)
     }
 
+    /// Stub: no UVC backend on this platform.
     pub fn set_auto(_id: &str, _t: AutoToggle, _on: bool) -> Result<(), ControlError> {
         Err(ControlError::Unsupported)
     }
 
+    /// Stub: no UVC backend on this platform.
     pub fn apply_settings(
         _id: &str,
         _autos: &[(AutoToggle, bool)],
@@ -237,6 +249,7 @@ pub use openlogi_device_registry::LOGITECH_VENDOR_ID as LOGITECH_VID;
 /// `Undetermined`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraAuthorization {
+    /// The process may open cameras.
     Granted,
     /// Also when the system restricts access.
     Denied,
@@ -244,8 +257,10 @@ pub enum CameraAuthorization {
     Undetermined,
 }
 
+/// A connected USB Video Class camera.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Camera {
+    /// Human-readable name, e.g. `"Logitech StreamCam"`.
     pub name: String,
     /// OS capture-layer identifier (AVFoundation `uniqueID`, DirectShow device
     /// path). May embed a USB location and so change when the camera is moved to
@@ -254,10 +269,13 @@ pub struct Camera {
     /// Port-stable, so preferred for persisted config keys via
     /// [`Self::config_key`].
     pub serial_number: Option<String>,
+    /// USB vendor id (`0x046d` for Logitech).
     pub vendor_id: u16,
+    /// USB product id (e.g. `0x0893` for the StreamCam).
     pub product_id: u16,
     /// Read from metadata only — no capture, no permission.
     pub max_resolution: Option<(u32, u32)>,
+    /// Highest supported frame rate (fps) across all formats, when known.
     pub max_fps: Option<u32>,
 }
 
@@ -286,6 +304,7 @@ impl Camera {
         }
     }
 
+    /// How this camera's pan and tilt controls move its picture.
     #[must_use]
     pub fn pan_tilt(&self) -> PanTilt {
         camera_pan_tilt(self.vendor_id, self.product_id)
@@ -320,6 +339,11 @@ pub const fn capture_supported() -> bool {
 #[cfg(target_os = "macos")]
 pub(crate) static USB_QUIESCE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Enumerate every connected **Logitech** UVC camera.
+///
+/// Non-Logitech cameras (the built-in FaceTime camera, virtual cameras, other
+/// vendors' webcams) are filtered out. Returns an empty list on platforms with
+/// no capture backend, or when no Logitech camera is attached.
 #[must_use]
 pub fn enumerate_cameras() -> Vec<Camera> {
     enumerate_all()

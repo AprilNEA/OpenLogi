@@ -217,6 +217,9 @@ fn persist_window_bounds(window: &Window, cx: &mut App) {
     }
 }
 
+/// Save the live main window's frame if it changed since the last write. Called
+/// once a second by the GUI runtime; closing the window also flushes via
+/// `on_window_should_close`.
 pub fn persist_bounds(cx: &mut App) {
     if !persistence_supported() {
         return;
@@ -261,6 +264,7 @@ fn window_options(cx: &App) -> (WindowOptions, Option<WindowState>) {
     (options, seeded)
 }
 
+/// Open the main window — or focus the one already open.
 pub fn open(cx: &mut App) {
     let entry = &cx.default_global::<WindowRegistry>().main;
     if matches!(entry, WindowSlot::Opening(_)) {

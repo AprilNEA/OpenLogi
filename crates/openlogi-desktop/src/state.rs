@@ -45,13 +45,17 @@ pub use load::{
 };
 pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 
+/// Result of confirming a SmartShift write by reading the value back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmartShiftWriteStatus {
+    /// The optimistic value is visible while the confirming read runs.
     Applying {
+        /// Value written optimistically.
         expected: SmartShiftStatus,
         /// Used to reject replies from older writes.
         write_id: u64,
     },
+    /// The device returned the value that was written.
     Confirmed,
     /// The confirming read failed, closed, or returned a different value.
     Failed,
@@ -115,14 +119,21 @@ pub(crate) mod tests;
 /// obvious from frame one.
 pub const DEFAULT_DPI: Dpi = Dpi::new(1600);
 
+/// Everything a fresh [`AppState`] is built from.
 pub struct Sources<'a> {
+    /// The configuration as loaded.
     pub config: Config,
+    /// The receivers and paired devices the agent has enumerated so far.
     pub inventories: &'a [DeviceInventory],
+    /// The standalone raw-HID devices the agent has recognized so far.
     pub standalone: &'a [StandaloneDevice],
+    /// Resolves each device's art.
     pub resolver: &'a AssetResolver,
     /// This process enumerated them itself; they never come over IPC.
     pub cameras: &'a [openlogi_camera::Camera],
+    /// Where changes to `config` may be written.
     pub persistence: ConfigPersistence,
+    /// Sender to the IPC client thread.
     pub ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
 }
 
@@ -165,14 +176,13 @@ pub enum AgentLink {
     /// unreachable (binary missing, repeated spawn failures). Polling continues and
     /// a snapshot upgrades this back to [`Self::Ready`]. `retrying` while an
     /// attempt the user asked for is under way.
-    Unreachable {
-        retrying: bool,
-    },
+    Unreachable { retrying: bool },
     /// The agent answered the handshake with a *newer* protocol than this
     /// process speaks — the app was updated on disk while this GUI stayed
     /// running. Only relaunching helps; without this state the window would
     /// keep showing a live-looking but frozen UI.
     OutdatedGui,
+    /// Connected and current: the agent's latest status snapshot.
     Ready(openlogi_ipc::AgentStatus),
 }
 
@@ -242,6 +252,10 @@ impl AppState {
         cx.set_global(GlobalAppState(state));
     }
 
+    /// Build the state from a loaded config + enumerated inventories.
+    ///
+    /// The initial selection prefers [`Config::selected_device`] if it still
+    /// matches one of the paired devices; otherwise it falls back to index 0.
     #[must_use]
     pub fn new(sources: Sources<'_>) -> Self {
         let Sources {
@@ -410,11 +424,13 @@ impl AppState {
         })
     }
 
+    /// Current config failure, shown as a fail-closed whole-window notice.
     #[must_use]
     pub fn config_issue(&self) -> Option<&str> {
         self.config.issue()
     }
 
+    /// Record whether the agent adopted the last saved config.
     pub fn apply_config_reload_result(
         &mut self,
         result: Result<(), openlogi_ipc::ConfigReloadError>,
@@ -426,6 +442,7 @@ impl AppState {
         }
     }
 
+    /// Apply the agent's acknowledgement of a GUI save.
     pub fn apply_saved_config_reload_result(
         &mut self,
         result: Result<openlogi_ipc::SavedConfigVerdict, openlogi_ipc::ConfigReloadError>,
@@ -441,6 +458,8 @@ impl AppState {
             Err(error) => self.apply_config_reload_result(Err(error)),
         }
     }
+    /// A clone of the IPC command sender used by the state entity to issue
+    /// device reads and writes through the agent.
     #[must_use]
     pub fn ipc_sender(&self) -> mpsc::UnboundedSender<crate::services::ipc::Command> {
         self.ipc_commands.clone()
@@ -449,10 +468,12 @@ impl AppState {
     pub(crate) fn device_reads_mut(&mut self) -> &mut DeviceReads {
         &mut self.pointer.reads
     }
+    /// Config schema version and the number of devices with saved configuration.
     #[must_use]
     pub fn config_summary(&self) -> (u32, usize) {
         (self.config.schema_version, self.config.devices.len())
     }
+    /// All devices in deterministic gallery order.
     #[must_use]
     pub fn devices(&self) -> &[DeviceRecord] {
         &self.devices.records
@@ -463,11 +484,13 @@ impl AppState {
         &self.receivers
     }
 
+    /// The selected gallery index, or `None` when there are no devices.
     #[must_use]
     pub fn selected_device_index(&self) -> Option<usize> {
         self.devices.selected_index()
     }
 
+    /// The active device, or `None` when the catalog is empty.
     #[must_use]
     pub fn current_record(&self) -> Option<&DeviceRecord> {
         self.devices.current()
@@ -518,6 +541,8 @@ impl AppState {
             .map(|seen| seen.display_name.as_str())
     }
 
+    /// The `[apps]` alias table, which names the application an `app:<alias>`
+    /// profile key stands for.
     #[must_use]
     pub fn app_aliases(&self) -> &AppAliases {
         &self.config.apps

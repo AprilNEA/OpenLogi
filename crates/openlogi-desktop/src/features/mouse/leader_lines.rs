@@ -11,6 +11,7 @@ use crate::ui::theme::ACCENT_BLUE;
 /// inside the card; a run that would reach further steepens instead.
 pub(crate) const STUB: f32 = 10.;
 
+/// Which side of the mouse a label sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,

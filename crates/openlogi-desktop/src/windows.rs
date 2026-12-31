@@ -139,16 +139,20 @@ impl From<WindowFit> for WindowOptions {
 
 type OnOpen = Box<dyn FnOnce(&mut App)>;
 
+/// One singleton window's place in the [`WindowRegistry`].
 #[derive(Default)]
 pub enum WindowSlot {
     #[default]
     Closed,
+    /// GPUI has been asked for the window and has not opened it yet. Holds
+    /// what [`when_open`] runs once it is up.
     Opening(Vec<OnOpen>),
     /// The user may have closed it since.
     Open(WindowHandle<Root>),
 }
 
 impl WindowSlot {
+    /// The window, once it has opened.
     #[must_use]
     pub fn handle(&self) -> Option<WindowHandle<Root>> {
         match self {
@@ -310,6 +314,13 @@ pub trait AuxWindow: Render + Sized {
     fn set_appearance_obs(&mut self, sub: Subscription);
 }
 
+/// Focus the window stored in `slot` if it's still open, otherwise open a new
+/// one and record it there. One already opening is left to finish.
+///
+/// `build_view` constructs the root view inside the freshly opened window; the
+/// helper wraps it in [`Root`], installs the same OS-appearance observer the
+/// main window uses, and stores the handle so the next call focuses instead of
+/// duplicating.
 pub fn open_or_focus<V: AuxWindow + 'static>(
     slot: SlotOf,
     title: impl Into<SharedString>,

@@ -21,6 +21,7 @@ pub struct HostSwitchArgs {
     pub host: u8,
 }
 
+/// Ask the running agent to switch one device to another paired host slot.
 pub async fn run(args: HostSwitchArgs) -> Result<()> {
     let client = agent::connect()
         .await

@@ -40,6 +40,12 @@ impl AppState {
         StateEvent::DpiChanged(key.clone()).into()
     }
 
+    /// Replace the DPI preset list for the currently selected device: persist
+    /// it to `config.toml` and reload the agent, so the next `CycleDpiPresets`
+    /// press sees it.
+    ///
+    /// No-op when no device is selected (binding panel won't expose the
+    /// editor in that state).
     pub fn commit_dpi_presets(&mut self, presets: Vec<Dpi>) -> StateEvents {
         let events = self.for_current_device(StateEvent::DpiChanged);
         let Some(key) = self
@@ -55,6 +61,8 @@ impl AppState {
         self.persist_and_reload("DPI presets");
         events
     }
+    /// Read the DPI preset list for the active device, or an empty `Vec`
+    /// when no device is selected. UI helper.
     #[must_use]
     pub fn dpi_presets(&self) -> Vec<Dpi> {
         self.current_record()
@@ -86,6 +94,7 @@ impl AppState {
             self.pointer.dpi = info.current;
         }
     }
+    /// DPI capabilities for the active device, if discovery succeeded.
     #[must_use]
     pub fn active_dpi_capabilities(&self) -> Option<&DpiCapabilities> {
         self.current_record()
@@ -98,11 +107,16 @@ impl AppState {
                 | DpiLoad::Unsupported(_) => None,
             })
     }
+    /// Snap `dpi` to the active device's supported list when known.
     #[must_use]
     pub fn normalize_active_dpi(&self, dpi: Dpi) -> Dpi {
         self.active_dpi_capabilities()
             .map_or(dpi, |caps| caps.nearest(dpi))
     }
+    /// Show `dpi` for the active device and write it through the agent. The
+    /// device's answer arrives as [`Self::apply_dpi_written`], which persists
+    /// `dpi` only if the device took it. With no device selected, or none
+    /// reachable to write, the value is shown and kept in memory only.
     pub fn commit_dpi(&mut self, dpi: Dpi) -> StateEvents {
         let events = self.for_current_device(StateEvent::DpiChanged);
         self.pointer.dpi = dpi;
@@ -199,11 +213,13 @@ impl AppState {
         self.persist_and_reload("DPI");
     }
 
+    /// The DPI value currently shown by the active pointer editor.
     #[must_use]
     pub fn dpi(&self) -> Dpi {
         self.pointer.dpi
     }
 
+    /// Update the pointer editor's in-progress DPI value without committing it.
     pub fn set_dpi_preview(&mut self, dpi: Dpi) -> StateEvents {
         self.pointer.dpi = dpi;
         self.for_current_device(StateEvent::DpiChanged)

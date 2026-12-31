@@ -42,12 +42,15 @@ fn with_between(steps: &[u8], current: Option<u8>) -> (Vec<u8>, Option<u8>) {
     (all, between)
 }
 
+/// What a device's submenu offers to change, and what the config holds for
+/// it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one flag per device capability, as `Capabilities` has"
 )]
 pub struct Controls {
+    /// The DPI choices, for a device with adjustable DPI.
     pub dpi: Option<DpiControl>,
     /// The device may have a SmartShift wheel, which only reading it settles.
     pub wheel: bool,
@@ -55,11 +58,17 @@ pub struct Controls {
     pub saved_wheel: Option<SmartShiftStatus>,
     /// `None` for a device that is neither a mouse nor a keyboard.
     pub managed: Option<bool>,
+    /// Whether the keyboard has Fn lock.
     pub fn_lock: bool,
+    /// The Fn lock the config saved.
     pub saved_fn_lock: Option<bool>,
+    /// Whether the keyboard's backlight can be switched.
     pub backlight: bool,
+    /// Whether the keyboard can disable some of its keys.
     pub disable_keys: bool,
+    /// Whether the headset plays the microphone back.
     pub sidetone: bool,
+    /// The controls of a standalone light.
     pub light: Option<LightCapabilities>,
 }
 
@@ -69,6 +78,7 @@ impl Controls {
     }
 }
 
+/// A device's DPI choices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DpiControl {
     /// In the user's order.
@@ -77,8 +87,10 @@ pub struct DpiControl {
     pub saved: Option<Dpi>,
 }
 
+/// What the tray remembers of one device between openings of its submenu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeviceMemory {
+    /// What the device last answered.
     pub reading: Reading,
     /// Kept until the submenu has shown it.
     pub failure: Option<Failure>,
@@ -95,6 +107,7 @@ enum ReadPhase {
 }
 
 impl DeviceMemory {
+    /// Start a read of the device, unless one is under way.
     pub fn start_reading(&mut self) -> bool {
         if self.reading_now() {
             return false;
@@ -105,6 +118,7 @@ impl DeviceMemory {
         true
     }
 
+    /// Whether a read of the device is under way.
     #[must_use]
     pub fn reading_now(&self) -> bool {
         matches!(self.phase, ReadPhase::Reading { .. })
@@ -140,15 +154,22 @@ impl DeviceMemory {
 /// it at once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reading {
+    /// Its DPI.
     pub dpi: Read<Dpi>,
+    /// Its SmartShift wheel.
     pub wheel: Read<SmartShiftStatus>,
+    /// Its Fn lock.
     pub fn_lock: Read<bool>,
+    /// Its keyboard backlight.
     pub backlight: Read<BacklightState>,
+    /// The keys it can disable and has disabled.
     pub disabled_keys: Read<DisableKeysState>,
+    /// Its sidetone.
     pub sidetone: Read<SidetoneLevel>,
 }
 
 impl Reading {
+    /// Take the values `fresh` holds for `reads`, keeping the rest.
     pub fn merge(&mut self, reads: Reads, fresh: Self) {
         fn take<T>(wanted: bool, old: &mut Read<T>, new: Read<T>) {
             if wanted {
@@ -190,16 +211,22 @@ impl Reading {
     }
 }
 
+/// One value read from a device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Read<T> {
+    /// Not read yet.
     #[default]
     Unread,
+    /// What the device answered.
     Value(T),
+    /// The device lacks the feature.
     Unsupported,
+    /// The device did not answer.
     Failed,
 }
 
 impl<T> Read<T> {
+    /// What a read's `result` tells the menu.
     #[must_use]
     pub fn of(result: Result<T, WriteError>) -> Self {
         match result {
@@ -227,21 +254,29 @@ impl<T> Read<T> {
     }
 }
 
+/// The reads a submenu asks of its device when it opens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "one independent flag per HID++ read, mirroring `Reading`"
 )]
 pub struct Reads {
+    /// Its DPI.
     pub dpi: bool,
+    /// Its SmartShift wheel.
     pub wheel: bool,
+    /// Its Fn lock.
     pub fn_lock: bool,
+    /// Its keyboard backlight.
     pub backlight: bool,
+    /// Its disabled keys.
     pub disabled_keys: bool,
+    /// Its sidetone.
     pub sidetone: bool,
 }
 
 impl Reads {
+    /// Whether there is anything to read.
     #[must_use]
     pub const fn any(self) -> bool {
         self.dpi
@@ -291,36 +326,55 @@ impl Change {
     }
 }
 
+/// A change a submenu item makes to its device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    /// Set the DPI and save it.
     Dpi(Dpi),
+    /// Set the SmartShift wheel and save it.
     Wheel(SmartShiftStatus),
+    /// Have OpenLogi manage the device, or leave it native, and save it.
     Managed(bool),
+    /// Set Fn lock and save it.
     FnLock(bool),
+    /// Change the keyboard backlight.
     Backlight(BacklightChange),
     /// Disables exactly these keys.
     DisabledKeys(DisableKeysMask),
+    /// Set the sidetone.
     Sidetone(SidetoneLevel),
+    /// Have the light take the command and save it.
     Light(LightCommand),
 }
 
+/// One item of a device's submenu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
+    /// A section title.
     Header(String),
+    /// A line that only informs.
     Note(String),
     /// An item with no `change` is greyed out.
     Choice {
+        /// What it says.
         title: String,
+        /// Whether it shows a checkmark.
         checked: bool,
+        /// What clicking it changes.
         change: Option<Change>,
     },
+    /// An item that opens the settings app.
     Open {
+        /// What it says.
         title: String,
+        /// What it opens.
         link: DeeplinkCommand,
     },
+    /// A line between groups.
     Separator,
 }
 
+/// Why a change made from the menu did not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     /// Another writer saved `config.toml` since it was read. Trying again reads the
@@ -331,12 +385,14 @@ pub enum Failure {
     LinkOverride,
     /// The device did not take the change, or did not answer.
     Device,
+    /// The change was not saved for another reason.
     NotSaved,
     /// The change was saved, but the agent did not reload it.
     NotReloaded,
 }
 
 impl Failure {
+    /// What a [`SettingError`] means to the user.
     #[must_use]
     pub fn of(error: &SettingError) -> Self {
         match error {
@@ -348,6 +404,7 @@ impl Failure {
         }
     }
 
+    /// The warning line the device's submenu shows.
     #[must_use]
     pub fn text(self) -> String {
         match self {
@@ -440,6 +497,8 @@ impl DeviceRow {
         !matches!(self.state, DeviceState::Offline(_))
     }
 
+    /// What its submenu reads from the device when it opens: nothing while
+    /// it is offline.
     #[must_use]
     pub fn reads(&self) -> Reads {
         if !self.online() || self.route.is_none() {
@@ -456,6 +515,8 @@ impl DeviceRow {
         }
     }
 
+    /// The items its submenu offers, as what the tray remembers of the
+    /// device leaves them.
     #[must_use]
     pub fn entries(&self, memory: &DeviceMemory) -> Vec<Entry> {
         let reading = &memory.reading;

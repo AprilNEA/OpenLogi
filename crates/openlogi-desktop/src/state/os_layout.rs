@@ -9,6 +9,7 @@ use super::{AppState, StateEvent};
 use crate::state::devices::DeviceRecord;
 
 impl AppState {
+    /// Whether the active keyboard lets software set its key layout.
     #[must_use]
     pub fn current_os_layout_supported(&self) -> bool {
         self.current_record()
@@ -24,6 +25,10 @@ impl AppState {
             .is_none_or(|key| self.config.keep_os_layout(key))
     }
 
+    /// Persist whether the agent keeps the active keyboard on the host OS's
+    /// layout, and reload the agent, which sets the layout when the setting
+    /// turns on. No-op when no device is selected, the keyboard does not let
+    /// software set its layout, or it has no persistent key.
     pub fn commit_keep_os_layout(&mut self, keep: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         if !self.current_os_layout_supported() {

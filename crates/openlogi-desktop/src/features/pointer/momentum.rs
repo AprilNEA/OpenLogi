@@ -109,10 +109,12 @@ impl MomentumSetting {
     }
 }
 
+/// Which momentum settings a [`MomentumPanel`] edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MomentumScope {
     /// The app-wide default, in Settings → General.
     General,
+    /// The selected mouse's own, on its Pointer tab.
     SelectedDevice,
 }
 

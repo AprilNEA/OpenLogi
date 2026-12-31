@@ -67,6 +67,8 @@ const PREVIEW_H: Rems = rems(16.875); // 16:9
 /// camera left busy costs one activation attempt every couple of seconds.
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Live preview view. Holds the capture stream + its texture only while the
+/// parent points it at a camera via [`Self::set_target`].
 pub struct CameraPreview {
     capture: Box<dyn Capture>,
     lifecycle: PreviewLifecycle,

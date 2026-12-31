@@ -6,6 +6,8 @@ use super::events::StateEvents;
 use super::{AppState, DeviceKey, DeviceRecord, StateEvent};
 
 impl AppState {
+    /// Actions Ring settings for the active device, including its implicit
+    /// default layout when nothing has been persisted yet.
     #[must_use]
     pub fn current_action_ring(&self) -> ActionRingConfig {
         self.current_record()
@@ -13,6 +15,8 @@ impl AppState {
             .map_or_else(Default::default, |key| self.config.action_ring(key))
     }
 
+    /// Application profile open in the Actions Ring editor, or `None` for the
+    /// default layout.
     #[must_use]
     pub fn editing_action_ring_app(&self) -> Option<&str> {
         let key = self
@@ -48,6 +52,7 @@ impl AppState {
             .profile_layout(self.editing_action_ring_app())
     }
 
+    /// Replace or clear one slot in the open Actions Ring layout.
     pub fn commit_action_ring_slot(
         &mut self,
         slot: ActionRingSlot,
@@ -135,6 +140,7 @@ impl AppState {
         self.persist_and_reload("Actions Ring application profile")
     }
 
+    /// Enable or disable the active device's Actions Ring.
     pub fn commit_action_ring_enabled(&mut self, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self
@@ -150,6 +156,7 @@ impl AppState {
         events
     }
 
+    /// Enable or disable hover and activation haptics for the active ring.
     pub fn commit_action_ring_haptics(&mut self, enabled: bool) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self
@@ -165,6 +172,7 @@ impl AppState {
         events
     }
 
+    /// Set how large the active device's ring is drawn.
     pub fn commit_action_ring_size(&mut self, size: ActionRingSize) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self

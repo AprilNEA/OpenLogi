@@ -25,6 +25,7 @@ use tokio::time::timeout;
 
 use crate::{generated as proto, sas::PublicKey};
 
+/// DNS-SD service type advertised by Flow peers.
 pub const SERVICE_TYPE: &str = "_openlogi-flow._udp.local.";
 /// mDNS candidates always use their SRV record's port instead. `42424` is an
 /// unprivileged, memorable default and is not part of the frozen wire format.
@@ -47,10 +48,13 @@ const TXT_PLATFORM: &str = "platform";
 const MAX_TXT_NAME: usize = 200;
 const MAX_MDNS_SERVICES: usize = 256;
 
+/// Future returned by a dynamically dispatched [`CandidateSource`].
 pub type CandidateFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<SocketAddr>, DiscoveryError>> + Send + 'a>>;
 
+/// A source of address hints for one authenticated peer identity.
 pub trait CandidateSource: Send + Sync {
+    /// Returns the source's current address hints for `peer_key`.
     fn candidates(&self, peer_key: PublicKey) -> CandidateFuture<'_>;
 }
 
@@ -73,6 +77,7 @@ pub struct CandidateStream {
 }
 
 impl CandidateStream {
+    /// Starts every source's lookup for `peer_key`.
     #[must_use]
     pub fn new(sources: &[Arc<dyn CandidateSource>], peer_key: PublicKey) -> Self {
         let mut lookups = JoinSet::new();
@@ -114,11 +119,13 @@ pub struct ManualCandidateSource {
 }
 
 impl ManualCandidateSource {
+    /// Creates a source using Flow's documented default port.
     #[must_use]
     pub fn new(addresses: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self::with_port(addresses, DEFAULT_PORT)
     }
 
+    /// Creates a source with an explicit default for values that omit a port.
     #[must_use]
     pub fn with_port(
         addresses: impl IntoIterator<Item = impl Into<String>>,
@@ -184,12 +191,16 @@ impl CandidateSource for ManualCandidateSource {
 /// mutual TLS proves possession of the private key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MdnsRecord {
+    /// Advertised machine identity.
     pub public_key: PublicKey,
+    /// Lowest protocol version the peer can receive.
     pub proto_min: u32,
+    /// Highest protocol version the peer can receive.
     pub proto_max: u32,
 }
 
 impl MdnsRecord {
+    /// Creates and validates a record.
     pub fn new(
         public_key: PublicKey,
         proto_min: u32,
@@ -208,6 +219,7 @@ impl MdnsRecord {
         })
     }
 
+    /// Encodes this record into canonical DNS-SD TXT key/value pairs.
     #[must_use]
     pub fn properties(self) -> HashMap<String, String> {
         HashMap::from([
@@ -217,6 +229,7 @@ impl MdnsRecord {
         ])
     }
 
+    /// Parses canonical TXT key/value pairs.
     pub fn from_properties(properties: &HashMap<String, String>) -> Result<Self, DiscoveryError> {
         let property = |key: &'static str| {
             properties
@@ -269,8 +282,11 @@ impl MdnsRecord {
 /// only. The key is a dial hint until mutual TLS proves it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PairingAdvert {
+    /// Advertised identity and protocol range.
     pub record: MdnsRecord,
+    /// The machine's name, as its `Hello` carries it.
     pub machine_name: String,
+    /// The machine's platform, as its `Hello` carries it.
     pub platform: proto::Platform,
 }
 
@@ -313,8 +329,10 @@ fn truncated(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+/// A machine found with pairing open, and where to dial it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PairingCandidate {
+    /// What the machine advertises about itself.
     pub advert: PairingAdvert,
     /// Hints only.
     pub addresses: Vec<SocketAddr>,
@@ -338,6 +356,7 @@ impl fmt::Debug for PairingBrowser {
 }
 
 impl PairingBrowser {
+    /// Starts browsing for compatible machines with pairing open.
     pub fn browse(local_min: u32, local_max: u32) -> Result<Self, DiscoveryError> {
         if local_min == 0 || local_min > local_max {
             return Err(DiscoveryError::InvalidProtocolRange {
@@ -397,6 +416,7 @@ impl PairingBrowser {
         })
     }
 
+    /// The machines found so far, updated as they come and go.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Vec<PairingCandidate>> {
         self.candidates.clone()
@@ -411,6 +431,7 @@ impl Drop for PairingBrowser {
     }
 }
 
+/// An active advertisement of this machine's Flow endpoint.
 pub struct MdnsAdvertiser {
     daemon: ServiceDaemon,
     fullname: Option<String>,
@@ -426,6 +447,7 @@ impl fmt::Debug for MdnsAdvertiser {
 }
 
 impl MdnsAdvertiser {
+    /// Registers an automatically address-tracked Flow service.
     pub fn start(record: MdnsRecord, port: u16) -> Result<Self, DiscoveryError> {
         Self::register(
             SERVICE_TYPE,
@@ -436,6 +458,8 @@ impl MdnsAdvertiser {
         )
     }
 
+    /// Registers this machine's pairing endpoint under
+    /// [`PAIRING_SERVICE_TYPE`] while its user has pairing open.
     pub fn start_pairing(advert: &PairingAdvert, port: u16) -> Result<Self, DiscoveryError> {
         Self::register(
             PAIRING_SERVICE_TYPE,
@@ -475,6 +499,7 @@ impl MdnsAdvertiser {
         })
     }
 
+    /// Returns the registered DNS-SD service fullname.
     #[must_use]
     pub fn fullname(&self) -> Option<&str> {
         self.fullname.as_deref()
@@ -516,6 +541,7 @@ impl fmt::Debug for MdnsCandidateSource {
 }
 
 impl MdnsCandidateSource {
+    /// Starts browsing for compatible Flow services.
     pub fn browse(local_min: u32, local_max: u32) -> Result<Self, DiscoveryError> {
         if local_min == 0 || local_min > local_max {
             return Err(DiscoveryError::InvalidProtocolRange {
@@ -576,24 +602,44 @@ impl Drop for MdnsCandidateSource {
     }
 }
 
+/// Errors produced by candidate discovery and manual resolution.
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
+    /// The mDNS daemon rejected an operation or record.
     #[error("mDNS discovery failed: {0}")]
     Mdns(#[from] mdns_sd::Error),
+    /// A manual hostname could not be resolved.
     #[error("failed to resolve manual address {address}: {source}")]
-    Resolve { address: String, source: io::Error },
+    Resolve {
+        /// Address string supplied by configuration.
+        address: String,
+        /// OS resolver failure.
+        source: io::Error,
+    },
+    /// A manual hostname did not resolve within [`RESOLVE_TIMEOUT`].
     #[error("resolving manual address {0} timed out")]
     ResolveTimedOut(String),
+    /// A manual address has an invalid or ambiguous shape.
     #[error("invalid manual address {0}")]
     InvalidManualAddress(String),
+    /// An advertised protocol range is malformed.
     #[error("invalid protocol range {proto_min}..={proto_max}")]
-    InvalidProtocolRange { proto_min: u32, proto_max: u32 },
+    InvalidProtocolRange {
+        /// Advertised lower bound.
+        proto_min: u32,
+        /// Advertised upper bound.
+        proto_max: u32,
+    },
+    /// A required TXT property is absent.
     #[error("mDNS TXT record is missing {0}")]
     MissingTxtProperty(&'static str),
+    /// A TXT property is not in its canonical representation.
     #[error("mDNS TXT property {0} is invalid")]
     InvalidTxtProperty(&'static str),
+    /// A candidate-source task failed before returning its result.
     #[error("candidate source task failed: {0}")]
     SourceTask(String),
+    /// The mDNS cache's synchronization primitive was poisoned.
     #[error("mDNS candidate cache is unavailable")]
     CachePoisoned,
 }

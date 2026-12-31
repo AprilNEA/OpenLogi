@@ -14,6 +14,8 @@ use std::time::Duration;
 use openlogi_hook::MouseEvent;
 use openlogi_ipc::MonitorEvent;
 
+/// A shared [`EventMonitor`], threaded between the hook callback (writer) and
+/// the IPC server (reader/poller).
 pub type SharedEventMonitor = std::sync::Arc<EventMonitor>;
 
 /// A held button + a flick of the scroll wheel is a handful of events; a
@@ -41,6 +43,7 @@ impl MonitorState {
     }
 }
 
+/// Buffers the hook's observed events for the GUI's live monitor when enabled.
 pub struct EventMonitor {
     state: AtomicU8,
     buf: Mutex<VecDeque<MonitorEvent>>,
@@ -58,6 +61,7 @@ impl Default for EventMonitor {
 }
 
 impl EventMonitor {
+    /// Whether monitoring is currently on — the one check the hot hook path runs.
     #[must_use]
     pub fn enabled(&self) -> bool {
         MonitorState::from_raw(self.state.load(Ordering::Relaxed)) != MonitorState::Disabled

@@ -52,6 +52,7 @@ impl AppState {
             .iter()
             .any(|r| matches!(r.kind, openlogi_core::device::DeviceKind::Camera))
     }
+    /// The saved value of a UVC control for `config_key`, if any.
     #[must_use]
     pub fn camera_control(&self, config_key: &str, control: CameraControl) -> Option<i32> {
         self.config
@@ -60,6 +61,7 @@ impl AppState {
             .get(control.name())
             .copied()
     }
+    /// The saved state of a camera auto toggle for `config_key`, if any.
     #[must_use]
     pub fn camera_auto(
         &self,
@@ -83,6 +85,7 @@ impl AppState {
         self.commit_camera_entry(config_key, control.name(), value);
         StateEvent::CameraChanged.into()
     }
+    /// Persist a camera auto toggle for `config_key` (stored as 0/1).
     pub fn commit_camera_auto(
         &mut self,
         config_key: &str,
@@ -130,6 +133,8 @@ impl AppState {
         StateEvent::CameraChanged.into()
     }
 
+    /// Persist a batch of auto toggles and control values for `config_key` as
+    /// one announced change — what a reset or an applied profile writes.
     pub fn commit_camera_settings(
         &mut self,
         config_key: &str,
@@ -186,6 +191,7 @@ impl AppState {
             || !self.config.camera_profiles(key).is_empty()
             || self.config.camera_active_profile(key).is_some()
     }
+    /// User-saved camera profiles for `config_key` (name → snapshot).
     #[must_use]
     pub fn camera_profiles(
         &self,
@@ -193,6 +199,7 @@ impl AppState {
     ) -> std::collections::BTreeMap<String, openlogi_core::config::CameraControls> {
         self.config.camera_profiles(config_key)
     }
+    /// Save a custom camera profile and persist it.
     pub fn save_camera_profile(
         &mut self,
         config_key: &str,
@@ -219,16 +226,19 @@ impl AppState {
         }
         StateEvent::CameraChanged.into()
     }
+    /// Delete a custom camera profile and persist the removal.
     pub fn delete_camera_profile(&mut self, config_key: &str, name: &str) -> StateEvents {
         self.config
             .edit(|config| config.delete_camera_profile(config_key, name));
         self.persist_config("camera profile removal");
         StateEvent::CameraChanged.into()
     }
+    /// The camera profile last applied for `config_key`, if any.
     #[must_use]
     pub fn camera_active_profile(&self, config_key: &str) -> Option<String> {
         self.config.camera_active_profile(config_key)
     }
+    /// Record (and persist) which camera profile `config_key` last applied.
     pub fn commit_camera_active_profile(
         &mut self,
         config_key: &str,

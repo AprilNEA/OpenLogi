@@ -16,6 +16,7 @@ mod macos;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 
+/// Evidence-backed ownership of the currently running copy.
 #[cfg_attr(
     not(test),
     expect(
@@ -25,10 +26,15 @@ mod windows;
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallationSource {
+    /// A Homebrew receipt and Caskroom back-link identify this app bundle.
     Homebrew(HomebrewCask),
+    /// The package database owns this executable as part of `openlogi`.
     LinuxPackage(LinuxPackage),
+    /// The resolved executable lives in the Nix store.
     Nix,
+    /// The per-user MSI registration points to this executable.
     WindowsMsi,
+    /// This copy carries the portable ZIP's explicit distribution marker.
     WindowsPortable,
     /// No matching Homebrew ownership; origin is unknown.
     MacAppBundle,
@@ -36,6 +42,7 @@ pub enum InstallationSource {
     Unknown,
 }
 
+/// The two supported Homebrew cask tokens, independent of their recorded version.
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
     expect(
@@ -51,6 +58,7 @@ pub enum HomebrewCask {
     Latest,
 }
 
+/// Linux package database that owns the running executable.
 #[cfg_attr(
     all(not(target_os = "linux"), not(test)),
     expect(
@@ -60,15 +68,20 @@ pub enum HomebrewCask {
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxPackage {
+    /// Debian-family package registered with dpkg.
     Deb,
+    /// RPM package registered with rpm.
     Rpm,
+    /// Arch package registered with pacman.
     Arch,
 }
 
 /// Pending is distinct from an inconclusive result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installation {
+    /// The one-time background probe has not completed yet.
     Detecting,
+    /// The probe completed, possibly without conclusive ownership evidence.
     Detected(InstallationSource),
 }
 
@@ -103,6 +116,7 @@ impl InstallationSource {
     }
 }
 
+/// Publish the installation state and start its one-time, off-main-thread probe.
 pub fn install(cx: &mut App) {
     cx.set_global(Installation::Detecting);
     cx.spawn(async move |cx| {

@@ -10,9 +10,12 @@ use openlogi_hid::KeyImageJpeg;
 use resvg::{tiny_skia, usvg};
 use thiserror::Error;
 
+/// What one LCD key shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyFace {
+    /// Nothing — the key is unbound, so it does nothing and shows nothing.
     Blank,
+    /// The glyph of the action the key is bound to.
     Icon(ActionRingIcon),
 }
 
@@ -20,10 +23,18 @@ pub enum KeyFace {
 /// condition.
 #[derive(Debug, Error)]
 pub enum RenderError {
+    /// The icon's asset path names no embedded SVG.
     #[error("no embedded icon at {0}")]
     MissingIcon(&'static str),
+    /// The embedded SVG did not parse.
     #[error("icon {path} is not valid SVG: {message}")]
-    Svg { path: &'static str, message: String },
+    Svg {
+        /// The icon's asset path.
+        path: &'static str,
+        /// The parser's message.
+        message: String,
+    },
+    /// The tile size cannot be rasterized.
     #[error("cannot rasterize a {0}-pixel tile")]
     TileSize(u16),
     /// Also when the encoder produced more than the image write can declare.
@@ -38,6 +49,7 @@ const GLYPH_SCALE: f32 = 0.55;
 /// 1–2 KiB, one image packet.
 const JPEG_QUALITY: u8 = 90;
 
+/// Render `face` as a `size`-square tile.
 pub fn render_tile(face: KeyFace, size: u16) -> Result<KeyImageJpeg, RenderError> {
     let mut pixmap = tiny_skia::Pixmap::new(u32::from(size), u32::from(size))
         .ok_or(RenderError::TileSize(size))?;

@@ -3,6 +3,7 @@
 
 use super::ServiceStatus;
 
+/// The launchd service label this process manages: its own profile's.
 #[must_use]
 pub fn agent_service_label() -> String {
     openlogi_core::paths::Profile::current().agent_service_label()

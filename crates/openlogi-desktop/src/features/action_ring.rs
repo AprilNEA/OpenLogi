@@ -32,6 +32,8 @@ use crate::ui::action::localized_action_label;
 use crate::ui::components::{Toggle, stacked_row, toggle_row};
 use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
+/// Stateful Actions Ring editor. Ring configuration itself lives in
+/// [`AppState`]; this entity owns selection and editor input state.
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
@@ -46,6 +48,7 @@ pub struct ActionRingPanel {
 }
 
 impl ActionRingPanel {
+    /// Create the editor and repaint it after any config/device change.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));

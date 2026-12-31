@@ -137,12 +137,14 @@ pub enum Switch {
 }
 
 impl Switch {
+    /// Whether this asks for the setting to be on.
     #[must_use]
     pub fn is_on(self) -> bool {
         matches!(self, Self::On)
     }
 }
 
+/// Emit one JSON envelope and a matching process status, including runtime failures.
 pub async fn run(args: ApiArgs) -> Result<ExitCode> {
     let result = match agent::connect().await {
         Ok(client) => {

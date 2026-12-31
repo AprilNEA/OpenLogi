@@ -104,10 +104,14 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
 /// side names the asset itself.
 pub const RING_CANCEL_ICON: &str = "action-icons/x.svg";
 
+/// The glyph on the overlay's low-battery notice.
 pub const LOW_BATTERY_ICON: &str = "action-icons/battery-low.svg";
 
+/// The glyph on the overlay's lock-key indicator.
 pub const LOCK_KEY_ICON: &str = "action-icons/keyboard.svg";
 
+/// The embedded SVG for an `action-icons/…` asset path — the same path
+/// `ActionRingIcon::asset_path` names — or `None` for any other path.
 #[must_use]
 pub fn embedded_icon(path: &str) -> Option<&'static [u8]> {
     ACTION_ICONS
@@ -116,6 +120,7 @@ pub fn embedded_icon(path: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
+/// GPUI asset source for the embedded ring glyphs, and nothing else.
 #[cfg(feature = "gpui")]
 pub struct ActionIcons;
 

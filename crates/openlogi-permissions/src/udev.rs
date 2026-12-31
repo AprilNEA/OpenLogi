@@ -73,9 +73,12 @@ const PKEXEC_DISMISSED: i32 = 126;
 /// How pkexec and `main` lead the one line that says what went wrong.
 const ERROR_PREFIXES: [&str; 2] = ["Error executing command as another user: ", "Error: "];
 
+/// A host whose udev rules a package manager or sandbox owns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RulesManager {
+    /// This process runs inside a Flatpak sandbox.
     Flatpak,
+    /// The host is NixOS, which generates `/etc/udev` from its configuration.
     NixOs,
 }
 
@@ -100,6 +103,8 @@ pub fn rules_manager() -> Option<RulesManager> {
     }
 }
 
+/// The terminal command that installs the rules bundled in this Flatpak on
+/// the host, or `None` outside a Flatpak.
 #[must_use]
 pub fn flatpak_host_command() -> Option<String> {
     let app_id = std::env::var("FLATPAK_ID").ok()?;
@@ -110,9 +115,12 @@ pub fn flatpak_host_command() -> Option<String> {
     ))
 }
 
+/// Why [`grant_input_device_access`] did not install the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrantError {
+    /// The user dismissed the polkit authentication dialog.
     Cancelled,
+    /// `pkexec` is not installed.
     PkexecMissing,
     /// pkexec refused, or the root half failed; the text says which and why.
     Failed(String),
@@ -172,20 +180,36 @@ fn grant_outcome(code: Option<i32>, stderr: &[u8]) -> Result<(), GrantError> {
     }
 }
 
+/// Whether this process was started as the root half: exactly one argument,
+/// `--install-udev-rules`. Anything else is an ordinary launch.
 #[must_use]
 pub fn is_install_request(args: impl IntoIterator<Item = OsString>) -> bool {
     let mut args = args.into_iter().skip(1);
     args.next().is_some_and(|arg| arg == INSTALL_ARG) && args.next().is_none()
 }
 
+/// Why [`install_rules`] stopped.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
+    /// The host's rules belong to a package manager or sandbox.
     #[error("the udev rules on this system are managed by {0}")]
     Managed(RulesManager),
+    /// The rules file could not be written.
     #[error("could not write {}: {error}", path.display())]
-    Write { path: PathBuf, error: io::Error },
+    Write {
+        /// The file being written.
+        path: PathBuf,
+        /// What the filesystem reported.
+        error: io::Error,
+    },
+    /// A `udevadm` step failed.
     #[error("`udevadm {command}` failed: {detail}")]
-    Udevadm { command: String, detail: String },
+    Udevadm {
+        /// The `udevadm` arguments of the failed step.
+        command: String,
+        /// Its stderr, or why it could not run.
+        detail: String,
+    },
 }
 
 /// Needs root. Writes nothing when the installed file already matches, so a

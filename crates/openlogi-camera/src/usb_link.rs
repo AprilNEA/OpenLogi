@@ -63,6 +63,8 @@ impl UsbSpeed {
     }
 }
 
+/// How a camera is attached: the speed its link runs at, and the highest one
+/// the camera says it supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbLink {
     /// Bounds the modes the camera lists.
@@ -73,6 +75,8 @@ pub struct UsbLink {
 }
 
 impl UsbLink {
+    /// The faster speed the camera supports, when the link runs slower than
+    /// that: the camera can do more than the link lets it report.
     #[must_use]
     pub fn faster_available(self) -> Option<UsbSpeed> {
         self.capable.filter(|capable| *capable > self.speed)

@@ -94,6 +94,9 @@ impl AppState {
         }
     }
 
+    /// Fold one live-monitor poll into what the Diagnostics page renders: the
+    /// refreshed event-tap snapshot, and whatever events arrived since the
+    /// last poll.
     #[cfg(all(target_os = "macos", debug_assertions))]
     pub fn record_monitor_poll(
         &mut self,
@@ -124,6 +127,7 @@ impl AppState {
     fn set_event_taps(&mut self, taps: Vec<openlogi_hook::EventTapInfo>) {
         self.agent.event_taps = taps;
     }
+    /// The cached event-tap snapshot for the Diagnostics page.
     #[cfg(all(target_os = "macos", debug_assertions))]
     #[must_use]
     pub fn event_taps(&self) -> &[openlogi_hook::EventTapInfo] {
@@ -135,6 +139,7 @@ impl AppState {
     pub fn request_accessibility_prompt(&self) {
         self.send_ipc(crate::services::ipc::RequestAccessibilityPrompt);
     }
+    /// The agent connection state the render path branches on.
     #[must_use]
     pub fn agent_link(&self) -> &AgentLink {
         &self.agent.link
@@ -158,6 +163,9 @@ impl AppState {
             _ => StateEvents::none(),
         }
     }
+    /// Ask the IPC client to try the agent now — connecting, and launching it
+    /// if needed — and show the attempt until a snapshot or a fresh
+    /// unreachable verdict answers it.
     pub fn retry_agent_connection(&mut self) -> StateEvents {
         if !self.send_ipc(crate::services::ipc::RetryConnection) {
             return StateEvents::none();
@@ -174,15 +182,18 @@ impl AppState {
         StateEvent::AgentChanged.into()
     }
 
+    /// Cache a completed inventory snapshot for diagnostics.
     pub fn store_inventory_snapshot(&mut self, inventory: &[DeviceInventory]) {
         self.agent.last_ready_inventory = inventory.to_vec();
     }
 
+    /// The last completed inventory snapshot, used by diagnostics.
     #[must_use]
     pub fn last_inventory(&self) -> &[DeviceInventory] {
         &self.agent.last_ready_inventory
     }
 
+    /// Adopt the agent's foreground application snapshot.
     pub fn set_foreground(&mut self, foreground: ForegroundApps) -> StateEvents {
         if self.agent.foreground == foreground {
             return StateEvents::none();

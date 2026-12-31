@@ -10,11 +10,14 @@ use super::load::ForceSensingLoad;
 use super::{AppState, StateEvent};
 
 impl AppState {
+    /// Whether the active device has a force-sensing button whose force
+    /// software may change, as its probe measured.
     #[must_use]
     pub fn current_force_sensing_supported(&self) -> bool {
         self.current_record().is_some_and(senses_force)
     }
 
+    /// What is known of the active device's press-force reading.
     #[must_use]
     pub fn current_force_sensing_load(&self) -> ForceSensingLoad {
         self.current_record()
@@ -23,6 +26,10 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// The active device's press-force reading when software may change the
+    /// force: its probe found a force-sensing button and its last reading is
+    /// in and says the force is changeable. `None` while the reading is
+    /// unknown, loading, failed or unsupported, or says the force is fixed.
     #[must_use]
     pub fn current_force_sensing_reading(&self) -> Option<ForceSensingInfo> {
         if !self.current_force_sensing_supported() {
@@ -49,6 +56,12 @@ impl AppState {
         })
     }
 
+    /// Write `force`, clamped into the range the device reported, to the
+    /// active device through the agent. The slider shows it at once; the
+    /// device's read-back arrives as [`Self::apply_force_sensing_written`],
+    /// which saves it if this is still the newest write and the device took
+    /// the force. No-op unless the device has a route and its last reading
+    /// says the force may change.
     pub fn commit_force_sensing(&mut self, force: u16) -> StateEvents {
         let events = self.for_current_device(StateEvent::ForceSensingChanged);
         let Some(info) = self.current_force_sensing_reading() else {
@@ -87,6 +100,9 @@ impl AppState {
         events
     }
 
+    /// The force a reset puts the active device back to: the out-of-box
+    /// force its reading reports. `None` while there is no changeable
+    /// reading, or when the force already sits there.
     #[must_use]
     pub fn current_force_sensing_reset(&self) -> Option<u16> {
         self.current_force_sensing_reading()

@@ -47,6 +47,7 @@ use tarpc::server::{BaseChannel, Channel as _};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
+/// Shared handle to the agent's state, cloned per connection (and per request).
 #[derive(Clone)]
 pub struct AgentServer {
     pub orchestrator: Arc<Mutex<Orchestrator>>,
@@ -60,6 +61,8 @@ pub struct AgentServer {
     pub dispatcher: ActionDispatcher,
     pub ring_haptics: RingHapticPlayer,
     pub backlight_overlay: BacklightOverlayManager,
+    /// Forwards each connection's [`ClientKind`] declaration to the
+    /// dormancy gate.
     pub demand: tokio::sync::mpsc::UnboundedSender<ClientKind>,
 }
 
@@ -1030,6 +1033,8 @@ impl RingHapticPlayer {
         }
     }
 
+    /// Arm sessions again after [`Self::finish`]: a replacement did not
+    /// happen, and the agent stays.
     pub fn resume(&self) {
         self.sessions().paused = false;
     }

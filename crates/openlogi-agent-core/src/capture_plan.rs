@@ -34,7 +34,9 @@ pub struct CaptureTarget {
     /// Serializes firmware ownership even when the config entry carrying this
     /// device's settings is adopted or renamed.
     pub physical_key: PhysicalDeviceKey,
+    /// HID++ route the session opens.
     pub route: DeviceRoute,
+    /// Exact controls and reporting modes the session owns in firmware.
     pub spec: CaptureSpec,
     /// Bumped after reconnect or system wake, forcing a rearm even when route and
     /// diversion still compare equal.
@@ -49,26 +51,40 @@ pub struct DispatchPlan {
     /// Unlike [`CaptureTarget::physical_key`], this may change when settings are
     /// adopted and therefore hot-refreshes without touching firmware.
     pub config_key: String,
+    /// Per-button immediate or threshold bindings for this device (per-app effective).
     pub bindings: BTreeMap<ButtonId, Binding>,
+    /// Per-direction map for each HID++ gesture source (the dedicated gesture
+    /// button, the MX Master 4 haptic panel) in gesture mode on this device,
+    /// keyed by the button its captured swipes dispatch as; empty when none
+    /// gestures.
     pub gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// On Windows and Linux the OS hook remains a passive fallback; these maps also
     /// remain available while an old diversion is draining.
     pub side_gesture_bindings: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
+    /// This device's effective thumb-wheel sensitivity (device override or the
+    /// app-wide default).
     pub thumbwheel_sensitivity: ThumbwheelSensitivity,
     /// Applies to the scrolling the agent posts, because the native invert bit has
     /// no effect on it. The inversion source depends on the device's current link,
     /// which [`plan_for_device`] cannot see: the orchestrator fills it in, as it
     /// does `pointer`.
     pub invert_wheel: bool,
+    /// This device's effective momentum-scrolling settings (device override
+    /// or the app-wide default), carried with each report of its diverted
+    /// main wheel.
     pub momentum: MomentumScrolling,
     /// Absent for the explicitly focused policy and keyboard input.
     pub(crate) pointer: Option<PointerSelection>,
+    /// Bindings used while G-Shift is held.
     pub shift_bindings: BTreeMap<ButtonId, Binding>,
 }
 
+/// One device's independently versioned hardware target and dispatch plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceCapturePlan {
+    /// Hardware state whose changes require a capture-session restart.
     pub target: CaptureTarget,
+    /// Hot-replaceable action resolution for input from that target.
     pub dispatch: DispatchPlan,
 }
 
@@ -198,6 +214,7 @@ impl CapturePublication {
     }
 }
 
+/// Read-only, lossless, coalescing view of the latest capture publication.
 pub type SharedCapturePlans = watch::Receiver<Arc<CapturePublication>>;
 
 /// macOS gives these controls exclusively to HID++ because Bluetooth-direct
@@ -262,13 +279,20 @@ pub(crate) fn shift_bindings_for(config: &Config, config_key: &str) -> BTreeMap<
         .collect()
 }
 
+/// The device a capture plan is built for.
 pub struct PlanDevice<'a> {
+    /// The physical device the plan's capture session belongs to.
     pub physical_key: PhysicalDeviceKey,
+    /// The key of the device's settings in the config.
     pub config_key: &'a str,
+    /// The route the plan captures on.
     pub route: DeviceRoute,
+    /// The device's G-series layout, which names the stock functions of its
+    /// G buttons. `None` for a device without one.
     pub layout: Option<&'a GamingLayout>,
 }
 
+/// Build one device's plan from the config (per-app effective for `app`).
 #[must_use]
 pub fn plan_for_device(
     config: &Config,

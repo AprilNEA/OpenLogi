@@ -1,5 +1,6 @@
 use openlogi_core::config::Appearance;
 
+/// The OS product version (e.g. `"15.5"` on macOS), or `None` when unavailable.
 #[must_use]
 // Only the macOS arm returns `Some`, so the lint fires there and nowhere else.
 #[cfg_attr(

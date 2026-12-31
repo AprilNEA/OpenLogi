@@ -22,8 +22,10 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+/// One grant watcher, described where it is started.
 #[derive(Clone, Copy, Debug)]
 pub struct Poll {
+    /// Thread name, and the tag this watcher's log lines carry.
     pub name: &'static str,
     /// The longest the grant goes unread when no notification arrives.
     pub heartbeat: Duration,
@@ -31,8 +33,10 @@ pub struct Poll {
     pub degrades: &'static str,
 }
 
+/// Why a watcher takes a sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
+    /// The watcher just started.
     Start,
     /// Some grant, for some app, changed.
     Notification,

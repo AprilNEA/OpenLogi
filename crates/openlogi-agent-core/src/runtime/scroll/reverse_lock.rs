@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 /// reversal.
 const BOUNCE_MAX_NOTCHES: f64 = 1.0;
 
+/// What to do with one tick.
 #[derive(Debug, PartialEq)]
 pub enum Admit<T> {
+    /// Scroll it now.
     Pass(T),
     /// It may be a bounce.
     Hold,
@@ -19,6 +21,7 @@ pub enum Admit<T> {
     Release(Vec<T>),
 }
 
+/// One wheel's lock state.
 pub struct ReverseLock<T> {
     /// Direction (±1) of the last tick that scrolled.
     last: Option<(f64, Instant)>,

@@ -59,7 +59,9 @@ pub const LOGITECH_VENDOR_ID: u32 = openlogi_core::hid::LOGITECH_VENDOR_ID as u3
 /// which `x11_root_size` lets a caller recover.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CursorPosition {
+    /// Horizontal screen coordinate.
     pub x: f64,
+    /// Vertical screen coordinate.
     pub y: f64,
 }
 
@@ -67,7 +69,9 @@ pub struct CursorPosition {
 /// through the currently selected UI device.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct EventDevice {
+    /// USB/Bluetooth vendor id when the platform exposes it.
     pub vendor_id: Option<u32>,
+    /// USB/Bluetooth/HID product id when the platform exposes it.
     pub product_id: Option<u32>,
     /// Normalized by consumers before matching.
     pub product_name: Option<String>,
@@ -83,6 +87,7 @@ impl EventDevice {
         })
     }
 
+    /// Whether this is a Logitech product OpenLogi may remap buttons for.
     #[must_use]
     pub fn is_logitech(&self) -> bool {
         if self.vendor_id == Some(LOGITECH_VENDOR_ID) {
@@ -127,6 +132,7 @@ pub fn set_scroll_inversion(inverted: bool) {
     INVERT_SCROLL.store(inverted, Ordering::Relaxed);
 }
 
+/// Whether [`set_scroll_inversion`] is currently on.
 #[must_use]
 pub fn scroll_inversion() -> bool {
     INVERT_SCROLL.load(Ordering::Relaxed)
@@ -207,24 +213,34 @@ pub fn source_is_remappable(device: Option<&EventDevice>) -> bool {
     }
 }
 
+/// A keyboard event observed by the hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
     /// macOS `kVK_*` on every platform, e.g. 122 = F1, 53 = Escape.
     pub keycode: u16,
+    /// `true` = key down; `false` = key up.
     pub pressed: bool,
+    /// Which modifiers were held.
     pub modifiers: KeyModifiers,
 }
 
+/// Anything the OS hook can observe.
 #[derive(Clone, Debug)]
 pub enum HookEvent {
+    /// Mouse button / scroll / move event.
     Mouse(MouseEvent),
+    /// Keyboard event (function-key remapper path).
     Key(KeyEvent),
 }
 
+/// An event captured at the OS layer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MouseEvent {
+    /// A mouse button was pressed or released.
     Button {
+        /// Which button.
         id: ButtonId,
+        /// `true` = button down; `false` = button up.
         pressed: bool,
         /// `None` when the platform cannot attribute the event (Windows today) or it
         /// was synthetic.
@@ -238,7 +254,9 @@ pub enum MouseEvent {
         /// runtime must cancel that hold here instead.
         invalidated_sources: Vec<EventDevice>,
     },
+    /// A scroll-wheel tick or pixel-precise continuous scroll.
     Scroll {
+        /// Signed two-axis distance with its native unit preserved.
         delta: ScrollDelta,
         /// `true` when the OS attributes this scroll to a trackpad / Magic Mouse
         /// gesture rather than a mouse wheel, so a consumer can transform the
@@ -250,6 +268,9 @@ pub enum MouseEvent {
         /// Always `false` on Linux/Windows, where the wheel and trackpad arrive
         /// as distinct event types rather than one flagged stream.
         from_trackpad: bool,
+        /// Best-effort physical source of the scroll event. `None` means the
+        /// platform could not attribute the event to a device, or the event was
+        /// synthetic.
         device: Option<EventDevice>,
     },
     /// In the platform's own units: device counts on Linux, cursor pixels on
@@ -257,6 +278,7 @@ pub enum MouseEvent {
     /// callback passes these through (the cursor keeps moving) and only reads them
     /// while a gesture button is down.
     Moved {
+        /// Positive = right, negative = left.
         delta_x: i32,
         /// Positive = down, negative = up.
         delta_y: i32,
@@ -269,12 +291,16 @@ pub enum MouseEvent {
     CaptureInterrupted,
 }
 
+/// What the hook callback wants the OS to do with the captured event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventDisposition {
+    /// Let the event reach its original target unchanged.
     PassThrough,
+    /// Drop the event; the target application never sees it.
     Suppress,
 }
 
+/// Where in the event stream a tap is inserted (macOS `CGEventTapLocation`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TapLocation {
     /// `kCGHIDEventTap` — the lowest level, ahead of the window server. An
@@ -282,7 +308,9 @@ pub enum TapLocation {
     /// or wedged owner adds latency to every event. This is where OpenLogi (and
     /// Logi Options+) install.
     Hid,
+    /// `kCGSessionEventTap` — scoped to the current login session.
     Session,
+    /// `kCGAnnotatedSessionEventTap` — session tap that also sees annotations.
     AnnotatedSession,
     /// A location value newer than this enum knows about.
     Other(u32),
@@ -296,13 +324,17 @@ pub enum TapLocation {
 /// between samples, so they are not a trustworthy lag signal.
 #[derive(Clone, Debug)]
 pub struct EventTapInfo {
+    /// The system-assigned tap identifier.
     pub tap_id: u32,
+    /// Where the tap sits in the event stream.
     pub location: TapLocation,
     /// `true` for an *active* tap (`kCGEventTapOptionDefault`) that can modify
     /// or suppress events; `false` for a passive *listen-only* tap, which
     /// physically cannot stall input.
     pub active: bool,
+    /// Whether the tap is currently enabled (servicing events).
     pub enabled: bool,
+    /// PID of the process that installed the tap.
     pub owner_pid: i32,
     /// `None` if the process has exited or its path is unreadable.
     pub owner_name: Option<String>,
@@ -350,23 +382,33 @@ impl EventTapInfo {
 /// unreachable variant costs nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum HookError {
+    /// This platform has no hook implementation (neither macOS, Linux, nor
+    /// Windows).
     #[error("mouse event hook is not supported on this platform")]
     Unsupported,
+    /// macOS Accessibility permission has not been granted to this process.
     #[error(
         "macOS Accessibility permission is required to capture mouse events; \
          grant it in System Settings → Privacy & Security → Accessibility"
     )]
     AccessibilityDenied,
+    /// `CGEventTapCreate` returned null, or the run loop source could not be
+    /// created. The inner string carries the context.
     #[error("CGEventTap setup failed: {0}")]
     MacOsTap(String),
+    /// No mouse device was found under `/dev/input`. Either no pointing device
+    /// is connected, or the process lacks read permission on the device nodes
+    /// (add the user to the `input` group, or add a `udev` rule).
     #[error(
         "no mouse device found under /dev/input; \
          ensure a pointing device is connected and the process has read permission \
          (add user to the `input` group or add a udev rule)"
     )]
     NoDeviceFound,
+    /// A Linux-specific I/O error occurred while setting up or running the hook.
     #[error("Linux input error: {0}")]
     Linux(#[source] std::io::Error),
+    /// `SetWindowsHookExW` failed, or the hook thread could not be started.
     #[error("Windows mouse hook setup failed: {0}")]
     WindowsHook(String),
 }
@@ -574,11 +616,14 @@ pub fn secure_input_app() -> Option<ForegroundApp> {
     }
 }
 
+/// Failure to install or operate a native foreground-application observer.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ForegroundApplicationObserverError {
+    /// This target has no foreground-application event source.
     #[error("foreground-application observation is unsupported on this platform")]
     Unsupported,
+    /// The selected platform observer failed.
     #[error("foreground-application observer failed: {0}")]
     Platform(String),
 }

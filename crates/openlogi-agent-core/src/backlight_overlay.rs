@@ -33,6 +33,7 @@ impl Default for BacklightOverlayManager {
 }
 
 impl BacklightOverlayManager {
+    /// Show the latest event and hide it after the transient display lifetime.
     pub fn show(&self, current_level: u8, levels: u8, visible: bool) {
         let generation = {
             let mut state = self.state();
@@ -60,6 +61,7 @@ impl BacklightOverlayManager {
         });
     }
 
+    /// Observe the current indicator state.
     pub async fn observe(&self, since: Generation) -> BacklightObservation {
         let mut receiver = self.published.subscribe();
         let changed = receiver.wait_for(|state| state.generation != since);

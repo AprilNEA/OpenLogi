@@ -22,6 +22,7 @@ pub mod transport;
 // `expect` with lints originating there, so fulfilment cannot be tracked.
 // The lints are named rather than grouped so that the weekly stale-allows
 // sweep can judge each one; it cannot judge a lint group.
+/// Types generated from the authoritative Flow protobuf schema.
 #[allow(
     clippy::cast_lossless,
     clippy::default_trait_access,
@@ -39,4 +40,5 @@ pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/_include.rs"));
 }
 
+/// Generated message and enum types for protocol version 1.
 pub use proto::openlogi::flow::v1 as generated;

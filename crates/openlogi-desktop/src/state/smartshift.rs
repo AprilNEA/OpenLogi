@@ -152,6 +152,7 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// Post-write confirmation status for the active device.
     #[must_use]
     pub fn current_smartshift_write_status(&self) -> Option<SmartShiftWriteStatus> {
         self.current_record().and_then(|record| {
@@ -161,6 +162,10 @@ impl AppState {
                 .and_then(|entry| entry.smartshift.status())
         })
     }
+    /// Drop `key`'s recorded SmartShift status so the caller can re-run
+    /// discovery, and clear any post-write confirmation banner along with it.
+    /// Backs the "click to retry" affordance on a [`SmartShiftLoad::Failed`]
+    /// device and on a failed write confirmation.
     pub fn retry_smartshift(&mut self, key: &DeviceKey) {
         self.pointer.reads.retry_smartshift(key);
         if let Some(entry) = self.devices.sessions.get_mut(key) {
@@ -269,6 +274,7 @@ impl AppState {
             .begin_confirmation()?;
         Some((key, route, write_id))
     }
+    /// Mark a post-write confirmation as failed when its reply channel closes.
     pub fn fail_smartshift_confirm(&mut self, key: &DeviceKey, write_id: u64) {
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.fail_confirmation(write_id);

@@ -39,11 +39,14 @@ const INITIAL_FAILURE_LIMIT: u8 = 3;
 /// destructive for standalone lights.
 const RAW_NODE_MISS_GRACE: u8 = 2;
 
+/// What the watcher tells the agent.
 #[derive(Debug)]
 pub enum InventoryEvent {
     /// Empty means "checked, no devices".
     Snapshot {
+        /// HID++ receiver/direct inventory.
         inventories: Vec<DeviceInventory>,
+        /// Recognized standalone raw-HID devices.
         standalone: Vec<StandaloneDevice>,
         /// On macOS the observable signature of a missing or stale Input
         /// Monitoring grant (the open denial itself is silent).
@@ -59,6 +62,7 @@ pub enum InventoryEvent {
     /// unchanged across the sleep, so the agent re-applies volatile settings on
     /// the next snapshot (#189).
     SystemWake,
+    /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
         device_index: u8,
         current_level: u8,
@@ -217,6 +221,8 @@ impl WatchState {
     }
 }
 
+/// A handle for requesting inventory work whose purpose belongs to the
+/// authoritative orchestrator rather than a HID event source.
 #[derive(Clone)]
 pub struct InventoryRefresh {
     sender: mpsc::Sender<RefreshRequest>,
@@ -251,7 +257,9 @@ impl InventoryRefresh {
     }
 }
 
+/// The watcher's event stream plus its settings-confirmation request handle.
 pub struct InventoryWatcher {
+    /// Completed snapshots and watcher-health events.
     pub events: mpsc::UnboundedReceiver<InventoryEvent>,
     /// For state known only after the orchestrator applies a snapshot.
     pub refresh: InventoryRefresh,
@@ -262,6 +270,7 @@ enum RefreshRequest {
     SettingsConfirmation,
 }
 
+/// Spawn a watcher without publishing channels into a registry.
 #[must_use]
 pub fn spawn() -> InventoryWatcher {
     spawn_inner(None, HardwareContext::production())

@@ -34,6 +34,7 @@ use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
 
+/// Open the Flow window, or focus it when it is already open.
 pub fn open(cx: &mut App) {
     windows::open_or_focus(
         |reg| &mut reg.flow,
@@ -99,6 +100,7 @@ impl FlowModel {
     }
 }
 
+/// Standalone Flow window root view.
 pub struct FlowView {
     focus_handle: FocusHandle,
     selected: FlowHost,

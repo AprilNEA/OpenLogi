@@ -38,13 +38,16 @@ pub enum ServiceStatus {
     /// Switched off in System Settings › Login Items — the master switch:
     /// blocks login start, kickstart, and crash respawn alike.
     RequiresApproval,
+    /// Not registered (never, or unregistered since).
     NotRegistered,
     /// Typically a bundle without the embedded plist (a bare dev binary).
     NotFound,
+    /// Not macOS.
     #[cfg(not(target_os = "macos"))]
     Unsupported,
 }
 
+/// Current registration status of the agent service.
 #[must_use]
 pub fn status() -> ServiceStatus {
     platform::status()
@@ -62,6 +65,8 @@ pub fn ensure_registered() -> Result<(), String> {
     platform::ensure_registered()
 }
 
+/// Open System Settings on the Login Items pane — where the user re-enables a
+/// service whose status is [`ServiceStatus::RequiresApproval`].
 pub fn open_login_items_settings() {
     platform::open_login_items_settings();
 }

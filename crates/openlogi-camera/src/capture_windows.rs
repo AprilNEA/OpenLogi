@@ -90,6 +90,7 @@ pub struct CameraStream {
 }
 
 impl CameraStream {
+    /// The most recently delivered frame, or `None` before the first arrives.
     #[must_use]
     pub fn latest_frame(&self) -> Option<Arc<Frame>> {
         self.shared.latest.lock().ok().and_then(|slot| slot.clone())
@@ -200,6 +201,7 @@ pub fn camera_authorization() -> crate::CameraAuthorization {
     crate::CameraAuthorization::Granted
 }
 
+/// No-op: Windows has no consent prompt to trigger for desktop apps.
 pub fn request_camera_access() {}
 
 /// Keyed by `unique_id`. Reading a camera's native media types takes its media
