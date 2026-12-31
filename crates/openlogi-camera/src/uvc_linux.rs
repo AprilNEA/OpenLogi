@@ -26,6 +26,7 @@ use crate::linux;
 const CID_BRIGHTNESS: u32 = 0x0098_0900;
 const CID_CONTRAST: u32 = 0x0098_0901;
 const CID_SATURATION: u32 = 0x0098_0902;
+const CID_HUE: u32 = 0x0098_0903;
 const CID_AUTO_WHITE_BALANCE: u32 = 0x0098_090c;
 const CID_GAIN: u32 = 0x0098_0913;
 const CID_POWER_LINE_FREQUENCY: u32 = 0x0098_0918;
@@ -49,12 +50,8 @@ const EXPOSURE_MANUAL: i64 = 1;
 const EXPOSURE_SHUTTER_PRIORITY: i64 = 2;
 const EXPOSURE_APERTURE_PRIORITY: i64 = 3;
 
-/// [`CameraControl::Tint`] has no V4L2 equivalent — UVC exposes white balance
-/// as a single colour temperature, and the component (blue/red balance) form
-/// the macOS backend uses for tint isn't a standard V4L2 control — so it
-/// reports [`ControlError::Unsupported`].
-fn control_id(control: CameraControl) -> Option<u32> {
-    Some(match control {
+fn control_id(control: CameraControl) -> u32 {
+    match control {
         CameraControl::Zoom => CID_ZOOM_ABSOLUTE,
         CameraControl::Pan => CID_PAN_ABSOLUTE,
         CameraControl::Tilt => CID_TILT_ABSOLUTE,
@@ -69,8 +66,10 @@ fn control_id(control: CameraControl) -> Option<u32> {
         CameraControl::Gain => CID_GAIN,
         CameraControl::BacklightCompensation => CID_BACKLIGHT_COMPENSATION,
         CameraControl::WhiteBalance => CID_WHITE_BALANCE_TEMPERATURE,
-        CameraControl::Tint => return None,
-    })
+        // `uvcvideo` maps the UVC hue control here, the one the macOS and
+        // Windows backends use for tint.
+        CameraControl::Tint => CID_HUE,
+    }
 }
 
 fn auto_id(toggle: AutoToggle) -> u32 {
@@ -93,8 +92,7 @@ pub fn control_range(
     control: CameraControl,
 ) -> Result<ControlRange, ControlError> {
     let device = open(unique_id)?;
-    let id = control_id(control).ok_or(ControlError::Unsupported)?;
-    let description = describe(&device, id).ok_or(ControlError::Unsupported)?;
+    let description = describe(&device, control_id(control)).ok_or(ControlError::Unsupported)?;
     range_of(&device, &description).ok_or(ControlError::Unsupported)
 }
 
@@ -107,7 +105,7 @@ pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRang
     Ok(CameraControl::ALL
         .into_iter()
         .filter_map(|control| {
-            let id = control_id(control)?;
+            let id = control_id(control);
             let description = descriptions.iter().find(|d| d.id == id)?;
             Some((control, range_of(&device, description)?))
         })
@@ -123,7 +121,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     let controls = CameraControl::ALL
         .into_iter()
         .filter_map(|control| {
-            let id = control_id(control)?;
+            let id = control_id(control);
             let description = descriptions.iter().find(|d| d.id == id)?;
             Some((control, range_of(&device, description)?))
         })
@@ -156,8 +154,7 @@ pub fn set_control(
     value: i32,
 ) -> Result<(), ControlError> {
     let device = open(unique_id)?;
-    let id = control_id(control).ok_or(ControlError::Unsupported)?;
-    write_value(&device, id, i64::from(value))
+    write_value(&device, control_id(control), i64::from(value))
 }
 
 /// # Errors
@@ -197,7 +194,7 @@ pub fn apply_settings(
         .iter()
         .filter(|(control, _)| !control.handed_to_auto(autos))
         .filter_map(|&(control, value)| {
-            let id = control_id(control)?;
+            let id = control_id(control);
             has(id).then_some((id, i64::from(value)))
         })
         .collect();
@@ -387,14 +384,11 @@ mod tests {
     }
 
     #[test]
-    fn every_supported_control_has_a_known_class() {
+    fn every_control_has_a_known_class() {
         // apply_settings batches per class; a control outside both would be
         // silently dropped from every batch.
         for control in CameraControl::ALL {
-            let Some(id) = control_id(control) else {
-                continue; // Tint has no V4L2 equivalent.
-            };
-            let class = id & CLASS_MASK;
+            let class = control_id(control) & CLASS_MASK;
             assert!(
                 class == CLASS_USER || class == CLASS_CAMERA,
                 "{} has class {class:#x}",
