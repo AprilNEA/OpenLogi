@@ -232,17 +232,16 @@ fn range_of(device: &Device, description: &Description) -> Option<ControlRange> 
         return None;
     }
     let current = read_int(device, description.id).unwrap_or(description.default);
-    Some(ControlRange {
-        min: clamp_i32(description.minimum),
-        max: clamp_i32(description.maximum),
-        default: clamp_i32(description.default),
-        current: clamp_i32(current),
-        value_mask: description.items.as_ref().and_then(|items| {
+    Some(ControlRange::new(
+        clamp_i32(description.minimum)..=clamp_i32(description.maximum),
+        clamp_i32(description.default),
+        clamp_i32(current),
+        description.items.as_ref().and_then(|items| {
             items.iter().try_fold(0u32, |mask, (value, _)| {
                 (*value < u32::BITS).then_some(mask | (1u32 << *value))
             })
         }),
-    })
+    ))
 }
 
 fn read_int(device: &Device, id: u32) -> Option<i64> {

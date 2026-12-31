@@ -66,8 +66,8 @@ pub fn run(args: CameraArgs) -> Result<()> {
                     println!(
                         "  {}: min={} max={} default={} current={}",
                         control.name(),
-                        r.min,
-                        r.max,
+                        r.min(),
+                        r.max(),
                         r.default,
                         r.current
                     );

@@ -276,13 +276,7 @@ impl<'a> Device<'a> {
     fn range(&self, prop: Prop) -> Result<(ControlRange, bool), ControlError> {
         if matches!(prop, Prop::CameraControl(CC_AE_PRIORITY)) {
             let current = self.get(prop)?.value;
-            let range = ControlRange {
-                min: 0,
-                max: 1,
-                default: current,
-                current,
-                value_mask: None,
-            };
+            let range = ControlRange::new(0..=1, current, current, None);
             return Ok((range, false));
         }
         let (mut min, mut max, mut step, mut default, mut caps) = (0, 0, 0, 0, 0);
@@ -318,13 +312,7 @@ impl<'a> Device<'a> {
         .map_err(|_| ControlError::Unsupported)?;
         let current = self.get(prop).map_or(default, |reading| reading.value);
         Ok((
-            ControlRange {
-                min,
-                max,
-                default,
-                current,
-                value_mask: None,
-            },
+            ControlRange::new(min..=max, default, current, None),
             caps & Mode::Auto as i32 != 0,
         ))
     }

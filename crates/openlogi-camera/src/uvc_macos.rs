@@ -426,25 +426,18 @@ impl UsbDevice {
     fn range(&self, control: CameraControl) -> Result<ControlRange, ControlError> {
         if control == CameraControl::LowLightCompensation {
             let current = self.get(control, Request::Current)?;
-            return Ok(ControlRange {
-                min: 0,
-                max: 1,
-                default: self.get(control, Request::Default).unwrap_or(current),
+            return Ok(ControlRange::new(
+                0..=1,
+                self.get(control, Request::Default).unwrap_or(current),
                 current,
-                value_mask: None,
-            });
+                None,
+            ));
         }
         let min = self.get(control, Request::Minimum)?;
         let max = self.get(control, Request::Maximum)?;
         let default = self.get(control, Request::Default)?;
         let current = self.get(control, Request::Current).unwrap_or(default);
-        Ok(ControlRange {
-            min,
-            max,
-            default,
-            current,
-            value_mask: None,
-        })
+        Ok(ControlRange::new(min..=max, default, current, None))
     }
 
     /// `req` is one of GET_MIN/MAX/DEF/CUR.
