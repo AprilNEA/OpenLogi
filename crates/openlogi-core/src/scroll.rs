@@ -1,14 +1,11 @@
-//! Platform-neutral scroll distances, and the speed curve of a momentum
-//! glide ([`GlideCurve`]).
+//! Platform-neutral scroll distances and the speed curve of a momentum glide.
 
 use std::time::Duration;
 
 use crate::config::GlideShape;
 
-/// A signed two-axis scroll distance with an explicit unit.
-///
-/// Positive horizontal values scroll right; positive vertical values scroll
-/// up. Keeping pixels distinct from standard wheel ticks prevents a smooth
+/// Positive horizontal values scroll right; positive vertical values scroll up.
+/// Keeping pixels distinct from standard wheel ticks prevents a smooth
 /// scrolling runtime from accidentally interpolating or accumulating unlike
 /// quantities.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,8 +17,8 @@ pub enum ScrollDelta {
         /// Vertical distance; positive scrolls up.
         y: f64,
     },
-    /// Standard wheel ticks. One tick is one detent, represented by 120
-    /// high-resolution wheel units on Linux and Windows.
+    /// One tick is one detent, represented by 120 high-resolution wheel units on
+    /// Linux and Windows.
     WheelTicks {
         /// Horizontal distance; positive scrolls right.
         x: f64,
@@ -65,8 +62,7 @@ impl ScrollDelta {
         self.x().is_finite() && self.y().is_finite()
     }
 
-    /// Flip the sign of the vertical component, preserving the unit and the
-    /// horizontal component.
+    /// Flip the sign of the vertical component.
     #[must_use]
     pub const fn negate_y(self) -> Self {
         match self {
@@ -91,8 +87,7 @@ pub struct GlideCurve {
 }
 
 impl GlideCurve {
-    /// A glide starting at `start_speed` (unsigned, units per second) with
-    /// time constant `length`.
+    /// `start_speed` is unsigned, in units per second.
     #[must_use]
     pub const fn new(start_speed: f64, shape: GlideShape, length: Duration) -> Self {
         Self {
@@ -120,7 +115,6 @@ impl GlideCurve {
         self.start_speed * self.length
     }
 
-    /// The share of its duration left at `elapsed`, `1.0` down to `0.0`.
     fn remaining(&self, elapsed: Duration) -> f64 {
         // Compared as a `Duration`, so the curve ends exactly where
         // `duration` says, nanosecond rounding included.
@@ -137,8 +131,7 @@ impl GlideCurve {
         self.start_speed * self.remaining(elapsed).powf(self.exponent)
     }
 
-    /// The distance it has covered `elapsed` after it began; exactly
-    /// [`Self::distance`] from [`Self::duration`] on.
+    /// Exactly [`Self::distance`] from [`Self::duration`] on.
     #[must_use]
     pub fn position_at(&self, elapsed: Duration) -> f64 {
         self.distance() * (1.0 - self.remaining(elapsed).powf(self.exponent + 1.0))

@@ -4,6 +4,28 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: The MSI restarts the agent it stopped
+
+On Windows a downloaded update used to install only through **Restart to
+Update**; closing the window dropped it, and the next launch downloaded it
+again. The engine now installs on quit, as Sparkle does on macOS. The MSI
+terminates the agent to replace it, and after an install on quit no GUI is left
+to start a new one, so remapping would stop until the next login or GUI start.
+
+- **The installer starts the agent, not the updater.** Whoever stops the agent
+  brings it back. That also covers silent upgrades with msiexec, which had the
+  same gap.
+- **On every upgrade at reduced UI, even if the agent was not running.** The
+  package cannot tell: `RemoveExistingProducts` runs before its own
+  `CloseApplication`, so the old package has already terminated the agent.
+  In-app updates always have one running. A silent upgrade after the tray's Quit
+  starts it again, which is the lesser harm.
+- **Not at full UI.** There the final page's **Launch OpenLogi** checkbox is the
+  user's answer.
+- **Rejected: `RemoveExistingProducts` after `InstallInitialize`**, to look for
+  the agent first. Windows Installer allows no scripted action before it there,
+  and `CloseApplication` schedules one.
+
 ## 2026-11: Every deliberate exit of the agent quits the GUI
 
 The agent is OpenLogi's lifetime: it is the always-on process, the GUI is
@@ -68,26 +90,38 @@ The fix reads the device and asserts the wanted state; it persists nothing:
   capture must not cost it the ones it does. An already-native table costs one
   read per control and no write. The first request the device leaves
   unanswered ends the pass; the next arm tries again.
-- **Nothing is diverted until every `0x1b04` read is done.** A session has no
-  listener for diverted input and hears no stop until it is armed, so a press
-  between a divert and the end of arming is lost, and a quit there leaks. The
-  spec's controls are therefore read first, the rest of the table is released
-  next, and the diverts follow back to back.
+- **Nothing is diverted until every `0x1b04` read is done.** From the first
+  divert until it is armed, a session has no listener for diverted input and
+  hears no stop, so a press there is lost and a quit there leaks. The spec's
+  controls are therefore read first, the rest of the table is released next,
+  and the diverts follow back to back. Before the first divert, a stop ends
+  the session at the next read: nothing is diverted yet, and a Flow crossing
+  waits for it. A release already on its way lands first, because a keyboard
+  session can divert the same key next.
 - **What another owner diverts is left alone, by identity.** The release skips
   the host-switch session's keys (`host_channel`) and a diversion the host
   kernel made on that route (`kernel_diverts`). There is no ownership table
-  beyond these two checks: everything else divertable on a mouse is capture's
-  to release. The kernel check sits inside `release_change`, so the CLI's
-  reset keeps that diversion too; raw XY left on top of it is still cleared.
-- **Keyboards are not swept.** A keyboard has a second `0x1b04` session, which
-  diverts and hands back keys in place as apps change. A list of its keys in
-  the gesture session's spec went stale while that session armed, so a newly
-  bound key could be cleared as a leak, and it restarted the gesture session on
-  every app change that altered the list. The agent therefore sets
-  `CaptureSpec::release_leaks` only for devices outside the keyboard family. A
-  leak on a key the keyboard session does not bind waits for `--reset`; #917
-  is about mice. Healing keyboards at arm would need one live owner of each
-  control across the sessions.
+  beyond these two checks: while a device has no keyboard session, everything
+  else divertable on it is capture's to release. The kernel check sits inside
+  `release_change`, so the CLI's reset keeps that diversion too; raw XY left on
+  top of it is still cleared.
+- **A keyboard is released only while it binds no key.** That covers the ERGO
+  K860 reported on #917: an uninstalled Options+ had left 16 of its keys
+  diverted, Lock among them, and OpenLogi bound none. A keyboard that binds a
+  key in any profile, or hands its G-key row over, has a second `0x1b04`
+  session, which diverts and hands back keys in place as apps change. A list
+  of those keys in the gesture session's spec went stale while that session
+  armed, so a newly bound key could be cleared as a leak, and it restarted the
+  gesture session on every app change that altered the list. The agent
+  therefore sets `CaptureSpec::release_leaks` only for a device without a
+  keyboard session. A leak on another key of a keyboard that has one waits for
+  `--reset`.
+- **The first binding waits for a release in progress.** It starts the keyboard
+  session while the gesture session may still be arming with the release. The
+  keyboard session holds `ChannelRegistry::key_ownership` for as long as it
+  runs, and waits for it to start. The gesture session only tries to take it,
+  and arms without the release when it cannot: waiting could last as long as
+  the binding does.
 - **A release never writes the remap.** It sends `remap: None`, which the
   device reads as "keep the current remap". The remap read beforehand may be
   older than another client's change, most of all in `--reset`, which reads the

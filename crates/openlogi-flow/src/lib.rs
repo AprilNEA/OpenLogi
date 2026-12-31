@@ -17,12 +17,12 @@ pub mod sas;
 pub mod session;
 pub mod transport;
 
-/// Types generated from the authoritative Flow protobuf schema.
 // Buffa emits compatibility suppressions and intentionally mechanical code.
 // The allow is scoped to generated include expansions; clippy cannot credit an
 // `expect` with lints originating there, so fulfilment cannot be tracked.
 // The lints are named rather than grouped so that the weekly stale-allows
 // sweep can judge each one; it cannot judge a lint group.
+/// Types generated from the authoritative Flow protobuf schema.
 #[allow(
     clippy::cast_lossless,
     clippy::default_trait_access,

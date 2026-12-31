@@ -1,5 +1,3 @@
-//! Strict fixture target selection with privacy-safe diagnostics.
-
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail};

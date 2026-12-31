@@ -55,7 +55,6 @@ pub struct ModeStatusChange {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8090, version = 1)]
 pub struct ModeStatusFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 

@@ -18,26 +18,19 @@ use std::time::{Duration, Instant};
 
 use crate::{MouseEvent, negate_scroll_y};
 
-/// How long one read of the setting is reused.
-///
 /// The hook reads it on the global input path, ahead of a wheel message's
 /// delivery, so a burst of wheel events costs one registry read. A change in
 /// Settings applies within this time.
 const REFRESH: Duration = Duration::from_secs(1);
 
-/// Which way Windows scrolls for a vertical mouse-wheel rotation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ScrollDirection {
-    /// "Down motion scrolls down": the default, and the only behaviour
-    /// before Windows 11 24H2.
     Standard,
-    /// "Down motion scrolls up".
     Reversed,
 }
 
 impl From<u32> for ScrollDirection {
-    /// Interpret a `ReverseMouseWheelDirection` value. Any non-zero value
-    /// reverses, the way a Win32 `BOOL` reads.
+    /// Any non-zero value reverses, the way a Win32 `BOOL` reads.
     fn from(value: u32) -> Self {
         if value == 0 {
             Self::Standard
@@ -47,15 +40,12 @@ impl From<u32> for ScrollDirection {
     }
 }
 
-/// The setting as last read, reused for [`REFRESH`].
 #[derive(Clone, Copy, Debug, Default)]
 struct DirectionCache {
     read: Option<(Instant, ScrollDirection)>,
 }
 
 impl DirectionCache {
-    /// The cached direction, or a fresh `read()` when the cache is empty or
-    /// [`REFRESH`] old.
     fn get(&mut self, now: Instant, read: impl FnOnce() -> ScrollDirection) -> ScrollDirection {
         if let Some((at, direction)) = self.read
             && now.saturating_duration_since(at) < REFRESH
@@ -78,8 +68,8 @@ thread_local! {
 }
 
 impl ScrollDirection {
-    /// The current user's setting, re-read at most every [`REFRESH`] because
-    /// the user can change it while the agent runs.
+    /// Re-read at most every [`REFRESH`] because the user can change it while the
+    /// agent runs.
     #[cfg(target_os = "windows")]
     pub(super) fn current() -> Self {
         CACHE.with(|cell| {
@@ -90,11 +80,9 @@ impl ScrollDirection {
         })
     }
 
-    /// Read the setting from the registry.
-    ///
     /// A missing value (a build before 24H2, or a user who never changed it)
     /// and a failed read are both [`Self::Standard`]: the replay then keeps
-    /// the hook's delta, as it did before this setting existed.
+    /// the hook's delta.
     #[cfg(target_os = "windows")]
     #[expect(
         unsafe_code,
@@ -107,7 +95,6 @@ impl ScrollDirection {
         };
 
         let mut value: u32 = 0;
-        // The byte size of `value`, in and out.
         let mut size = u32::BITS / 8;
         // SAFETY: both names are NUL-terminated UTF-16 literals with static
         // lifetime. `RRF_RT_REG_DWORD` restricts the read to a 4-byte DWORD,
@@ -132,9 +119,6 @@ impl ScrollDirection {
         }
     }
 
-    /// `event` with its vertical scroll turned so that replaying it scrolls
-    /// the way the same event passed through does. Every other event, and the
-    /// horizontal axis, is returned unchanged.
     pub(super) fn apply(self, event: MouseEvent) -> MouseEvent {
         match self {
             Self::Standard => event,
@@ -197,8 +181,6 @@ mod tests {
         assert_eq!(ScrollDirection::Reversed.apply(moved.clone()), moved);
     }
 
-    /// The hook asks for the direction on every wheel message; the registry is
-    /// read once per [`REFRESH`] window, then again so a changed setting lands.
     #[test]
     fn cache_reads_the_setting_once_per_refresh_window() {
         let start = Instant::now();

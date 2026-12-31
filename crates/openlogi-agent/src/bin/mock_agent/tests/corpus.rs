@@ -1,5 +1,3 @@
-//! Contributed profiles through the production mock service and IPC framing.
-
 use super::super::*;
 use openlogi_ipc::AgentClient;
 

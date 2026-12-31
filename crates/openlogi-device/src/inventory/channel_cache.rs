@@ -1,8 +1,6 @@
-//! The enumerator's open channels and their retirement: a node's channel
-//! serves until it is retired, then drains until nothing else holds it, and
-//! only a later pass may open the node again. A channel retired because it
-//! failed keeps that cause through its drain, so the node's next open is
-//! known to replace it.
+//! A retired channel drains until nothing else holds it, and only a later pass
+//! may open the node again. A channel retired because it failed keeps that
+//! cause through its drain, so the node's next open is known to replace it.
 
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -11,26 +9,20 @@ use std::{
 
 use tracing::warn;
 
-/// One node's place in the channel lifecycle.
 enum ChannelState<Channel> {
-    /// Serving.
     Active(Channel),
-    /// Serving the channel the latest pass opened in place of a failed one
-    /// while the node was still replayed online: a reconnect no published
-    /// snapshot showed. The next pass serves it as [`Self::Active`].
+    /// Opened in place of a failed channel while the node was still replayed
+    /// online: a reconnect no published snapshot showed.
     Replaced(Channel),
-    /// Retired, draining toward quiescence so the node may reopen.
     Retiring(Channel, Retirement),
-    /// A failed channel drained while the OS kept listing its node; the
-    /// node's next open replaces it.
+    /// A failed channel drained while the OS kept listing its node.
     AwaitingReopen,
 }
 
-/// Why a channel was retired, which decides what reopening its node is.
 #[derive(Clone, Copy)]
 enum Retirement {
-    /// The node left the listing. It comes back as a new arrival, which the
-    /// agent's offline→online transition already reconfigures.
+    /// The node comes back as a new arrival, which the agent's offline→online
+    /// transition already reconfigures.
     Absent,
     /// Its probes kept failing, or capture reported it dead, while the OS
     /// kept listing the node.
@@ -45,12 +37,10 @@ impl<Channel> ChannelState<Channel> {
         }
     }
 
-    /// Move to the state `step` makes of this one.
     fn advance(&mut self, step: impl FnOnce(Self) -> Self) {
         *self = step(std::mem::replace(self, Self::AwaitingReopen));
     }
 
-    /// A replacement serves on as an ordinary active channel.
     fn settle_replacement(self) -> Self {
         match self {
             Self::Replaced(channel) => Self::Active(channel),
@@ -59,15 +49,13 @@ impl<Channel> ChannelState<Channel> {
     }
 }
 
-/// Per-node channel lifecycle, generic so ownership transitions can be tested
-/// without constructing a platform HID node. One map on purpose: a node
-/// holding an active *and* a retiring channel — two live opens of one OS
-/// node, the state the macOS dead-delivery hazard rides on — used to be
-/// representable across two maps and guarded only by a release-silent
-/// `debug_assert`; keyed by node in a single map, it cannot exist. The
-/// failed-channel retirement and the replacement it leads to live here for
-/// the same reason: kept as node sets beside the map, they could mark a node
-/// whose channel still served, or one both evicted and just replaced.
+/// Generic so ownership transitions can be tested without constructing a
+/// platform HID node. One map on purpose: keyed by node, it cannot hold an
+/// active *and* a retiring channel for the same node — two live opens of one OS
+/// node, the state the macOS dead-delivery hazard rides on. The failed-channel
+/// retirement and the replacement it leads to live here for the same reason:
+/// kept as node sets beside the map, they could mark a node whose channel still
+/// served, or one both evicted and just replaced.
 pub(super) struct ChannelCache<Node, Channel> {
     channels: HashMap<Node, ChannelState<Channel>>,
 }
@@ -85,24 +73,19 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         self.channels.get(node)?.serving()
     }
 
-    /// The serving channels, for callers that sweep what is currently open.
     pub(super) fn active_iter(&self) -> impl Iterator<Item = (&Node, &Channel)> {
         self.channels
             .iter()
             .filter_map(|(node, state)| Some((node, state.serving()?)))
     }
 
-    /// Start a pass: the previous pass's replacements serve on as ordinary
-    /// active channels.
     pub(super) fn begin_pass(&mut self) {
         for state in self.channels.values_mut() {
             state.advance(ChannelState::settle_replacement);
         }
     }
 
-    /// Serve a freshly opened channel for `node`. Reopening a node whose
-    /// failed channel drained replaces that channel, unobserved only while
-    /// `replayed_online` — the ledger still replays the node's last-good
+    /// While `replayed_online`, the ledger still replays the node's last-good
     /// inventory, so no published snapshot showed it offline.
     pub(super) fn open(
         &mut self,
@@ -137,10 +120,8 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         }
     }
 
-    /// Retire `node`'s channel because its probes kept failing or capture
-    /// reported it dead, so the node's next open replaces it. `false` when
-    /// no channel was serving: an earlier retirement keeps its place and its
-    /// drain clock, and a node without a channel still awaits the
+    /// `false` when no channel was serving: an earlier retirement keeps its
+    /// place and its drain clock, and a node without a channel still awaits the
     /// replacement.
     pub(super) fn evict(&mut self, node: &Node) -> bool {
         let state = self
@@ -168,17 +149,14 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         }
     }
 
-    /// Whether the latest pass opened a replacement no published snapshot
-    /// observed.
     pub(super) fn has_replacement(&self) -> bool {
         self.channels
             .values()
             .any(|state| matches!(state, ChannelState::Replaced(_)))
     }
 
-    /// Whether this node may be opened during the current pass. A quiescent
-    /// retirement is dropped here — a failed one leaves the node awaiting
-    /// its replacement — but opening remains deferred to a later pass.
+    /// A quiescent retirement is dropped here, but opening remains deferred to a
+    /// later pass.
     pub(super) fn prepare_open(
         &mut self,
         node: &Node,
@@ -201,7 +179,6 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         false
     }
 
-    /// Retire every serving node not in `seen`; returns how many retired.
     pub(super) fn retire_absent(&mut self, seen: &HashSet<Node>) -> usize {
         let mut retired = 0;
         for (node, state) in &mut self.channels {
@@ -219,8 +196,7 @@ impl<Node: Eq + Hash + Clone, Channel> ChannelCache<Node, Channel> {
         retired
     }
 
-    /// Forget what the listing no longer shows: a quiescent retirement is
-    /// dropped, and a node that left keeps no failed-channel cause.
+    /// A node that left keeps no failed-channel cause.
     pub(super) fn reap_absent(
         &mut self,
         seen: &HashSet<Node>,

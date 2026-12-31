@@ -1,5 +1,3 @@
-//! What is already running when a dev build starts, and what to do about it.
-//!
 //! The dev agent is launched through LaunchServices (`open -g -n`, so it is its
 //! own TCC responsible process), which also means it is not a child of the GUI
 //! and not in the terminal's process group: closing the window or pressing
@@ -14,20 +12,16 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 
-/// How long to wait for a signalled process to actually go, so the agent the
-/// GUI is about to spawn does not lose the singleton lock to a corpse.
+/// The agent the GUI is about to spawn must not lose the singleton lock to a
+/// corpse.
 const EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const EXIT_POLL_PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// The processes this checkout owns.
 const OURS: [&str; 2] = [
     openlogi_core::brand::Helper::Agent.executable(),
     openlogi_core::brand::Helper::Overlay.executable(),
 ];
 
-/// Stop this checkout's leftovers, and refuse to share the machine with an
-/// agent from anywhere else.
-///
 /// An agent whose executable lives outside `app` and `target` is the
 /// developer's production install: the GUI would connect to *that* one and make
 /// GUI+agent testing meaningless, so it is reported rather than killed.
@@ -98,8 +92,6 @@ pub(super) fn reap_leftovers(app: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Poll until every signalled pid is gone, or the deadline passes.
-///
 /// A survivor is reported, not an error: the run is still worth finishing, and
 /// the developer needs to know why the agent may lose the singleton lock.
 fn wait_for_exit(pids: &[sysinfo::Pid]) {

@@ -12,12 +12,12 @@ pub enum CanonicalDeviceIdentifier {
     Serial(String),
     /// A HID++ unit ID represented canonically as a 32-bit value.
     UnitId(u32),
-    /// A Bluetooth address in transmission order (most-significant byte first).
+    /// In transmission order (most-significant byte first).
     BluetoothAddress([u8; 6]),
 }
 
 impl CanonicalDeviceIdentifier {
-    /// Creates a canonical serial identifier without padding or case folding.
+    /// Without padding or case folding.
     #[must_use]
     pub fn serial(serial: impl Into<String>) -> Self {
         Self::Serial(serial.into())
@@ -131,10 +131,8 @@ pub enum DeviceIdentifierError {
     },
 }
 
-/// Returns whether two generated identities denote the same physical device.
-///
-/// Every identifier in both identities is validated first. Malformed,
-/// unspecified, or unknown identifiers prevent correlation and return an error.
+/// Malformed, unspecified, or unknown identifiers prevent correlation and
+/// return an error.
 pub fn same_device(
     first: &DeviceIdentity,
     second: &DeviceIdentity,

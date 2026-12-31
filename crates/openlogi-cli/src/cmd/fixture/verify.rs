@@ -1,5 +1,3 @@
-//! Strict on-disk fixture corpus verification.
-
 use std::path::PathBuf;
 
 use anyhow::Result;

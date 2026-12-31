@@ -119,6 +119,84 @@ fn answer_initial_read(
 }
 
 #[gpui::test]
+fn a_route_change_reads_disable_keys_on_the_new_connection(cx: &mut TestAppContext) {
+    let mut receiver = install_keyboard(cx);
+    let mut other_requests = answer_initial_read(&mut receiver, cx);
+    let (key, direct) = cx.read(|cx| {
+        let state = AppState::try_read(cx).unwrap();
+        let record = state.current_record().unwrap();
+        let key = record.device_key();
+        let Load::Ready(snapshot) = state.disable_keys_load_for(&key) else {
+            panic!("the direct connection supplied the initial reading");
+        };
+        assert_eq!(snapshot.disabled, DisableKeysMask::EMPTY);
+        (key, record.route.clone().unwrap())
+    });
+    assert!(matches!(
+        direct,
+        openlogi_core::hid::DeviceRoute::Direct { .. }
+    ));
+
+    let moved = cx.update(|cx| {
+        let moved = AppState::update(cx, |state, cx| {
+            let mut inventory = crate::state::tests::direct_inventory([1, 2, 3, 4]);
+            inventory.receiver = openlogi_core::device::ReceiverInfo {
+                name: "Bolt Receiver".into(),
+                vendor_id: 0x046d,
+                product_id: 0xc548,
+                unique_id: Some("82839805".into()),
+            };
+            inventory.paired[0].slot = 1;
+            inventory.paired[0].kind = DeviceKind::Keyboard;
+            inventory.paired[0].capabilities = Some(Capabilities {
+                disable_keys: true,
+                ..Capabilities::default()
+            });
+            state
+                .refresh_inventories(&[inventory], &[], &AssetResolver::new(), &[])
+                .emit(cx);
+            let record = state.current_record().unwrap();
+            assert_eq!(
+                record.device_key(),
+                key,
+                "the physical keyboard is unchanged"
+            );
+            record.route.clone().unwrap()
+        });
+        AppState::load_current_device_reads(cx);
+        moved
+    });
+    assert_ne!(moved, direct);
+    cx.run_until_parked();
+
+    let reading = DisableKeysState {
+        supported: DisableKeysMask::CAPS_LOCK | DisableKeysMask::NUM_LOCK,
+        disabled: DisableKeysMask::NUM_LOCK,
+    };
+    let mut answered = false;
+    while let Ok(command) = receiver.try_recv() {
+        if let Command::ReadDisableKeys(read) = command {
+            assert_eq!(read.route, moved, "a moved keyboard must use its new route");
+            assert!(!answered, "one read on the new connection is sufficient");
+            read.reply.send(Ok(reading)).unwrap();
+            answered = true;
+        } else {
+            other_requests.push(command);
+        }
+    }
+    assert!(answered, "the route change must start a fresh read");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let state = AppState::try_read(cx).unwrap();
+        assert_eq!(
+            state.disable_keys_load_for(&key),
+            Load::Ready(Arc::new(reading))
+        );
+        assert!(state.disable_keys_controls_enabled(&key));
+    });
+}
+
+#[gpui::test]
 fn general_external_reload_requires_latest_revision_receipt_then_fresh_read(
     cx: &mut TestAppContext,
 ) {

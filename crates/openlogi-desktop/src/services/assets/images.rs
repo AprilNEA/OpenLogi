@@ -1,5 +1,3 @@
-//! Device image and depot-manifest helpers.
-
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +13,7 @@ use gpui::{
     canvas, img, point, px, size,
 };
 use image::imageops::FilterType;
-use openlogi_assets::DepotManifest;
+use openlogi_assets::{DepotManifest, FRONT_RENDER_FILES};
 use tracing::warn;
 
 mod height_device_image {
@@ -27,7 +25,6 @@ mod height_device_image {
 
     use super::{HashMap, Path, PathBuf, RefCell, VecDeque};
 
-    /// Draw device artwork after filtering it to the display's physical pixel height.
     /// GPUI samples textures without mipmaps; feeding it the full-size Logitech
     /// renders makes fine surface textures alias when the device is drawn small.
     pub(crate) fn device_image(path: std::path::PathBuf, height: gpui::Pixels) -> gpui::Img {
@@ -264,15 +261,12 @@ mod height_device_image {
     }
 }
 
-/// The leading bytes [`read_image_dimensions`] reads: a WebP `VP8X` or
-/// `VP8 ` size ends at byte 30, a PNG one at byte 24.
+/// A WebP `VP8X` or `VP8 ` size ends at byte 30, a PNG one at byte 24.
 const DIMENSIONS_HEADER_LEN: usize = 30;
 
-/// Read a render's width and height from its file header.
-///
-/// The catalog ships renders as PNG and as WebP, many of them under a bare
-/// UUID name, so the leading bytes pick the format, not the extension. Only
-/// those bytes are read — much cheaper than decoding the whole image.
+/// The catalog ships renders as PNG and as WebP, many of them under a bare UUID
+/// name, so the leading bytes pick the format, not the extension. Only those
+/// bytes are read — much cheaper than decoding the whole image.
 pub(super) fn read_image_dimensions(path: &Path) -> std::io::Result<(u32, u32)> {
     use std::fs::File;
     use std::io::Read;
@@ -360,11 +354,10 @@ fn u14_le(bytes: [u8; 2]) -> u32 {
     u32::from(u16::from_le_bytes(bytes)) & FOURTEEN_BITS
 }
 
-/// Whether the file at `path` starts like an image format, so the GUI can
-/// draw it. The extension says nothing: the catalog names many renders by
-/// bare UUID, most of them PNG or WebP. G HUB ships some colour variants
-/// encrypted under the same kind of name (the pink and purple G502
-/// LIGHTSPEED, #2375), and no decoder reads those.
+/// The extension says nothing: the catalog names many renders by bare UUID,
+/// most of them PNG or WebP. G HUB ships some colour variants encrypted under
+/// the same kind of name (the pink and purple G502 LIGHTSPEED, #2375), and no
+/// decoder reads those.
 pub(super) fn is_drawable_image(path: &Path) -> bool {
     use std::fs::File;
     use std::io::Read;
@@ -376,11 +369,7 @@ pub(super) fn is_drawable_image(path: &Path) -> bool {
         .is_ok_and(|_| image::guess_format(&header).is_ok())
 }
 
-/// Look up the colour variant matching `ext` in an already-loaded depot
-/// manifest. Returns the `device_image` src filename — falling back to
-/// `device_camera_image`, the hero-render key webcam depots use instead — or
-/// `None` when the manifest lacks that variant. Pure — the caller loads the
-/// manifest once (see [`load_manifest`]) and reuses it across candidate bases.
+/// `device_camera_image` is the hero-render key webcam depots use instead.
 pub(super) fn variant_image_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -392,8 +381,6 @@ pub(super) fn variant_image_for(
         .map(str::to_string)
 }
 
-/// Helper that checks variants against candidate model IDs, including the depot name and
-/// any stripped `_ext\d+` stem (e.g. for depots like `pro_keyboard_ext1`).
 pub(super) fn find_variant_in_manifest<'a, F>(
     manifest: &DepotManifest,
     entry: &'a openlogi_assets::DeviceEntry,
@@ -413,8 +400,23 @@ where
     None
 }
 
-/// Enumerate candidate manifest bases: model IDs, the depot name, any stripped `_ext\d+` stem,
-/// and the bases of products the catalog files under the same depot (`DEPOT_SIBLINGS`).
+/// The variant's front render, or the base model's when the manifest leaves the
+/// variant out and the depot ships no `front*.png` to draw instead. Logi's
+/// registry knows such variants: ext 9 of the PRO keyboard is one.
+pub(super) fn find_front_in_manifest(
+    manifest: &DepotManifest,
+    entry: &openlogi_assets::DeviceEntry,
+    depot: &str,
+    ext: u8,
+) -> Option<String> {
+    let front = |ext| find_variant_in_manifest(manifest, entry, depot, ext, variant_image_for);
+    match front(ext) {
+        None if entry.preferred_file(&FRONT_RENDER_FILES).is_none() => front(0),
+        found => found,
+    }
+}
+
+/// The stripped `_ext\d+` stem serves depots like `pro_keyboard_ext1`.
 pub(super) fn candidate_manifest_bases(
     entry: &openlogi_assets::DeviceEntry,
     depot: &str,
@@ -443,8 +445,7 @@ pub(super) fn candidate_manifest_bases(
     {
         candidates.push(stem.to_string());
     }
-    // A sibling's variants keep their own base (`g512_ext6` in the G513
-    // depot), tried after the depot's own bases.
+    // A sibling's variants keep their own base (`g512_ext6` in the G513 depot).
     for base in super::depot_sibling_manifest_bases(&entry.display_name) {
         if !candidates
             .iter()
@@ -456,9 +457,8 @@ pub(super) fn candidate_manifest_bases(
     candidates
 }
 
-/// Like [`variant_image_for`] but returns the `device_buttons_image`
-/// resource (typically `side_*.png`) — that's the view Logi calibrates
-/// the assignment markers against, so the mouse-model render uses it.
+/// Logi calibrates the assignment markers against this view (typically
+/// `side_*.png`), so the mouse-model render uses it.
 pub(super) fn buttons_image_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -469,8 +469,6 @@ pub(super) fn buttons_image_for(
         .map(str::to_string)
 }
 
-/// Like [`variant_image_for`] but returns the G-series side render
-/// ([`SIDE_VIEW_KEY`](super::SIDE_VIEW_KEY)).
 pub(super) fn side_image_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -481,12 +479,6 @@ pub(super) fn side_image_for(
         .map(str::to_string)
 }
 
-/// Like [`variant_image_for`] but returns the `image_metadata` resource —
-/// the hotspot-metadata JSON calibrated against this colour variant's
-/// renders. Depots whose variants are *handed* rather than coloured ship no
-/// well-known metadata name at all (Lift keys its metadata as
-/// `core_metadata_left.json` / `core_metadata_right.json`), so the manifest
-/// is the only place their filename appears.
 pub(super) fn metadata_for(
     manifest: &DepotManifest,
     base_model_id: &str,
@@ -497,9 +489,8 @@ pub(super) fn metadata_for(
         .map(str::to_string)
 }
 
-/// Load and parse a depot's `manifest.json`, or `None` when it's missing /
-/// malformed. Read once per [`load_files`](super::AssetResolver::load_files)
-/// so the variant lookups above don't re-parse it for each candidate base.
+/// Read once per [`load_files`](super::AssetResolver::load_files) so the
+/// variant lookups above don't re-parse it for each candidate base.
 pub(super) fn load_manifest(dir: &Path) -> Option<DepotManifest> {
     let manifest_path = dir.join("manifest.json");
     if !manifest_path.exists() {
@@ -527,8 +518,8 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
-    /// Read `path` once and compute its content-hashed stamp alongside the raw
-    /// bytes so callers can decode directly from memory without a second read.
+    /// Returns the raw bytes too, so callers can decode directly from memory
+    /// without a second read.
     #[must_use]
     pub fn read_with_bytes(path: &Path) -> Option<(Self, Vec<u8>)> {
         use std::hash::{Hash as _, Hasher as _};
@@ -550,8 +541,6 @@ struct DecodedSource {
     premul_rgba: image::RgbaImage,
 }
 
-/// Identity token for an in-flight background image build, binding the request
-/// to the cache epoch in which it was created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WorkTicket {
     epoch: u64,
@@ -574,13 +563,11 @@ enum SlotState {
     },
 }
 
-/// Result of requesting a scaled render through [`ScaledImageCache::begin_request`].
 pub(crate) enum RequestStep {
-    /// Fresh cached texture served directly from memory with zero file I/O.
     Ready(ScaledImageEntry),
-    /// Build already in flight for this key; draw `display` while waiting.
-    InFlight { display: Option<ScaledImageEntry> },
-    /// Caller should spawn a background worker for `ticket` and draw `display` meanwhile.
+    InFlight {
+        display: Option<ScaledImageEntry>,
+    },
     Spawn {
         ticket: WorkTicket,
         display: Option<ScaledImageEntry>,
@@ -819,8 +806,6 @@ impl ScaledCacheState {
     }
 }
 
-/// Thread-safe cache of decoded premultiplied-alpha sources and downscaled
-/// Lanczos-3 [`RenderImage`] textures.
 #[derive(Default)]
 pub(crate) struct ScaledImageCache {
     inner: Mutex<ScaledCacheState>,
@@ -848,12 +833,8 @@ impl ScaledImageCache {
         }
     }
 
-    /// Evaluate the request path for `(path, max_w, max_h)` without performing any
-    /// UI-thread file I/O:
-    /// - Returns [`RequestStep::Ready`] directly from memory when a verified texture is cached.
-    /// - Transitions to `SlotState::Building` with an epoch-bound [`WorkTicket`] on a miss
-    ///   or after [`Self::mark_for_refresh`], returning any bounded fallback texture for
-    ///   immediate non-blocking drawing while freshness/decode runs in the background.
+    /// Performs no UI-thread file I/O: freshness checks and decoding run in the
+    /// background while any fallback texture is drawn.
     #[must_use]
     pub fn begin_request(&self, path: &Path, max_w: u32, max_h: u32) -> RequestStep {
         let key = (path.to_path_buf(), max_w.max(1), max_h.max(1));
@@ -866,9 +847,8 @@ impl ScaledImageCache {
         }
     }
 
-    /// Execute the decode + Lanczos-3 build for `ticket` and attempt to publish it
-    /// through the single transition owner. Old workers from a cleared epoch
-    /// or superseded ticket are rejected and return `None`.
+    /// Old workers from a cleared epoch or superseded ticket are rejected and
+    /// return `None`.
     pub fn run_ticket(
         &self,
         path: &Path,
@@ -1021,26 +1001,22 @@ fn global_scaled_cache() -> &'static ScaledImageCache {
     SCALED_IMAGE_CACHE.get_or_init(ScaledImageCache::new)
 }
 
-/// Evict all cached decoded sources and Lanczos-3 [`RenderImage`] textures when
-/// [`super::clear_cache`] wipes the on-disk asset cache.
 pub(crate) fn clear_scaled_image_cache() {
     if let Some(cache) = SCALED_IMAGE_CACHE.get() {
         cache.clear();
     }
 }
 
-/// Mark cached textures for background [`FileStamp`] revalidation after an
-/// asset sync finishes, so drawing [`SlotState::Ready`] hits never touches disk.
+/// Revalidation runs in the background, so drawing [`SlotState::Ready`] hits
+/// never touches disk.
 pub(crate) fn refresh_scaled_image_cache() {
     if let Some(cache) = SCALED_IMAGE_CACHE.get() {
         cache.mark_for_refresh();
     }
 }
 
-/// Contain-fit a box of `aspect` (`width / height`) centered inside `bounds`.
-///
-/// Shared by [`ScaledImage::fill_stage`] and Home's keyboard `glow_canvas` so
-/// a wide RGB keyboard's product render and its inter-key glow always fit the
+/// Shared by [`ScaledImage::fill_stage`] and Home's keyboard `glow_canvas` so a
+/// wide RGB keyboard's product render and its inter-key glow always fit the
 /// exact same stage rectangle at any card width up to `GALLERY_CARD_MAX_W`.
 #[must_use]
 pub(crate) fn contain_fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<Pixels> {
@@ -1062,19 +1038,15 @@ pub(crate) fn contain_fit_bounds(bounds: Bounds<Pixels>, aspect: f32) -> Bounds<
     }
 }
 
+/// Sizes are logical pixels; an `Exact` box is already aspect-fitted.
 #[derive(Clone, Copy)]
 enum ScaledFit {
-    /// Fit inside the parent stage's runtime layout bounds (`size_full`),
-    /// sharing [`contain_fit_bounds`] with `glow_canvas`.
     StageContain,
-    /// Fit inside explicit `(max_w, max_h)` logical bounds while preserving aspect ratio.
     BoxContain { max_w: f32, max_h: f32 },
-    /// Render into an already aspect-fitted logical box `(width, height)`.
     Exact { width: f32, height: f32 },
 }
 
-/// HiDPI-aware GPUI image element that downscales high-resolution asset renders
-/// once via premultiplied-alpha Lanczos-3 to match the exact physical pixel box
+/// Downscales once to the exact physical pixel box
 /// (`logical_size * window.scale_factor()`), eliminating single-pass bilinear
 /// aliasing when GPUI lacks texture mipmaps.
 #[derive(IntoElement)]
@@ -1199,11 +1171,8 @@ impl RenderOnce for ScaledImage {
     }
 }
 
-/// Request a scaled [`RenderImage`] without blocking the UI thread:
-/// - Returns immediately on an exact `(path, max_w, max_h)` cache hit.
-/// - On a cache miss, schedules decoding/Lanczos-3 resizing on GPUI's background
-///   executor and returns the most recent cached [`RenderImage`] for `path` (if any)
-///   so interactive window resizing stays smooth and non-blocking.
+/// On a cache miss, returns the most recent cached [`RenderImage`] for `path`
+/// (if any) so interactive window resizing stays smooth and non-blocking.
 fn request_scaled_render_image(
     path: &Path,
     max_w: u32,
@@ -1233,9 +1202,6 @@ fn request_scaled_render_image(
     }
 }
 
-/// Decode `path` once and downscale with premultiplied-alpha Lanczos-3 to fit
-/// within `(max_w, max_h)` physical pixels, returning a cached `(RenderImage, dst_w, dst_h)`
-/// so GPUI maps 1 texel to 1 physical screen pixel without single-pass bilinear aliasing.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn scaled_render_image(
@@ -1312,7 +1278,6 @@ fn resize_decoded_source(
         image::imageops::resize(&source.premul_rgba, dst_w, dst_h, FilterType::Lanczos3)
     };
 
-    // 2. Un-premultiply back to straight alpha.
     for p in resized.pixels_mut() {
         let a = u16::from(p[3]);
         if a > 0 && a < 255 {
@@ -1322,13 +1287,13 @@ fn resize_decoded_source(
         }
     }
 
-    // 3. Apply a mild interior-only unsharp mask on larger renders (e.g. Keys view)
-    // so fine key sub-legends (F1..F12) stay crisp without ringing silhouette borders.
+    // Sharpening larger renders (e.g. Keys view) keeps fine key sub-legends
+    // (F1..F12) crisp; interior-only, so it does not ring silhouette borders.
     if dst_w >= 200 && dst_h >= 120 {
         sharpen_opaque_interior(&mut resized);
     }
 
-    // 4. GPUI's RenderImage expects BGRA byte order.
+    // GPUI's RenderImage expects BGRA byte order.
     for p in resized.pixels_mut() {
         p.0.swap(0, 2);
     }
@@ -1337,8 +1302,7 @@ fn resize_decoded_source(
     Some((render_img, dst_w, dst_h))
 }
 
-/// Apply a mild interior-only unsharp mask in place using a two-row sliding
-/// buffer instead of cloning the whole RGBA image.
+/// Uses a two-row sliding buffer instead of cloning the whole RGBA image.
 fn sharpen_opaque_interior(img: &mut image::RgbaImage) {
     let (w, h) = img.dimensions();
     if w < 3 || h < 3 {
@@ -1584,8 +1548,6 @@ mod rendering_tests {
         let _ = cache.get_or_build(&paths[0], 12, 12).unwrap();
         assert_eq!(cache.decode_count(&paths[0]), 1);
 
-        // Insert two more paths past capacity: only paths[1] and paths[2] should
-        // be evicted; paths[0] and the remaining recent entries stay cached.
         let _ = cache
             .get_or_build(&paths[super::MAX_DECODED_SOURCES], 8, 8)
             .unwrap();

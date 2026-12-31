@@ -1,5 +1,3 @@
-//! Thumb-wheel reports: rolls, taps, and contact without either.
-
 use hidpp::nibble::U4;
 
 use super::*;
@@ -44,9 +42,8 @@ fn a_rolling_report_is_a_roll_even_when_it_flags_a_tap() {
     );
 }
 
-/// The roll's closing report: the finger lifts, so it carries no rotation of
-/// its own while the sensor flags the contact that just rolled the wheel. Only
-/// `rotation_status` separates it from a deliberate tap.
+/// The finger lifts, so the closing report carries no rotation of its own while
+/// the sensor flags the contact that just rolled the wheel.
 #[test]
 fn the_release_that_ends_a_roll_is_not_a_tap() {
     assert_eq!(
@@ -60,7 +57,7 @@ fn the_release_that_ends_a_roll_is_not_a_tap() {
 }
 
 /// A firmware that drops a roll's `Stop` reports the release as `Inactive`,
-/// tap bit and all. Following a roll still open, that report ends the roll.
+/// tap bit and all.
 #[test]
 fn a_release_after_a_roll_left_open_is_not_a_tap() {
     for previous in [RotationStatus::Start, RotationStatus::Active] {
@@ -92,7 +89,7 @@ fn a_tap_on_a_settled_wheel_is_a_tap() {
 }
 
 /// A wheel whose firmware leaves byte 4 at zero still has its own rotation to
-/// go on, so the roll is recognised without the status field.
+/// go on.
 #[test]
 fn rotation_alone_still_marks_a_roll() {
     assert_eq!(
@@ -108,8 +105,7 @@ fn rotation_alone_still_marks_a_roll() {
     );
 }
 
-/// Touch and proximity alone carry no input: the wheel reports them whenever a
-/// thumb rests near it.
+/// The wheel reports touch and proximity whenever a thumb rests near it.
 #[test]
 fn contact_without_rotation_or_a_tap_carries_no_input() {
     assert_eq!(
@@ -122,8 +118,7 @@ fn contact_without_rotation_or_a_tap_carries_no_input() {
     );
 }
 
-/// A status byte the spec does not define does not say the wheel is settled,
-/// so a zero-rotation report carrying one is not a tap, tap bit or not.
+/// A status byte the spec does not define does not say the wheel is settled.
 #[test]
 fn an_unrecognised_status_never_delivers_a_tap() {
     for previous in [RotationStatus::Inactive, RotationStatus::Stop] {
@@ -139,7 +134,6 @@ fn an_unrecognised_status_never_delivers_a_tap() {
     }
 }
 
-/// Only the tap is ruled out: the report's own rotation is still a roll.
 #[test]
 fn an_unrecognised_status_still_scrolls() {
     assert_eq!(
@@ -155,9 +149,6 @@ fn an_unrecognised_status_still_scrolls() {
     );
 }
 
-/// A gesture capture with the thumb wheel of
-/// [`thumbwheel_device`](super::session::thumbwheel_device) armed: device
-/// `0xff`, `0x2150` at index 3, resolutions as [`TRACED_RES`].
 async fn armed_thumbwheel_capture() -> GestureCapture {
     let (raw, _handle) = super::session::thumbwheel_device([0x00, 0x00]);
     let channel = scripted_channel(raw).await;
@@ -167,14 +158,13 @@ async fn armed_thumbwheel_capture() -> GestureCapture {
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
-    arm_controls_into(&device, &channel, 0xff, &TEST_ROUTE, &spec, &mut armed)
+    arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
         .await
         .unwrap();
     GestureCapture::new(armed)
 }
 
-/// A `thumbwheelEvent` from the wheel [`armed_thumbwheel_capture`] arms, with
-/// the touch bit set as it is while a thumb is on the wheel.
+/// The touch bit is set as it is while a thumb is on the wheel.
 fn wheel_report(rotation: i16, status: u8, single_tap: bool) -> v20::Message {
     let mut payload = [0; 16];
     payload[0..2].copy_from_slice(&rotation.to_be_bytes());
@@ -202,8 +192,6 @@ fn scroll(increments: i16) -> CapturedInput {
     }
 }
 
-/// Through the session's handler: a roll whose `Stop` never arrives ends at
-/// the release, and the next tap on the settled wheel still fires.
 #[tokio::test]
 async fn a_roll_that_never_reports_its_stop_ends_without_a_tap() {
     let capture = armed_thumbwheel_capture().await;
@@ -224,8 +212,6 @@ async fn a_roll_that_never_reports_its_stop_ends_without_a_tap() {
     );
 }
 
-/// A device power cycle mid-roll ends that roll: the first tap after the
-/// reconnect is the user's.
 #[tokio::test]
 async fn a_reconnect_forgets_a_roll_left_open() {
     let capture = armed_thumbwheel_capture().await;
@@ -240,9 +226,6 @@ async fn a_reconnect_forgets_a_roll_left_open() {
     );
 }
 
-/// Through the session's handler: zero-rotation reports with status bytes the
-/// spec does not define fire nothing despite their tap bit, and they leave no
-/// roll open, so the next tap on the settled wheel still fires.
 #[tokio::test]
 async fn an_unknown_status_byte_with_a_tap_is_not_a_click() {
     let capture = armed_thumbwheel_capture().await;

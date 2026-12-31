@@ -22,28 +22,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::{debug, warn};
 
-/// The argument that makes this executable a probe. The probe's only other
-/// argument is the path it writes its answer to.
 const PROBE_ARG: &str = "--probe-input-monitoring";
 
-/// How long a probe may take to answer. A LaunchServices launch answers in
-/// well under a second; the first launch after an install also waits for the
-/// system's code assessment.
+/// A LaunchServices launch answers in well under a second; the first launch
+/// after an install also waits for the system's code assessment.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How often the result file is checked while a probe runs.
 const PROBE_POLL: Duration = Duration::from_millis(50);
 
-/// The name prefix of every probe answer file in the runtime dir, staged
-/// copies included.
+/// Staged copies carry it too.
 const ANSWER_PREFIX: &str = "input-monitoring-probe.";
 
-/// The shortest time between two relaunches for a late grant. A relaunched
-/// agent that still lacks the grant its probe saw would otherwise relaunch
-/// again on its first sample, forever.
+/// A relaunched agent that still lacks the grant its probe saw would otherwise
+/// relaunch again on its first sample, forever.
 const RELAUNCH_COOLDOWN: Duration = Duration::from_secs(60);
 
-/// What a probe read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Granted,
@@ -67,9 +60,8 @@ impl Answer {
     }
 }
 
-/// Answer a probe request when this process was started as one, and report
-/// whether it was. `main` calls this before anything else: a probe must not
-/// write the agent's log, take its singleton lock, or open a device.
+/// `main` calls this before anything else: a probe must not write the agent's
+/// log, take its singleton lock, or open a device.
 pub(crate) fn answer_probe_if_asked() -> bool {
     let Some(result) = probe_result_path(std::env::args_os().skip(1)) else {
         return false;
@@ -85,7 +77,6 @@ pub(crate) fn answer_probe_if_asked() -> bool {
     true
 }
 
-/// The result path of a probe request: exactly [`PROBE_ARG`] and one path.
 fn probe_result_path(mut args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
     let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
         return None;
@@ -93,25 +84,22 @@ fn probe_result_path(mut args: impl Iterator<Item = OsString>) -> Option<PathBuf
     (flag == PROBE_ARG).then(|| PathBuf::from(path))
 }
 
-/// Written beside `path` and renamed into place, so the agent never reads a
-/// partial answer.
+/// Staged and renamed, so the agent never reads a partial answer.
 fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
     let staged = staged_path(path);
     std::fs::write(&staged, contents)?;
     std::fs::rename(&staged, path)
 }
 
-/// `path` with `.tmp` appended. Appended, not swapped for the extension:
-/// answer names end in an attempt number, and two attempts must not share a
-/// staged file.
+/// Appended, not swapped for the extension: answer names end in an attempt
+/// number, and two attempts must not share a staged file.
 fn staged_path(path: &Path) -> PathBuf {
     let mut staged = path.as_os_str().to_owned();
     staged.push(".tmp");
     PathBuf::from(staged)
 }
 
-/// Read the Input Monitoring grant from a newly started probe: `Some(granted)`,
-/// or `None` when no probe answered within [`PROBE_TIMEOUT`].
+/// `None` when no probe answered within [`PROBE_TIMEOUT`].
 pub(crate) fn fresh_grant() -> Option<bool> {
     match probe() {
         Ok(answer) => {
@@ -150,20 +138,17 @@ fn probe() -> io::Result<Answer> {
     answer
 }
 
-/// The answer file of one probe attempt.
 fn answer_name(pid: u32, attempt: u64) -> String {
     format!("{ANSWER_PREFIX}{pid}.{attempt}")
 }
 
-/// A number no earlier attempt in this process used.
 fn next_attempt() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Remove every answer file left in `dir`, from this agent or an earlier
-/// one. The singleton lock leaves no other asker whose answer this could
-/// take; a failure only leaves a stray file for the next sweep.
+/// The singleton lock leaves no other asker whose answer this could take; a
+/// failure only leaves a stray file for the next sweep.
 fn sweep_answers(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -179,7 +164,7 @@ fn sweep_answers(dir: &Path) {
     }
 }
 
-/// The probe launch, mirroring [`crate::binary_watch::schedule`]'s successor.
+/// Mirrors [`crate::binary_watch::schedule`]'s successor; see the module doc.
 fn probe_command(exe: &Path, result: &Path) -> Command {
     let mut command = if let Some(bundle) = openlogi_core::brand::helper_bundle_root(exe) {
         let mut open = Command::new("/usr/bin/open");
@@ -220,8 +205,8 @@ fn wait_for_answer(result: &Path, deadline: Instant) -> io::Result<Answer> {
     }
 }
 
-/// Collect the launched child: `open` itself for the packaged helper, the
-/// probe for a bare binary. A child still running at the deadline is killed.
+/// The child is `open` itself for the packaged helper, the probe for a bare
+/// binary.
 fn reap(mut child: Child, deadline: Instant) {
     loop {
         match child.try_wait() {
@@ -243,9 +228,7 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Schedule a relaunch to use a grant made after this process asked, unless
-/// one already happened within [`RELAUNCH_COOLDOWN`]. Returns whether it was
-/// scheduled; the lifecycle performs the graceful exit.
+/// The lifecycle performs the graceful exit.
 pub(crate) fn schedule_relaunch_for_late_grant() -> bool {
     let marker = match openlogi_core::paths::runtime_dir() {
         Ok(dir) => dir.join("input-monitoring-relaunch"),
@@ -271,8 +254,8 @@ pub(crate) fn schedule_relaunch_for_late_grant() -> bool {
     crate::binary_watch::schedule_after_input_monitoring_grant()
 }
 
-/// Whether a relaunch may follow one recorded at `last`. A clock that moved
-/// backwards past the record allows it rather than blocking forever.
+/// A clock that moved backwards past the record allows it rather than blocking
+/// forever.
 fn may_relaunch(last: Option<SystemTime>, now: SystemTime) -> bool {
     last.and_then(|last| now.duration_since(last).ok())
         .is_none_or(|elapsed| elapsed >= RELAUNCH_COOLDOWN)
@@ -307,8 +290,6 @@ mod tests {
             probe_result_path(args(&[PROBE_ARG, "/run/answer"])),
             Some(PathBuf::from("/run/answer"))
         );
-        // A plain agent start, a missing path, a trailing argument, and some
-        // other flag all run the agent instead.
         for list in [
             &[][..],
             &[PROBE_ARG][..],
@@ -369,7 +350,6 @@ mod tests {
             then + RELAUNCH_COOLDOWN.saturating_sub(second)
         ));
         assert!(may_relaunch(Some(then), then + RELAUNCH_COOLDOWN));
-        // A clock set back before the record must not block relaunches.
         let earlier = then.checked_sub(5 * second).unwrap();
         assert!(may_relaunch(Some(then), earlier));
     }

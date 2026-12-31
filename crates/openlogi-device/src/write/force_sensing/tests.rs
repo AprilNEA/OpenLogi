@@ -1,5 +1,3 @@
-//! Tests for the `0x19c0` press-force reads and writes.
-
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
@@ -7,23 +5,18 @@ use super::*;
 use crate::channel::route::DeviceRoute;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 
-/// The `0x19c0` feature index on the scripted mouse.
 const FORCE_INDEX: u8 = 0x0c;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
-/// An MX Master 4 Haptic Sense Panel: `getButtonInfo` answers with
-/// `info`, and the firmware stores every force it is sent.
+/// An MX Master 4 Haptic Sense Panel: the firmware stores every force it is sent.
 struct Panel {
     /// The `getButtonInfo` reply: flags, default, max, min, big-endian.
     info: [u8; 8],
     current: u16,
-    /// Whether a read after a write fails with `Busy`.
     fails_read_back: bool,
     /// A force the firmware reports after any write, instead of the one
     /// written.
     keeps: Option<u16>,
-    /// Every force written.
     writes: Vec<u16>,
 }
 

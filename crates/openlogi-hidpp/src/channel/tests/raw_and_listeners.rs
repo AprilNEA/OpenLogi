@@ -1,5 +1,3 @@
-//! Raw report writes and listener dispatch.
-
 use super::super::mock::raw_report as raw_report_bytes;
 use super::*;
 
@@ -17,9 +15,8 @@ fn raw_report_write_forwards_exact_bytes_and_length() {
     });
 }
 
-/// The keypad's image write is the widest output any node takes: a full
-/// 4095-byte report reaches the transport intact, and an observer sees all of
-/// it rather than a prefix bounded by the input buffer.
+/// The keypad's image write is the widest output any node takes; an observer
+/// sees all of it rather than a prefix bounded by the input buffer.
 #[test]
 fn raw_report_write_carries_and_observes_the_widest_output_report() {
     futures::executor::block_on(async {
@@ -145,8 +142,7 @@ pub(crate) fn grid_key_pdu(seq: u8, key: u8) -> Vec<u8> {
 
 /// Raw listeners exist precisely for the reports the message path filters away
 /// — the keypad's `0x13` PDUs share the node with HID++ and never parse as
-/// messages. They must arrive whole (the read buffer must not truncate them),
-/// alongside reports that also reach the message listener.
+/// messages. They must arrive whole (the read buffer must not truncate them).
 #[test]
 fn raw_listener_gets_every_report_intact_including_foreign_vendor_pdus() {
     futures::executor::block_on(async {

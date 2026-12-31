@@ -28,26 +28,23 @@ use objc2_foundation::{NSArray, NSString};
 pub(crate) mod formats;
 use formats::{DeviceFormat, RateRange, round_fps};
 
-/// Raw camera metadata as reported by `AVCaptureDevice`, before vendor parsing.
 pub(crate) struct RawCamera {
     pub name: String,
     pub unique_id: String,
     pub model_id: String,
-    /// Largest supported frame size, `(0, 0)` if none was reported.
+    /// `(0, 0)` if none was reported.
     pub max_width: u32,
     pub max_height: u32,
-    /// Highest supported frame rate (fps) at any format, `0` if none.
+    /// `0` if none was reported.
     pub max_fps: u32,
 }
 
-/// `AVMediaTypeVideo`. The binding is optional because its header is not
-/// audited for nullability.
+/// The binding is optional because its header is not audited for nullability.
 pub(crate) fn video_media_type() -> Option<&'static AVMediaType> {
     // SAFETY: reads a constant the linked framework exports and never changes.
     unsafe { AVMediaTypeVideo }
 }
 
-/// Every video `AVCaptureDevice`.
 #[expect(
     deprecated,
     reason = "AVCaptureDeviceDiscoverySession needs the device types listed, and the external camera's is deprecated (ExternalUnknown) or newer than the macOS 13 floor (External)"
@@ -58,8 +55,6 @@ fn video_devices() -> Option<Retained<NSArray<AVCaptureDevice>>> {
     Some(unsafe { AVCaptureDevice::devicesWithMediaType(media_type) })
 }
 
-/// Enumerate every video `AVCaptureDevice`, as raw metadata. The Logitech
-/// filter is applied by the caller in `lib.rs`.
 pub(crate) fn enumerate() -> Vec<RawCamera> {
     autoreleasepool(|_| {
         video_devices()
@@ -87,9 +82,6 @@ pub(crate) fn enumerate() -> Vec<RawCamera> {
     })
 }
 
-/// The `uniqueID` of every video `AVCaptureDevice` another process captures
-/// from. `isInUseByAnotherApplication` is metadata, like everything
-/// [`enumerate`] reads: no capture session, so no Camera permission.
 pub(crate) fn in_use() -> Vec<String> {
     autoreleasepool(|_| {
         video_devices()
@@ -103,9 +95,7 @@ pub(crate) fn in_use() -> Vec<String> {
     })
 }
 
-/// Largest `(width, height, max_fps)` among the device's supported formats, or
-/// `(0, 0, 0)` when none are reported. Reads format metadata only — no capture
-/// session, so no Camera permission is needed.
+/// `(width, height, max_fps)`, or `(0, 0, 0)` when no formats are reported.
 fn best_format(device: &AVCaptureDevice) -> (u32, u32, u32) {
     let mut best = (0u32, 0u32, 0u32);
     for format in device_formats(device) {
@@ -125,10 +115,8 @@ fn best_format(device: &AVCaptureDevice) -> (u32, u32, u32) {
     best
 }
 
-/// Every format `device` supports, in the order of its `formats` array: an
-/// index into the result is an index into that array, which is how
-/// `capture_macos` finds the format to activate. Metadata only — no capture
-/// session, so no Camera permission is needed.
+/// An index into the result is an index into the device's `formats` array,
+/// which is how `capture_macos` finds the format to activate.
 ///
 /// AVFoundation autoreleases internally: call this inside an
 /// [`autoreleasepool`] on a thread that has no run loop of its own.
@@ -138,7 +126,6 @@ pub(crate) fn device_formats(device: &AVCaptureDevice) -> Vec<DeviceFormat> {
     formats.iter().map(|format| read_format(&format)).collect()
 }
 
-/// One `AVCaptureDeviceFormat` as plain data.
 fn read_format(format: &AVCaptureDeviceFormat) -> DeviceFormat {
     // SAFETY: an immutable property of a live format.
     let description = unsafe { format.formatDescription() };

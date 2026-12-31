@@ -1,5 +1,3 @@
-//! Cross-asset schema, relationship, privacy, and replay verification.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -120,12 +118,8 @@ impl FixtureVerificationError {
 }
 
 impl FixtureManifest {
-    /// Verify a semantic profile and complete named cassette set against this ledger.
-    ///
-    /// Verification re-extracts every supported identity field, classifies its
-    /// value under the shared synthetic policy, and compares exact principal,
-    /// location, relationship, and count evidence. It trusts no capture audit or
-    /// sanitization declaration.
+    /// Trusts no capture audit or sanitization declaration: every supported
+    /// identity field is re-extracted from the assets.
     pub fn verify(
         &self,
         profile: &DeviceProfile,

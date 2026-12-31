@@ -1,12 +1,9 @@
-//! Linked Easy-Switch configuration for the active keyboard.
-
 use openlogi_core::device::DeviceKind;
 
 use super::events::StateEvents;
 use super::{AppState, DeviceRecord, StateEvent};
 
-/// One pointing device that can follow the active keyboard's Easy-Switch
-/// channel. The configuration key is the stable identity used by the agent.
+/// `key` is the stable identity used by the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostSwitchTarget {
     pub(crate) key: String,
@@ -25,8 +22,7 @@ fn supports_host_switch(record: &DeviceRecord) -> bool {
 }
 
 impl DeviceRecord {
-    /// Whether this record is a keyboard whose Easy-Switch channel other
-    /// devices can follow. A measured pointer makes it a target instead.
+    /// A measured pointer makes a keyboard a target instead.
     pub(crate) fn is_host_switch_keyboard(&self) -> bool {
         self.kind == DeviceKind::Keyboard
             && !self
@@ -47,8 +43,7 @@ fn is_pointing_device(record: &DeviceRecord) -> bool {
 }
 
 impl AppState {
-    /// Easy-Switch-capable pointing devices available to follow the active
-    /// keyboard. Offline known devices remain configurable and apply later.
+    /// Offline known devices remain configurable and apply later.
     #[must_use]
     pub(crate) fn current_host_switch_targets(&self) -> Vec<HostSwitchTarget> {
         let Some(keyboard_key) = self
@@ -80,8 +75,7 @@ impl AppState {
             .collect()
     }
 
-    /// Add one target to the active keyboard's linked switch group, then
-    /// reload the agent so its existing host-switch watcher uses the new
+    /// The agent is reloaded so its existing host-switch watcher uses the new
     /// relationship.
     pub(crate) fn link_host_switch_target(&mut self, target_key: &str) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
@@ -98,8 +92,6 @@ impl AppState {
         events
     }
 
-    /// Remove one target from the active keyboard's linked switch group, then
-    /// reload the agent.
     pub(crate) fn unlink_host_switch_target(&mut self, target_key: &str) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some((keyboard_key, _)) = self
@@ -115,8 +107,7 @@ impl AppState {
         events
     }
 
-    /// The active keyboard's configuration key and the listed row for
-    /// `target_key`. Only a listed row is ever written.
+    /// Only a listed row is ever written.
     fn listed_host_switch_target(&self, target_key: &str) -> Option<(String, HostSwitchTarget)> {
         let target = self
             .current_host_switch_targets()

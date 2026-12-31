@@ -20,7 +20,7 @@ use crate::ui::theme::{self, Typography as _};
 
 #[derive(Clone)]
 pub(super) struct ProfileChoice {
-    /// The profile key: an application identifier, or `app:<alias>`.
+    /// An application identifier, or `app:<alias>`.
     pub(super) app: String,
     pub(super) name: String,
     /// The application identifier whose icon stands for the profile: the key
@@ -30,7 +30,6 @@ pub(super) struct ProfileChoice {
 }
 
 impl ProfileChoice {
-    /// A not-yet-saved profile for an application keyed by its identifier.
     pub(super) fn application(app: String, name: String) -> Self {
         Self {
             icon: app.clone(),
@@ -41,11 +40,10 @@ impl ProfileChoice {
     }
 }
 
-/// Which applications already run under one of an editor's saved profiles,
-/// matched the way the agent matches them — so the picker never offers an
-/// application whose profile tab is already the one that applies to it.
+/// Covers an editor's saved profiles only. Applications are matched the way the
+/// agent matches them, so the picker never offers an application whose profile
+/// tab is already the one that applies to it.
 pub(super) struct ProfileCoverage {
-    /// The saved profiles, by key.
     profiles: BTreeMap<String, ProfileChoice>,
     aliases: AppAliases,
 }
@@ -86,7 +84,6 @@ pub(super) struct ProfileScopeModel {
 type SelectProfile = dyn Fn(Option<String>, &mut App);
 type ChangeProfile = dyn Fn(ProfileChoice, &mut Window, &mut App);
 
-/// Feature-owned behavior invoked by the profile selector shell.
 #[derive(Clone)]
 pub(super) struct ProfileScopeActions {
     select: Rc<SelectProfile>,
@@ -127,7 +124,6 @@ impl ProfileScopeActions {
     }
 }
 
-/// Build the Buttons workspace's profile selector.
 pub(crate) fn button_profile_scope_bar(
     icons: &ProfileIconCache,
     catalog: &Entity<AppCatalogPicker>,
@@ -172,7 +168,6 @@ pub(crate) fn button_profile_scope_bar(
     ))
 }
 
-/// Build the Actions Ring workspace's independent profile selector.
 pub(crate) fn action_ring_profile_scope_bar(
     icons: &ProfileIconCache,
     catalog: &Entity<AppCatalogPicker>,
@@ -218,8 +213,6 @@ pub(crate) fn action_ring_profile_scope_bar(
     ))
 }
 
-/// An editor's profile tabs — its `saved` profile keys, plus the unsaved
-/// draft for `editing_app` when it has none — and what the saved ones cover.
 fn scope_profiles(
     state: &AppState,
     saved: &[&str],
@@ -238,8 +231,6 @@ fn scope_profiles(
     (profiles, coverage)
 }
 
-/// The tab for the profile keyed `key`, named and illustrated the way the user
-/// knows the application.
 fn profile_choice(state: &AppState, key: &str, persisted: bool) -> ProfileChoice {
     let icon = state
         .app_aliases()
@@ -254,9 +245,6 @@ fn profile_choice(state: &AppState, key: &str, persisted: bool) -> ProfileChoice
     }
 }
 
-/// What the UI calls the profile keyed `key`: an alias's `name`, else the name
-/// the agent reported for an application the profile applies to, else the
-/// alias name, or for any other key a name derived from the identifier.
 pub(crate) fn profile_name(state: &AppState, key: &str) -> String {
     let alias = state.app_aliases().for_profile_key(key);
     alias
@@ -311,7 +299,6 @@ fn profile_scope_model(
     }
 }
 
-/// Profile inheritance and active-app context shown above the device canvas.
 pub(crate) fn profile_canvas_status(cx: &App) -> Option<gpui::Div> {
     let pal = theme::palette(cx);
     let state = AppState::try_read(cx)?;
@@ -436,9 +423,8 @@ impl ProfileCommand {
     }
 }
 
-/// Derive a readable fallback from a profile identifier when the agent has not
-/// reported that application in this session. The identifier remains the
-/// matching key; only its last human-shaped component is presented.
+/// For when the agent has not reported that application in this session. The
+/// identifier remains the matching key.
 fn friendly_app_name(identifier: &str) -> String {
     let path = identifier.strip_prefix("exe:").unwrap_or(identifier);
     // The Windows identifier is the full executable path with no `exe:`
@@ -484,8 +470,8 @@ mod tests {
 
     #[test]
     fn a_raw_windows_path_with_no_exe_prefix_still_resolves_to_the_stem() {
-        // `ForegroundApp::id` on Windows is the lower-cased full path with no
-        // `exe:` prefix — see `openlogi-hook`'s `windows/hook.rs`.
+        // `ForegroundApp::id` on Windows is the lower-cased full path with no `exe:`
+        // prefix.
         assert_eq!(
             friendly_app_name(r"c:\program files\sharex\sharex.exe"),
             "sharex"
@@ -533,10 +519,9 @@ mod tests {
         use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
         use crate::state::{AppState, Sources};
 
-        /// The known mouse with a Back override under each of `profiles`,
-        /// `apps` as its `[apps]` table, and `recent` as the applications the
-        /// agent saw in front. Loaded from a file, so a profile naming an
-        /// alias `apps` lacks fails here exactly as it does at startup.
+        /// `recent` is the applications the agent saw in front. Loaded from a file, so
+        /// a profile naming an alias `apps` lacks fails here exactly as it does at
+        /// startup.
         ///
         /// Every alias below lists its identifier under all three platform
         /// fields, in lower case, so the fixture means the same on each host.

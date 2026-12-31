@@ -13,8 +13,8 @@ use openlogi_core::hid::{
     WriteError,
 };
 use swr_core::{
-    MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
-    SwrClient,
+    IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
+    Runtime, SwrClient,
 };
 use swr_gpui::Query;
 use tokio::sync::mpsc;
@@ -41,10 +41,8 @@ const BACKLIGHT: &str = "backlight";
 const EASY_SWITCH: &str = "easy-switch";
 const ONBOARD: &str = "onboard";
 
-/// Preserve the old budget: one initial attempt and two retries.
 const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
-    // The previous cache retried immediately. Keeping a zero interval changes
-    // the owner of retry policy without adding latency to device tabs.
+    // Retry at once: a wait would add latency to device tabs.
     interval: Duration::ZERO,
     max_retries: Some(2),
 };
@@ -61,8 +59,6 @@ struct DeviceRead<T: 'static> {
     _observer: Subscription,
 }
 
-/// The state entity's live device-read queries.
-///
 /// The maps own subscriptions, not retry counters or result caches: swr owns
 /// those. `Load<T>` is only the synchronous view-model projection consumed by
 /// render paths.
@@ -79,38 +75,30 @@ pub(crate) struct DeviceReads {
     sidetone: BTreeMap<DeviceKey, DeviceRead<SidetoneLevel>>,
     force_sensing: BTreeMap<DeviceKey, DeviceRead<ForceSensingInfo>>,
     backlight: BTreeMap<DeviceKey, DeviceRead<BacklightState>>,
-    /// The backlight changes sent per keyboard, for the read on the route
-    /// they went out on; cleared with that read.
+    /// For the read on the route they went out on; cleared with that read.
     backlight_writes: BTreeMap<DeviceKey, BacklightWrites>,
     next_backlight_write: u64,
     easy_switch: BTreeMap<DeviceKey, DeviceRead<EasySwitchHosts>>,
-    /// The host renames sent per device, for the read on the route they went
-    /// out on; cleared with that read.
+    /// For the read on the route they went out on; cleared with that read.
     host_renames: BTreeMap<DeviceKey, HostRenames>,
     next_host_rename: u64,
     onboard: BTreeMap<DeviceKey, DeviceRead<OnboardState>>,
 }
 
-/// The Easy-Switch host renames sent to one device that have not been
-/// answered yet, the newest one that has, and the device's last reading.
-/// The agent applies them one at a time in the order they were sent, so the
-/// answer to one also covers every earlier rename, and none of the later
-/// ones.
+/// The agent applies renames one at a time in the order they were sent, so the
+/// answer to one also covers every earlier rename, and none of the later ones.
 #[derive(Default)]
 struct HostRenames {
     /// Oldest first: the number, the zero-based slot and the name.
     pending: Vec<(u64, u8, String)>,
     answered: u64,
-    /// The slots as the device last reported them, without the pending names.
+    /// Without the pending names.
     reading: Option<Arc<EasySwitchHosts>>,
-    /// Why the newest answered rename did not land, until another is sent or
-    /// one lands.
+    /// Kept until another rename is sent or one lands.
     refused: Option<HostRenameRefusal>,
 }
 
 impl HostRenames {
-    /// `hosts` as the device will hold them once the unanswered renames land:
-    /// each pending name over its slot, the newer over the older.
     fn shown(&self, hosts: Arc<EasySwitchHosts>) -> Arc<EasySwitchHosts> {
         if self.pending.is_empty() {
             return hosts;
@@ -129,10 +117,8 @@ impl HostRenames {
     }
 }
 
-/// The backlight changes sent to one keyboard that have not been answered
-/// yet, and the newest one that has. The agent applies them one at a time in
-/// the order they were sent, so the answer to one also covers every earlier
-/// change, and none of the later ones.
+/// The agent applies changes one at a time in the order they were sent, so the
+/// answer to one also covers every earlier change, and none of the later ones.
 #[derive(Default)]
 struct BacklightWrites {
     /// Oldest first.
@@ -144,10 +130,9 @@ struct BacklightWrites {
 }
 
 impl BacklightWrites {
-    /// `state` as the keyboard will hold it once the unanswered changes land.
-    /// Each change sets one control, so applying again one that `state`
-    /// already holds changes nothing: a reading taken after some of them
-    /// landed shows the same as one taken before.
+    /// Each change sets one control, so applying again one that `state` already
+    /// holds changes nothing: a reading taken after some of them landed shows the
+    /// same as one taken before.
     fn shown(&self, state: Arc<BacklightState>) -> Arc<BacklightState> {
         if self.pending.is_empty() {
             return state;
@@ -164,15 +149,12 @@ impl BacklightWrites {
 }
 
 impl DeviceReads {
-    /// Attach the shared cache and runtime after the GPUI app exists.
+    /// Called after the GPUI app exists.
     pub(crate) fn connect(&mut self, client: SwrClient, runtime: Arc<dyn Runtime>) {
         self.client = Some(client);
         self.runtime = Some(runtime);
     }
 
-    /// Start the DPI query unless the same device route is already subscribed.
-    /// A write answers through [`Self::set_dpi_current`] with the DPI the
-    /// device reports, or [`Self::refresh_dpi`] when that is not known.
     pub(crate) fn ensure_dpi(
         &mut self,
         key: DeviceKey,
@@ -200,8 +182,8 @@ impl DeviceReads {
         )
         .retry_if(|error| !dpi_error_is_permanent(error));
         let handle = client.subscribe(query_key(DPI, &key), fetcher, QueryOptions::immutable());
-        read_through(&client, DPI, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(DPI, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), dpi_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -226,7 +208,6 @@ impl DeviceReads {
         );
     }
 
-    /// Start an initial SmartShift query unless this route is already watched.
     pub(crate) fn ensure_smartshift(
         &mut self,
         key: DeviceKey,
@@ -244,7 +225,6 @@ impl DeviceReads {
         self.subscribe_smartshift(key, route, None, false, commands, cx);
     }
 
-    /// Replace the active SmartShift query with a write-confirmation read.
     pub(crate) fn confirm_smartshift(
         &mut self,
         key: DeviceKey,
@@ -301,9 +281,9 @@ impl DeviceReads {
             // rather than waited for.
             client.invalidate(query_key(SMARTSHIFT, &key));
         } else {
-            read_through(&client, SMARTSHIFT, &key, &handle);
+            read_through(&client, query_key(SMARTSHIFT, &key), &handle);
         }
-        let query = Query::new(&client, handle, cx);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), smartshift_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -333,9 +313,6 @@ impl DeviceReads {
         true
     }
 
-    /// Start the Fn-lock query unless the same keyboard route is already
-    /// subscribed. A config write invalidates it through
-    /// [`Self::refresh_fn_lock`] so the row shows what the keyboard took.
     pub(crate) fn ensure_fn_lock(
         &mut self,
         key: DeviceKey,
@@ -367,8 +344,8 @@ impl DeviceReads {
         )
         .retry_if(|error| !fn_lock_error_is_permanent(error));
         let handle = client.subscribe(query_key(FN_LOCK, &key), fetcher, QueryOptions::immutable());
-        read_through(&client, FN_LOCK, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(FN_LOCK, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -423,8 +400,8 @@ impl DeviceReads {
         )
         .retry_if(|error| !fn_lock_error_is_permanent(error));
         let handle = client.subscribe(query_key(ONBOARD, &key), fetcher, QueryOptions::immutable());
-        read_through(&client, ONBOARD, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(ONBOARD, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -459,10 +436,8 @@ impl DeviceReads {
         self.onboard.get(key).map(|read| &read.load)
     }
 
-    /// Show `state` as `key`'s Fn-lock reading now. Used for the value the
-    /// GUI just asked the keyboard to take and again for the value the
-    /// keyboard echoed back. A local write supersedes a fetch still in
-    /// flight, so a pre-write reading cannot land on top of it.
+    /// A local write supersedes a fetch still in flight, so a pre-write reading
+    /// cannot land on top of it.
     pub(crate) fn set_fn_lock_ready(&mut self, key: &DeviceKey, state: FnLockState) {
         let value = Arc::new(state);
         if let Some(client) = &self.client {
@@ -476,18 +451,14 @@ impl DeviceReads {
         }
     }
 
-    /// Re-read `key`'s Fn-lock from the keyboard, keeping the last value on
-    /// screen while it answers. The fallback after a write the keyboard
-    /// refused, when the shown value is no longer known to be its own.
+    /// For after a write the keyboard refused, when the shown value is no longer
+    /// known to be its own. The last value stays on screen while it answers.
     pub(crate) fn refresh_fn_lock(&mut self, key: &DeviceKey) {
         if let Some(read) = self.fn_lock.get_mut(key) {
             read.query.revalidate();
         }
     }
 
-    /// Start the report-rate query unless the same mouse route is already
-    /// subscribed. A write answers through [`Self::set_report_rate_ready`], or
-    /// [`Self::refresh_report_rate`] when the mouse refused it.
     pub(crate) fn ensure_report_rate(
         &mut self,
         key: DeviceKey,
@@ -526,8 +497,8 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, REPORT_RATE, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(REPORT_RATE, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), report_rate_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -551,15 +522,9 @@ impl DeviceReads {
         );
     }
 
-    /// Show `info` as `key`'s report-rate reading now: the rate the GUI just
-    /// asked for, then what the mouse read back. Like
-    /// [`Self::set_fn_lock_ready`], a local write supersedes a fetch still in
-    /// flight.
-    ///
-    /// `route` is the connection `info` was read on. The cache entry is keyed
-    /// by the mouse alone, so a write answered over a connection the mouse has
-    /// since left would list the wrong connection's rates: only the read
-    /// subscribed on `route` takes it. Returns whether one did.
+    /// The cache entry is keyed by the mouse alone, so a write answered over a
+    /// connection the mouse has since left would list the wrong connection's rates:
+    /// only the read subscribed on `route` takes it.
     pub(crate) fn set_report_rate_ready(
         &mut self,
         key: &DeviceKey,
@@ -580,9 +545,7 @@ impl DeviceReads {
         true
     }
 
-    /// Re-read `key`'s report rate from the mouse, keeping the last value on
-    /// screen while it answers — when the read is still on `route`, the
-    /// connection a refused write went out on. Returns whether it was.
+    /// `route` is the connection a refused write went out on.
     pub(crate) fn refresh_report_rate(&mut self, key: &DeviceKey, route: &DeviceRoute) -> bool {
         let Some(read) = self.report_rate_on(key, route) else {
             return false;
@@ -591,7 +554,6 @@ impl DeviceReads {
         true
     }
 
-    /// `key`'s report-rate read, if it is subscribed on `route`.
     fn report_rate_on(
         &mut self,
         key: &DeviceKey,
@@ -602,7 +564,6 @@ impl DeviceReads {
             .filter(|read| read.route == *route)
     }
 
-    /// Retry an exhausted report-rate query.
     pub(crate) fn retry_report_rate(&mut self, key: &DeviceKey) {
         let Some(read) = self.report_rate.get_mut(key) else {
             return;
@@ -613,15 +574,11 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// `key`'s report-rate load, or `None` while nothing has subscribed to it.
     #[must_use]
     pub(crate) fn report_rate_load(&self, key: &DeviceKey) -> Option<&ReportRateLoad> {
         self.report_rate.get(key).map(|read| &read.load)
     }
 
-    /// Start the pointer-speed query unless the same mouse route is already
-    /// subscribed. A write answers through [`Self::set_pointer_speed_ready`],
-    /// or [`Self::refresh_pointer_speed`] when the mouse refused it.
     pub(crate) fn ensure_pointer_speed(
         &mut self,
         key: DeviceKey,
@@ -660,8 +617,8 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, POINTER_SPEED, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(POINTER_SPEED, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -685,11 +642,8 @@ impl DeviceReads {
         );
     }
 
-    /// Show `speed` as `key`'s pointer-speed reading now: the speed the GUI
-    /// just asked for, then what the mouse read back. Like
-    /// [`Self::set_fn_lock_ready`], a local write supersedes a fetch still in
-    /// flight. The speed belongs to the mouse, not to the connection, so an
-    /// answer from a route the mouse has since left still holds.
+    /// The speed belongs to the mouse, not to the connection, so an answer from a
+    /// route the mouse has since left still holds.
     pub(crate) fn set_pointer_speed_ready(&mut self, key: &DeviceKey, speed: PointerSpeed) {
         let value = Arc::new(speed);
         if let Some(client) = &self.client {
@@ -703,16 +657,14 @@ impl DeviceReads {
         }
     }
 
-    /// Re-read `key`'s pointer speed from the mouse, keeping the last value
-    /// on screen while it answers. The fallback after a write the mouse
-    /// refused, when the shown value is no longer known to be its own.
+    /// For after a write the mouse refused, when the shown value is no longer known
+    /// to be its own.
     pub(crate) fn refresh_pointer_speed(&mut self, key: &DeviceKey) {
         if let Some(read) = self.pointer_speed.get_mut(key) {
             read.query.revalidate();
         }
     }
 
-    /// Retry an exhausted pointer-speed query.
     pub(crate) fn retry_pointer_speed(&mut self, key: &DeviceKey) {
         let Some(read) = self.pointer_speed.get_mut(key) else {
             return;
@@ -723,16 +675,11 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// `key`'s pointer-speed load, or `None` while nothing has subscribed to
-    /// it.
     #[must_use]
     pub(crate) fn pointer_speed_load(&self, key: &DeviceKey) -> Option<&PointerSpeedLoad> {
         self.pointer_speed.get(key).map(|read| &read.load)
     }
 
-    /// Start the sidetone query unless the same headset route is already
-    /// subscribed. A write answers through [`Self::set_sidetone_ready`],
-    /// or [`Self::refresh_sidetone`] when the headset refused it.
     pub(crate) fn ensure_sidetone(
         &mut self,
         key: DeviceKey,
@@ -768,8 +715,8 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, SIDETONE, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(SIDETONE, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -793,11 +740,8 @@ impl DeviceReads {
         );
     }
 
-    /// Show `level` as `key`'s sidetone reading now: the level the GUI
-    /// just asked for, then what the headset read back. Like
-    /// [`Self::set_fn_lock_ready`], a local write supersedes a fetch still in
-    /// flight. The level belongs to the headset, not to the connection, so an
-    /// answer from a route the headset has since left still holds.
+    /// The level belongs to the headset, not to the connection, so an answer from a
+    /// route the headset has since left still holds.
     pub(crate) fn set_sidetone_ready(&mut self, key: &DeviceKey, level: SidetoneLevel) {
         let value = Arc::new(level);
         if let Some(client) = &self.client {
@@ -811,17 +755,14 @@ impl DeviceReads {
         }
     }
 
-    /// Re-read `key`'s sidetone level from the headset, keeping the last value
-    /// on screen while it answers: after a write the headset refused, or a
-    /// change the agent announced, when the shown value is no longer known to
-    /// be its own.
+    /// For after a write the headset refused, or a change the agent announced, when
+    /// the shown value is no longer known to be its own.
     pub(crate) fn refresh_sidetone(&mut self, key: &DeviceKey) {
         if let Some(read) = self.sidetone.get_mut(key) {
             read.query.revalidate();
         }
     }
 
-    /// Retry an exhausted sidetone query.
     pub(crate) fn retry_sidetone(&mut self, key: &DeviceKey) {
         let Some(read) = self.sidetone.get_mut(key) else {
             return;
@@ -832,16 +773,11 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// `key`'s sidetone load, or `None` while nothing has subscribed to
-    /// it.
     #[must_use]
     pub(crate) fn sidetone_load(&self, key: &DeviceKey) -> Option<&SidetoneLoad> {
         self.sidetone.get(key).map(|read| &read.load)
     }
 
-    /// Start the press-force query unless the same device route is already
-    /// subscribed. A write answers through [`Self::set_force_sensing_ready`],
-    /// or [`Self::refresh_force_sensing`] when the device refused it.
     pub(crate) fn ensure_force_sensing(
         &mut self,
         key: DeviceKey,
@@ -880,8 +816,8 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, FORCE_SENSING, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(FORCE_SENSING, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -905,11 +841,8 @@ impl DeviceReads {
         );
     }
 
-    /// Show `info` as `key`'s press-force reading now: the force the GUI
-    /// just asked for, then what the device read back. Like
-    /// [`Self::set_pointer_speed_ready`], a local write supersedes a fetch
-    /// still in flight, and an answer from a route the device has since left
-    /// still holds: the force belongs to the device, not to the connection.
+    /// The force belongs to the device, not to the connection, so an answer from a
+    /// route the device has since left still holds.
     pub(crate) fn set_force_sensing_ready(&mut self, key: &DeviceKey, info: ForceSensingInfo) {
         let value = Arc::new(info);
         if let Some(client) = &self.client {
@@ -923,16 +856,14 @@ impl DeviceReads {
         }
     }
 
-    /// Re-read `key`'s press force from the device, keeping the last value
-    /// on screen while it answers. The fallback after a write the device
-    /// refused, when the shown value is no longer known to be its own.
+    /// For after a write the device refused, when the shown value is no longer
+    /// known to be its own.
     pub(crate) fn refresh_force_sensing(&mut self, key: &DeviceKey) {
         if let Some(read) = self.force_sensing.get_mut(key) {
             read.query.revalidate();
         }
     }
 
-    /// Retry an exhausted press-force query.
     pub(crate) fn retry_force_sensing(&mut self, key: &DeviceKey) {
         let Some(read) = self.force_sensing.get_mut(key) else {
             return;
@@ -943,16 +874,11 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// `key`'s press-force load, or `None` while nothing has subscribed to
-    /// it.
     #[must_use]
     pub(crate) fn force_sensing_load(&self, key: &DeviceKey) -> Option<&ForceSensingLoad> {
         self.force_sensing.get(key).map(|read| &read.load)
     }
 
-    /// Start the backlight query unless the same keyboard route is already
-    /// subscribed. A change goes out through [`Self::begin_backlight_write`]
-    /// and is answered through [`Self::finish_backlight_write`].
     pub(crate) fn ensure_backlight(
         &mut self,
         key: DeviceKey,
@@ -988,8 +914,8 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, BACKLIGHT, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(BACKLIGHT, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -1013,16 +939,14 @@ impl DeviceReads {
         );
     }
 
-    /// Show `shown` — what is shown now with `change` applied — as `key`'s
-    /// backlight while `change` is written, and number the write. A local
-    /// write supersedes a fetch still in flight. `None` when no read is
-    /// subscribed on `route`, the connection the change goes out on: there is
-    /// then nothing to show it on or to match its answer to.
+    /// `shown` is what is shown now with `change` applied. `None` when no read is
+    /// subscribed on `route`, the connection the change goes out on: there is then
+    /// nothing to show it on or to match its answer to.
     ///
-    /// Until its answer arrives, `change` stays applied over every reading
-    /// that comes in — the answer to an earlier change, or a re-read after
-    /// the keyboard reported a change of its own — so a quick second click is
-    /// neither hidden nor taken for a click on what is already shown.
+    /// Until its answer arrives, `change` stays applied over every reading that
+    /// comes in — the answer to an earlier change, or a re-read after the keyboard
+    /// reported a change of its own — so a quick second click is neither hidden nor
+    /// taken for a click on what is already shown.
     pub(crate) fn begin_backlight_write(
         &mut self,
         key: &DeviceKey,
@@ -1052,17 +976,14 @@ impl DeviceReads {
         Some(write)
     }
 
-    /// The keyboard's answer to change `write`, which went out on `route`:
-    /// its `read_back`, shown with the changes sent after `write` still
-    /// applied, or — `None`, when it refused or could not be reached — a
-    /// re-read, with the last value on screen while it answers.
+    /// `read_back` is `None` when the keyboard refused the change or could not be
+    /// reached.
     ///
-    /// Like [`Self::set_report_rate_ready`], only the read subscribed on
-    /// `route` takes the answer, and an answer older than one already taken
-    /// is dropped: it says nothing the newer one did not. A settings revision
-    /// received during local writes requires a fresh read after the last
-    /// reply: that reply may predate another client's write. Returns whether
-    /// the answer was taken.
+    /// Like [`Self::set_report_rate_ready`], only the read subscribed on `route`
+    /// takes the answer, and an answer older than one already taken is dropped: it
+    /// says nothing the newer one did not. A settings revision received during
+    /// local writes requires a fresh read after the last reply: that reply may
+    /// predate another client's write.
     pub(crate) fn finish_backlight_write(
         &mut self,
         key: &DeviceKey,
@@ -1100,12 +1021,13 @@ impl DeviceReads {
                     );
                 }
             }
-            None => read.query.revalidate(),
+            None => {
+                read.query.revalidate();
+            }
         }
         true
     }
 
-    /// Retry an exhausted backlight query.
     pub(crate) fn retry_backlight(&mut self, key: &DeviceKey) {
         let Some(read) = self.backlight.get_mut(key) else {
             return;
@@ -1116,16 +1038,11 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// `key`'s backlight load, or `None` while nothing has subscribed to it.
     #[must_use]
     pub(crate) fn backlight_load(&self, key: &DeviceKey) -> Option<&BacklightLoad> {
         self.backlight.get(key).map(|read| &read.load)
     }
 
-    /// Start the Easy-Switch host query unless the same device route is
-    /// already subscribed. A rename goes out through
-    /// [`Self::begin_host_rename`] and is answered through
-    /// [`Self::finish_host_rename`].
     pub(crate) fn ensure_easy_switch(
         &mut self,
         key: DeviceKey,
@@ -1164,8 +1081,8 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, EASY_SWITCH, &key, &handle);
-        let query = Query::new(&client, handle, cx);
+        read_through(&client, query_key(EASY_SWITCH, &key), &handle);
+        let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), easy_switch_error_is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
@@ -1189,13 +1106,11 @@ impl DeviceReads {
         );
     }
 
-    /// Show `name` on `key`'s Easy-Switch `slot` while it is written, and
-    /// number the rename. `None` when no reading is subscribed on `route`,
-    /// the connection the rename goes out on: there is then nothing to show
-    /// it on or to match its answer to.
+    /// `None` when no reading is subscribed on `route`, the connection the rename
+    /// goes out on: there is then nothing to show it on or to match its answer to.
     ///
-    /// Until its answer arrives, `name` stays shown over every reading that
-    /// comes in, so the answer to an earlier rename cannot hide a later one.
+    /// Until its answer arrives, `name` stays shown over every reading that comes
+    /// in, so the answer to an earlier rename cannot hide a later one.
     pub(crate) fn begin_host_rename(
         &mut self,
         key: &DeviceKey,
@@ -1224,15 +1139,8 @@ impl DeviceReads {
         Some(write)
     }
 
-    /// The device's answer to rename `write`, which went out on `route`: the
-    /// slots it reads back, shown with the renames sent after `write` still
-    /// applied, or — when it refused or could not be reached — the refusal,
-    /// kept for the card, and a re-read, with the last reading on screen
-    /// while it answers.
-    ///
-    /// Like [`Self::finish_backlight_write`], only the read subscribed on
-    /// `route` takes the answer, and an answer older than one already taken
-    /// is dropped. Returns whether the answer was taken.
+    /// Like [`Self::finish_backlight_write`], only the read subscribed on `route`
+    /// takes the answer, and an answer older than one already taken is dropped.
     pub(crate) fn finish_host_rename(
         &mut self,
         key: &DeviceKey,
@@ -1282,8 +1190,6 @@ impl DeviceReads {
         true
     }
 
-    /// Why `key`'s newest answered host rename did not land, while no rename
-    /// has been sent or landed since.
     #[must_use]
     pub(crate) fn host_rename_refusal(&self, key: &DeviceKey) -> Option<&HostRenameRefusal> {
         self.host_renames
@@ -1291,7 +1197,6 @@ impl DeviceReads {
             .and_then(|renames| renames.refused.as_ref())
     }
 
-    /// Retry an exhausted Easy-Switch host query.
     pub(crate) fn retry_easy_switch(&mut self, key: &DeviceKey) {
         let Some(read) = self.easy_switch.get_mut(key) else {
             return;
@@ -1302,18 +1207,13 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// `key`'s Easy-Switch load, or `None` while nothing has subscribed to it.
     #[must_use]
     pub(crate) fn easy_switch_load(&self, key: &DeviceKey) -> Option<&EasySwitchLoad> {
         self.easy_switch.get(key).map(|read| &read.load)
     }
 
-    /// Re-read `key`'s settings after the device or agent announced a change,
-    /// keeping the shown values while it answers. Covers the settings
-    /// such a report can concern — DPI, Fn lock, report rate, backlight,
-    /// sidetone and the SmartShift wheel mode (see
-    /// [`PairedDevice::settings_revision`]); a read nothing subscribed to
-    /// stays unsubscribed.
+    /// Covers only the settings such a report can concern (see
+    /// [`PairedDevice::settings_revision`]).
     ///
     /// [`PairedDevice::settings_revision`]: openlogi_core::device::PairedDevice::settings_revision
     pub(crate) fn revalidate_device_settings(&mut self, key: &DeviceKey) {
@@ -1347,25 +1247,21 @@ impl DeviceReads {
         }
     }
 
-    /// `key`'s Fn-lock load, or `None` while nothing has subscribed to it.
     #[must_use]
     pub(crate) fn fn_lock_load(&self, key: &DeviceKey) -> Option<&FnLockLoad> {
         self.fn_lock.get(key).map(|read| &read.load)
     }
 
-    /// `key`'s DPI load, or `None` while nothing has subscribed to it.
     #[must_use]
     pub(crate) fn dpi_load(&self, key: &DeviceKey) -> Option<&DpiLoad> {
         self.dpi.get(key).map(|read| &read.load)
     }
 
-    /// `key`'s SmartShift load, or `None` while nothing has subscribed to it.
     #[must_use]
     pub(crate) fn smartshift_load(&self, key: &DeviceKey) -> Option<&SmartShiftLoad> {
         self.smartshift.get(key).map(|read| &read.load)
     }
 
-    /// Retry an exhausted DPI query without changing its registered fetcher.
     pub(crate) fn retry_dpi(&mut self, key: &DeviceKey) {
         let Some(read) = self.dpi.get_mut(key) else {
             return;
@@ -1376,10 +1272,8 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// Show `current` as `key`'s DPI reading now: the value the device
-    /// reported after a write. Like [`Self::set_fn_lock_ready`], a local
-    /// write supersedes a fetch still in flight. Only a ready reading takes
-    /// it, because the supported values come from the device's own read.
+    /// Only a ready reading takes the value, because the supported values come from
+    /// the device's own read.
     pub(crate) fn set_dpi_current(&mut self, key: &DeviceKey, current: Dpi) {
         let Some(read) = self.dpi.get_mut(key) else {
             return;
@@ -1397,16 +1291,13 @@ impl DeviceReads {
         read.load = Load::Ready(value);
     }
 
-    /// Re-read `key`'s DPI from the device, keeping the last value on screen
-    /// while it answers. The fallback after a write that did not land, when
-    /// the device's value is not known.
+    /// For after a write that did not land, when the device's value is not known.
     pub(crate) fn refresh_dpi(&mut self, key: &DeviceKey) {
         if let Some(read) = self.dpi.get_mut(key) {
             read.query.revalidate();
         }
     }
 
-    /// Retry an exhausted initial SmartShift query.
     pub(crate) fn retry_smartshift(&mut self, key: &DeviceKey) {
         let Some(read) = self.smartshift.get_mut(key) else {
             return;
@@ -1417,7 +1308,6 @@ impl DeviceReads {
         read.query.revalidate();
     }
 
-    /// Publish a SmartShift write optimistically into swr and the view model.
     pub(crate) fn set_smartshift_ready(&mut self, key: &DeviceKey, status: SmartShiftStatus) {
         let value = Arc::new(status);
         if let Some(client) = &self.client {
@@ -1431,7 +1321,6 @@ impl DeviceReads {
         }
     }
 
-    /// Forget every feature query for a device and fence their old flights.
     pub(crate) fn remove(&mut self, key: &DeviceKey) {
         self.remove_dpi(key);
         self.remove_smartshift(key);
@@ -1517,7 +1406,6 @@ impl DeviceReads {
         }
     }
 
-    /// Forget every query whose device is no longer present.
     pub(crate) fn retain_present(&mut self, present: impl Fn(&str) -> bool) {
         let removed: BTreeSet<_> = self
             .dpi
@@ -1739,25 +1627,22 @@ fn query_key(kind: &'static str, key: &DeviceKey) -> (&'static str, &'static str
     (ROOT, kind, key.to_string())
 }
 
-/// Have a just-made subscription read the device now, through its own
-/// fetcher and so over its own route.
-///
 /// A subscription is made for a device new to this window, one back from
 /// absence, or one on a new route. A fresh entry starts that read on its own;
-/// an entry [`DeviceReads::clear`] emptied, or one holding a write's
-/// optimistic value, does not, because these queries are immutable. Only now
-/// that subscribing has made this fetcher the entry's — fetchers are
-/// last-wins — does invalidating read over `route` rather than the last one.
-fn read_through<T>(
+/// an entry [`DeviceReads::clear`] emptied, or one holding a write's optimistic
+/// value, does not, because these queries are immutable. Only now that
+/// subscribing has made this fetcher the entry's — fetchers are last-wins —
+/// does invalidating read over the subscription's own route rather than the
+/// last one.
+pub(super) fn read_through<T>(
     client: &SwrClient,
-    kind: &'static str,
-    key: &DeviceKey,
+    key: impl IntoKeyPrefix,
     handle: &QueryHandle<Cached<T>, WriteError>,
 ) where
     T: MaybeSend + MaybeSync + 'static,
 {
     if !handle.snapshot().is_validating {
-        client.invalidate(query_key(kind, key));
+        client.invalidate(key);
     }
 }
 
@@ -1869,6 +1754,8 @@ mod tests {
             error,
             is_loading,
             is_validating,
+            is_optimistic: false,
+            is_mutating: false,
             updated_at: None,
         }
     }

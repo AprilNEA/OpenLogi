@@ -28,27 +28,18 @@ use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
-/// What the row needs about the selected device.
 pub(super) struct ForceSensingFacts {
     key: DeviceKey,
     load: ForceSensingLoad,
-    /// The reading to put the slider on, or `None` while the slider must
-    /// not show.
+    /// `None` while the slider must not show.
     reading: Option<ForceSensingInfo>,
-    /// The device refused the last write.
     refused: bool,
-    /// The force differs from the device's default, so the reset button
-    /// has something to do.
     resettable: bool,
 }
 
 impl ForceSensingFacts {
-    /// The selected device's facts for the selected haptic panel's
-    /// inspector, or `None` when the row must not show: an app profile is
-    /// being edited (the force is device-wide, as the wheel-hold switch is),
-    /// no device is selected, the device has no force-sensing button whose
-    /// force its probe found changeable, it has no route to write through,
-    /// or its reading says the force may not change.
+    /// `None` also while an app profile is being edited: the force is device-wide,
+    /// as the wheel-hold switch is.
     pub(super) fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if state.editing_app().is_some() || !state.current_force_sensing_supported() {
@@ -68,11 +59,8 @@ impl ForceSensingFacts {
     }
 }
 
-/// Whether the row shows for a device whose probe found its force
-/// changeable: with the changeable `reading`
-/// [`AppState::current_force_sensing_reading`] gave, or while `load` is on
-/// its way, including a retry after a failure, so the row keeps its place.
-/// Only a reading that says otherwise hides it.
+/// The row keeps its place while `load` is on its way, including a retry after
+/// a failure; only a reading that says otherwise hides it.
 fn row_shows(reading: Option<&ForceSensingInfo>, load: &ForceSensingLoad) -> bool {
     reading.is_some()
         || match load {
@@ -83,8 +71,6 @@ fn row_shows(reading: Option<&ForceSensingInfo>, load: &ForceSensingLoad) -> boo
         }
 }
 
-/// The slider, kept across frames, with the device and range it was built
-/// for.
 pub(super) struct ForceSensingSlider {
     key: DeviceKey,
     /// The device-reported `(min, max)`. A slider's range is fixed when it
@@ -94,9 +80,6 @@ pub(super) struct ForceSensingSlider {
 }
 
 impl ForceSensingSlider {
-    /// Keep `current` in step with `facts`: drop the slider when it must not
-    /// show, build one for a newly selected device or range, or move the
-    /// thumb when the force changed underneath it.
     pub(super) fn sync<V: 'static>(
         current: &mut Option<Self>,
         facts: Option<&ForceSensingFacts>,
@@ -133,8 +116,6 @@ impl ForceSensingSlider {
     }
 }
 
-/// The row as the inspector receives it: the facts and the slider kept for
-/// them.
 #[derive(Clone, Copy)]
 pub(super) struct PressForce<'a> {
     facts: &'a ForceSensingFacts,
@@ -142,7 +123,6 @@ pub(super) struct PressForce<'a> {
 }
 
 impl<'a> PressForce<'a> {
-    /// The row for `facts`, or `None` when it must not show.
     pub(super) fn of(
         facts: Option<&'a ForceSensingFacts>,
         slider: Option<&'a ForceSensingSlider>,
@@ -151,9 +131,6 @@ impl<'a> PressForce<'a> {
     }
 }
 
-/// The icon button at the slider's end that puts the force back to the
-/// device's default, with the inspector's revert icon. Disabled while the
-/// force already sits there.
 fn reset_button(resettable: bool) -> impl IntoElement {
     let label = tr!("pointer.press_force_reset");
     div().debug_selector(|| "force-sensing-reset".into()).child(
@@ -168,11 +145,8 @@ fn reset_button(resettable: bool) -> impl IntoElement {
     )
 }
 
-/// The row: the title and what the setting does, then the slider between
-/// its "Light" and "Firm" ends, a status line while the reading is on its
-/// way, or a retry line when the read failed, laid out as every slider
-/// setting is. A hairline above it parts the device-wide setting from the
-/// button's bindings.
+/// A hairline above it parts the device-wide setting from the button's
+/// bindings.
 pub(super) fn force_sensing_row(press_force: PressForce<'_>, pal: Palette) -> AnyElement {
     let PressForce { facts, slider } = press_force;
     let key = facts.key.clone();
@@ -252,8 +226,6 @@ mod tests {
     use crate::state::tests::force_sensing::{PANEL, answer_force_read, install, mouse_state};
     use crate::state::{AppState, DeviceRecord};
 
-    /// The mouse view over a mouse with a force-sensing button whose read
-    /// answered `reading`, with the haptic panel selected.
     fn panel(
         reading: ForceSensingInfo,
         cx: &mut TestAppContext,
