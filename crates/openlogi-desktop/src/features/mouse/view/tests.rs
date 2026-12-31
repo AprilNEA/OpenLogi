@@ -804,6 +804,52 @@ fn rotation_preset_editor_records_a_shortcut_without_the_tap_picker(cx: &mut Tes
     cx.run_until_parked();
 }
 
+/// A thumb-wheel turn has no release, so a lone modifier typed into its
+/// custom shortcut would never be pressed: Add refuses it and says why.
+#[gpui::test]
+fn wheel_shortcut_rejects_modifier_hold(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    cx.update(gpui_kit::init);
+    install_app_state(cx);
+    let (view, cx) = cx.add_window_view(MouseModelView::new);
+    cx.simulate_resize(size(px(1200.), px(4000.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    view.update(cx, |view, _| {
+        view.select(MouseControlId::ThumbwheelRotation);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let before = cx.update(|_, cx| AppState::try_read(cx).unwrap().button_bindings().clone());
+
+    click_picker_control(cx, "inspector-current-thumbwheel-preset");
+    click_picker_control(cx, "inspector-thumbwheel-action-custom-shortcut-input");
+    cx.simulate_input("Ctrl");
+    click_picker_control(cx, "inspector-thumbwheel-action-custom-shortcut-add");
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            picker_drafts(view).invalid.shortcut,
+            Some(super::ShortcutError::ModifierNeedsRelease)
+        );
+    });
+    assert!(
+        cx.debug_bounds("inspector-thumbwheel-action-custom-shortcut-error")
+            .is_some()
+    );
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx).unwrap().button_bindings(),
+            &before,
+            "nothing is bound"
+        );
+    });
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn reopening_the_picker_clears_every_custom_action_draft(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

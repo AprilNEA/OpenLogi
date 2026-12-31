@@ -219,3 +219,24 @@ fn a_recording_ends_when_its_area_is_no_longer_rendered(cx: &mut TestAppContext)
         assert_eq!(probe.closed, 1, "the key press reaches its binding");
     });
 }
+
+#[test]
+fn a_lone_modifier_key_press_records_the_modifier() {
+    let modifier = |text: &str| Recording::Modifier(text.parse().expect("modifier parses"));
+    let lone = |key: &str| {
+        Recording::from(&Keystroke {
+            key: key.into(),
+            key_char: None,
+            modifiers: Modifiers::default(),
+        })
+    };
+    assert_eq!(lone("control"), modifier("Ctrl"));
+    assert_eq!(lone("shift"), modifier("Shift"));
+    assert_eq!(lone("alt"), modifier("Alt"));
+    let logo = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Super"
+    };
+    assert_eq!(lone("platform"), modifier(logo));
+}
