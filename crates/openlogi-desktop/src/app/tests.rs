@@ -513,7 +513,7 @@ fn unified_toolbar_actions_remain_reachable_at_125_percent(cx: &mut gpui::TestAp
             rust_i18n::set_locale(locale);
             cx.update(|window, cx| {
                 cx.set_global(PairingUi::Idle);
-                view.update(cx, |view, cx| view.go_home(cx));
+                view.update(cx, super::AppView::go_home);
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
