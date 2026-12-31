@@ -84,38 +84,6 @@ pub enum LightingMethod {
     PerKeyV2,
 }
 
-/// Drive this future to completion; native callers should use the owned
-/// lighting job in `openlogi-hid` so cancellation cannot discard RGB rollback.
-pub async fn set_keyboard_color(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    set_keyboard_color_with(backend, route, LightingMethod::Auto, r, g, b).await
-}
-
-/// Unsupported discovery permits fallback; failures after RGB ownership is
-/// claimed do not. Like [`LightingWrite::apply_on`], this future must be driven
-/// to completion.
-pub async fn set_keyboard_color_with(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    method: LightingMethod,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    LightingWrite {
-        method,
-        color: openlogi_core::color::Rgb::new(r, g, b),
-    }
-    .apply(backend, route, || false, || true)
-    .await
-    .map(drop)
-}
-
 /// One complete solid-colour transaction, including RGB ownership rollback.
 #[derive(Clone, Copy)]
 pub struct LightingWrite {
@@ -832,7 +800,9 @@ fn classify_per_key_error(error: Hidpp20Error) -> WriteError {
     classify_hidpp_error(error, HidppOperation::Lighting, PER_KEY_LIGHTING_FEATURE)
 }
 
-/// [`set_keyboard_color`] on an already-open [`SharedChannel`].
+/// Set every key to one colour on an already-open [`SharedChannel`]. Drive
+/// this future to completion; native callers should use the owned lighting
+/// job in `openlogi-hid` so cancellation cannot discard RGB rollback.
 pub async fn set_keyboard_color_on(
     shared: &SharedChannel,
     r: u8,
@@ -842,7 +812,8 @@ pub async fn set_keyboard_color_on(
     set_keyboard_color_with_on(shared, LightingMethod::Auto, r, g, b).await
 }
 
-/// Drive to completion; see [`LightingWrite::apply_on`].
+/// Unsupported discovery permits fallback; failures after RGB ownership is
+/// claimed do not. Drive to completion; see [`LightingWrite::apply_on`].
 pub async fn set_keyboard_color_with_on(
     shared: &SharedChannel,
     method: LightingMethod,

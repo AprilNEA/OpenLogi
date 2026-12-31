@@ -42,7 +42,7 @@ mod sidetone;
 mod smartshift;
 mod unit_id;
 
-pub use backlight::{get_backlight, get_backlight_on, update_backlight, update_backlight_on};
+pub use backlight::{get_backlight, get_backlight_on, update_backlight_on};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,
@@ -51,8 +51,7 @@ pub use diagnostics::{
     raw_feature_calls, read_battery_raw, release_reprog_controls,
 };
 pub use disable_keys::{
-    get_disable_keys, get_disable_keys_on, set_disable_keys, set_disable_keys_on,
-    set_disable_keys_write_through_on,
+    get_disable_keys_on, set_disable_keys_on, set_disable_keys_write_through_on,
 };
 pub use dpi::{
     Dpi, DpiCapabilities, DpiInfo, DpiTarget, get_dpi, get_dpi_info, get_dpi_info_on, set_dpi,
@@ -62,29 +61,25 @@ pub use dpi_led::{DpiLed, set_dpi_led_on};
 pub(crate) use easy_switch::{
     HOSTS_INFO_BUDGET, host_slot_is_paired, read_name as read_host_friendly_name,
 };
-pub use easy_switch::{
-    get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
-    rename_easy_switch_host_on,
-};
+pub use easy_switch::{get_easy_switch_hosts_on, rename_easy_switch_host_on};
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
-pub use fn_lock::{get_fn_lock, get_fn_lock_on, set_fn_lock, set_fn_lock_on};
+pub use fn_lock::{get_fn_lock_on, set_fn_lock_on};
 pub use force_sensing::{get_force_sensing_on, set_force_sensing_on};
 pub use haptic::{
-    HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic, play_haptic_on,
+    HapticRestore, HapticRestoreOutcome, ensure_haptics_armed_on, play_haptic_on,
     restore_haptics_on,
 };
 pub use hidpp::feature::haptic_feedback::HapticWaveform;
 pub use hidpp::feature::multi_platform::OsMask;
 pub use hires_wheel::{
     ScrollReportingTarget, ScrollResolution, ScrollWheelMode, get_scroll_wheel_mode,
-    get_scroll_wheel_mode_on, set_scroll_inversion, set_scroll_inversion_on, set_scroll_resolution,
-    set_scroll_resolution_on, set_scroll_wheel_mode, set_scroll_wheel_mode_on,
+    get_scroll_wheel_mode_on, set_scroll_inversion_on, set_scroll_resolution,
+    set_scroll_resolution_on, set_scroll_wheel_mode_on,
 };
 pub use key_display::{KeyDisplay, KeyImageJpeg, key_display_for, write_key_image_on};
 pub use lighting::{
     LightingMethod, LightingWrite, LitZone, RgbControlLease, ZoneWalkStep, release_rgb_control,
-    set_keyboard_color, set_keyboard_color_on, set_keyboard_color_with, set_keyboard_color_with_on,
-    walk_per_key_zones, walk_per_key_zones_on,
+    set_keyboard_color_on, set_keyboard_color_with_on, walk_per_key_zones, walk_per_key_zones_on,
 };
 pub(crate) use litra::litra_capabilities;
 pub use litra::{
@@ -107,9 +102,7 @@ pub use pointer_scaling::{
     set_pointer_speed_on,
 };
 pub(crate) use report_rate::set_report_rate_on_channel;
-pub use report_rate::{
-    get_report_rate_info, get_report_rate_info_on, set_report_rate, set_report_rate_on,
-};
+pub use report_rate::{get_report_rate_info_on, set_report_rate_on};
 pub use sidetone::{get_sidetone, get_sidetone_on, set_sidetone, set_sidetone_on};
 pub use smartshift::{
     get_smartshift_status, get_smartshift_status_on, set_smartshift, set_smartshift_on,

@@ -36,11 +36,10 @@ use hidpp::{
 use tracing::debug;
 
 use crate::SharedChannel;
-use crate::backend::HidBackend;
-use crate::channel::route::{DIRECT_DEVICE_INDEX, DeviceRoute};
+use crate::channel::route::DIRECT_DEVICE_INDEX;
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
 
 fn legacy_intervals_ms() -> RangeInclusive<u8> {
     1..=8
@@ -206,18 +205,6 @@ async fn open_control(
     ReportRateControl::open(&mut device, index).await
 }
 
-/// Read the report rate and the rates the device lists on `route`.
-pub async fn get_report_rate_info(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-) -> Result<ReportRateInfo, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        get_report_rate_info_on_channel(&channel, index).await
-    })
-    .await
-}
-
 /// Read the report rate and the rates the device lists.
 pub async fn get_report_rate_info_on(shared: &SharedChannel) -> Result<ReportRateInfo, WriteError> {
     get_report_rate_info_on_channel(shared.channel(), shared.device_index()).await
@@ -235,19 +222,6 @@ async fn get_report_rate_info_on_channel(
 
 /// A rate the device does not list fails with
 /// [`WriteError::ReportRateUnsupported`] before anything is written.
-pub async fn set_report_rate(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    rate: ReportRate,
-) -> Result<ReportRateInfo, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        set_report_rate_on_channel(&channel, index, rate).await
-    })
-    .await
-}
-
-/// The fast path that skips enumeration and channel setup.
 pub async fn set_report_rate_on(
     shared: &SharedChannel,
     rate: ReportRate,

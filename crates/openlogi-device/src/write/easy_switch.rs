@@ -34,11 +34,9 @@ use hidpp::{
 use tracing::debug;
 
 use crate::SharedChannel;
-use crate::backend::HidBackend;
-use crate::channel::route::DeviceRoute;
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
 
 /// Bounds a `HostsInfo` lookup that another operation makes on its way, which
 /// must not use up that operation's budget: the agent gives a whole
@@ -205,18 +203,6 @@ async fn open_hosts(
     open_feature::<HostsInfoFeature>(&mut device).await
 }
 
-/// Read the Easy-Switch slots of the device on `route`.
-pub async fn get_easy_switch_hosts(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-) -> Result<EasySwitchHosts, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        get_easy_switch_hosts_on_channel(&channel, index).await
-    })
-    .await
-}
-
 /// Read the Easy-Switch slots on an already-open [`SharedChannel`].
 pub async fn get_easy_switch_hosts_on(
     shared: &SharedChannel,
@@ -235,20 +221,6 @@ async fn get_easy_switch_hosts_on_channel(
 /// The checks of [`EasySwitchHosts::name_for`] run against a fresh read before
 /// anything is written; a name the device does not read back fails with
 /// [`WriteError::HostNameNotApplied`].
-pub async fn rename_easy_switch_host(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    slot: u8,
-    name: String,
-) -> Result<EasySwitchHosts, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        rename_easy_switch_host_on_channel(&channel, index, slot, &name).await
-    })
-    .await
-}
-
-/// [`rename_easy_switch_host`] on an already-open [`SharedChannel`].
 pub async fn rename_easy_switch_host_on(
     shared: &SharedChannel,
     slot: u8,

@@ -144,7 +144,7 @@ fn held_level(
 
 /// Everything `change` does not touch is written back as read, except a mode of
 /// [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot write;
-/// see [`update_backlight`].
+/// see [`update_backlight_on`].
 fn request_for(
     config: &BacklightConfig,
     change: BacklightChange,
@@ -262,19 +262,6 @@ async fn get_backlight_on_channel(
 ///   not offer `change` (see [`BacklightState::accepts`]); nothing is written.
 /// - `BacklightNotApplied` when the keyboard acknowledges the write but the
 ///   configuration read back afterwards does not carry `change`.
-pub async fn update_backlight(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    change: BacklightChange,
-) -> Result<BacklightState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        update_backlight_on_channel(&channel, index, change).await
-    })
-    .await
-}
-
-/// [`update_backlight`] on an already-open [`SharedChannel`].
 pub async fn update_backlight_on(
     shared: &SharedChannel,
     change: BacklightChange,

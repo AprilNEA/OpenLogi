@@ -468,16 +468,7 @@ async fn retry_transient_toggle<T>(
     }
 }
 
-/// The values are volatile device state and should be re-applied after
-/// reconnect. Callers that mean to change one field should read the current
-/// [`SmartShiftStatus`] and update it.
-///
-/// The tunable torque is written only when it differs from the device's
-/// current level and the device advertises tunable torque; otherwise the
-/// device keeps its own value.
-///
-/// `FeatureUnsupported` when the device exposes neither HID++ `0x2111`
-/// (MX Master 3 / 3S) nor the older `0x2110` (MX Master 2S).
+/// Write the complete volatile SmartShift state; see [`set_smartshift_on`].
 pub async fn set_smartshift(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
@@ -560,7 +551,16 @@ pub async fn get_smartshift_status_on(
     get_smartshift_status_on_channel(shared.channel(), shared.device_index()).await
 }
 
-/// The fast path that skips enumeration and channel setup.
+/// The values are volatile device state and should be re-applied after
+/// reconnect. Callers that mean to change one field should read the current
+/// [`SmartShiftStatus`] and update it.
+///
+/// The tunable torque is written only when it differs from the device's
+/// current level and the device advertises tunable torque; otherwise the
+/// device keeps its own value.
+///
+/// `FeatureUnsupported` when the device exposes neither HID++ `0x2111`
+/// (MX Master 3 / 3S) nor the older `0x2110` (MX Master 2S).
 pub async fn set_smartshift_on(
     shared: &SharedChannel,
     status: SmartShiftStatus,

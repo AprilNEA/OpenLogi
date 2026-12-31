@@ -75,22 +75,9 @@ pub async fn set_scroll_resolution_on(
     .await
 }
 
+/// Set wheel resolution and inversion on an already-open [`SharedChannel`].
 /// Reading once and writing the complete mode avoids briefly exposing a mixed
 /// resolution/inversion state after reconnect.
-pub async fn set_scroll_wheel_mode(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    resolution: ScrollResolution,
-    inverted: bool,
-) -> Result<ScrollWheelMode, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        change_wheel_mode_on_channel(&channel, index, Some(resolution), Some(inverted), true).await
-    })
-    .await
-}
-
-/// Set wheel resolution and inversion on an already-open [`SharedChannel`].
 pub async fn set_scroll_wheel_mode_on(
     shared: &SharedChannel,
     resolution: ScrollResolution,
@@ -112,21 +99,6 @@ pub async fn set_scroll_wheel_mode_on(
 ///
 /// Returns [`WriteError::FeatureUnsupported`] when the device lacks `0x2121` or
 /// reports that native inversion is not supported.
-pub async fn set_scroll_inversion(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    inverted: bool,
-) -> Result<(), WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        change_wheel_mode_on_channel(&channel, index, None, Some(inverted), true)
-            .await
-            .map(|_| ())
-    })
-    .await
-}
-
-/// Same reporting-target behavior as [`set_scroll_inversion`].
 pub async fn set_scroll_inversion_on(
     shared: &SharedChannel,
     inverted: bool,

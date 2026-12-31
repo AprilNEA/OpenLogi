@@ -15,11 +15,9 @@ use hidpp::{
 use tracing::debug;
 
 use crate::SharedChannel;
-use crate::backend::HidBackend;
-use crate::channel::route::DeviceRoute;
 
 use super::unit_id::unit_id;
-use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
+use super::{HidppOperation, WriteError, classify_hidpp_error};
 
 /// The advisory haptic-status read follows a capabilities read the device has
 /// just answered, so a device that serves function 3 answers well inside this.
@@ -363,23 +361,6 @@ pub async fn play_haptic_on(
     })
 }
 
-/// Play a waveform immediately by route.
-pub async fn play_haptic(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    waveform: HapticWaveform,
-) -> Result<(), WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        let haptics = open_haptics(&channel, index).await?;
-        haptics.check(waveform)?;
-        haptics.feature.play(waveform).await.map_err(|error| {
-            classify_hidpp_error(error, HidppOperation::PlayHaptic, HapticFeedbackFeature::ID)
-        })
-    })
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -388,6 +369,7 @@ mod tests {
     use hidpp::feature::device_information::DeviceInformationFeature;
 
     use super::*;
+    use crate::DeviceRoute;
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
 
     /// Serializes the tests that touch the one process-wide cache slot.

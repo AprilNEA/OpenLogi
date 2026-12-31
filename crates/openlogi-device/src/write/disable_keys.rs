@@ -9,12 +9,11 @@ use hidpp::{
     },
 };
 
-use crate::{SharedChannel, backend::HidBackend, channel::route::DeviceRoute};
+use crate::SharedChannel;
 use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 
 use super::{
     HidppOperation, WriteError, classify_hidpp_error, open_feature, open_feature_write_through,
-    with_route,
 };
 
 enum Operation<'a> {
@@ -121,34 +120,9 @@ async fn set_on_channel(
     Ok(after)
 }
 
-/// Read exact Disable Keys capabilities and current state for `route`.
-pub async fn get_disable_keys(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-) -> Result<DisableKeysState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        read_on_channel(&channel, index).await
-    })
-    .await
-}
-
 /// Read exact Disable Keys capabilities and current state on an open channel.
 pub async fn get_disable_keys_on(shared: &SharedChannel) -> Result<DisableKeysState, WriteError> {
     read_on_channel(shared.channel(), shared.device_index()).await
-}
-
-/// Replace the desired known disabled-key set for `route` after validating it.
-pub async fn set_disable_keys(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    desired: DisableKeysMask,
-) -> Result<DisableKeysState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        set_on_channel(&channel, index, desired, Operation::Bounded).await
-    })
-    .await
 }
 
 /// Replace the desired known disabled-key set on an open channel after validation.

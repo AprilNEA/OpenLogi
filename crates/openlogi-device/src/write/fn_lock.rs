@@ -32,13 +32,9 @@ use tokio::time::timeout;
 use tracing::debug;
 
 use crate::SharedChannel;
-use crate::backend::HidBackend;
-use crate::channel::route::DeviceRoute;
 use openlogi_core::hid::FnLockState;
 
-use super::{
-    HOSTS_INFO_BUDGET, HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route,
-};
+use super::{HOSTS_INFO_BUDGET, HidppOperation, WriteError, classify_hidpp_error, open_feature};
 
 /// Only that feature being missing moves on to the older one; transport and
 /// protocol errors propagate unchanged.
@@ -189,18 +185,6 @@ async fn current_host(
     Ok(info.current_host)
 }
 
-/// Read the keyboard's Fn-lock state on `route`.
-pub async fn get_fn_lock(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-) -> Result<FnLockState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        get_fn_lock_on_channel(&channel, index).await
-    })
-    .await
-}
-
 /// Read the keyboard's Fn-lock state on an already-open [`SharedChannel`].
 pub async fn get_fn_lock_on(shared: &SharedChannel) -> Result<FnLockState, WriteError> {
     get_fn_lock_on_channel(shared.channel(), shared.device_index()).await
@@ -217,20 +201,6 @@ async fn get_fn_lock_on_channel(
         .await?
         .get()
         .await
-}
-
-/// `true` = the F-row sends F1–F12 without holding Fn. A keyboard that did not
-/// take the write surfaces as [`WriteError::UnsupportedResponse`].
-pub async fn set_fn_lock(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    on: bool,
-) -> Result<FnLockState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        set_fn_lock_on_channel(&channel, index, on).await
-    })
-    .await
 }
 
 pub(super) async fn set_fn_lock_on_channel(
@@ -257,7 +227,8 @@ pub(super) async fn set_fn_lock_on_channel(
     Ok(echoed)
 }
 
-/// The fast path that skips enumeration and channel setup.
+/// `true` = the F-row sends F1–F12 without holding Fn. A keyboard that did not
+/// take the write surfaces as [`WriteError::UnsupportedResponse`].
 pub async fn set_fn_lock_on(shared: &SharedChannel, on: bool) -> Result<FnLockState, WriteError> {
     set_fn_lock_on_channel(shared.channel(), shared.device_index(), on).await
 }
