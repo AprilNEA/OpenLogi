@@ -99,7 +99,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             .iter()
             .map(|name| {
                 Job::resolve(name).ok_or_else(|| {
-                    anyhow::anyhow!("unknown job: {name}\n\n{}", list::JOB_NAMES_HELP)
+                    anyhow::anyhow!("unknown job: {name}\n\n{}", list::job_names_help())
                 })
             })
             .collect::<Result<Vec<_>>>()?

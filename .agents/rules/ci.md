@@ -161,7 +161,7 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `cargo-deny` | `cargo deny --config .cargo/deny.toml --all-features --manifest-path crates/openlogi/Cargo.toml check` | any (needs `cargo-deny`; `nix run nixpkgs#cargo-deny -- …` also works) |
 | `clippy (windows)` | `cargo clippy --workspace --all-targets -- -D warnings` | **Windows**. Elsewhere: `devenv tasks run openlogi:check-windows` (ring-free subset, not the full workspace) |
 | `clippy (macos)` | `cargo clippy --workspace --all-targets -- -D warnings` | **macOS** only. CI runs it on Apple Silicon; it is the one job that lints the macOS `cfg` (`tests (macos)` compiles it, without clippy), and no other host can reproduce it |
-| `wasm (portable crates)` | `cargo check -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
+| `wasm (portable crates)` | `cargo check -p openlogi-device-registry -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
 | `lean proofs` | `cargo xtask ci lean`, which runs `lake exe cache get`, `lake exe mk_all --check`, `lake build --wfail`, `lake lint`, and `lake check` in `proofs/`. CI runs it only when a file other than Markdown changes in `proofs/`. It checks the Lean models, so it does not notice a change to the Rust code that a model describes | Linux (needs [elan](https://github.com/leanprover/elan), `bubblewrap`, and about 9 GB of memory; about 13 minutes) |
 | `CI results` | none — the aggregate every other job feeds, and the one status check the master ruleset requires. Passes when every job succeeded or was skipped by the path filter; fails on any failure or cancellation. `ci_results_needs_every_job` fails when a job is missing from its `needs` | n/a |
 
@@ -204,7 +204,7 @@ Host clippy on macOS is not CI's `clippy` job. For linux cfg outside camera:
 ```sh
 cargo clippy --target aarch64-unknown-linux-musl \
   -p openlogi-hook -p openlogi-inject -p openlogi-hid -p openlogi-hidpp \
-  -p openlogi-core -p openlogi-agent -p openlogi-agent-core -p openlogi-ipc \
+  -p openlogi-core -p openlogi-ipc -p openlogi-clipboard \
   -p openlogi-permissions --all-targets -- -D warnings
 ```
 

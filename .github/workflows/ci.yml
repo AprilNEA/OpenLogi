@@ -86,6 +86,7 @@ jobs:
               - '.cargo/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/cargo-volume/**'
+              - '.github/actions/linux-build-deps/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.rustfmt.toml'
@@ -187,13 +188,7 @@ jobs:
         with:
           version: "v0.23.0"
       - uses: ./.github/actions/cargo-volume
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   # The floor tracks current stable (see `rust-version` in the root Cargo.toml),
@@ -237,13 +232,7 @@ jobs:
         with:
           version: "v0.23.0"
       - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+        uses: ./.github/actions/linux-build-deps
       - uses: ./.github/actions/cargo-volume
       - run: cargo check --workspace --all-targets
 
@@ -301,13 +290,7 @@ jobs:
         with:
           version: "v0.23.0"
       - uses: ./.github/actions/cargo-volume
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libudev-dev \
-            gcc g++ clang libfontconfig-dev libwayland-dev \
-            libxkbcommon-x11-dev libx11-xcb-dev \
-            libssl-dev libzstd-dev pkg-config
+      - uses: ./.github/actions/linux-build-deps
       - run: cargo test --workspace --exclude openlogi-desktop
 
   test-macos:

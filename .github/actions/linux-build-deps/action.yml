@@ -1,0 +1,13 @@
+name: Linux build dependencies
+description: Install the native libraries and compilers for workspace checks on Ubuntu.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          libudev-dev \
+          gcc g++ clang libfontconfig-dev libwayland-dev \
+          libxkbcommon-x11-dev libx11-xcb-dev \
+          libssl-dev libzstd-dev pkg-config
