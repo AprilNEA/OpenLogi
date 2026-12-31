@@ -246,6 +246,11 @@ as root. That writes the same file, reloads udev, and re-applies the rules to
 connected devices. It is not offered in the Flatpak or on NixOS, where the
 rules are installed as described in those sections.
 
+The packages and `install.sh` put the rules in `/usr/lib/udev/rules.d`. A file
+with the same name in `/etc/udev/rules.d` takes precedence over that copy. If
+the one in `/etc` differs from the bundled rules, **Grant access…** leaves it
+alone and names it: remove that file and try again to use the bundled rules.
+
 Verify access (should open without error):
 
 ```sh

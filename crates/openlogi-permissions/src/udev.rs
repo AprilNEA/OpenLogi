@@ -207,6 +207,16 @@ pub enum InstallError {
         /// What the filesystem reported.
         error: io::Error,
     },
+    /// The administrator's own copy differs from the bundled rules and takes
+    /// precedence over them.
+    #[error(
+        "{} differs from the bundled udev rules and takes precedence over them; remove it and try again to use the bundled rules",
+        path.display()
+    )]
+    Overridden {
+        /// The administrator's copy.
+        path: PathBuf,
+    },
     /// A `udevadm` step failed.
     #[error("`udevadm {command}` failed: {detail}")]
     Udevadm {
@@ -218,7 +228,9 @@ pub enum InstallError {
 }
 
 /// Needs root. Writes nothing when the installed file already matches, so a
-/// package's copy is left untouched and the run only re-applies it.
+/// package's copy is left untouched and the run only re-applies it. Refuses
+/// with [`InstallError::Overridden`] when `/etc/udev/rules.d` holds a
+/// different copy, which would take precedence over the bundled rules.
 pub fn install_rules() -> Result<(), InstallError> {
     if let Some(manager) = rules_manager() {
         return Err(InstallError::Managed(manager));
@@ -233,14 +245,23 @@ pub fn install_rules() -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Write [`RULES`] into `admin_dir` unless `packaged_dir` already holds them
-/// and `admin_dir` has no copy to shadow them. An existing copy there is
-/// refreshed instead, since udev reads it in place of the packaged one.
+/// Write [`RULES`] into `admin_dir` unless `packaged_dir` already holds them.
+/// An identical copy in `admin_dir` is left alone; a different one, or one
+/// that cannot be read, belongs to the administrator and is never overwritten.
+/// A dangling symlink counts as no copy.
 fn place_rules(packaged_dir: &Path, admin_dir: &Path) -> Result<(), InstallError> {
-    if holds_rules(packaged_dir) && !admin_dir.join(RULES_FILE).exists() {
-        return Ok(());
+    let path = admin_dir.join(RULES_FILE);
+    match fs::read(&path) {
+        Ok(current) if current == RULES.as_bytes() => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if holds_rules(packaged_dir) {
+                return Ok(());
+            }
+            write_rules(admin_dir)
+        }
+        // A differing or unreadable copy is the administrator's.
+        Ok(_) | Err(_) => Err(InstallError::Overridden { path }),
     }
-    write_rules(admin_dir)
 }
 
 /// Whether `dir` holds a `70-openlogi.rules` identical to [`RULES`].

@@ -44,7 +44,10 @@ fn writing_leaves_an_identical_file_in_place() {
     assert_eq!(fs::read_to_string(&destination).expect("rules"), RULES);
 }
 
-/// A package that ships the same rules keeps `/etc` free of a shadowing copy.
+/// When a package already installed the same rules under `/usr/lib`, placing
+/// writes no copy into `/etc`: udev would let that copy shadow the package's
+/// rules after every later upgrade. A missing or different packaged file gets
+/// the `/etc` copy.
 #[test]
 fn placing_skips_the_admin_copy_when_the_package_ships_the_rules() {
     let packaged = tempfile::tempdir().expect("packaged dir");
@@ -58,13 +61,55 @@ fn placing_skips_the_admin_copy_when_the_package_ships_the_rules() {
     fs::write(packaged.path().join(RULES_FILE), "# older\n").expect("older rules");
     super::place_rules(packaged.path(), admin.path()).expect("admin copy written");
     assert_eq!(fs::read_to_string(&admin_rules).expect("rules"), RULES);
+    super::place_rules(packaged.path(), admin.path()).expect("identical admin copy kept");
+}
 
-    // A stale copy left in the admin dir would shadow the packaged rules, so
-    // it is refreshed even though the package ships identical ones.
+/// An administrator's differing `/etc` copy is never overwritten: placing
+/// refuses with `Overridden` and leaves its bytes alone, whether or not the
+/// package ships the same rules. A symlink to `/dev/null` masks the rule the
+/// same way and stays a symlink.
+#[test]
+fn placing_refuses_to_overwrite_a_differing_admin_copy() {
+    let packaged = tempfile::tempdir().expect("packaged dir");
+    let admin = tempfile::tempdir().expect("admin dir");
+    let admin_rules = admin.path().join(RULES_FILE);
+    let is_overridden = |result: Result<(), super::InstallError>| {
+        matches!(result, Err(super::InstallError::Overridden { .. }))
+    };
+
+    fs::write(&admin_rules, "# admin\n").expect("admin rules");
     fs::write(packaged.path().join(RULES_FILE), RULES).expect("packaged rules");
-    fs::write(&admin_rules, "# stale\n").expect("stale admin rules");
-    super::place_rules(packaged.path(), admin.path()).expect("admin copy refreshed");
-    assert_eq!(fs::read_to_string(&admin_rules).expect("rules"), RULES);
+    assert!(is_overridden(super::place_rules(
+        packaged.path(),
+        admin.path()
+    )));
+    assert_eq!(
+        fs::read_to_string(&admin_rules).expect("admin"),
+        "# admin\n"
+    );
+
+    fs::remove_file(packaged.path().join(RULES_FILE)).expect("no packaged rules");
+    assert!(is_overridden(super::place_rules(
+        packaged.path(),
+        admin.path()
+    )));
+    assert_eq!(
+        fs::read_to_string(&admin_rules).expect("admin"),
+        "# admin\n"
+    );
+
+    fs::remove_file(&admin_rules).expect("admin rules removed");
+    symlink("/dev/null", &admin_rules).expect("masking symlink");
+    fs::write(packaged.path().join(RULES_FILE), RULES).expect("packaged rules");
+    assert!(is_overridden(super::place_rules(
+        packaged.path(),
+        admin.path()
+    )));
+    let metadata = fs::symlink_metadata(&admin_rules).expect("admin link");
+    assert!(
+        metadata.file_type().is_symlink(),
+        "the mask is left in place"
+    );
 }
 
 #[test]
