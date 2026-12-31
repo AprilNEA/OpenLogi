@@ -30,6 +30,7 @@ pub(crate) enum Job {
     ClippyWindows,
     ClippyMacos,
     Wasm,
+    Lean,
     I18n,
     Wire,
 }
@@ -179,16 +180,11 @@ impl Job {
                 &["deny"],
                 "Rooted at crates/openlogi — exactly the crates published to crates.io. Falls back to `nix run nixpkgs#cargo-deny` when the binary is not installed.",
             ),
-            Self::ClippyWindows => Spec {
-                name: "clippy (windows)",
-                aliases: &["clippy-windows"],
-                prefix: None,
-                // Everywhere: natively on Windows, and elsewhere as the
-                // cross-lint proxy.
-                hosts: Host::ANY,
-                in_default_run: true,
-                caveat: "CI lints the whole workspace natively on Windows. Anywhere else this is the ring-free cross lint over the crates that carry Windows code — a proxy, not that job.",
-            },
+            Self::ClippyWindows => default_spec(
+                "clippy (windows)",
+                &["clippy-windows"],
+                "CI lints the whole workspace natively on Windows. Anywhere else this is the ring-free cross lint over the crates that carry Windows code — a proxy, not that job.",
+            ),
             Self::ClippyMacos => host_spec(
                 "clippy (macos)",
                 &["clippy-macos"],
@@ -199,6 +195,12 @@ impl Job {
                 "wasm (portable crates)",
                 &["wasm"],
                 "Proves the portable crates depend on nothing host-bound. A check, so it catches what cannot build for wasm — not what builds and then fails at runtime, which `std::thread::spawn` in the hidpp read loop and `tokio::time` both would.",
+            ),
+            Self::Lean => host_spec(
+                "lean proofs",
+                &["lean", "proofs"],
+                &[Host::Linux],
+                "The Lean project in proofs/. CI runs it only when proofs/ changes. `lake check` needs bubblewrap and takes about 13 minutes; the first run downloads Mathlib, about 8 GB on disk.",
             ),
             Self::I18n => focused_spec(
                 "i18n",

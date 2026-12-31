@@ -1,6 +1,6 @@
 //! The agent's Windows notification-area (tray) icon.
 //!
-//! Mirrors the macOS menu-bar item ([`crate::tray`]): the always-on agent
+//! Mirrors the macOS menu-bar item (`crate::tray`): the always-on agent
 //! hosts the tray, the GUI is on-demand. Without it the app has no visible
 //! presence at all once the GUI window is closed — the agent keeps working
 //! but the user has no way to tell, or to get the window back (#347).
