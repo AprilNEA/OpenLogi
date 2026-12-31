@@ -14,7 +14,7 @@ use openlogi_hid::CapturedInput;
 use openlogi_hid::thumbwheel::WheelResolution;
 use tracing::debug;
 
-use self::held::{HeldInteractions, Motion};
+use self::held::{DragStart, HeldInteractions, Motion};
 pub(crate) use self::held::{LiveDrags, SharedDragOutput};
 use self::wheel::{ScrollScale, WheelAccumulators, WheelOutput, WheelRotation};
 use super::GestureOutputs;
@@ -217,8 +217,9 @@ impl InputDispatcher {
                     .actions
                     .try_hidpp_button_down(session, button, binding, pointer);
                 if tracks_hold {
+                    let dpi = self.outputs.actions.known_dpi(key);
                     let drag = match binding {
-                        Some(Binding::DragHold(binding)) => Some(binding.drag()),
+                        Some(Binding::DragHold(hold)) => Some(DragStart::new(hold.drag(), dpi)),
                         _ => None,
                     };
                     if let Some(press) = press {
