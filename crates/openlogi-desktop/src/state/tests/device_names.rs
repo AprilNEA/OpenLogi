@@ -37,7 +37,7 @@ fn product_identity(inventory: &DeviceInventory) -> DeviceIdentity {
 fn serial_less_same_model_cameras() -> [Camera; 2] {
     let first = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: CAMERA_A_ID.to_string(),
+        unique_id: CAMERA_A_ID.parse().unwrap(),
         serial_number: None,
         vendor_id: 0x046d,
         product_id: 0x0893,
@@ -45,7 +45,7 @@ fn serial_less_same_model_cameras() -> [Camera; 2] {
         max_fps: None,
     };
     let second = Camera {
-        unique_id: CAMERA_B_ID.to_string(),
+        unique_id: CAMERA_B_ID.parse().unwrap(),
         ..first.clone()
     };
     [first, second]
@@ -68,7 +68,7 @@ fn camera_record<'a>(state: &'a AppState, capture_id: &str) -> &'a DeviceRecord 
             record
                 .camera
                 .as_ref()
-                .is_some_and(|camera| camera.capture_id == capture_id)
+                .is_some_and(|camera| camera.capture_id.as_ref() == capture_id)
         })
         .expect("camera record")
 }

@@ -73,7 +73,7 @@ fn migrate_lifts_legacy_port_bound_camera_key() {
     config.set_camera_controls(legacy, camera_controls(42));
     let mut state = camera_state(config);
 
-    state.migrate_legacy_camera_key(model, "0x1123000046d0893");
+    state.migrate_legacy_camera_key(model, &"0x1123000046d0893".parse().unwrap());
 
     assert_eq!(
         state
@@ -94,7 +94,7 @@ fn migrate_does_not_overwrite_existing_model_settings() {
     config.set_camera_controls(legacy, camera_controls(99));
     let mut state = camera_state(config);
 
-    state.migrate_legacy_camera_key(model, "0x1123000046d0893");
+    state.migrate_legacy_camera_key(model, &"0x1123000046d0893".parse().unwrap());
 
     assert_eq!(
         state
@@ -115,7 +115,10 @@ fn migrate_does_not_overwrite_existing_model_settings() {
 const STREAM_KEY: &str = "camera:046d:0893";
 
 fn stream_mode(width: u32, height: u32, fps: u32) -> openlogi_camera::StreamMode {
-    openlogi_camera::StreamMode { width, height, fps }
+    openlogi_camera::StreamMode {
+        size: openlogi_camera::VideoSize::new(width, height),
+        fps,
+    }
 }
 
 #[test]

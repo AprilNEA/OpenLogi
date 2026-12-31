@@ -1104,7 +1104,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let camera = Camera {
             name: "Logitech BRIO".into(),
-            unique_id: "0x1123000046d0893".into(),
+            unique_id: "0x1123000046d0893".parse().unwrap(),
             serial_number: None,
             vendor_id: 0x046d,
             product_id: 0x0893,
@@ -1172,13 +1172,7 @@ mod tests {
 
     fn reported_camera() -> openlogi_camera::CameraState {
         use openlogi_camera::{CameraControl, CameraState, ControlRange};
-        let range = ControlRange {
-            min: 0,
-            max: 255,
-            default: 128,
-            current: 40,
-            value_mask: None,
-        };
+        let range = ControlRange::new(0..=255, 128, 40, None);
         CameraState {
             controls: CameraControl::ALL
                 .into_iter()

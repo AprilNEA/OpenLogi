@@ -326,7 +326,7 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
         let mut links = Deeplinks::default();
         let camera = openlogi_camera::Camera {
             name: "StreamCam".into(),
-            unique_id: "0x14100000046d0893".into(),
+            unique_id: "0x14100000046d0893".parse().unwrap(),
             serial_number: Some("AB12".into()),
             vendor_id: 0x046d,
             product_id: 0x0893,

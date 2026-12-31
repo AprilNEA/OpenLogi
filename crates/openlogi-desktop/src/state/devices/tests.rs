@@ -747,11 +747,11 @@ fn hid_kind_is_used_without_a_modelled_asset() {
 fn webcams_are_appended_as_camera_records() {
     let camera = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: "0x1123000046d0893".to_string(),
+        unique_id: "0x1123000046d0893".parse().unwrap(),
         serial_number: Some("ABC123".to_string()),
         vendor_id: 0x046d,
         product_id: 0x0893,
-        max_resolution: Some((1920, 1080)),
+        max_resolution: Some(openlogi_camera::VideoSize::new(1920, 1080)),
         max_fps: Some(60),
     };
     let resolver = AssetResolver::new();
@@ -762,7 +762,7 @@ fn webcams_are_appended_as_camera_records() {
     assert_eq!(list[0].config_key, "camera:046d:0893:serial:abc123");
     assert_eq!(list[0].record_key(), list[0].config_key);
     assert_eq!(
-        list[0].camera.as_ref().unwrap().capture_id,
+        list[0].camera.as_ref().unwrap().capture_id.as_ref(),
         "0x1123000046d0893"
     );
     assert_eq!(list[0].serial_number.as_deref(), Some("ABC123"));
@@ -776,7 +776,7 @@ fn webcams_are_appended_as_camera_records() {
 fn webcam_without_serial_uses_model_scoped_key() {
     let camera = Camera {
         name: "Logitech C920".to_string(),
-        unique_id: "0x14110000046d082d".to_string(),
+        unique_id: "0x14110000046d082d".parse().unwrap(),
         serial_number: None,
         vendor_id: 0x046d,
         product_id: 0x082d,
@@ -789,7 +789,7 @@ fn webcam_without_serial_uses_model_scoped_key() {
     // OS capture id (which embeds the USB location on macOS/Windows).
     assert_eq!(list[0].config_key, "camera:046d:082d");
     assert_eq!(
-        list[0].camera.as_ref().unwrap().capture_id,
+        list[0].camera.as_ref().unwrap().capture_id.as_ref(),
         "0x14110000046d082d"
     );
 }
@@ -798,7 +798,7 @@ fn webcam_without_serial_uses_model_scoped_key() {
 fn webcam_config_key_survives_a_usb_port_change() {
     let port_a = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: "0x1123000046d0893".to_string(),
+        unique_id: "0x1123000046d0893".parse().unwrap(),
         serial_number: Some("SN42".to_string()),
         vendor_id: 0x046d,
         product_id: 0x0893,
@@ -806,7 +806,7 @@ fn webcam_config_key_survives_a_usb_port_change() {
         max_fps: None,
     };
     let port_b = Camera {
-        unique_id: "0x14110000046d0893".to_string(),
+        unique_id: "0x14110000046d0893".parse().unwrap(),
         ..port_a.clone()
     };
     let resolver = AssetResolver::new();
@@ -821,7 +821,7 @@ fn webcam_config_key_survives_a_usb_port_change() {
 fn two_serial_less_same_model_cameras_stay_distinct() {
     let a = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: "0x1123000046d0893".to_string(),
+        unique_id: "0x1123000046d0893".parse().unwrap(),
         serial_number: None,
         vendor_id: 0x046d,
         product_id: 0x0893,
@@ -829,7 +829,7 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
         max_fps: None,
     };
     let b = Camera {
-        unique_id: "0x14110000046d0893".to_string(),
+        unique_id: "0x14110000046d0893".parse().unwrap(),
         ..a.clone()
     };
     let resolver = AssetResolver::new();
