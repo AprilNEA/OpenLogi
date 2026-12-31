@@ -411,7 +411,7 @@ fn standalone_headset_battery_reaches_the_existing_device_record() {
         battery: Some(openlogi_core::device::BatteryInfo {
             percentage: Some(93),
             level: openlogi_core::device::BatteryLevel::Unknown,
-            status: openlogi_core::device::BatteryStatus::Unknown,
+            status: openlogi_core::device::BatteryStatus::Full,
         }),
         chat_mix: Some(6),
         headset_volume: Some(17),

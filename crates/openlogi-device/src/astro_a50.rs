@@ -27,7 +27,13 @@ pub async fn query_battery(
     Ok(BatteryInfo {
         percentage: Some(battery.percent()),
         level: BatteryLevel::Unknown,
-        status: BatteryStatus::Unknown,
+        // Byte 8 describes charging, not dock presence or a replacement percentage.
+        status: match battery.status_raw {
+            0x00 => BatteryStatus::Discharging,
+            0x01 => BatteryStatus::Charging,
+            0x03 => BatteryStatus::Full,
+            _ => BatteryStatus::Unknown,
+        },
     })
 }
 
@@ -434,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn measured_reply_is_93_percent_with_uninterpreted_fields() {
+    fn measured_reply_preserves_93_percent_and_raw_fields() {
         let battery = decode_battery_report(&measured_report()).expect("measured battery reply");
         assert_eq!(battery.percent(), 93);
         assert_eq!(battery.handle, 0x0c);

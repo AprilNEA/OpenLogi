@@ -614,7 +614,7 @@ mod format_tests {
 
     #[test]
     fn standalone_headset_prints_a_measured_percentage() {
-        let device = openlogi_core::device::StandaloneDevice {
+        let mut device = openlogi_core::device::StandaloneDevice {
             address: openlogi_core::device::RawDeviceAddress {
                 vendor_id: 0x046d,
                 product_id: 0x0b1c,
@@ -645,6 +645,15 @@ mod format_tests {
             super::StandaloneDisplay(&device).to_string(),
             "● ASTRO A50 Gen 5 (headset, vid=046d pid=0b1c, driver=logitech-gaming-headset) battery=93% unknown (unknown) chatmix=6/12 (Voice → Game) headset-volume=17/21 headset-bluetooth=connected"
         );
+        for (status, label) in [
+            (BatteryStatus::Discharging, "discharging"),
+            (BatteryStatus::Charging, "charging"),
+            (BatteryStatus::Full, "full"),
+        ] {
+            device.battery.as_mut().unwrap().status = status;
+            let output = super::StandaloneDisplay(&device).to_string();
+            assert!(output.contains(&format!("battery=93% unknown ({label})")));
+        }
     }
 
     #[test]

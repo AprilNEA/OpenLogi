@@ -16,9 +16,8 @@ A failed query leaves the headset visible and does not block the other readings.
 The agent retains the last successful battery reading. ChatMix and volume are
 shown when their current queries succeed.
 
-Only battery percentage is interpreted. Charging status and the coarse battery
-level remain unknown. The adjacent raw byte and dock/charging byte are decoded
-but are not used to infer charging, headset connectivity or an empty battery.
+OpenLogi reports byte 6 as the percentage and byte 8 as the charge
+status. Byte 7 is retained for diagnostics. The coarse level stays unknown.
 No EQ, sidetone, volume, lighting, noise-gate or Dolby writes are implemented.
 The native diagnostic recorder does not yet capture duplex vendor reports;
 recording mode leaves the vendor reports unavailable.
@@ -37,8 +36,7 @@ report ID. Each observed battery reply below was 64 bytes, including
 | Powered off, docked | `02 0c 06 00 06 0c 5c 5f 03` | 100% |
 
 Byte 6 was 92 and byte 7 was 95 in all three states. Byte 7 matched
-the powered-on G HUB display. The basis for the 100% display and the
-meaning of status `0x03` remain unconfirmed.
+the powered-on G HUB display. How G HUB derived 100% remains unknown.
 
 ## Arch Linux dock comparison
 
@@ -60,10 +58,28 @@ Dock position alone cannot explain the transition, and powered-off docked
 samples have shown both `0x01` and `0x03`. The actual charging current was
 unmeasured during the power toggle, so the sequence leaves the charge state open.
 
-OpenLogi displays the reported percentage from byte 6 and leaves charging
-status unknown. The decoder preserves byte 7 and byte 8 independently for
-diagnostic use. The 91% reading is a device-reported value. Its relationship
-to the physical state of charge remains undetermined.
+## Fedora 45 charge status cross-check
+
+[Valgrifer tested PR #2766 at 4b6a0174](https://github.com/AprilNEA/OpenLogi/pull/2766#issuecomment-7839078921)
+on Fedora 45 KDE (Wayland) with an independent A50 Gen 5 (`046d:0b1c`).
+The base LEDs provided the reference for byte 8 of the 64-byte battery reply.
+
+| Byte 8 | Fedora observation | OpenLogi battery status |
+| --- | --- | --- |
+| `0x00` | Off the dock | Discharging |
+| `0x01` | Charging | Charging |
+| `0x03` | Base LEDs indicated charge complete | Full |
+| Other | Unverified | Unknown |
+
+Lifting and replacing the headset changed the value within one second in
+both directions. Power cycling on the dock did not change it on Fedora,
+unlike the Arch sequence above. This is a hardware observation, not an
+OpenLogi refresh guarantee. USB-C charging off the dock on Arch also
+produced `0x01`, so the status cannot identify dock position or power state.
+
+Full describes the base's indication. It does not override byte 6 with
+100% or establish the physical state of charge. The Arch and Windows
+samples with `0x03` still display 91% and 92% respectively.
 
 ## Local Linux hardware check
 
@@ -79,7 +95,9 @@ cargo build --locked -p openlogi -p openlogi-agent -p openlogi-desktop
 
 Use the same `OPENLOGI_PROFILE=dev` and XDG environment in all terminals.
 Agent and clients must come from the same build. This contribution uses IPC
-version 47. The earlier hardware test builds below used different development
+version 49. Fully quit the desktop, overlay and agent before switching builds,
+even between unreleased IPC 49 builds with different layouts.
+The earlier hardware test builds below used different development
 IPC versions.
 Start the real development agent, then the CLI and GUI:
 

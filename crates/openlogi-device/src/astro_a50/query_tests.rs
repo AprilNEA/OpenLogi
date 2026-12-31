@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use hidpp::async_trait;
 use hidpp::channel::HidppChannel;
 
-use openlogi_core::device::{HeadsetBluetooth, HeadsetReading};
+use openlogi_core::device::{BatteryStatus, HeadsetBluetooth, HeadsetReading};
 
 use super::{
     OPEN_TIMEOUT, REFRESH_BUDGET, REPLY_TIMEOUT, WRITE_TIMEOUT, open_headset_watch, query_battery,
@@ -224,7 +224,29 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
 }
 
 #[tokio::test]
-async fn measured_exchange_populates_discovery_without_inventing_charge_status() {
+async fn charge_status_is_independent_of_percentage_and_requires_a_complete_reply() {
+    for (raw, expected) in [
+        (0x00, BatteryStatus::Discharging),
+        (0x01, BatteryStatus::Charging),
+        (0x03, BatteryStatus::Full),
+        (0x02, BatteryStatus::Unknown),
+        (0xff, BatteryStatus::Unknown),
+    ] {
+        let mut reply = capture_report("input_reports");
+        reply[6..9].copy_from_slice(&[91, 95, raw]);
+        let mut truncated = reply[..63].to_vec();
+        truncated[8] = u8::from(raw == 0);
+        let (backend, _) = backend(vec![reply[..8].to_vec(), truncated, reply]);
+        let battery = query_battery(&backend, &node(), Instant::now() + REFRESH_BUDGET)
+            .await
+            .unwrap();
+        assert_eq!(battery.status, expected, "byte 8 = {raw:#04x}");
+        assert_eq!(battery.percentage, Some(91));
+    }
+}
+
+#[tokio::test]
+async fn measured_undocked_exchange_populates_discovery() {
     let response = capture_report("input_reports");
     let mut unrelated = response.clone();
     unrelated[4] = 0x08;
@@ -240,10 +262,7 @@ async fn measured_exchange_populates_discovery_without_inventing_charge_status()
     assert_eq!(devices[0].chat_mix, None);
     let battery = devices[0].battery.as_ref().unwrap();
     assert_eq!(battery.percentage, Some(93));
-    assert_eq!(
-        battery.status,
-        openlogi_core::device::BatteryStatus::Unknown
-    );
+    assert_eq!(battery.status, BatteryStatus::Discharging);
     assert_eq!(battery.level, openlogi_core::device::BatteryLevel::Unknown);
     assert_eq!(
         *writes.lock().unwrap(),

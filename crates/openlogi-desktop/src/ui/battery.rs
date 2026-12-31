@@ -468,6 +468,30 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn charge_labels_preserve_the_reported_percentage() {
+        for (status, expected) in [
+            (BatteryStatus::Charging, Some(tr!("device.charging"))),
+            (BatteryStatus::Full, Some(tr!("device.full"))),
+            (BatteryStatus::Discharging, None),
+            (BatteryStatus::Unknown, None),
+        ] {
+            let battery = BatteryInfo {
+                percentage: Some(91),
+                level: BatteryLevel::Unknown,
+                status,
+            };
+            assert_eq!(value_label(&battery), "91%");
+            assert_eq!(secondary_label(&battery), expected);
+            assert_eq!(
+                glance_hint(&battery, true),
+                expected.map_or_else(|| "91%".to_owned(), |label| format!("91% · {label}"))
+            );
+        }
+    }
+
+    /// Title-bar readouts at a one-, two- and three-digit charge, each in a
+    /// box as wide as its content.
     struct InlineReadouts;
 
     impl gpui::Render for InlineReadouts {
