@@ -11,6 +11,9 @@
 //! Idle ──begin_admission──► Admitting ──activate──► Active ──terminal event──► Idle
 //!  ▲                          │                       │
 //!  └──── roll_back_admission ─┘                       └── abort / failed start ─► Idle
+//!
+//! close:   Idle, Admitting ─► Closed    Active ─► Closing ──terminal event / abort──► Closed
+//! reopen:  Closed ─► Idle               Closing ─► Active
 //! ```
 
 use openlogi_agent_core::receiver_access::ExclusiveReceiverLease;
@@ -22,8 +25,6 @@ use tracing::warn;
 
 #[derive(Default)]
 pub(super) struct SessionOwner {
-    /// The agent is leaving, so no session starts.
-    closed: bool,
     next_id: u64,
     state: SessionState,
 }
@@ -32,6 +33,11 @@ enum SessionState {
     Idle(Idle),
     Admitting(Admitting),
     Active(ActiveSession),
+    /// The agent is leaving, but only the watcher can restore the receiver of
+    /// this session.
+    Closing(ActiveSession),
+    /// The agent is leaving, so no session starts.
+    Closed(Idle),
 }
 
 impl Default for SessionState {
@@ -91,21 +97,24 @@ impl SessionOwner {
     pub(super) fn phase(&self) -> Option<PairingPhase> {
         match &self.state {
             SessionState::Idle(Idle { shown })
+            | SessionState::Closed(Idle { shown })
             | SessionState::Admitting(Admitting { shown, .. }) => {
                 shown.as_ref().map(Outcome::phase)
             }
-            SessionState::Active(active) => Some(active.phase()),
+            SessionState::Active(active) | SessionState::Closing(active) => Some(active.phase()),
         }
     }
 
     pub(super) fn begin_admission(&mut self) -> Result<PairingSessionId, PairingCommandError> {
-        if self.closed {
-            return Err(PairingCommandError::ReceiverBusy);
-        }
         let id = PairingSessionId::new(self.next_id);
         self.step(|state| match state {
             SessionState::Idle(idle) => (SessionState::Admitting(idle.admit(id)), Ok(())),
-            busy => (busy, Err(PairingCommandError::AlreadyActive)),
+            leaving @ (SessionState::Closing(_) | SessionState::Closed(_)) => {
+                (leaving, Err(PairingCommandError::ReceiverBusy))
+            }
+            busy @ (SessionState::Admitting(_) | SessionState::Active(_)) => {
+                (busy, Err(PairingCommandError::AlreadyActive))
+            }
         })?;
         self.next_id = self.next_id.wrapping_add(1);
         Ok(id)
@@ -160,7 +169,12 @@ impl SessionOwner {
     /// included, so they cannot touch a replacement session.
     pub(super) fn apply(&mut self, event: PairingSessionEvent) -> Option<PairingUpdate> {
         self.step(|state| match state {
-            SessionState::Active(active) if active.id == event.session => active.apply(event.event),
+            SessionState::Active(active) if active.id == event.session => {
+                active.apply(event.event, SessionState::Active, SessionState::Idle)
+            }
+            SessionState::Closing(active) if active.id == event.session => {
+                active.apply(event.event, SessionState::Closing, SessionState::Closed)
+            }
             other => (other, None),
         })
     }
@@ -168,8 +182,10 @@ impl SessionOwner {
     /// The receiver closes once the session's resources are released.
     pub(super) fn subscribe_completion(&self) -> Option<(PairingSessionId, watch::Receiver<()>)> {
         match &self.state {
-            SessionState::Active(active) => Some((active.id, active.completion.subscribe())),
-            SessionState::Idle(_) | SessionState::Admitting(_) => None,
+            SessionState::Active(active) | SessionState::Closing(active) => {
+                Some((active.id, active.completion.subscribe()))
+            }
+            SessionState::Idle(_) | SessionState::Admitting(_) | SessionState::Closed(_) => None,
         }
     }
 
@@ -189,18 +205,28 @@ impl SessionOwner {
         }
     }
 
-    /// An admission still waiting for the receiver is rolled back. A live session
-    /// stays, because only the watcher can restore its receiver.
+    /// An admission still waiting for the receiver is rolled back.
     pub(super) fn close(&mut self) {
-        self.closed = true;
-        self.step(|state| match state {
-            SessionState::Admitting(admitting) => (SessionState::Idle(admitting.roll_back()), ()),
-            other => (other, ()),
+        self.step(|state| {
+            let closed = match state {
+                SessionState::Idle(idle) => SessionState::Closed(idle),
+                SessionState::Admitting(admitting) => SessionState::Closed(admitting.roll_back()),
+                SessionState::Active(active) => SessionState::Closing(active),
+                leaving @ (SessionState::Closing(_) | SessionState::Closed(_)) => leaving,
+            };
+            (closed, ())
         });
     }
 
     pub(super) fn reopen(&mut self) {
-        self.closed = false;
+        self.step(|state| {
+            let open = match state {
+                SessionState::Closing(active) => SessionState::Active(active),
+                SessionState::Closed(idle) => SessionState::Idle(idle),
+                open => open,
+            };
+            (open, ())
+        });
     }
 
     /// The watcher is gone, so the receiver lease goes with the session and capture
@@ -209,15 +235,17 @@ impl SessionOwner {
         self.step(|state| match state {
             SessionState::Admitting(admitting) => (SessionState::Idle(admitting.roll_back()), ()),
             SessionState::Active(_) => (SessionState::Idle(Idle::default()), ()),
-            idle @ SessionState::Idle(_) => (idle, ()),
+            SessionState::Closing(_) => (SessionState::Closed(Idle::default()), ()),
+            idle @ (SessionState::Idle(_) | SessionState::Closed(_)) => (idle, ()),
         });
     }
 
     fn shown_mut(&mut self) -> Option<&mut Option<Outcome>> {
         match &mut self.state {
             SessionState::Idle(Idle { shown })
+            | SessionState::Closed(Idle { shown })
             | SessionState::Admitting(Admitting { shown, .. }) => Some(shown),
-            SessionState::Active(_) => None,
+            SessionState::Active(_) | SessionState::Closing(_) => None,
         }
     }
 
@@ -284,7 +312,12 @@ impl ActiveSession {
     }
 
     /// A terminal event consumes the session, so it ends exactly once.
-    fn apply(mut self, event: PairingEvent) -> (SessionState, Option<PairingUpdate>) {
+    fn apply(
+        mut self,
+        event: PairingEvent,
+        live: impl FnOnce(Self) -> SessionState,
+        ended: impl FnOnce(Idle) -> SessionState,
+    ) -> (SessionState, Option<PairingUpdate>) {
         let update = match event {
             PairingEvent::Searching => self.discovering().then_some(PairingUpdate::Searching),
             PairingEvent::DeviceFound(device) => {
@@ -296,21 +329,15 @@ impl ActiveSession {
             }
             PairingEvent::Paired { slot } => {
                 let idle = self.finish(Ok(slot));
-                return (
-                    SessionState::Idle(idle),
-                    Some(PairingUpdate::Paired { slot }),
-                );
+                return (ended(idle), Some(PairingUpdate::Paired { slot }));
             }
             PairingEvent::Failed(error) => {
                 let failure = PairingFailure::from(error);
                 let idle = self.finish(Err(failure.clone()));
-                return (
-                    SessionState::Idle(idle),
-                    Some(PairingUpdate::Failed(failure)),
-                );
+                return (ended(idle), Some(PairingUpdate::Failed(failure)));
             }
         };
-        (SessionState::Active(self), update)
+        (live(self), update)
     }
 
     fn discovering(&self) -> bool {
