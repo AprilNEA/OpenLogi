@@ -61,14 +61,26 @@ pub async fn run(args: SmartshiftArgs) -> Result<()> {
         before.tunable_torque.map_or(0, TunableTorque::into_inner)
     );
 
-    let new_mode = openlogi_hid::toggle_smartshift(&route)
-        .await
-        .context("toggle SmartShift")?;
-    println!("  toggled to: {new_mode:?}");
-
-    let after = openlogi_hid::get_smartshift_status(&route)
-        .await
-        .context("read SmartShift after toggle")?;
+    let written = async {
+        let new_mode = openlogi_hid::toggle_smartshift(&route)
+            .await
+            .context("toggle SmartShift")?;
+        println!("  toggled to: {new_mode:?}");
+        openlogi_hid::get_smartshift_status(&route)
+            .await
+            .context("read SmartShift after toggle")
+    };
+    let after = if args.leave_flipped {
+        written.await?
+    } else {
+        super::restore_after(written, async {
+            println!("  restoring mode: {:?}", before.mode);
+            openlogi_hid::set_smartshift(&route, before)
+                .await
+                .context("restore SmartShift")
+        })
+        .await?
+    };
     println!(
         "  read-back: mode={:?} auto_disengage={} torque={}",
         after.mode,
@@ -84,14 +96,9 @@ pub async fn run(args: SmartshiftArgs) -> Result<()> {
     }
 
     if args.leave_flipped {
-        println!("✓ SmartShift toggle OK (wheel left in {new_mode:?})");
+        println!("✓ SmartShift toggle OK (wheel left in {:?})", after.mode);
         return Ok(());
     }
-
-    println!("  restoring mode: {:?}", before.mode);
-    openlogi_hid::toggle_smartshift(&route)
-        .await
-        .context("restore SmartShift")?;
 
     println!("✓ SmartShift round-trip OK");
     Ok(())

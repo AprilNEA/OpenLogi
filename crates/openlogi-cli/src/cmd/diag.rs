@@ -13,6 +13,23 @@ use clap::Subcommand;
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{DeviceRoute, dump_features};
 
+/// Complete restoration before returning either the observation or its error.
+async fn restore_after<T>(
+    write: impl Future<Output = Result<T>>,
+    restore: impl Future<Output = Result<()>>,
+) -> Result<T> {
+    let written = write.await;
+    let restored = restore.await;
+    match (written, restored) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), Ok(())) => Err(error.context("original setting restored")),
+        (Ok(_), Err(error)) => Err(error),
+        (Err(write), Err(restore)) => {
+            Err(anyhow!("{write:#}; restoration also failed: {restore:#}"))
+        }
+    }
+}
+
 pub mod battery;
 pub mod controls;
 pub mod dpi;

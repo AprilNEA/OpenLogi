@@ -44,29 +44,28 @@ pub fn run(args: CameraArgs) -> Result<()> {
     match args.cmd.unwrap_or(CameraCmd::Get) {
         CameraCmd::Get => {
             println!("controls for {uid}:");
-            match openlogi_camera::read_camera_state(&uid) {
-                Ok(state) if !state.controls.is_empty() => {
-                    for (control, r) in &state.controls {
-                        println!(
-                            "  {}: min={} max={} default={} current={}",
-                            control.name(),
-                            r.min,
-                            r.max,
-                            r.default,
-                            r.current
-                        );
-                    }
-                    for (toggle, st) in &state.autos {
-                        println!(
-                            "  {}: current={} default={}",
-                            toggle.name(),
-                            st.current,
-                            st.default
-                        );
-                    }
+            let state = openlogi_camera::read_camera_state(&uid)?;
+            if state.controls.is_empty() && state.autos.is_empty() {
+                println!("  (no adjustable controls)");
+            } else {
+                for (control, r) in &state.controls {
+                    println!(
+                        "  {}: min={} max={} default={} current={}",
+                        control.name(),
+                        r.min,
+                        r.max,
+                        r.default,
+                        r.current
+                    );
                 }
-                Ok(_) => println!("  (no adjustable controls, or camera not found)"),
-                Err(e) => println!("  {e}"),
+                for (toggle, st) in &state.autos {
+                    println!(
+                        "  {}: current={} default={}",
+                        toggle.name(),
+                        st.current,
+                        st.default
+                    );
+                }
             }
         }
         CameraCmd::Set { control, value } => {
