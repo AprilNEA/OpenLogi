@@ -984,30 +984,6 @@ fn demo_yeti() -> Microphone {
     }
 }
 
-/// Apply `change` to the scripted microphone, clamping levels as the device does.
-fn apply_to_mock(
-    controls: &mut MicrophoneControls,
-    change: MicrophoneChange,
-) -> Result<(), MicrophoneError> {
-    fn level(stage: &mut Option<GainStage>, value: MilliDecibels) -> Result<(), MicrophoneError> {
-        let stage = stage.as_mut().ok_or(MicrophoneError::NoSuchControl)?;
-        stage.level = stage.clamp(value);
-        Ok(())
-    }
-    fn switch(slot: &mut Option<bool>, on: bool) -> Result<(), MicrophoneError> {
-        *slot.as_mut().ok_or(MicrophoneError::NoSuchControl)? = on;
-        Ok(())
-    }
-    match change {
-        MicrophoneChange::Gain(value) => level(&mut controls.gain, value),
-        MicrophoneChange::Muted(on) => switch(&mut controls.muted, on),
-        MicrophoneChange::HeadphoneVolume(value) => level(&mut controls.headphone_volume, value),
-        MicrophoneChange::HeadphonesMuted(on) => switch(&mut controls.headphones_muted, on),
-        MicrophoneChange::Monitoring(on) => switch(&mut controls.monitoring, on),
-        MicrophoneChange::MonitoringLevel(value) => level(&mut controls.monitoring_level, value),
-    }
-}
-
 // Pairing updates are sent with `let _ =`: a send only fails when the GUI's
 // long-poll receiver is gone (Add Device window closed / GUI died), and
 // dropping the event is exactly right then.
@@ -1493,7 +1469,7 @@ impl Agent for MockAgent {
         if state.microphone.id != id {
             return Err(MicrophoneError::NotConnected);
         }
-        apply_to_mock(&mut state.microphone.controls, change)?;
+        state.microphone.controls.apply(change)?;
         info!(?change, "set_microphone");
         Ok(state.microphone.clone())
     }
