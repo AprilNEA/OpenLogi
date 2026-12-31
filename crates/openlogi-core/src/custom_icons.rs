@@ -161,11 +161,8 @@ fn load(path: &Path) -> Result<(CustomIconName, CustomIconSvg), IconRejection> {
 /// is swapped after a size check cannot pull more into memory. The size the
 /// file system reports is only used to name an oversized file's real size.
 fn read_bounded(path: &Path) -> Result<Vec<u8>, IconRejection> {
-    let file = fs::File::open(path).map_err(|e| IconRejection::Io(e.to_string()))?;
-    let reported = file
-        .metadata()
-        .ok()
-        .and_then(|metadata| usize::try_from(metadata.len()).ok());
+    let (file, metadata) = open_regular(path).map_err(|e| IconRejection::Io(e.to_string()))?;
+    let reported = usize::try_from(metadata.len()).ok();
     read_capped(file).map_err(|rejection| match (rejection, reported) {
         (IconRejection::Format(IconFormatError::TooLarge { size }), Some(reported)) => {
             IconFormatError::TooLarge {
@@ -175,6 +172,27 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, IconRejection> {
         }
         (rejection, _) => rejection,
     })
+}
+
+/// Open `path` only if it is a regular file, without ever waiting on it.
+///
+/// Opening a named pipe blocks until it has a writer, which would hang the
+/// startup scans. The type is checked on the open handle, so swapping the
+/// file cannot get around it.
+fn open_regular(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok((file, metadata))
 }
 
 /// Read at most [`MAX_CUSTOM_ICON_BYTES`] + 1 bytes from `reader`; seeing that
@@ -390,6 +408,34 @@ mod tests {
             read_bounded(&path),
             Err(IconRejection::Format(IconFormatError::TooLarge { size }))
                 if size == MAX_CUSTOM_ICON_BYTES * 3
+        ));
+    }
+
+    /// The scan runs on its own thread, so a blocking open fails the test
+    /// instead of hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_rejected_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pipe = dir.path().join("zoom.svg");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("run mkfifo");
+        assert!(made.success(), "mkfifo failed: {made}");
+        fs::write(dir.path().join("mute.svg"), GLYPH).expect("write");
+
+        let (done, scanned) = std::sync::mpsc::channel();
+        let icons = dir.path().to_path_buf();
+        std::thread::spawn(move || done.send(scan_dir(&icons)));
+        let scan = scanned
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the scan must not wait for a writer");
+
+        assert!(scan.get(&name("mute")).is_some(), "other icons still load");
+        assert!(matches!(
+            scan.rejected.as_slice(),
+            [(path, IconRejection::Io(_))] if *path == pipe
         ));
     }
 

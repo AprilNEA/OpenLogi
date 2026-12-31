@@ -6503,6 +6503,7 @@ dependencies = [
  "bitflags 2.13.3",
  "etcetera",
  "fluent-langneg",
+ "libc",
  "num_enum",
  "nutype",
  "openlogi-device-registry",
