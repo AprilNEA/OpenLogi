@@ -176,31 +176,10 @@ fn current_uid() -> Option<u32> {
 /// install layout.
 pub(crate) fn agent_binary_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    // EXE_SUFFIX, or the Windows lookup misses `openlogi-agent.exe` and the
-    // spawn retry — the only agent restart path there — silently never works.
-    let sibling = dir.join(format!(
-        "{}{}",
-        openlogi_core::brand::Helper::Agent.executable(),
-        std::env::consts::EXE_SUFFIX
-    ));
-    if sibling.exists() {
-        return Some(sibling);
-    }
-    // At every layout the login-item helper has shipped under (`brand::Helper`).
-    #[cfg(target_os = "macos")]
-    {
-        let app = dir.parent()?.parent()?;
-        for relative in openlogi_core::brand::Helper::Agent.executable_candidates() {
-            let helper = app.join(relative);
-            if helper.exists() {
-                return Some(helper);
-            }
-        }
-        None
-    }
-    #[cfg(not(target_os = "macos"))]
-    None
+    openlogi_core::brand::Helper::Agent
+        .images_beside(&exe)
+        .into_iter()
+        .find(|image| image.is_file())
 }
 
 #[cfg(test)]

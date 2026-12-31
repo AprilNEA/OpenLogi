@@ -9,7 +9,7 @@ use std::sync::{
 
 use anyhow::{Context as _, Result};
 use openlogi_ipc::{Identity, PROTOCOL_VERSION, RUN_ENV};
-use succession::{Allegiance, Compat, Record, Role, Run, Tenancy, Tenant};
+use succession::{Allegiance, Compat, Record, Run, Tenancy, Tenant};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -213,7 +213,7 @@ pub(crate) fn claim_the_role() -> Result<Tenancy> {
     // holds the role while being unevictable by the ordinary path, so failing
     // here and letting the supervisor start a replacement beats running as
     // one (#842).
-    Role::new(directory, "overlay")
+    openlogi_ipc::overlay_role(directory)
         .claim(&Record::new(
             Identity::new(serving, Compat::from(PROTOCOL_VERSION)),
             Tenant::current(),

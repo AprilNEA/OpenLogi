@@ -16,9 +16,9 @@ use std::process::Command;
 
 use openlogi_core::brand;
 use openlogi_ipc::RUN_ENV;
+use succession::Run;
 use succession::eviction::{self, AnonymousOutcome, Policy};
 use succession::supervision::{Event, Supervisor};
-use succession::{Role, Run};
 use tracing::{info, warn};
 
 /// Keep Wayland available to the foreground observer, including on reconnect.
@@ -59,7 +59,7 @@ pub fn spawn() {
         return;
     };
     let mine = Run::mint();
-    let mut supervisor = Supervisor::new(Role::new(directory, "overlay"), mine);
+    let mut supervisor = Supervisor::new(openlogi_ipc::overlay_role(directory), mine);
     let result = std::thread::Builder::new()
         .name("openlogi-overlay-supervisor".into())
         .spawn(move || {
@@ -103,7 +103,7 @@ pub fn evict_on_quit() {
     let Ok(directory) = openlogi_core::paths::config_dir() else {
         return;
     };
-    let Ok(Occupancy::HeldBy(record)) = Role::new(directory, "overlay").occupancy() else {
+    let Ok(Occupancy::HeldBy(record)) = openlogi_ipc::overlay_role(directory).occupancy() else {
         return;
     };
     let outcome = eviction::evict(
@@ -202,47 +202,9 @@ fn overlay_images() -> Vec<PathBuf> {
     let Ok(executable) = std::env::current_exe() else {
         return Vec::new();
     };
-    let mut images = overlay_images_beside(&executable);
+    let mut images = brand::Helper::Overlay.images_beside(&executable);
     images.extend(find_on_path(brand::Helper::Overlay.executable()));
     images
-}
-
-/// Takes the agent's own path so the derivation can be tested against a bundle
-/// that is not this one.
-fn overlay_images_beside(executable: &Path) -> Vec<PathBuf> {
-    let sibling = executable.parent().map(|directory| {
-        directory.join(format!(
-            "{}{}",
-            brand::Helper::Overlay.executable(),
-            std::env::consts::EXE_SUFFIX
-        ))
-    });
-    sibling
-        .into_iter()
-        .chain(bundled_overlay_images(executable))
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn bundled_overlay_images(executable: &Path) -> Vec<PathBuf> {
-    executable
-        .ancestors()
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
-        })
-        .flat_map(|app| {
-            brand::Helper::Overlay
-                .executable_candidates()
-                .into_iter()
-                .map(move |relative| app.join(relative))
-        })
-        .collect()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn bundled_overlay_images(_executable: &Path) -> Vec<PathBuf> {
-    Vec::new()
 }
 
 fn overlay_binary_path() -> Option<PathBuf> {
@@ -250,9 +212,10 @@ fn overlay_binary_path() -> Option<PathBuf> {
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
-            .map(|directory| directory.join(name))
+            .map(|directory| directory.join(&name))
             .find(|candidate| candidate.is_file())
     })
 }
@@ -295,7 +258,7 @@ mod tests {
             "this test only means something while that path is absent"
         );
 
-        let images = overlay_images_beside(agent);
+        let images = brand::Helper::Overlay.images_beside(agent);
         assert!(
             images.iter().any(|image| image == legacy),
             "the pre-rename image must stay a candidate: {images:?}"
@@ -307,19 +270,6 @@ mod tests {
         assert_eq!(
             find_on_path("openlogi-overlay-this-file-does-not-exist"),
             None
-        );
-    }
-
-    #[test]
-    fn nested_overlay_path_has_expected_layout() {
-        let outer = Path::new("/Applications/OpenLogi.app");
-        assert_eq!(
-            outer.join(
-                "Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
-            ),
-            Path::new(
-                "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
-            )
         );
     }
 }
