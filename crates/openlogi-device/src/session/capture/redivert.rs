@@ -117,7 +117,7 @@ impl ReportingChanges {
         &mut self,
         armed: &A,
         wheel_reset: bool,
-        guard: &RepairGuard<'_>,
+        guard: &mut RepairGuard<'_>,
         shutdown: &mut MonitorShutdown<'_>,
     ) -> Result<(), CaptureStop> {
         let Some((controls, reporting)) = armed.armed_reporting() else {
@@ -170,7 +170,7 @@ impl ControlRecovery {
         controls: &ReprogControlsV4,
         owned: ArmedReporting,
         capture: &'static str,
-        trigger: Source<'_>,
+        trigger: Source<'_, '_>,
         shutdown: &mut MonitorShutdown<'_>,
     ) -> Result<(), CaptureStop> {
         if self.verification == Verification::Unsupported {
@@ -223,8 +223,8 @@ impl Verification {
     }
 }
 
-enum Source<'a> {
-    Wheel(&'a RepairGuard<'a>),
+enum Source<'a, 'guard> {
+    Wheel(&'a mut RepairGuard<'guard>),
     Foreign(CidReportingChangeEcho),
 }
 
@@ -233,13 +233,13 @@ async fn verify_control(
     owned: ArmedReporting,
     budget: &mut ControlRecovery,
     capture: &'static str,
-    trigger: Source<'_>,
+    mut trigger: Source<'_, '_>,
     shutdown: &mut MonitorShutdown<'_>,
 ) -> Result<Verification, CaptureStop> {
     let cid = owned.cid;
     let raw_cid = cid.0;
-    let source = match trigger {
-        Source::Foreign(ref echo) => {
+    let source = match &trigger {
+        Source::Foreign(echo) => {
             debug!(
                 capture,
                 ?echo,
@@ -271,7 +271,7 @@ async fn verify_control(
         );
         return Ok(Verification::Complete);
     };
-    if let Source::Wheel(guard) = trigger
+    if let Source::Wheel(guard) = &mut trigger
         && !guard.can_write(shutdown).await?
     {
         return Ok(Verification::Retry);

@@ -236,7 +236,7 @@ pub(super) async fn arm_controls(
     let (device, plan) = read_until_stopped(shutdown, async {
         let device = open_device(shared).await?;
         if spec.capture_thumbwheel {
-            armed.repair_target = RepairTarget::identify(shared).await?;
+            armed.repair_target = RepairTarget::at_arming(shared).await?;
         }
         let plan = plan_diverts(&device, chan, slot, spec, &mut armed).await?;
         Ok((device, plan))

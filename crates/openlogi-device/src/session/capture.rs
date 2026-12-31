@@ -47,7 +47,11 @@ use super::capture_restore::{
 };
 use super::gesture::{ArmedThumbwheel, CapturedInput};
 use crate::reprog_controls::{CidReportingChangeEcho, ReprogControlsV4};
-use crate::{ChannelRegistry, DeviceIoGate, DeviceRoute, SharedChannel};
+use crate::write::hidpp_feature_error_kind;
+use crate::{
+    ChannelRegistry, DeviceIoGate, DeviceRoute, HidppFeatureErrorKind, HidppOperation,
+    SharedChannel, WriteError,
+};
 
 /// The reconnect broadcast arrives the instant the link is back, occasionally
 /// before the device accepts feature writes again.
@@ -471,7 +475,7 @@ async fn monitor<A: ArmedCapture>(
     let mut probe = if context.armed.captured_thumbwheel().is_some() {
         IdleProbe::WheelStatus
     } else {
-        IdleProbe::Root
+        IdleProbe::LivenessOnly
     };
     loop {
         if !device_io.allows_io() {
@@ -576,17 +580,29 @@ pub(super) enum RepairTarget {
 }
 
 impl RepairTarget {
-    /// Only a successful lookup can establish that a receiver has no usable ID.
-    /// A failed lookup at startup must let the supervisor retry before diversion.
-    pub(super) async fn identify(shared: &SharedChannel) -> Result<Option<Self>, CaptureError> {
+    /// `None` when idle repair cannot tell this mouse from another one in its
+    /// slot. A lookup that fails for another reason than a definitive refusal
+    /// must let the supervisor retry before diversion.
+    pub(super) async fn at_arming(shared: &SharedChannel) -> Result<Option<Self>, CaptureError> {
+        match Self::identify(shared).await {
+            Err(error) if unsupported_identity(&error) => {
+                warn!(
+                    index = shared.device_index().get(),
+                    %error,
+                    "receiver unit ID unsupported, capturing without idle repair"
+                );
+                Ok(None)
+            }
+            found => found
+                .map_err(|error| CaptureError::Hidpp(format!("reading receiver unit ID: {error}"))),
+        }
+    }
+
+    async fn identify(shared: &SharedChannel) -> Result<Option<Self>, WriteError> {
         match shared.route() {
             DeviceRoute::Direct { .. } => Ok(Some(Self::Direct)),
             DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. } => {
-                let unit = crate::get_unit_id_on(shared, crate::HidppOperation::ResolveFeature)
-                    .await
-                    .map_err(|error| {
-                        CaptureError::Hidpp(format!("reading receiver unit ID: {error}"))
-                    })?;
+                let unit = crate::get_unit_id_on(shared, HidppOperation::ResolveFeature).await?;
                 Ok(unit.and_then(UnitId::known).map(Self::Receiver))
             }
             DeviceRoute::RawHid { .. } => Ok(None),
@@ -595,7 +611,9 @@ impl RepairTarget {
 }
 
 struct RepairGuard<'a> {
-    target: RepairTarget,
+    /// `None` once the mouse refuses to identify itself: no later write can
+    /// be validated either.
+    target: Option<RepairTarget>,
     shared: &'a SharedChannel,
     registry: &'a ChannelRegistry,
     device_io: &'a DeviceIoGate,
@@ -603,18 +621,27 @@ struct RepairGuard<'a> {
 
 impl RepairGuard<'_> {
     fn current(&self) -> bool {
-        self.device_io.allows_io() && self.registry.is_current(self.shared)
+        self.target.is_some() && self.device_io.allows_io() && self.registry.is_current(self.shared)
     }
 
     // A receiver slot can change during a button read or between repairs.
     // Recheck publication after each identity read.
-    async fn can_write(&self, shutdown: &mut MonitorShutdown<'_>) -> Result<bool, CaptureStop> {
-        Ok(self.current()
-            && shutdown
-                .read(RepairTarget::identify(self.shared))
-                .await?
-                .is_ok_and(|found| found == Some(self.target))
-            && self.current())
+    async fn can_write(&mut self, shutdown: &mut MonitorShutdown<'_>) -> Result<bool, CaptureStop> {
+        if !self.current() {
+            return Ok(false);
+        }
+        let found = shutdown.read(RepairTarget::identify(self.shared)).await?;
+        if let Err(error) = &found
+            && unsupported_identity(error)
+        {
+            warn!(
+                index = self.shared.device_index().get(),
+                %error,
+                "receiver unit ID unsupported, idle repair stops for this session"
+            );
+            self.target = None;
+        }
+        Ok(found.is_ok_and(|found| found == self.target) && self.current())
     }
 }
 
@@ -624,24 +651,36 @@ impl RepairGuard<'_> {
 ///
 /// [`UnsupportedResponse`]: v20::Hidpp20Error::UnsupportedResponse
 pub(super) fn unsupported_operation(error: &v20::Hidpp20Error) -> bool {
-    use v20::{ErrorType, Hidpp20Error};
-
     matches!(
         error,
-        Hidpp20Error::Feature(
-            ErrorType::InvalidArgument
-                | ErrorType::LogitechInternal
-                | ErrorType::OutOfRange
-                | ErrorType::InvalidFeatureIndex
-                | ErrorType::InvalidFunctionId
-                | ErrorType::Unsupported
-        )
+        v20::Hidpp20Error::Feature(kind) if definitive_refusal(hidpp_feature_error_kind(*kind))
+    )
+}
+
+/// [`unsupported_operation`] for the unit ID read, which the write layer has
+/// already classified.
+fn unsupported_identity(error: &WriteError) -> bool {
+    matches!(error, WriteError::HidppFeature { kind, .. } if definitive_refusal(*kind))
+}
+
+fn definitive_refusal(kind: HidppFeatureErrorKind) -> bool {
+    matches!(
+        kind,
+        HidppFeatureErrorKind::InvalidArgument
+            | HidppFeatureErrorKind::LogitechInternal
+            | HidppFeatureErrorKind::OutOfRange
+            | HidppFeatureErrorKind::InvalidFeatureIndex
+            | HidppFeatureErrorKind::InvalidFunctionId
+            | HidppFeatureErrorKind::Unsupported
     )
 }
 
 enum IdleProbe {
     WheelStatus,
+    /// The wheel refused a read or a repair. Buttons can still be repaired.
     Root,
+    /// Nothing can be repaired, so only check that the channel is alive.
+    LivenessOnly,
 }
 
 /// A mouse can still answer pings after losing its volatile settings without
@@ -653,7 +692,10 @@ async fn probe_capture<A: ArmedCapture>(
     probe: &mut IdleProbe,
     shutdown: &mut MonitorShutdown<'_>,
 ) -> Result<PingOutcome, CaptureStop> {
-    let captured = context.armed.captured_thumbwheel();
+    let captured = match probe {
+        IdleProbe::LivenessOnly => None,
+        IdleProbe::WheelStatus | IdleProbe::Root => context.armed.captured_thumbwheel(),
+    };
     let wheel_reset = if let Some((wheel, _)) = captured
         && matches!(probe, IdleProbe::WheelStatus)
     {
@@ -681,8 +723,8 @@ async fn probe_capture<A: ArmedCapture>(
     let Some((wheel, target)) = captured else {
         return Ok(PingOutcome::Delivered);
     };
-    let guard = RepairGuard {
-        target,
+    let mut guard = RepairGuard {
+        target: Some(target),
         shared: context.shared,
         registry: context.registry,
         device_io,
@@ -714,8 +756,11 @@ async fn probe_capture<A: ArmedCapture>(
     // Call this even when repairs are blocked. The wheel may read diverted at
     // the next idle check, so each unverified button must record its retry.
     changes
-        .verify_after_reset(&*context.armed, wheel_reset, &guard, shutdown)
+        .verify_after_reset(&*context.armed, wheel_reset, &mut guard, shutdown)
         .await?;
+    if guard.target.is_none() {
+        *probe = IdleProbe::LivenessOnly;
+    }
     Ok(PingOutcome::Delivered)
 }
 
