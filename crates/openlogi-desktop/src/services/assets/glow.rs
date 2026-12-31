@@ -156,7 +156,7 @@ pub(crate) struct GlowGeometry {
 
 /// What reading one render's holes came to.
 enum Measurement {
-    Lit(GlowGeometry),
+    Lit(Box<GlowGeometry>),
     /// The render reads fine and encloses nothing.
     Unlit,
     /// Neither the render nor a baked mask could be read.
@@ -214,7 +214,7 @@ impl GlowSlots {
         }
         *slot = match measured {
             Measurement::Lit(geometry) => GlowSlot::Ready {
-                geometry: Arc::new(geometry),
+                geometry: Arc::from(geometry),
             },
             Measurement::Unlit => GlowSlot::Unlit,
             Measurement::Unreadable => GlowSlot::Retryable,
@@ -317,13 +317,15 @@ fn measure(image_path: &Path) -> Measurement {
                     geometry.legend = own.legend;
                     geometry.legend_w = own.legend_w;
                     geometry.legend_h = own.legend_h;
-                    geometry
+                    Box::new(geometry)
                 }
                 None => own,
             })
         }
         Some(measured) => measured,
-        None => baked().map_or(Measurement::Unreadable, Measurement::Lit),
+        None => baked().map_or(Measurement::Unreadable, |geometry| {
+            Measurement::Lit(Box::new(geometry))
+        }),
     }
 }
 
@@ -616,7 +618,7 @@ fn measure_render(image_path: &Path) -> Option<Measurement> {
         geometry.legend = grid.legend;
         geometry.legend_w = w;
         geometry.legend_h = h;
-        Measurement::Lit(geometry)
+        Measurement::Lit(Box::new(geometry))
     })
 }
 
@@ -1099,7 +1101,7 @@ mod tests {
     /// The holes a measurement found.
     fn lit(measured: Measurement) -> GlowGeometry {
         match measured {
-            Measurement::Lit(geometry) => geometry,
+            Measurement::Lit(geometry) => *geometry,
             Measurement::Unlit => panic!("the render encloses no hole"),
             Measurement::Unreadable => panic!("the render could not be read"),
         }
@@ -1320,7 +1322,7 @@ mod tests {
 
         let retried = spawned(&slots.request(path));
         assert_ne!(failed, retried);
-        let glow = || Measurement::Lit(GlowGeometry::new(1., Vec::new()));
+        let glow = || Measurement::Lit(Box::new(GlowGeometry::new(1., Vec::new())));
         assert!(!slots.finish(path, failed, glow()), "a stale ticket");
         assert!(matches!(slots.request(path), GlowRequest::InFlight));
         assert!(slots.finish(path, retried, glow()));
