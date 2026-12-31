@@ -13,14 +13,14 @@ use crate::services::ipc::{
 
 use super::{
     AppState, ConfigReconciliation, DeviceKey, DeviceRecord, DisableKeysLoad, Load, StateEvent,
-    StateEvents,
+    StateEvents, WriteId,
 };
 
 /// Route-independent identity retained across disconnects during recovery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DisableKeysRecoveryToken {
     pub(crate) key: DeviceKey,
-    pub(crate) transaction_id: u64,
+    pub(crate) transaction_id: WriteId,
 }
 
 impl From<DisableKeysRequestContext> for DisableKeysRecoveryToken {
@@ -568,13 +568,11 @@ impl AppState {
     ) -> Option<DisableKeysRequestContext> {
         let route = self.devices.record(key)?.addressable_route()?.clone();
         let route_generation = self.disable_keys_reads.generation(key)?;
-        let request_id = self.next_disable_keys_request_id;
-        self.next_disable_keys_request_id = self.next_disable_keys_request_id.saturating_add(1);
         Some(DisableKeysRequestContext {
             key: key.clone(),
             route,
             route_generation,
-            request_id,
+            request_id: WriteId::next(),
         })
     }
 
@@ -945,7 +943,7 @@ mod tests {
             key: DeviceKey::from("keyboard"),
             route: route.clone(),
             route_generation: 7,
-            request_id: 9,
+            request_id: WriteId::next(),
         };
         let fence = |route, route_generation| RouteFence {
             route,
@@ -961,7 +959,7 @@ mod tests {
         assert!(!fence(Some(&route), Some(8)).admits(&context, &context));
         assert!(!fence(Some(&route), None).admits(&context, &context));
         let newer = DisableKeysRequestContext {
-            request_id: 10,
+            request_id: WriteId::next(),
             ..context.clone()
         };
         assert!(!fence(Some(&route), Some(7)).admits(&newer, &context));
@@ -2316,7 +2314,7 @@ mod tests {
 
     fn take_config_reconciliation(
         receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
-    ) -> (u64, openlogi_core::config::ConfigRevision) {
+    ) -> (WriteId, openlogi_core::config::ConfigRevision) {
         let Ok(Command::ReloadConfig(reload)) = receiver.try_recv() else {
             panic!("expected config confirmation, never a hardware write");
         };
@@ -2547,7 +2545,7 @@ mod tests {
                 product_id: 0xb35b,
             },
             route_generation: 7,
-            request_id: 9,
+            request_id: WriteId::next(),
         }
     }
 
@@ -2572,7 +2570,7 @@ mod tests {
     fn write_gate_needs_a_confirmed_config_reconciliation() {
         for reconciliation in [
             ConfigReconciliation::Required(DisableKeysError::ReloadFailed),
-            ConfigReconciliation::Awaiting(ConfigReloadContext::Reconciled(1)),
+            ConfigReconciliation::Awaiting(ConfigReloadContext::Reconciled(WriteId::next())),
             ConfigReconciliation::Awaiting(ConfigReloadContext::DisableKeys(gate_context())),
         ] {
             let facts = GateFacts {

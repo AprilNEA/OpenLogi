@@ -55,7 +55,7 @@ rule:
     - any:
         - kind: field_declaration
         - kind: parameter
-    - regex: '\b(write|write_id|confirms):\s*(Option<)?u64\b'
+    - regex: '\b(write|write_id|confirms|request_id|transaction_id):\s*(Option<)?u64\b'
 ---
 id: gui-device-read-policy-owner
 language: rust

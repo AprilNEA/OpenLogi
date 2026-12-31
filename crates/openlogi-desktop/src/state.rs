@@ -192,7 +192,6 @@ pub struct AppState {
     action_ring_editing_apps: BTreeMap<String, AppProfileKey>,
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
-    next_disable_keys_request_id: u64,
     lights: LightSession,
     duration_steps: DurationSteps,
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
@@ -326,7 +325,6 @@ impl AppState {
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
             disable_keys_reads: DisableKeysReads::default(),
-            next_disable_keys_request_id: 0,
             ipc_commands,
             #[cfg(target_os = "macos")]
             camera_permission_poll: None,
