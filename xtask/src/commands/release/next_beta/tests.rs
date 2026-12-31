@@ -7,8 +7,6 @@ fn tags(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-/// A `master` five commits past `v0.8.17`, with the release PR preparing
-/// `0.8.18` and no beta yet.
 fn repo() -> Repo {
     Repo {
         release: "0.8.18".to_owned(),
@@ -161,8 +159,7 @@ fn a_beta_number_past_the_msi_limit_is_refused() {
     );
 }
 
-/// A Git repository in a temporary directory, for what `next_beta` reads
-/// from Git, which `plan` cannot see.
+/// For what `next_beta` reads from Git, which `plan` cannot see.
 ///
 /// Git runs without the user's and the system's configuration, so commit
 /// signing or a global hooks path on the machine cannot change it.
@@ -172,7 +169,6 @@ struct Git {
 }
 
 impl Git {
-    /// An empty repository on `master`.
     fn init() -> Git {
         let git = Git::at(tempfile::tempdir().unwrap(), "repo");
         let sh = &git.sh;
@@ -180,7 +176,6 @@ impl Git {
         git
     }
 
-    /// A shell in `dir/name`, with Git's configuration shut out.
     fn at(dir: tempfile::TempDir, name: &str) -> Git {
         let sh = Shell::new().unwrap();
         let config = dir.path().join("gitconfig");
@@ -199,7 +194,6 @@ impl Git {
         Git { sh, _dir: dir }
     }
 
-    /// Write a root `Cargo.toml` with workspace version `version`.
     fn write_version(&self, version: &str) {
         let manifest = format!(
             "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"{version}\"\nrust-version = \"1.85\"\n"
@@ -207,8 +201,6 @@ impl Git {
         fs_err::write(self.sh.current_dir().join("Cargo.toml"), manifest).unwrap();
     }
 
-    /// Commit workspace version `version` with message `message`, and return
-    /// the commit's SHA.
     fn commit(&self, version: &str, message: &str) -> String {
         self.write_version(version);
         let sh = &self.sh;
@@ -219,8 +211,6 @@ impl Git {
         cmd!(sh, "git rev-parse HEAD").read().unwrap()
     }
 
-    /// Commit the release PR's version `version` on a new branch `release`
-    /// off the current commit, then go back to `master`.
     fn release_branch(&self, version: &str) {
         let sh = &self.sh;
         cmd!(sh, "git checkout -q -b release").run().unwrap();
@@ -233,8 +223,6 @@ impl Git {
     }
 }
 
-/// `master` two commits past `v0.8.17`, and a release PR preparing `0.8.18`
-/// on top. Also returns `master`'s SHA.
 fn two_past_v0_8_17() -> (Git, String) {
     let git = Git::init();
     git.commit("0.8.17", "chore: release v0.8.17");

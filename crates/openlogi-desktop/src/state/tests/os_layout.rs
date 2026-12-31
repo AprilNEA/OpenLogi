@@ -1,10 +1,7 @@
-//! Keep OS layout: the toggle persists an agent setting and reloads the agent;
-//! the app never writes the keyboard's layout itself.
 use super::fn_lock::{drain, keyboard_inventory};
 use super::*;
 use crate::services::ipc::Command;
 
-/// The fn-lock test keyboard, with or without a settable key layout.
 fn keyboard_state(os_layout: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let mut inventory = keyboard_inventory(true);
     if let Some(capabilities) = inventory.paired[0].capabilities.as_mut() {

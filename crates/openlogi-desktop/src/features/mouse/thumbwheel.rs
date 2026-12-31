@@ -1,13 +1,9 @@
-//! GUI projection of the two persisted thumb-wheel direction bindings.
-//!
 //! Configuration remains backward-compatible: the picker writes the existing
-//! `ThumbwheelScrollDown` and `ThumbwheelScrollUp` entries. This module only
-//! groups exact pairs into the presets displayed by the mouse diagram.
+//! `ThumbwheelScrollDown` and `ThumbwheelScrollUp` entries.
 
 use openlogi_core::binding::{Action, ButtonId};
 
-/// What a pair no preset matches shows: each direction's own action, up
-/// first, so a custom pair reads as what it does instead of a bare "Custom".
+/// A custom pair reads as what it does instead of a bare "Custom".
 #[must_use]
 pub(crate) fn custom_pair_label(backward: &Action, forward: &Action) -> gpui::SharedString {
     format!(
@@ -18,7 +14,6 @@ pub(crate) fn custom_pair_label(backward: &Action, forward: &Action) -> gpui::Sh
     .into()
 }
 
-/// The thumb-wheel direction the picker's custom editor binds on its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ThumbwheelDirection {
     #[default]
@@ -29,7 +24,6 @@ pub(crate) enum ThumbwheelDirection {
 impl ThumbwheelDirection {
     pub(crate) const ALL: [Self; 2] = [Self::Up, Self::Down];
 
-    /// The persisted binding this direction fires.
     #[must_use]
     pub(crate) const fn button(self) -> ButtonId {
         match self {
@@ -39,14 +33,13 @@ impl ThumbwheelDirection {
     }
 }
 
-/// Actions fired when the thumb wheel moves backward/down and forward/up.
+/// Backward is down and forward is up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThumbwheelPair {
     pub backward: Action,
     pub forward: Action,
 }
 
-/// Paired actions exposed by the thumb-wheel picker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ThumbwheelPreset {
     BackForward,
@@ -109,8 +102,6 @@ impl ThumbwheelPreset {
         ThumbwheelPair { backward, forward }
     }
 
-    /// Recognize only an exact approved pair. Mixed or reversed bindings stay
-    /// `Custom` in the UI until the user selects a preset.
     #[must_use]
     pub(crate) fn recognize(backward: &Action, forward: &Action) -> Option<Self> {
         Self::ALL.into_iter().find(|preset| {
@@ -129,11 +120,8 @@ impl ThumbwheelPreset {
             Self::Desktops => "pointer.previous_next_desktop",
             Self::DesktopsReversed => "pointer.next_previous_desktop",
             Self::Tracks => "pointer.previous_next_track",
-            // `Self::Volume` is the intuitive pairing (rolling the wheel up
-            // raises the volume — see `pair()` above), so it takes the label a
-            // user reads that way, "Volume Up / Down"; `VolumeReversed` gets
-            // the other wording, matching the actual inverted direction it
-            // configures.
+            // Rolling the wheel up raises the volume, so this pair takes the label a user
+            // reads that way, "Volume Up / Down".
             Self::Volume => "pointer.volume_up_down",
             Self::VolumeReversed => "pointer.volume_down_up",
             Self::CycleDpi => "pointer.cycle_dpi_presets",

@@ -1,38 +1,25 @@
-//! Typed key for `AppState`'s per-device UI-state side tables.
-
 use std::borrow::Borrow;
 
-/// Identifies one device across [`AppState`](super::AppState)'s per-device UI
-/// caches: the DPI/SmartShift query state
-/// ([`DeviceReads`](crate::services::device_reads::DeviceReads)) and the consolidated
-/// per-device row
-/// ([`DeviceSession`](super::device_session::DeviceSession)).
-///
-/// Wraps a device's config key, and is only ever made from one by
-/// [`DeviceRecord::device_key`](super::devices::DeviceRecord::device_key) —
-/// so a plain `String` computed for some unrelated purpose (a display name, a
-/// model key, an inventory key, a capture id) can't be passed to one of these
-/// maps by accident: there is no conversion from a string, and every call
-/// site has to go through that one accessor.
+/// Only ever made from a config key by
+/// [`DeviceRecord::device_key`](super::devices::DeviceRecord::device_key), so a
+/// plain `String` computed for some unrelated purpose (a display name, a model
+/// key, an inventory key, a capture id) can't be passed to a per-device map by
+/// accident.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
 pub(crate) struct DeviceKey(String);
 
 impl DeviceKey {
-    /// The key of the record whose config key is `config_key`.
     pub(super) fn of_record(config_key: &str) -> Self {
         Self(config_key.to_owned())
     }
 
-    /// Borrow the underlying key as a string slice.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// Lets a `BTreeMap<DeviceKey, _>` be read (`get`/`remove`/`contains_key`)
-/// with a plain `&str` — most reads have a borrowed config key on hand
-/// already and have no reason to allocate a throwaway `DeviceKey` just to
-/// look something up.
+/// Most reads have a borrowed config key on hand already and have no reason to
+/// allocate a throwaway `DeviceKey` just to look something up.
 impl Borrow<str> for DeviceKey {
     fn borrow(&self) -> &str {
         &self.0

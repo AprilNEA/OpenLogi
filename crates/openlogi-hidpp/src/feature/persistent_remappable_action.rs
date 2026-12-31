@@ -18,8 +18,7 @@ use crate::{
 };
 
 bitflags::bitflags! {
-    /// What HID outputs a device's persistent remapping can produce, from
-    /// [`get_feature_info`](PersistentRemappableActionFeature::get_feature_info).
+    /// What HID outputs a device's persistent remapping can produce.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct RemappableCapabilities: u16 {
@@ -45,8 +44,6 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// Standard keyboard modifier keys for a remapped keyboard action.
-    ///
     /// Modifiers only apply to keyboard reports.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -71,8 +68,7 @@ bitflags::bitflags! {
 }
 
 bitflags::bitflags! {
-    /// A set of host slots for
-    /// [`reset_to_factory_settings`](PersistentRemappableActionFeature::reset_to_factory_settings).
+    /// A set of host slots to reset to factory settings.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct HostMask: u8 {
@@ -128,8 +124,7 @@ pub enum ActionId {
     SendPowerKey = 0x09,
 }
 
-/// Control-table sizing from
-/// [`get_count`](PersistentRemappableActionFeature::get_count).
+/// Control-table sizing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -140,8 +135,7 @@ pub struct RemappableInfo {
     pub host_count: u8,
 }
 
-/// The action mapped to a control, from
-/// [`get_persistent_action`](PersistentRemappableActionFeature::get_persistent_action).
+/// The action mapped to a control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -180,8 +174,7 @@ impl PersistentAction {
     }
 }
 
-/// The action to assign with
-/// [`set_persistent_action`](PersistentRemappableActionFeature::set_persistent_action).
+/// The action to assign to a control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PersistentActionConfig {
@@ -197,7 +190,6 @@ pub struct PersistentActionConfig {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x1c00, version = 0)]
 pub struct PersistentRemappableActionFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -250,8 +242,6 @@ impl PersistentRemappableActionFeature {
         PersistentAction::from_payload(&payload)
     }
 
-    /// Persistently remaps `cid` on `host` to `config`.
-    ///
     /// This writes to the device's non-volatile memory and changes the control's
     /// behaviour until reset (see [`Self::reset_persistent_action`]).
     pub async fn set_persistent_action(

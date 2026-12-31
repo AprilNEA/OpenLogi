@@ -1,5 +1,3 @@
-//! Low-battery notices: which inventory refreshes post one, and what it says.
-
 use std::sync::Arc;
 
 use openlogi_core::config::Config;

@@ -51,21 +51,16 @@ use crate::startup::{self, Core, InputServices};
 use crate::virtual_keyboard::VirtualKeyboard;
 use crate::{autostart, overlay, server};
 
-/// How long a dormant agent waits before leaving — generous next to the
-/// seconds a kickstarting GUI needs, and the window costs only an idle
-/// process that has opened no device and prompted for nothing.
+/// Generous next to the seconds a kickstarting GUI needs, and the window costs
+/// only an idle process that has opened no device and prompted for nothing.
 #[cfg(target_os = "macos")]
 const DORMANT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Walk the whole lifecycle: bootstrap, gate, arm, run. This is the async
-/// core's entry point; `main` only decides which thread it runs on.
 pub(crate) async fn run(
     config: Config,
     shutdown_requests: ShutdownRequests,
     #[cfg(target_os = "macos")] armed_tx: std::sync::mpsc::Sender<crate::tray::Backend>,
 ) {
-    // Reconcile the agent's launch-at-login autostart and clear the legacy GUI
-    // LaunchAgent, before `config` moves into the orchestrator.
     autostart::reconcile(config.app_settings.launch_at_login);
 
     let Some(booted) = Booted::bootstrap(
@@ -87,23 +82,18 @@ pub(crate) async fn run(
     wanted.arm().run().await;
 }
 
-/// A bootstrapped, not-yet-armed agent: the IPC socket is serving, nothing
-/// user-visible has happened. The only ways out are [`Self::gate`] and being
-/// dropped (exit).
+/// The IPC socket is serving, nothing user-visible has happened. The only ways
+/// out are [`Self::gate`] and being dropped (exit).
 struct Booted {
     core: Core,
     signals: ShutdownSignals,
-    /// The sole receiver for tray, uninstall, and replacement requests. It
-    /// moves through the typestates with process-resource ownership.
     shutdown_requests: ShutdownRequests,
-    /// The hook kill-switch, startup-only on purpose: flipping it requires
-    /// an agent restart, which the config docs state.
+    /// Startup-only on purpose: flipping it requires an agent restart, which the
+    /// config docs state.
     capture_mouse_events: bool,
     #[cfg(target_os = "macos")]
     launch_at_login: bool,
-    /// Releases the main thread's tray loop once the agent arms, handing it
-    /// the state its menu is built from and the core its device reads and
-    /// writes run on.
+    /// Releases the main thread's tray loop once the agent arms.
     #[cfg(target_os = "macos")]
     armed_tx: std::sync::mpsc::Sender<crate::tray::Backend>,
 }
@@ -114,7 +104,6 @@ impl Booted {
         shutdown_requests: ShutdownRequests,
         #[cfg(target_os = "macos")] armed_tx: std::sync::mpsc::Sender<crate::tray::Backend>,
     ) -> Option<Self> {
-        // Read before `config` moves into the orchestrator.
         let capture_mouse_events = config.app_settings.capture_mouse_events;
         #[cfg(target_os = "macos")]
         let launch_at_login = config.app_settings.launch_at_login;
@@ -131,13 +120,12 @@ impl Booted {
         })
     }
 
-    /// The dormancy gate. The service plist always carries the login trigger
-    /// (`SuccessfulExit` implies `RunAtLoad`), so preference-off plus no
-    /// client in sight means "launchd ran us at login the user opted out
-    /// of" — wait briefly, then leave with the `exit(0)` launchd will not
-    /// respawn. Demand is a [`ClientKind::Gui`] declaration, not a mere
-    /// connection: other clients are served without waking anything, and the
-    /// takeover probe never declares at all.
+    /// The service plist always carries the login trigger (`SuccessfulExit` implies
+    /// `RunAtLoad`), so preference-off plus no client in sight means "launchd ran
+    /// us at login the user opted out of" — wait briefly, then leave with the
+    /// `exit(0)` launchd will not respawn. Demand is a [`ClientKind::Gui`]
+    /// declaration, not a mere connection: other clients are served without waking
+    /// anything, and the takeover probe never declares at all.
     ///
     /// The same trigger also fires after a crash, and that start was wanted:
     /// an agent armed earlier in this login session that did not leave
@@ -207,9 +195,6 @@ impl Booted {
     }
 }
 
-/// A booted agent whose dormancy question is settled: somebody wants it
-/// running. [`Booted::gate`] is the only producer, so an agent that never
-/// consulted the gate cannot arm.
 struct Wanted(Booted);
 
 impl Wanted {
@@ -278,12 +263,10 @@ impl Wanted {
     }
 }
 
-/// An armed agent ready to start its watcher fleets.
 struct Armed {
     running: Running,
 }
 
-/// The live agent state into which the select loop folds events.
 /// Separate from [`Armed`] so watcher startup and the steady-state event loop
 /// remain distinct lifecycle phases.
 struct Running {
@@ -297,24 +280,21 @@ struct Running {
     signals: ShutdownSignals,
     shutdown_requests: ShutdownRequests,
     hidpp_watchers: WatcherFleet,
-    /// The OS hook, installed once Accessibility is granted and dropped on
-    /// revoke (dropping the handle stops its thread).
+    /// Dropping the handle stops its thread.
     hook: Option<Hook>,
     capture_mouse_events: bool,
-    /// The pointer context held back while the ring was showing, applied when
-    /// it closes. The watcher publishes only transitions, so a pointer that
-    /// left the ring for another unidentifiable surface sends nothing more.
+    /// Applied when the ring closes. The watcher publishes only transitions, so a
+    /// pointer that left the ring for another unidentifiable surface sends nothing
+    /// more.
     held_pointer: Option<openlogi_hook::PointerContext>,
-    /// The virtual HID keyboard synthesized keys type through, when this
-    /// platform and build have one; without it macOS posts them as
-    /// `CGEvent`s. The exit path releases it only after the action workers
-    /// that press keys stopped.
+    /// Without it macOS posts synthesized keys as `CGEvent`s. The exit path
+    /// releases it only after the action workers that press keys stopped.
     virtual_keyboard: VirtualKeyboard,
 }
 
 impl Armed {
-    /// Start the watcher fleets, then drain every control-plane source until
-    /// told to leave (low-frequency by contract — [`startup::WatcherEvent`]).
+    /// The control-plane sources are low-frequency by contract; see
+    /// [`startup::WatcherEvent`].
     async fn run(self) {
         let Self { mut running } = self;
         #[cfg(target_os = "macos")]
@@ -411,10 +391,8 @@ impl Armed {
 }
 
 impl Running {
-    /// Retire a terminal hook worker and publish that input capture is no
-    /// longer installed. The native callbacks have already been cleared, so
-    /// the interval before this check remains pass-through rather than
-    /// suppressing input without a consumer.
+    /// The native callbacks have already been cleared, so the interval before this
+    /// check remains pass-through rather than suppressing input without a consumer.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     async fn apply_hook_health(&mut self) {
         let Some(hook) = self.hook.as_ref() else {
@@ -451,7 +429,6 @@ impl Running {
             .set_accessibility_and_hook(Hook::has_accessibility(), installed);
     }
 
-    /// Fold one watcher event into the agent's state.
     async fn apply_watcher(
         &mut self,
         event: startup::WatcherEvent,
@@ -495,8 +472,7 @@ impl Running {
             WatcherEvent::Light(LightEvent::Changed { route, change }) => {
                 self.orchestrator.lock().await.light_changed(&route, change);
             }
-            // Watcher thread death — without a snapshot the GUI would scan
-            // forever.
+            // Without a snapshot the GUI would scan forever.
             WatcherEvent::Lost(Watcher::Inventory) => {
                 warn!("inventory watcher channel closed — marking enumeration unavailable");
                 self.orchestrator.lock().await.mark_inventory_unavailable();
@@ -525,7 +501,6 @@ impl Running {
         }
     }
 
-    /// Fold one inventory-watcher event into the orchestrator.
     async fn apply_inventory(&self, event: InventoryEvent, refresh: &InventoryRefresh) {
         match event {
             InventoryEvent::Snapshot {
@@ -581,8 +556,8 @@ impl Running {
         }
     }
 
-    /// Publish one foreground-app change and cancel button lifecycles whose
-    /// bindings were resolved against the previous app profile.
+    /// Cancels button lifecycles whose bindings were resolved against the previous
+    /// app profile.
     async fn apply_foreground(&self, app: ForegroundUpdate) {
         if self.orchestrator.lock().await.set_current_app(app) {
             self.inputs.dispatcher.cancel_all_buttons();
@@ -599,10 +574,9 @@ impl Running {
         target == openlogi_hook::PointerTarget::Unavailable && self.inputs.ring.is_showing()
     }
 
-    /// Once the ring has closed, apply the pointer context held back while it
-    /// showed. An `Unavailable` surface is not always the ring: the pointer may
-    /// have moved onto another floating window and stayed there, and without
-    /// this the opening app's bindings would outlive the ring.
+    /// An `Unavailable` surface is not always the ring: the pointer may have moved
+    /// onto another floating window and stayed there, and without this the opening
+    /// app's bindings would outlive the ring.
     async fn apply_held_pointer(&mut self) {
         if self.held_pointer.is_none() || self.inputs.ring.is_showing() {
             return;
@@ -647,8 +621,6 @@ impl Running {
         }
     }
 
-    /// The trigger that opened the ring was let go: a held release chooses
-    /// the highlighted slot, or closes the ring over none.
     fn release_action_ring(&self) {
         match self.inputs.ring.release() {
             ActionRingRelease::Kept => {}
@@ -667,10 +639,8 @@ impl Running {
         }
     }
 
-    /// Fold one Accessibility-grant change into the hook, then publish the
-    /// permission and the hook state it produced as one generation — no
-    /// observation can claim the hook is installed without the permission it
-    /// requires.
+    /// Published as one generation, so no observation can claim the hook is
+    /// installed without the permission it requires.
     async fn apply_accessibility(&mut self, granted: bool) {
         if !granted {
             self.stop_hook();
@@ -686,9 +656,8 @@ impl Running {
             .set_accessibility_and_hook(granted, self.hook.is_some());
     }
 
-    /// Publish whether this process holds Input Monitoring, and relaunch when
-    /// the grant arrived after this process asked for it: macOS applies it
-    /// only to a process started after it.
+    /// macOS applies a late grant only to a process started after it, hence the
+    /// relaunch.
     #[cfg_attr(
         not(target_os = "macos"),
         expect(
@@ -707,7 +676,6 @@ impl Running {
         }
     }
 
-    /// Install the OS mouse hook, or say why it stays off.
     fn start_hook(&self) -> Option<Hook> {
         if !self.capture_mouse_events {
             info!(
@@ -727,7 +695,7 @@ impl Running {
         )
     }
 
-    /// Stop the hook so no new edge can race the lifecycle cancellation.
+    /// The hook stops first so no new edge can race the lifecycle cancellation.
     fn stop_hook(&mut self) {
         self.hook = None;
         self.inputs.dispatcher.cancel_hook_buttons();
@@ -758,8 +726,7 @@ impl Running {
         }
     }
 
-    /// Called only after the old fleet has acknowledged teardown. Failed
-    /// teardown resumes the current image instead of replacing it.
+    /// Called only after the old fleet has acknowledged teardown.
     fn complete_replacement(&mut self, request: Replacement, stopped: bool) {
         if !stopped {
             warn!("HID++ teardown was unclean — refusing replacement and retrying");
@@ -826,12 +793,10 @@ impl Running {
         self.leave(reason, None).await
     }
 
-    /// Hand back the haptic enable an open Actions Ring session may owe,
-    /// drain the HID++ fleet, release the hook, and end the process.
-    ///
-    /// Leaving ends the ring session whether or not a successor follows, and
-    /// a successor knows nothing of the enable. The restore runs first, while
-    /// inventory still publishes the channels it needs.
+    /// Leaving ends the ring session whether or not a successor follows, and a
+    /// successor knows nothing of the haptic enable that session may owe. The
+    /// restore runs before the HID++ fleet drains, while inventory still publishes
+    /// the channels it needs.
     async fn leave(
         &mut self,
         reason: &str,
@@ -854,8 +819,6 @@ impl Running {
         self.release_and_exit(reason, None)
     }
 
-    /// Release the hook, the input workers and the virtual keyboard, then
-    /// end the process.
     fn release_and_exit(
         &mut self,
         reason: &str,
@@ -871,7 +834,6 @@ impl Running {
     }
 }
 
-/// Prompt for Accessibility when the enabled mouse hook needs it.
 fn prompt_missing_accessibility(capture_mouse_events: bool) {
     // With the hook disabled the agent needs no Accessibility at all, so the
     // opt-out also silences that prompt.
@@ -880,8 +842,6 @@ fn prompt_missing_accessibility(capture_mouse_events: bool) {
     }
 }
 
-/// Request Input Monitoring before starting the HID inventory on macOS.
-///
 /// The agent (not the GUI) owns every HID++ device open, so it must be the
 /// binary the user authorizes. A newly granted permission requires a process
 /// relaunch before macOS lets the agent open HID devices.

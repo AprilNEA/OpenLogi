@@ -27,14 +27,13 @@ mod stop;
 mod thumb_wheel;
 mod wheel_hold;
 
-/// The route every scripted device in these tests sits on: a direct
-/// connection the host kernel diverts nothing on.
+/// The host kernel diverts nothing on this route.
 const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {
     vendor_id: 0x046d,
     product_id: 0xb35b,
 };
 
-/// Arm `spec` on `device`, without the release of leaked diversions.
+/// Without the release of leaked diversions.
 async fn arm_controls_into(
     device: &Device,
     chan: &Arc<HidppChannel>,

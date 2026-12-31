@@ -110,14 +110,12 @@ async fn keyboard_capture_replay_restores_original_reporting_on_normal_shutdown(
     );
 }
 
-/// The `0x8010` feature index the G-key replay places `GamingGKeys` at.
 const G_KEYS_FEATURE_INDEX: u8 = 0x03;
 
-/// Taking a G-series keyboard's G-key row is a whole-row write, owed back
-/// on teardown like a diverted control: the session reads the row's length,
-/// takes it, and hands it back before it completes. The strict cassette
-/// fails on any other request — a session asked for nothing of the gaming
-/// cluster never looks it up (the other keyboard replays prove that).
+/// Taking a G-series keyboard's G-key row is a whole-row write, owed back on
+/// teardown like a diverted control. The strict cassette fails on any other
+/// request — a session asked for nothing of the gaming cluster never looks it up
+/// (the other keyboard replays prove that).
 #[tokio::test]
 async fn keyboard_capture_replay_takes_and_hands_back_the_g_key_row() {
     let replay = ArmedReplay::enumerate(keyboard_cassette(
@@ -171,9 +169,8 @@ async fn keyboard_capture_replay_takes_and_hands_back_the_g_key_row() {
         .expect("the G-key cassette is strictly consumed");
 }
 
-/// A G-key row whose release write fails is still owed: the firmware may
-/// hold the row. The failed change ends the session, and its teardown writes
-/// the release again instead of forgetting the row.
+/// A G-key row whose release write fails is still owed: the firmware may hold
+/// the row.
 #[tokio::test]
 async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let release = hidpp20_short(0xff, G_KEYS_FEATURE_INDEX, 2, [0, 0, 0]);
@@ -238,12 +235,8 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
         .expect("the G-key cassette is strictly consumed");
 }
 
-/// A per-app binding change retargets a running keyboard session in place
-/// (#2140). The session hands back only the key that left the set and
-/// diverts only the key that joined it. It does not read the control table
-/// again or write the key that stays, and teardown hands back exactly the
-/// keys diverted at that moment. The strict cassette fails on any other
-/// request.
+/// The strict cassette fails if the session reads the control table again or
+/// writes the key that stays (#2140).
 #[tokio::test]
 async fn keyboard_capture_replay_changes_the_diverted_keys_in_place() {
     const STAYS: u16 = KEYBOARD_CID;
@@ -295,8 +288,8 @@ async fn keyboard_capture_replay_changes_the_diverted_keys_in_place() {
         .expect("keyboard cassette is strictly consumed");
 }
 
-/// A keyboard that binds keys only for some apps holds its session with no
-/// key diverted, and diverts a key in place when the app in front binds it.
+/// A keyboard that binds keys only for some apps holds its session with no key
+/// diverted.
 #[tokio::test]
 async fn keyboard_capture_replay_diverts_a_key_into_an_empty_session() {
     let replay = ArmedReplay::enumerate(keyboard_cassette(
@@ -435,9 +428,8 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
     );
 }
 
-/// One replayed direct device, enumerated the production way, whose `0x1d4b`
-/// lookup is held so a capture session can be observed between arming and
-/// monitoring.
+/// The `0x1d4b` lookup is held so a capture session can be observed between
+/// arming and monitoring.
 struct ArmedReplay {
     backend: Arc<ReplayBackend>,
     registry: ChannelRegistry,
@@ -506,8 +498,6 @@ impl ArmedReplay {
         }
     }
 
-    /// The host handles one session runs against, and the sender that shuts
-    /// it down.
     fn host(
         &self,
         sink: mpsc::UnboundedSender<CapturedInput>,
@@ -523,8 +513,6 @@ impl ArmedReplay {
         (shutdown, host)
     }
 
-    /// Once the session has armed and asked for `0x1d4b`, check that it has
-    /// published its channel, then shut it down and let the lookup answer.
     async fn stop_after_arm(&self, shutdown: oneshot::Sender<CaptureSessionStop>) {
         self.wireless_lookup.request_written().await;
         let published = self
@@ -540,10 +528,8 @@ impl ArmedReplay {
         self.wireless_lookup.release();
     }
 
-    /// Run a keyboard session over the keys `from`, ask for the keys `to`
-    /// once it monitors, and shut it down while the change's last write —
-    /// diverting `last_diverted` — waits for its response, so shutdown can
-    /// only land after the change.
+    /// Shuts down while the change's last write — diverting `last_diverted` —
+    /// waits for its response, so shutdown can only land after the change.
     async fn retarget_keyboard_then_stop(
         &self,
         from: &[u16],
@@ -582,8 +568,6 @@ impl ArmedReplay {
         outcome
     }
 
-    /// A normal shutdown restored `cid`'s reporting through the channel the
-    /// enumerator owns, cleared the slot, and consumed the whole cassette.
     fn assert_restored(
         &self,
         outcome: Result<CaptureSessionOutcome, CaptureSessionFailure>,
@@ -757,8 +741,6 @@ fn replay_topology(node: ReplayNode, channel: &str) -> ReplayTopology {
     }
 }
 
-/// The exchanges one capture session over `cid` costs, from the production
-/// probe through arming, the held `0x1d4b` lookup, and the restore on shutdown.
 fn capture_cassette(
     name: &str,
     cid: u16,
@@ -782,8 +764,7 @@ fn capture_cassette(
     )
 }
 
-/// The exchanges of a keyboard session over the control table `table`: the
-/// shared prelude, then `session` from the first reporting read on.
+/// `session` holds the exchanges from the first reporting read on.
 fn keyboard_cassette(name: &str, table: &[u16], session: Vec<CassetteExchange>) -> HidCassette {
     cassette(
         name,
@@ -795,8 +776,7 @@ fn keyboard_cassette(name: &str, table: &[u16], session: Vec<CassetteExchange>) 
     )
 }
 
-/// The exchanges before a capture session's first reporting read: the
-/// production probe, then the session's own open and control-table read.
+/// The production probe, then the session's own open and control-table read.
 fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchange> {
     let count = u8::try_from(table.len()).expect("a test control table fits a count byte");
     let control_table = || {
@@ -823,7 +803,6 @@ fn capture_prelude(table: &[u16], control_flags: (u8, u8)) -> Vec<CassetteExchan
     .collect()
 }
 
-/// `0x1b04` controls that dispatch as their own control buttons.
 fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
     KeyboardWanted {
         controls: cids
@@ -835,7 +814,7 @@ fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
     }
 }
 
-/// The payload of every `setCidReporting` write in `reports`, in order.
+/// Function `3` is `setCidReporting`.
 fn reporting_writes(reports: &[Vec<u8>]) -> Vec<Vec<u8>> {
     reports
         .iter()

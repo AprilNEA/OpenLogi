@@ -1,6 +1,6 @@
 //! Background watchers that observe external state — event-first HID inventory
 //! and foreground app, polled permissions, device pairing — and forward changes
-//! over channels to a consumer (the agent's orchestrator, or the GUI).
+//! over channels to the agent's orchestrator.
 
 pub mod accessibility;
 pub mod camera;

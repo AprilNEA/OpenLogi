@@ -11,8 +11,7 @@ pub(super) const BOLT_DISCOVERY: u8 = 0xc0;
 /// Bolt pair / cancel / unpair (long register).
 pub(super) const BOLT_PAIRING: u8 = 0xc1;
 
-/// Notification flags a session adds to the ones it finds: the receiver
-/// streams pairing events only while both are set.
+/// The receiver streams pairing events only while both are set.
 pub(super) const PAIRING_NOTIFICATIONS: NotificationFlags =
     NotificationFlags::WIRELESS.union(NotificationFlags::SOFTWARE_PRESENT);
 

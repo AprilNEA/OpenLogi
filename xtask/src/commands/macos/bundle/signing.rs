@@ -1,5 +1,3 @@
-//! Signing the shipped bundle, inside out.
-//!
 //! Which identity is used and whether it carries a secure timestamp is the
 //! difference between a build that notarizes and one that only runs locally,
 //! so both are decided here rather than at the call site.
@@ -15,8 +13,6 @@ use super::provisioning::AgentProfile;
 use super::sparkle;
 use crate::support::fs::{ensure_file, repo_root};
 
-/// The Developer ID identity a release is signed with — read by the bundle
-/// step here and by `macos dmg`'s `--sign-identity`.
 pub(in crate::commands::macos) const SIGN_IDENTITY_ENV: &str = "OPENLOGI_SIGN_IDENTITY";
 
 pub(super) fn local_sign_app_if_available(channel: Channel) -> Result<()> {
@@ -49,10 +45,8 @@ pub(super) fn local_sign_app_if_available(channel: Channel) -> Result<()> {
     Ok(())
 }
 
-/// Sign the bundle inside out. Given `agent_profile`, the agent helper embeds
-/// it and claims the HID virtual-device entitlement it grants; without one,
-/// the helper claims no entitlements, because a claim without its profile
-/// gets the agent killed at launch.
+/// Without `agent_profile` the helper claims no entitlements, because a claim
+/// without its profile gets the agent killed at launch.
 pub(super) fn sign_app_with_timestamp(
     identity: &str,
     timestamp: TimestampMode,
@@ -124,12 +118,10 @@ pub(super) fn sign_app_with_timestamp(
     Ok(())
 }
 
-/// Path to the GUI/CLI entitlements (camera hardened-runtime exception).
 fn camera_entitlements_path(root: &Path) -> PathBuf {
     root.join("crates/openlogi-desktop/bundle/OpenLogi.entitlements")
 }
 
-/// Sign one target with the hardened runtime and the requested timestamp mode.
 fn codesign_runtime(
     identity: &str,
     target: &Path,

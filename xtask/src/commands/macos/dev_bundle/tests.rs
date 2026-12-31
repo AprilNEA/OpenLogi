@@ -32,7 +32,6 @@ fn an_unrecognised_profile_directory_is_an_error() {
     assert!(error.contains("named debug or release"), "got: {error}");
 }
 
-/// The app seals its helpers, so its signature must be applied last.
 #[test]
 fn the_app_is_signed_after_everything_it_contains() {
     let app = Path::new("/repo/target/dev/OpenLogi.app");

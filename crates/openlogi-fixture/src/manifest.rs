@@ -1,5 +1,3 @@
-//! Fixture manifest and typed identity ledger.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -9,8 +7,6 @@ use super::{
     classify_synthetic_profile_identity, unifying_receiver_route,
 };
 
-/// Fixture-scoped manifest and identity ledger.
-///
 /// This schema contains no provenance, host paths, timestamps, original
 /// identities, or hashes. Exact typed occurrences are the evidence contract;
 /// there is deliberately no `sanitized` boolean.
@@ -23,8 +19,7 @@ pub struct FixtureManifest {
     pub id: String,
     /// [`super::DeviceProfile::id`] this manifest describes.
     pub profile_id: String,
-    /// Named cassette relationships. An empty list truthfully describes a
-    /// profile-only synthetic fixture.
+    /// An empty list truthfully describes a profile-only synthetic fixture.
     pub cases: Vec<FixtureCase>,
     /// Logical principals and every identity representation attributed to them.
     pub identity_ledger: Vec<IdentityLedgerEntry>,

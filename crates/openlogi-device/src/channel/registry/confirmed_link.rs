@@ -70,7 +70,6 @@ impl ConfirmedLink {
         )
     }
 
-    /// Return whether the registry still needs this observation after the scan.
     pub(super) fn observe_scan(
         &mut self,
         inventory: &mut DeviceInventory,
@@ -91,8 +90,6 @@ impl ConfirmedLink {
         true
     }
 
-    /// Project presence into every matching row, issue replay once, and retire
-    /// the observation once neither presence nor replay needs it.
     pub(super) fn reconcile(
         &mut self,
         inventories: &mut [DeviceInventory],

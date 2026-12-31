@@ -33,9 +33,8 @@ impl LightingCancellation {
     }
 }
 
-/// A lighting worker that owns its runtime and route lock until compensation
-/// finishes. Dropping this handle requests cancellation, without blocking or
-/// destroying the worker. Use [`Self::detach`] for background reapplication.
+/// Owns its runtime and route lock until compensation finishes. Dropping this
+/// handle requests cancellation, without blocking or destroying the worker.
 #[must_use = "wait for lighting or explicitly detach it"]
 pub struct LightingJob {
     cancel: Option<Arc<AtomicBool>>,
@@ -43,10 +42,10 @@ pub struct LightingJob {
 }
 
 impl LightingJob {
-    /// Start an owned transaction. `operation` runs under the route's lighting
-    /// lock; acquire receiver access and resolve the current publication inside
-    /// it, not in the requester. The future must observe cancellation and drain
-    /// native writes/rollback itself, as [`LightingWrite::apply_on`] does.
+    /// `operation` runs under the route's lighting lock; acquire receiver access
+    /// and resolve the current publication inside it, not in the requester. The
+    /// future must observe cancellation and drain native writes/rollback itself, as
+    /// [`LightingWrite::apply_on`] does.
     pub fn spawn<F, Fut>(route: &DeviceRoute, operation: F) -> Result<Self, WriteError>
     where
         F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
@@ -119,8 +118,8 @@ impl LightingJob {
             .map_err(|_| WriteError::AgentUnavailable)?
     }
 
-    /// Continue in the background and log the result rather than cancelling
-    /// when the requesting stack returns.
+    /// Continue in the background rather than cancelling when the requester
+    /// returns.
     pub fn detach(mut self) {
         self.cancel = None;
     }
@@ -150,9 +149,8 @@ pub async fn set_keyboard_color_on(
     set_keyboard_color_with_on(shared, LightingMethod::Auto, r, g, b).await
 }
 
-/// Set a solid colour via a chosen method with owned cleanup. Agent callers
-/// use [`LightingJob::spawn`] so the worker also owns the receiver lease and
-/// validates the inventory publication between requests.
+/// Agent callers use [`LightingJob::spawn`] so the worker also owns the
+/// receiver lease and validates the inventory publication between requests.
 pub async fn set_keyboard_color_with_on(
     shared: &SharedChannel,
     method: LightingMethod,

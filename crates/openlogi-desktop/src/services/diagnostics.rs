@@ -180,7 +180,7 @@ fn dpi_summary(load: DpiLoad) -> Option<String> {
     }
 }
 
-/// Replace the home-directory prefix of `path` with `~` so the report doesn't leak the username.
+/// The report must not leak the username.
 fn redact_home(path: &Path) -> String {
     let shown = path.display().to_string();
     if let Some(home) = std::env::var_os("HOME") {
@@ -210,8 +210,8 @@ mod collect_devices_tests {
     use crate::services::assets::AssetResolver;
     use crate::state::{AppState, Sources};
 
-    /// A receiver with one online device whose model ids are all zero, so its
-    /// model key is `00000`, the same as every other such device.
+    /// All-zero model ids make its model key `00000`, the same as every other such
+    /// device.
     fn zero_model_id_inventory(
         receiver_product_id: u16,
         receiver_uid: &str,
@@ -248,9 +248,8 @@ mod collect_devices_tests {
         }
     }
 
-    /// #2312: a K750 on a Unifying receiver and a G602 on a Nano receiver
-    /// both report all-zero model ids. Each row names its own device, in
-    /// either inventory order.
+    /// #2312: a K750 on a Unifying receiver and a G602 on a Nano receiver both
+    /// report all-zero model ids.
     #[test]
     fn each_row_names_its_own_device_when_model_ids_collide() {
         let k750 = zero_model_id_inventory(

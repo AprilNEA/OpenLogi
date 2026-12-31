@@ -21,8 +21,6 @@ pub(crate) struct ClickAwaySession {
     windows: AtomicUsize,
 }
 
-/// Publication guard tied to one window of a ring.
-///
 /// Wayland opens one window per display, so one ring holds several guards. The
 /// session stays published until the last of them drops, and that drop
 /// compares the id it published so it cannot clear a ring that replaced it.
@@ -40,7 +38,6 @@ impl ClickAwaySession {
         }
     }
 
-    /// Publish `session_id` until the last guard opened for this ring is dropped.
     pub(crate) fn showing(self: &Arc<Self>, session_id: u64) -> ShowingRing {
         // Publish the id before the count so a reader cannot pair the previous ring with this window.
         if self.session_id.load(Ordering::Acquire) != session_id {
@@ -53,7 +50,6 @@ impl ClickAwaySession {
         }
     }
 
-    /// Session id at click time, or `None` when no ring is showing.
     #[must_use]
     pub(crate) fn observe(&self) -> Option<u64> {
         if self.windows.load(Ordering::Acquire) == 0 {
@@ -79,16 +75,12 @@ impl Drop for ShowingRing {
     }
 }
 
-/// True when the click still names the ring that is open.
 #[must_use]
 pub(crate) const fn click_away_targets(observed: u64, open: u64) -> bool {
     observed != 0 && observed == open
 }
 
-/// Dismiss a showing ring when the user clicks anywhere off it, the way a
-/// transient popup closes on click-away — without swallowing that click.
-///
-/// The ring window only covers its own 360×360 bounds, so an outside click
+/// The ring window only covers its own bounds, so an outside click
 /// never reaches the window's handlers. A global monitor closes the gap:
 /// macOS only delivers it events routed to *other* applications, so clicks on
 /// the ring itself can't race the slot/cancel handlers, and monitors can't
@@ -120,14 +112,10 @@ pub(crate) fn spawn_click_away_dismissal(cx: &mut gpui::App, live: Arc<ClickAway
     .detach();
 }
 
-/// Drop the stub monitor; non-macOS has no native owner to keep alive.
+/// Non-macOS has no native owner to keep alive.
 #[cfg(not(target_os = "macos"))]
 const fn drop_unused_click_away_monitor(_monitor: Option<platform::ClickAwayMonitor>) {}
 
-/// Dismiss every window of `session_id` from a click handled by `current`.
-///
-/// On macOS the ring's `NSPanel` is parked and ordered off screen for reuse
-/// instead of being destroyed; elsewhere the window is removed.
 pub(crate) fn dismiss_from_window(
     cx: &mut gpui::App,
     current: &mut gpui::Window,
@@ -149,8 +137,6 @@ pub(crate) fn dismiss_from_window(
     }
 }
 
-/// Dismiss every window showing ring `session_id`, reporting whether any was.
-///
 /// A ring is one window per display on Wayland (see [`crate::ring`]), so
 /// closing "the" ring means closing all of them: the windows the cursor was
 /// not on are transparent, but they still cover their display and would go on
@@ -187,8 +173,6 @@ pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: u64) -> bool {
     closed
 }
 
-/// Dismiss every ring window, whichever session it shows.
-///
 /// For when the agent names the ring that should be showing, or none: any
 /// other ring is stale. Only ring windows are touched, so a notice that is
 /// showing stays up while rings come and go.
@@ -206,7 +190,6 @@ pub(crate) fn close_all_ring_windows(cx: &mut gpui::App) {
     }
 }
 
-/// Cancel the open ring only if it is still the session the click named.
 pub(crate) fn dismiss_click_away(cx: &mut gpui::App, session_id: u64) {
     let target = cx.windows().into_iter().find_map(|handle| {
         let ring = handle.downcast::<RingView>()?;
@@ -238,8 +221,6 @@ pub(crate) fn claim_the_role() -> Result<Tenancy> {
         .context("Actions Ring overlay single-instance check")
 }
 
-/// The agent run this overlay serves.
-///
 /// Seeded from the run token the supervisor passes in the environment, so even
 /// the first handshake catches an overlay left behind by a previous agent; a
 /// hand-started overlay adopts whichever run answers first.
@@ -254,7 +235,6 @@ pub(crate) fn allegiance() -> &'static Allegiance {
     })
 }
 
-/// The run token of the agent that started this process, when there is one.
 pub(crate) fn spawned_by() -> Option<Run> {
     std::env::var(RUN_ENV).ok()?.parse().ok().map(Run::from_raw)
 }

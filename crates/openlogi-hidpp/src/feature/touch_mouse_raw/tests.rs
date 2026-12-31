@@ -1,5 +1,3 @@
-//! Unit tests for `TouchMouseRaw` info parsing and raw-event decoding.
-
 use super::event::{TouchMousePoint, TouchMouseRawEvent, TouchMouseStatus, decode_event};
 use super::{Origin, RawMode, TouchMouseInfo};
 

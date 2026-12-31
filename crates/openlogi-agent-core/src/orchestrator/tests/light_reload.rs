@@ -1,9 +1,7 @@
-//! Which standalone lights a config reload writes: only those whose effective
-//! settings now send other commands, so an unrelated save never undoes a
-//! change made on the light itself.
+//! An unrelated save must never undo a change made on the light itself.
 
 use super::*;
-use crate::orchestrator::LightWrite;
+use crate::orchestrator::lights::LightWrite;
 use openlogi_core::device::{LightValueRange, LightValueUnit};
 
 const KEY: &str = "raw:046d:c900:ff43:0202:serial:glow";
@@ -42,7 +40,6 @@ fn config_with(light: Option<LightSettings>) -> Config {
     config
 }
 
-/// An orchestrator holding `config` with one light online under [`KEY`].
 fn with_light(config: Config, capabilities: LightCapabilities) -> Orchestrator {
     let mut orch = orchestrator(config);
     let mut light = dev(KEY, 1, true);

@@ -1,5 +1,3 @@
-# Configuration file for `prek`, a fast Git hook manager written in Rust.
-# See https://prek.j178.dev for more information.
 #:schema https://www.schemastore.org/prek.json
 
 # Built-in hooks run natively in Rust — no repo clone, no Python venv, works offline.
@@ -71,9 +69,6 @@ types = ["rust"]
 pass_filenames = false
 stages = ["pre-push"]
 
-# Shell scripts: shellcheck lints, shfmt formats. Both are in the devenv shell
-# and in CI's `shell` job.
-#
 # shfmt's formatting options live in `.editorconfig`, and it discards that file
 # entirely the moment a printer flag (`-i`, `-ci`, `-bn`, …) appears on the
 # command line — so this entry, the CI job and the local runner all invoke it

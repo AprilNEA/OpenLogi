@@ -1,5 +1,4 @@
-//! Implements the `FeatureSet` feature (ID `0x0001`) that allows enumerating
-//! all the features supported by a device.
+//! Implements the `FeatureSet` feature (ID `0x0001`).
 
 use openlogi_hidpp_derive::Feature;
 
@@ -11,12 +10,6 @@ use crate::{
 
 /// Implements the `FeatureSet` / `0x0001` feature.
 ///
-/// This feature is primarily used to collect all features supported by the
-/// device. To achieve this, call [`Self::count`] to retrieve the amount of
-/// supported features (excluding the root feature). Then call
-/// [`Self::get_feature`] for every `i in 1..=count` (1-based, as accessing the
-/// root feature is not allowed).
-///
 /// The table is fixed for the life of the connection: no write changes what
 /// either function answers. Both therefore adopt a reply still owed to an
 /// abandoned identical ask ([`AbandonedReply::AdoptIdentical`]), so a walk
@@ -25,13 +18,11 @@ use crate::{
 #[derive(Clone, Feature)]
 #[creatable(id = 0x0001, version = 0)]
 pub struct FeatureSetFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl FeatureSetFeature {
-    /// Retrieves the amount of features supported by the device, not including
-    /// the root feature.
+    /// Does not include the root feature.
     pub async fn count(&self) -> Result<u8, Hidpp20Error> {
         Ok(self
             .endpoint
@@ -40,9 +31,6 @@ impl FeatureSetFeature {
             .extend_payload()[0])
     }
 
-    /// Retrieves the information about a specific feature based on its index in
-    /// the feature table.
-    ///
     /// Feature index `0` for the root feature is not allowed.
     pub async fn get_feature(&self, index: u8) -> Result<FeatureInformation, Hidpp20Error> {
         let payload = self
@@ -59,8 +47,7 @@ impl FeatureSetFeature {
     }
 }
 
-/// Represents information about a specific feature as returned by the
-/// [`FeatureSetFeature::get_feature`] function.
+/// Information about one feature, from [`FeatureSetFeature::get_feature`].
 #[derive(Clone, Copy, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -71,8 +58,6 @@ pub struct FeatureInformation {
     /// The type of the feature.
     pub typ: FeatureType,
 
-    /// The latest supported version of the feature.
-    ///
     /// Multi-version features are always backwards compatible as long as the
     /// feature ID does not change, meaning functions implemented for an older
     /// version of the same feature will behave as expected for every later

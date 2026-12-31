@@ -1,5 +1,3 @@
-//! Version-aware configuration loading and conflict-safe persistence.
-
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -89,8 +87,7 @@ pub enum ConfigError {
         /// The schema version the file declared.
         found: u32,
     },
-    /// A per-app profile key names an alias that `[apps]` does not define, so
-    /// the profile could never apply.
+    /// A per-app profile key names an undefined alias, so it could never apply.
     #[error(
         "config at {path}: device {device} has a per-app profile for {key}, but [apps] defines no such alias"
     )]
@@ -104,20 +101,19 @@ pub enum ConfigError {
     },
 }
 
-/// A loaded config file plus the exact source revision it came from.
-///
-/// Saving compares that source with the current file before writing and locks
-/// out other cooperating writers through a persistent sidecar. External editors
-/// that do not take the lock can still race with a save after its revision check.
-/// Existing comments and formatting are retained for keys that still exist.
+/// Saving compares the loaded source with the current file before writing and
+/// locks out other cooperating writers through a persistent sidecar. External
+/// editors that do not take the lock can still race with a save after its
+/// revision check. Existing comments and formatting are retained for keys that
+/// still exist.
 #[derive(Debug, Clone)]
 pub struct ConfigFile {
     path: PathBuf,
     source: Option<String>,
-    /// Text of the file as loaded, when it was written by an older schema.
-    /// Copied aside on the first save so a key-rewriting migration is
-    /// recoverable; cleared once that save lands, so only the first
-    /// *successful* one pays for it and a failed save still owes the copy.
+    /// Set only for a file written by an older schema. Copied aside on the first
+    /// save so a key-rewriting migration is recoverable; cleared once that save
+    /// lands, so only the first *successful* one pays for it and a failed save
+    /// still owes the copy.
     migrated_from: Option<(u32, String)>,
 }
 
@@ -127,8 +123,7 @@ struct ConfigHeader {
 }
 
 impl ConfigFile {
-    /// Load the default user config, returning a writable default when the
-    /// file does not exist yet.
+    /// Load the user config, or a writable default when the file does not exist.
     pub fn load_or_default() -> Result<(Config, Self), ConfigError> {
         Self::load_from_path(&paths::config_path()?)
     }
@@ -164,8 +159,6 @@ impl ConfigFile {
         }
     }
 
-    /// Re-read the retained path and return a freshly revision-tracked file.
-    ///
     /// Feature-local conflict recovery uses this to merge its one confirmed
     /// mutation onto the newest on-disk configuration without overwriting
     /// unrelated edits made after the GUI started.
@@ -173,9 +166,8 @@ impl ConfigFile {
         Self::load_from_path(&self.path)
     }
 
-    /// Save `config` only if the file still matches the loaded revision.
-    /// Returns a [`ConfigError::Write`] with [`io::ErrorKind::WouldBlock`] if
-    /// another writer holds the lock, rather than blocking the caller.
+    /// [`ConfigError::Write`] with [`io::ErrorKind::WouldBlock`] if another writer
+    /// holds the lock, rather than blocking the caller.
     pub fn save(&mut self, config: &Config) -> Result<(), ConfigError> {
         // Atomic replacement must update the target, not replace its symlink.
         // Resolve once so the lock, conflict check, backup and commit use the
@@ -267,7 +259,6 @@ impl ConfigFile {
         Ok(())
     }
 
-    /// The revision of the file as this handle loaded it or last saved it.
     /// A missing file has the revision of an empty one.
     #[must_use]
     pub fn revision(&self) -> ConfigRevision {
@@ -276,8 +267,7 @@ impl ConfigFile {
 }
 
 impl Config {
-    /// Loads the config from the default user path, returning a default when
-    /// the file does not exist yet.
+    /// Load the user config, or a default when the file does not exist.
     pub fn load_or_default() -> Result<Self, ConfigError> {
         ConfigFile::load_or_default().map(|(config, _)| config)
     }
@@ -287,8 +277,8 @@ impl Config {
         ConfigFile::load_from_path(path).map(|(config, _)| config)
     }
 
-    /// Atomically save to the default path. Long-lived writers should retain
-    /// and use [`ConfigFile`] so concurrent edits can be detected.
+    /// Long-lived writers should retain and use [`ConfigFile`] so concurrent edits
+    /// can be detected.
     pub fn save_atomic(&self) -> Result<(), ConfigError> {
         if self.ephemeral {
             return Ok(());
@@ -296,18 +286,16 @@ impl Config {
         self.save_to_path(&paths::config_path()?)
     }
 
-    /// Atomically save to `path`, preserving comments in its current content.
-    /// Used by tests and one-shot tools; long-lived writers should use
-    /// [`ConfigFile::save`].
+    /// Preserves comments in the current content of `path`. Long-lived writers
+    /// should use [`ConfigFile::save`].
     pub fn save_to_path(&self, path: &Path) -> Result<(), ConfigError> {
         let (_, mut file) = ConfigFile::load_from_path(path)?;
         file.save(self)
     }
 }
 
-/// Parse `source`, applying every migration its declared `schema_version`
-/// needs. Returns the migrated config plus the version the file actually
-/// declared, so callers can tell a migrated load from an already-current one.
+/// Also returns the version the file actually declared, so callers can tell a
+/// migrated load from an already-current one.
 fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError> {
     let header: ConfigHeader = toml::from_str(source).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
@@ -432,8 +420,7 @@ fn reconcile_item(current: &mut Item, generated: &Item) {
     }
 }
 
-/// Back up the contents of `target` (the file `path` resolves to) beside
-/// `path` the first time this process saves it.
+/// `target` is the file `path` resolves to; the backup goes beside `path`.
 fn backup_config_once(path: &Path, target: &Path) -> io::Result<()> {
     let mut backed_up = BACKED_UP_CONFIGS
         .lock()
@@ -450,7 +437,6 @@ fn backup_config_once(path: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Rotate the backups beside `path` and store `current` as the newest.
 pub(super) fn backup_existing_config(path: &Path, current: &[u8]) -> io::Result<()> {
     for generation in (1..CONFIG_BACKUP_GENERATIONS).rev() {
         let source = config_backup_path(path, generation)?;
@@ -463,11 +449,9 @@ pub(super) fn backup_existing_config(path: &Path, current: &[u8]) -> io::Result<
     write_atomic(&config_backup_path(path, 1)?, current)
 }
 
-/// Path of the pre-migration copy: the config's own name with
-/// `.v<version>.bak` appended, so `config.toml` yields
-/// `config.toml.v4.bak`. Appended, not substituted — `with_extension` would
-/// replace `.toml` and hand back `config.v4.bak`, which no longer names the
-/// file it is a copy of.
+/// `config.toml` yields `config.toml.v4.bak`. Appended, not substituted —
+/// `with_extension` would replace `.toml` and hand back `config.v4.bak`, which
+/// no longer names the file it is a copy of.
 pub(super) fn migration_backup_path(path: &Path, version: u32) -> io::Result<PathBuf> {
     let Some(file_name) = path.file_name() else {
         return Err(io::Error::new(
@@ -492,9 +476,8 @@ pub(super) fn config_backup_path(path: &Path, generation: usize) -> io::Result<P
     Ok(path.with_file_name(backup_name))
 }
 
-/// Follow `path` through every symlink to the file it finally names, which
-/// need not exist yet (a dangling link is written through, not replaced).
-/// Relative link targets resolve against the link's own directory.
+/// The final file need not exist yet: a dangling link is written through, not
+/// replaced.
 pub(super) fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
     // Linux's loop limit (`MAXSYMLINKS`); macOS stops at 32. Inclusive, so
     // the file reached by the last permitted hop is still examined.

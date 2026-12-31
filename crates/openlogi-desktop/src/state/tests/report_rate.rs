@@ -1,6 +1,3 @@
-//! Report rate: a pick persists the setting and writes the mouse through the
-//! agent, but only for a rate the mouse's last reading lists.
-
 use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadReportRate, SetReportRate};
@@ -27,7 +24,6 @@ fn info(current: u16, supported: &[u16]) -> ReportRateInfo {
     }
 }
 
-/// The known mouse on its cable, with or without a report-rate control.
 fn mouse_inventory(report_rate: bool) -> DeviceInventory {
     let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
     inventory.paired[0]
@@ -38,8 +34,7 @@ fn mouse_inventory(report_rate: bool) -> DeviceInventory {
     inventory
 }
 
-/// The same mouse moved onto a Bolt receiver: its unit id, and so its key,
-/// stays; its route does not.
+/// The mouse's unit id, and so its key, stays; its route does not.
 fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
     inventory.receiver = ReceiverInfo {
         name: "Bolt Receiver".to_string(),
@@ -51,8 +46,6 @@ fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
     inventory
 }
 
-/// The known mouse, with or without a report-rate control, and the channel
-/// its writes go out on.
 fn mouse_state(report_rate: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
     let resolver = AssetResolver::new();
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -63,8 +56,6 @@ fn mouse_state(report_rate: bool) -> (AppState, tokio::sync::mpsc::UnboundedRece
     (state, receiver)
 }
 
-/// Move the fixture mouse onto its receiver and return its new route, after
-/// checking the move kept its key.
 fn move_onto_receiver(state: &mut AppState, key: &DeviceKey) -> DeviceRoute {
     let resolver = AssetResolver::new();
     let _ = state.refresh_inventories(&[on_receiver(mouse_inventory(true))], &[], &resolver, &[]);
@@ -152,8 +143,6 @@ fn a_pick_before_the_mouse_was_read_writes_nothing() {
     assert!(drain(&mut receiver).is_empty());
 }
 
-/// Answer the report-rate read the state has queued, returning the route it
-/// was asked on. Every other read is left unanswered.
 fn answer_rate_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     reading: &ReportRateInfo,
@@ -169,8 +158,6 @@ fn answer_rate_read(
     answered.expect("the state asked the mouse for its report rate")
 }
 
-/// Install `state` with live swr-backed reads, as the app does, and have it
-/// read the selected mouse.
 fn install(state: AppState, cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         let runtime: Arc<dyn swr_core::Runtime> = Arc::new(swr_gpui::GpuiRuntime::new(cx));
@@ -186,7 +173,6 @@ fn install(state: AppState, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
-/// Hand the mouse's answer to the state and return what it announced.
 fn written(
     cx: &mut gpui::TestAppContext,
     key: &DeviceKey,
@@ -272,8 +258,6 @@ fn a_write_answered_after_a_route_change_keeps_the_new_connections_rates(
         "the pick is written over the cable"
     );
 
-    // The mouse moves before the write is answered; the receiver connection
-    // offers its own rates, read over the receiver.
     let moved = cx.update(|cx| {
         let moved = AppState::update(cx, |state, _| move_onto_receiver(state, &key));
         AppState::load_current_device_reads(cx);
@@ -289,8 +273,6 @@ fn a_write_answered_after_a_route_change_keeps_the_new_connections_rates(
         Load::Ready(Arc::new(receiver_reading.clone()))
     );
 
-    // The cable write's answer — or its refusal — arrives late, and
-    // concerns no connection the mouse is on.
     let cable_answer = info(500, &[125, 250, 500, 1000]);
     assert!(written(cx, &key, &cable, Ok(cable_answer)).is_empty());
     assert!(written(cx, &key, &cable, Err(WriteError::AgentUnavailable)).is_empty());
@@ -303,7 +285,6 @@ fn a_write_answered_after_a_route_change_keeps_the_new_connections_rates(
         "a late refusal does not re-read the mouse"
     );
 
-    // An answer over the receiver still lands.
     let receiver_answer = info(2000, &[125, 250, 500, 1000, 2000, 4000]);
     assert_eq!(
         written(cx, &key, &moved, Ok(receiver_answer.clone())),

@@ -24,9 +24,8 @@ members = [
     "crates/openlogi-hook",
     "xtask",
 ]
-# The CLI used to be the root package, so a bare `cargo build` / `cargo run`
-# built it alone. Keep that: without this, a virtual workspace defaults to every
-# member, dragging GPUI's Metal shader toolchain into the simplest build there is.
+# Without this, a virtual workspace defaults to every member, dragging GPUI's
+# Metal shader toolchain into the simplest build there is.
 default-members = ["crates/openlogi"]
 
 [workspace.package]
@@ -47,9 +46,8 @@ description = "Lightweight, local-first alternative to Logitech Options+ for HID
 hidpp = { package = "openlogi-hidpp", path = "crates/openlogi-hidpp", version = "0.9.1" }
 openlogi-device-registry = { path = "crates/openlogi-device-registry", version = "0.9.1" }
 openlogi-fixture = { path = "crates/openlogi-fixture", version = "0.9.1" }
-async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.1" }
+async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.2" }
 interprocess = { version = "2", features = ["tokio"] }
-# The agent <-> GUI RPC layer itself, over the `interprocess` transport above.
 # 0.38 is a hard floor: earlier releases hard-depend on opentelemetry 0.30 (not
 # feature-gated — google/tarpc#564), which drags the vulnerable
 # opentelemetry_sdk 0.30 into the graph (GHSA-w9wp-h8wv-79jx).

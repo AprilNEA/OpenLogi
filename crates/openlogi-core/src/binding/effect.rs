@@ -1,13 +1,6 @@
-//! A platform-neutral synthesis IR.
-//!
-//! [`Action`] has one variant per user-facing behaviour (52 of them), but the
-//! three `openlogi-inject` backends don't care about most of that
-//! granularity — they care about *mechanism*: "press this chord", "click
-//! this mouse button", "fire this media key", "there is no portable way to
-//! do this, use the OS-specific path". [`Action::effect`] is the single
-//! exhaustive match that sorts every variant into one of those buckets, so
-//! each backend matches on ~10-variant [`Effect`] instead of re-deriving the
-//! full `Action` vocabulary three times.
+//! The `openlogi-inject` backends care about *mechanism*, not about one variant
+//! per user-facing behaviour, so each backend matches on ~10-variant [`Effect`]
+//! instead of re-deriving the full [`Action`] vocabulary three times.
 //!
 //! [`Shortcut`], [`MediaKey`], and [`NativeAction`] are semantic, not
 //! mechanical: the same named shortcut is not the same chord on every OS
@@ -22,61 +15,45 @@ use super::action::{Action, WorkflowStep};
 use super::key_combo::KeyCombo;
 
 /// What firing an [`Action`] should do, independent of platform.
-///
-/// `openlogi_inject`'s per-OS backends match on this instead of on
-/// [`Action`] directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect<'a> {
     /// Suppress the input entirely: no OS event at all.
     None,
     /// Synthesise a physical mouse button click.
     Click(MouseButton),
-    /// Fire a named shortcut. Each backend maps this to its own platform
-    /// chord (or, for the rare shortcut with no chord at all on some OS, a
-    /// dedicated native code path) — see that backend's `combo` table.
+    /// Fire a named shortcut.
     Shortcut(Shortcut),
-    /// Press an already-resolved keyboard chord: a user-recorded
-    /// [`Action::CustomShortcut`], or a workflow's `PressKey` step.
+    /// Press an already-resolved keyboard chord.
     Key(&'a KeyCombo),
     /// A user-recorded chord whose output is held by a lifecycle-aware
     /// runtime. A one-shot executor treats this as [`Effect::Key`] so direct
     /// dispatch remains balanced when no matching release can arrive.
     ///
-    /// Which keys the runtime actually holds is the action's business, not
-    /// the backend's: [`Action::HoldShortcut`] holds the whole chord while
-    /// [`Action::TapKeyHoldingModifiers`] holds only the modifiers. Both
-    /// degrade to the same balanced chord tap here, so the split lives in
-    /// [`Action::held_chord`] rather than in this IR.
+    /// [`Action::HoldShortcut`] and [`Action::TapKeyHoldingModifiers`] both
+    /// degrade to the same balanced chord tap here, so which keys are held lives
+    /// in [`Action::held_chord`] rather than in this IR.
     HeldKey(&'a KeyCombo),
-    /// Synthesise one scroll tick. `dx`/`dy` are unit direction (-1/0/1);
-    /// each backend applies its own tick magnitude.
+    /// Synthesise one scroll tick; each backend applies its own tick magnitude.
     Scroll {
         /// Horizontal direction: -1 left, 1 right, 0 none.
         dx: i8,
         /// Vertical direction: -1 down, 1 up, 0 none.
         dy: i8,
     },
-    /// Fire a media/volume key. Every backend reaches these through a
-    /// dedicated OS mechanism rather than an ordinary keyboard chord.
+    /// Fire a media/volume key.
     Media(MediaKey),
-    /// A window-manager or power action with no shared cross-platform
-    /// chord — each backend has its own dedicated handling, which may be a
-    /// debug-logged no-op where the OS has no equivalent at all.
+    /// A window-manager or power action with no shared cross-platform chord.
     Native(NativeAction),
     /// A power-user scripting escape hatch.
     Script(Script<'a>),
     /// Type this text via unicode input.
     Text(&'a str),
-    /// Handled entirely by the agent/hook layer — DPI presets, SmartShift,
-    /// the Actions Ring, and launching an application. The injector logs
-    /// and does nothing.
+    /// Handled entirely by the agent/hook layer: the injector logs and does
+    /// nothing.
     ///
     /// [`Action::OpenApplication`] is included here even though
     /// `openlogi_inject::execute` does open it: that happens in the
-    /// platform-independent dispatcher *before* a backend ever sees the
-    /// action (the config target is opened via the `opener` crate, not
-    /// through any per-OS synthesis path), so from a backend's point of
-    /// view it is exactly as much a no-op as the DPI actions.
+    /// platform-independent dispatcher *before* a backend ever sees the action.
     ///
     /// [`Action::HoldModifier`] is here because the agent holds its modifiers
     /// for the lifetime of the press (`openlogi_inject::press_hold_modifier`),
@@ -101,10 +78,6 @@ pub enum MouseButton {
 
 /// A named shortcut whose chord is the same *concept* on every OS but not
 /// the same keys.
-///
-/// Each backend owns a `Shortcut -> KeyCombo` table (plus, for the couple of
-/// shortcuts a given OS has no ordinary chord for, a small override) rather
-/// than sharing one table — see the per-backend `combo`/`press_shortcut`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::VariantArray)]
 pub enum Shortcut {
     /// Copy the selection.
@@ -142,20 +115,11 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
-    /// Every named shortcut, in declaration order.
-    ///
-    /// `#[derive(strum::VariantArray)]` generates this straight from the
-    /// enum's variant list at compile time, so it cannot go stale the way a
-    /// hand-written array literal could: there is no second, independently
-    /// editable list for it to drift from — a variant that's missing here
-    /// would mean the enum itself doesn't have it. The single shared
-    /// iteration source for each backend's `Shortcut -> KeyCombo`
-    /// table-completeness test.
+    /// Every named shortcut, derived from the enum so it cannot go stale the way
+    /// a hand-written array literal could.
     pub const ALL: &'static [Shortcut] = <Shortcut as strum::VariantArray>::VARIANTS;
 }
 
-/// A media/volume key.
-///
 /// Every backend reaches these through a dedicated OS mechanism — NX
 /// system-defined keys on macOS, MPRIS/XF86 keys on Linux, dedicated media
 /// virtual keys on Windows — rather than an ordinary keyboard chord.
@@ -175,10 +139,8 @@ pub enum MediaKey {
     Mute,
 }
 
-/// A window-manager or power action with no shared cross-platform chord.
-///
-/// Each backend reaches it through its own dedicated OS API — or, where the
-/// OS has no equivalent at all, a debug-logged no-op.
+/// A window-manager or power action with no shared cross-platform chord; a
+/// debug-logged no-op where the OS has no equivalent at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NativeAction {
     /// Show all windows across spaces (macOS Mission Control).
@@ -203,9 +165,7 @@ pub enum NativeAction {
     Sleep,
 }
 
-/// A power-user scripting escape hatch, borrowed from the originating
-/// [`Action::RunAppleScript`], [`Action::RunShellCommand`], or
-/// [`Action::Workflow`].
+/// A power-user scripting escape hatch, borrowed from its [`Action`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script<'a> {
     /// Run an AppleScript source string. macOS-only; other backends warn.
@@ -217,11 +177,7 @@ pub enum Script<'a> {
 }
 
 impl Action {
-    /// Classify this action into the platform-neutral [`Effect`] IR that
-    /// `openlogi-inject`'s backends dispatch on.
-    ///
-    /// This is the single exhaustive match over the full [`Action`]
-    /// vocabulary that a new backend needs — see the module docs.
+    /// Classify this action into the platform-neutral [`Effect`] IR.
     #[must_use]
     pub fn effect(&self) -> Effect<'_> {
         match self {
@@ -270,9 +226,6 @@ impl Action {
             Action::VolumeDown => Effect::Media(MediaKey::VolumeDown),
             Action::MuteVolume => Effect::Media(MediaKey::Mute),
 
-            // DPI/SmartShift/precision mode/Easy-Switch/the Actions
-            // Ring/OpenApplication are all handled above (or beside) the
-            // injector — see `Effect::AgentSide`.
             Action::CycleDpiPresets
             | Action::NextDpiPreset
             | Action::PreviousDpiPreset

@@ -15,8 +15,7 @@ enum Resolution {
     Commit(String),
 }
 
-/// Pin the release job to the commit that introduced the current workspace
-/// version. release-plz requires an attached branch with an upstream.
+/// release-plz requires an attached branch with an upstream.
 pub(crate) fn run() -> Result<()> {
     let sh = Shell::new()?;
     let root = PathBuf::from(cmd!(sh, "git rev-parse --show-toplevel").read()?);

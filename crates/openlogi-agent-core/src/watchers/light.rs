@@ -44,9 +44,8 @@ pub enum LightEvent {
     },
 }
 
-/// How long a light waits to be watched again after its watch failed.
 const RETRY: Duration = Duration::from_secs(5);
-/// How long a light waits to be watched again after its link was replaced.
+/// For a light whose link was replaced.
 const REWATCH: Duration = Duration::from_millis(250);
 
 /// Spawn the light watcher manager.
@@ -88,9 +87,8 @@ async fn manage(
     ManagerCompletion::Graceful
 }
 
-/// Stop the tasks of lights no longer wanted and start one for each new one.
-/// A task that ended — its light is reached only raw — stays in place, so it
-/// is not started again until the light goes away and comes back.
+/// A task that ended — its light is reached only raw — stays in place, so it is
+/// not started again until the light goes away and comes back.
 fn sync(
     hardware: &HardwareContext,
     wanted: &[WatchedLight],
@@ -113,8 +111,6 @@ fn sync(
     }
 }
 
-/// Watch one light until it turns out to be reachable only raw or the agent
-/// stops listening.
 async fn watch_light(
     hardware: HardwareContext,
     light: WatchedLight,

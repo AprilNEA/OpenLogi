@@ -10,13 +10,10 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::warn;
 
-/// Every route the agent's lighting writes claimed since startup, bound to the
-/// connection each claim went through.
 pub(crate) static SESSION: LazyLock<Leases<WeakSharedChannel, RgbControlLease>> =
     LazyLock::new(Leases::default);
 
-/// Leases keyed by route, each bound to the connection `B` it was taken
-/// through, and the gate that lets the exit wait for writes still running.
+/// The gate lets the exit wait for writes still running.
 pub(crate) struct Leases<B, L> {
     held: Mutex<HashMap<String, Held<B, L>>>,
     gate: watch::Sender<Gate>,
@@ -48,8 +45,7 @@ impl<B, L> Leases<B, L> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Admit one lighting write, or `None` once the agent is leaving. Hold the
-    /// ticket until the write records its lease or gives up.
+    /// Hold the ticket until the write records its lease or gives up.
     pub(crate) fn admit(&self) -> Option<WriteTicket<'_, B, L>> {
         let mut admitted = false;
         self.gate.send_if_modified(|gate| {
@@ -62,9 +58,7 @@ impl<B, L> Leases<B, L> {
         admitted.then(|| WriteTicket { leases: self })
     }
 
-    /// Refuse new writes, wait until `deadline` for admitted ones to record
-    /// their leases, then remove and return every lease. A write still running
-    /// at the deadline keeps the control it takes.
+    /// A write still running at the deadline keeps the control it takes.
     pub(crate) async fn close(&self, deadline: Instant) -> Vec<(DeviceRoute, B, L)> {
         self.gate.send_modify(|gate| gate.closed = true);
         let mut gate = self.gate.subscribe();
@@ -85,14 +79,10 @@ impl<B, L> Leases<B, L> {
     }
 }
 
-/// One admitted lighting write. [`Leases::close`] waits until it is recorded
-/// or dropped.
 pub(crate) struct WriteTicket<'a, B, L> {
     leases: &'a Leases<B, L>,
 }
 
-/// A lease that knows whether it continues an earlier claim on the same
-/// connection.
 pub(crate) trait Claim {
     /// Whether `self` continues `earlier`'s claim rather than one taken on
     /// another device behind the same connection.
@@ -106,14 +96,13 @@ impl Claim for RgbControlLease {
 }
 
 impl<B: PartialEq, L: Claim> WriteTicket<'_, B, L> {
-    /// Record `lease`, taken on `route` through `binding`. The first lease per
-    /// claim is kept: later writes find control already held, so only the
-    /// first knows the flags from before the claim. A lease through another
-    /// connection replaces it, because another device now answers on the
-    /// route, or the same one after a replug dropped its volatile state. So
-    /// does a write to another device behind the same connection, such as
-    /// one paired to the receiver slot since, even when it found control
-    /// already held: that device is the one to hand back now.
+    /// The first lease per claim is kept: later writes find control already held,
+    /// so only the first knows the flags from before the claim. A lease through
+    /// another connection replaces it, because another device now answers on the
+    /// route, or the same one after a replug dropped its volatile state. So does a
+    /// write to another device behind the same connection, such as one paired to
+    /// the receiver slot since, even when it found control already held: that
+    /// device is the one to hand back now.
     ///
     /// Nothing else voids a lease. Inventory snapshots trail the channel a
     /// write goes through, so dropping a route's lease when a snapshot shows
@@ -177,8 +166,8 @@ mod tests {
         }
     }
 
-    /// A test lease: the flags it recorded, and the unit ID of the device
-    /// the write reached (`None` for one without `0x0003`).
+    /// The flags the lease recorded, and the unit ID of the device the write
+    /// reached (`None` for one without `0x0003`).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Lease(u8, Option<u8>);
 

@@ -25,67 +25,53 @@ use crate::reprog_controls::{
 };
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel, device_io_channel};
 
-/// Feature index the scripted keyboard reports for `0x1814 ChangeHost`.
 const CHANGE_HOST_INDEX: u8 = 0x04;
-/// Feature index the scripted keyboard reports for `0x1815 HostsInfo`.
 const HOSTS_INFO_INDEX: u8 = 0x05;
 
-/// `ErrorType::Busy`, the failure a scripted device answers with.
+/// `ErrorType::Busy`.
 const BUSY: u8 = 0x08;
 
 /// `ErrorType::HwError`, the failure of a keyboard that is leaving.
 const HW_ERROR: u8 = 0x04;
 
-/// What the scripted keyboard's firmware does when asked about `0x1815`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotStatus {
-    /// Answers the query: hosts 0 and 1 paired, host 2 empty.
+    /// Hosts 0 and 1 paired, host 2 empty.
     Reported,
-    /// Reports the feature as unimplemented, the usual index-0 lookup miss.
+    /// The usual index-0 lookup miss.
     Unimplemented,
-    /// Errors on the lookup itself, as firmware that refuses unknown
-    /// feature ids rather than reporting index 0 does.
+    /// As firmware that refuses unknown feature ids rather than reporting
+    /// index 0 does.
     LookupErrors,
-    /// Implements the feature but errors on the status read.
     ReadErrors,
-    /// Implements the feature but never answers the status read.
     ReadIgnored,
-    /// Reports `status == Empty` for every slot, including paired ones, but
-    /// still reports a nonzero friendly-name length for them — the MX
-    /// Vertical quirk from #1709.
+    /// `Empty` for every slot, including paired ones, but with a nonzero
+    /// friendly-name length — the MX Vertical quirk from #1709.
     StuckEmptyButNamed,
 }
 
-/// A three-channel keyboard currently on host 0, paired on hosts 0 and 1
-/// but **not** on host 2 — a keyboard with three host keys and only two
-/// machines paired, which is the shape that used to strand devices.
+/// A keyboard with three host keys and only two machines paired is the shape
+/// that used to strand devices.
 fn keyboard_with_an_empty_third_slot(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::Reported)
 }
 
-/// The same keyboard without `0x1815`, so its slot pairing is unknowable.
 fn keyboard_without_hosts_info(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::Unimplemented)
 }
 
-/// The same keyboard, whose firmware errors when asked for `0x1815`.
 fn keyboard_erroring_on_hosts_info_lookup(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::LookupErrors)
 }
 
-/// The same keyboard, whose `0x1815` reads come back an error.
 fn keyboard_erroring_on_slot_status(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::ReadErrors)
 }
 
-/// A keyboard whose `0x1815` status byte is stuck at `Empty` for every slot
-/// but still reports a real friendly-name length — paired slots must still
-/// be switchable.
 fn keyboard_with_stuck_empty_status(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::StuckEmptyButNamed)
 }
 
-/// The same keyboard, too busy to say which host it is on.
 fn keyboard_busy_with_host_info(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() >= 4 && (request[2], request[3] >> 4) == (CHANGE_HOST_INDEX, 0x00) {
         return Some(feature_error(request, BUSY));
@@ -93,7 +79,6 @@ fn keyboard_busy_with_host_info(request: &[u8]) -> Option<Vec<u8>> {
     scripted_keyboard(request, SlotStatus::Reported)
 }
 
-/// The same keyboard, which answers until it is asked for its host.
 fn keyboard_silent_on_host_info(request: &[u8]) -> Option<Vec<u8>> {
     if request.len() >= 4 && (request[2], request[3] >> 4) == (CHANGE_HOST_INDEX, 0x00) {
         return None;
@@ -210,7 +195,6 @@ async fn switching_to_a_paired_slot_proceeds() {
     assert!(change.required, "host 1 differs from the current host 0");
 }
 
-/// A shared channel for one Bolt device, plus the handle that records writes.
 async fn shared_device(
     responder: crate::channel::scripted::Responder,
 ) -> (SharedChannel, ReplayChannelHandle) {
@@ -223,7 +207,6 @@ async fn shared_device(
     (SharedChannel::new(channel, route), handle)
 }
 
-/// Whether a `ChangeHost setCurrentHost(host)` report was written.
 fn wrote_set_current_host(handle: &ReplayChannelHandle, host: u8) -> bool {
     handle.written_reports().iter().any(|report| {
         report.len() >= 5
@@ -233,14 +216,10 @@ fn wrote_set_current_host(handle: &ReplayChannelHandle, host: u8) -> bool {
     })
 }
 
-/// The unit ID of the unit the scripted keyboard stands for.
 const UNIT: [u8; 4] = [0, 1, 0xe2, 0x40];
-/// The unit ID of the device that replaced it on the receiver slot.
 const REPLACEMENT_UNIT: [u8; 4] = [0, 9, 0x00, 0x01];
-/// The `0x0003 DeviceInformation` feature index of the scripted keyboard.
 const DEVICE_INFORMATION_INDEX: u8 = 0x09;
 
-/// `keyboard_with_an_empty_third_slot` that also answers `0x0003` with `unit`.
 fn keyboard_reporting(request: &[u8], unit: [u8; 4]) -> Option<Vec<u8>> {
     if request.len() >= 7 && matches!(request[0], 0x10 | 0x11) {
         match (request[2], request[3] >> 4) {
@@ -520,8 +499,8 @@ async fn a_switch_to_the_current_host_never_consults_slot_status() {
     assert!(!change.required);
 }
 
-/// A reporting snapshot with unrelated bits deliberately set, so the
-/// cleanup tests prove that only the bits they vary are restored.
+/// Unrelated bits are deliberately set, so the cleanup tests prove that only
+/// the bits they vary are restored.
 fn noisy_reporting() -> CidReporting {
     CidReporting {
         cid: ControlId(0x00d3),
@@ -847,9 +826,6 @@ fn host_switch_errors_cross_ipc_as_the_easy_switch_vocabulary() {
     }
 }
 
-/// The bits read before arming are whatever a process that never tore down
-/// left in device RAM, and nothing but a host-switch session ever wants a
-/// host key diverted: cleanup lands on native instead of replaying them.
 #[test]
 fn diverted_cleanup_lands_on_native_even_when_found_diverted() {
     let change = restoration_change(ArmedControl {
@@ -887,39 +863,27 @@ fn analytics_cleanup_restores_the_original_analytics_bit() {
     assert_eq!(change.raw_xy, None);
 }
 
-/// Receiver slot of the scripted keyboard in [`bolt_pair`].
 const KEYBOARD_SLOT: u8 = 1;
-/// Receiver slot of the scripted mouse in [`bolt_pair`].
 const MOUSE_SLOT: u8 = 2;
-/// Feature index the scripted mouse reports for `0x1814 ChangeHost`.
 const MOUSE_CHANGE_HOST_INDEX: u8 = 0x06;
-/// The keyboard's `ReprogControlsV4` index in [`bolt_pair`].
 const REPROG_INDEX: u8 = 0x07;
 
-/// How the keyboard's key for host 1 in [`bolt_pair`] reports to software.
 #[derive(Clone, Copy)]
 enum HostKey {
-    /// It reports analytics events but cannot be diverted.
     Analytics,
-    /// It can be diverted.
     Divertable,
 }
 
-/// The keyboard of [`bolt_pair`].
 #[derive(Clone, Copy)]
 struct PairedKeyboard {
-    /// The `ChangeHost` version that the keyboard reports.
     change_host_version: u8,
-    /// The keyboard reports `ANNOUNCES_HOST_CHANGE`.
     announces: bool,
-    /// The keyboard has `0x1815`, with hosts 0 and 1 paired and host 2 empty.
+    /// With hosts 0 and 1 paired and host 2 empty.
     hosts_info: bool,
-    /// The keyboard has `0x1b04` with one control: the key for host 1.
+    /// `0x1b04` has one control: the key for host 1.
     host_key: Option<HostKey>,
 }
 
-/// A Bolt receiver with a keyboard in slot 1 and a mouse in slot 2, both on
-/// host 0 of three. The mouse has neither `0x1b04` nor `0x1815`.
 fn bolt_pair(request: &[u8], keyboard: PairedKeyboard) -> Option<Vec<u8>> {
     if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
         return None;
@@ -980,11 +944,9 @@ fn bolt_pair(request: &[u8], keyboard: PairedKeyboard) -> Option<Vec<u8>> {
     Some(response)
 }
 
-/// The control ID (low byte) of the keyboard's key for host 1 in
-/// [`bolt_pair`].
+/// Low byte of the control ID.
 const HOST_1_CID: u8 = 0xd2;
 
-/// The keyboard's `0x1b04` analytics event for the key for host 1.
 fn analytics_report() -> Vec<u8> {
     let mut report = vec![0u8; 20];
     report[..7].copy_from_slice(&[
@@ -999,8 +961,8 @@ fn analytics_report() -> Vec<u8> {
     report
 }
 
-/// The keyboard's `0x1b04` diverted-buttons event: `held` are the low bytes of
-/// the diverted controls held down, none for a release.
+/// `held` are the low bytes of the diverted controls held down, none for a
+/// release.
 fn diverted_report(held: &[u8]) -> Vec<u8> {
     let mut report = vec![0u8; 20];
     report[..4].copy_from_slice(&[0x11, KEYBOARD_SLOT, REPROG_INDEX, 0x00]);
@@ -1017,7 +979,7 @@ fn bolt_route(slot: u8) -> DeviceRoute {
     }
 }
 
-/// The keyboard's `ChangeHost` event 0: it leaves `from` for `to`.
+/// `ChangeHost` event 0.
 fn announcement(from: u8, to: u8) -> Vec<u8> {
     vec![0x10, KEYBOARD_SLOT, CHANGE_HOST_INDEX, 0x00, from, to, 0]
 }
@@ -1026,9 +988,6 @@ fn is_request(report: &[u8], slot: u8, feature_index: u8, function: u8) -> bool 
     report[1] == slot && report[2] == feature_index && report[3] >> 4 == function
 }
 
-/// Run a session for the keyboard of [`bolt_pair`] with the mouse linked,
-/// send `announcement` once the session listens, and return the outcome
-/// and every report written.
 async fn announce_to_session(
     keyboard: PairedKeyboard,
     announcement: Vec<u8>,
@@ -1040,10 +999,8 @@ async fn announce_to_session(
     trigger_session(keyboard, (CHANGE_HOST_INDEX, 4), announcement).await
 }
 
-/// Run a session for the keyboard of [`bolt_pair`] with the mouse linked.
-/// Send `report` from the keyboard once the session has written function
-/// `ready.1` of feature index `ready.0` to it, and return the outcome and
-/// every report written.
+/// `report` is sent once the session has written function `ready.1` of feature
+/// index `ready.0` to the keyboard.
 async fn trigger_session(
     keyboard: PairedKeyboard,
     ready: (u8, u8),
@@ -1058,8 +1015,6 @@ async fn trigger_session(
 
 type SessionResult = Result<HostSwitchSessionOutcome, super::HostSwitchSessionFailure>;
 
-/// A session for the keyboard in [`KEYBOARD_SLOT`] with the mouse in
-/// [`MOUSE_SLOT`] linked, on a channel that a responder answers.
 struct RunningSession {
     task: tokio::task::JoinHandle<SessionResult>,
     stop: Option<oneshot::Sender<super::HostSwitchStopReason>>,
@@ -1068,7 +1023,7 @@ struct RunningSession {
 }
 
 impl RunningSession {
-    /// Spawn the session. It runs once the test yields.
+    /// The session runs once the test yields.
     async fn start(responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static) -> Self {
         let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(responder);
         let incoming = raw.incoming_sender();
@@ -1100,14 +1055,11 @@ impl RunningSession {
         }
     }
 
-    /// Ask the session to stop, as the host-switch manager does.
     fn stop_for(&mut self, reason: super::HostSwitchStopReason) {
         let stop = self.stop.take().expect("the session is stopped once");
         let _ = stop.send(reason);
     }
 
-    /// Wait until the session has written `count` requests for function
-    /// `function` of feature index `feature_index` to the keyboard.
     async fn written(&self, feature_index: u8, function: u8, count: usize) {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while self
@@ -1127,12 +1079,10 @@ impl RunningSession {
         });
     }
 
-    /// Send `report` from the keyboard.
     fn send(&self, report: Vec<u8>) {
         self.incoming.send(report).expect("the channel is open");
     }
 
-    /// The outcome of the session, and every report written.
     async fn outcome(self) -> (SessionResult, Vec<Vec<u8>>) {
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), self.task)
             .await
@@ -1202,8 +1152,6 @@ async fn a_departure_announced_while_the_host_keys_arm_still_moves_the_mouse() {
     );
 }
 
-/// Start a session whose keyboard announces a switch from host 0 to host 1
-/// while the session reads its current host. `host_read` answers that read.
 async fn announce_during_host_read(
     host_read: impl Fn(&[u8], PairedKeyboard) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> (SessionResult, Vec<Vec<u8>>) {
@@ -1239,7 +1187,6 @@ fn moves_mouse_to_host_1(writes: &[Vec<u8>]) -> bool {
 
 #[tokio::test]
 async fn an_announcement_while_the_session_reads_the_host_still_moves_the_mouse() {
-    // The announcement comes before the reply to the host read.
     let (outcome, writes) = announce_during_host_read(bolt_pair).await;
     assert!(
         matches!(outcome, Ok(HostSwitchSessionOutcome::Departed { .. })),
@@ -1253,7 +1200,6 @@ async fn an_announcement_while_the_session_reads_the_host_still_moves_the_mouse(
 
 #[tokio::test]
 async fn an_announcement_before_a_failed_host_read_still_moves_the_mouse() {
-    // The keyboard leaves before it answers the host read.
     let (outcome, writes) =
         announce_during_host_read(|request, _| Some(feature_error(request, HW_ERROR))).await;
     assert!(
@@ -1455,7 +1401,6 @@ async fn a_host_key_reported_right_after_its_arm_still_moves_the_mouse() {
             return response;
         }
         let incoming = report.get().expect("the sender is set before the arm");
-        // The acknowledgement, then the report, on the wire in that order.
         for message in response.into_iter().chain([analytics_report()]) {
             let _ = incoming.send(message);
         }

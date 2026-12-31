@@ -1,6 +1,3 @@
-//! The inspector beside the arrangement: the selected computer and the
-//! Easy-Switch channel each device uses to reach it.
-
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, prelude::FluentBuilder as _, px,
@@ -214,8 +211,7 @@ fn remove_button(peer: &FlowPeerName) -> impl IntoElement {
     )
 }
 
-/// Confirm before forgetting a peer: its key goes, so using it again means
-/// pairing again.
+/// The peer's key goes, so using it again means pairing again.
 fn open_remove_confirmation(window: &mut Window, cx: &mut App, peer: FlowPeerName) {
     let name = peer.to_string();
     window.open_alert_dialog(cx, move |alert, _, _| {

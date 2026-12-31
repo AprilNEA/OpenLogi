@@ -18,13 +18,8 @@ pub(crate) struct Args {
     changelog: PathBuf,
 }
 
-/// Write the next workspace version's section into the changelog with
-/// git-cliff: every conventional commit in the whole repo since the previous
-/// `v*` tag, formatted by `.config/cliff.toml`.
-///
 /// release-plz itself is package-path-scoped and skips the `release = false`
-/// app crates, so it cannot produce this. The release-plz workflow runs this
-/// command against the release PR's branch.
+/// app crates, so it cannot produce this section.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let sh = Shell::new()?;
     // The release-plz workflow runs this after `git checkout` swaps the tree to
@@ -69,8 +64,6 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// The highest `vX.Y.Z` tag in `git tag --list` output.
-///
 /// Release tags are the only ones compared: anything else matching `v*` — a
 /// pre-release, a moved pointer like `v1`, a typo — is not a released version
 /// and must not become the changelog's lower bound.
@@ -81,11 +74,8 @@ fn latest_release_tag(tags: &str) -> Option<String> {
         .map(|(_, tag)| tag.to_owned())
 }
 
-/// The changelog without its `## [version]` section, or `None` when it has no
-/// such section.
-///
 /// The section runs to the next `## [` heading — the shape `.config/cliff.toml`
-/// generates — or to the end of the file for the newest entry.
+/// generates — or to the end of the file for the last section.
 fn strip_version_section(changelog: &str, version: &str) -> Option<String> {
     let heading = format!("## [{version}]");
     let start = changelog

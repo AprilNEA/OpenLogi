@@ -10,44 +10,32 @@ use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 
 use crate::{protocol::v10, receiver::RECEIVER_DEVICE_INDEX};
 
-/// The notification sub-ids this module decodes.
-///
 /// Modelling the sub-id as an enum rather than matching bare bytes makes the
 /// dispatch below exhaustive: a new notification cannot be added here without
 /// the compiler demanding a decode for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[repr(u8)]
 enum Notification {
-    /// A device connected to, or disconnected from, the receiver.
     DeviceConnection = 0x41,
 
-    /// The receiver asks for a passkey to authenticate a device being paired.
     PairingPasskeyRequest = 0x4d,
 
-    /// The user pressed a key while entering a pairing passkey.
     PairingPasskeyPressed = 0x4e,
 
-    /// Details or the name of a device found while discovering.
     DeviceDiscovery = 0x4f,
 
-    /// Device discovery was enabled or disabled.
     DeviceDiscoveryStatus = 0x53,
 }
 
-/// The two payload kinds a [`Notification::DeviceDiscovery`] report carries,
-/// selected by `payload[2]`.
+/// Selected by `payload[2]`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[repr(u8)]
 enum DiscoveryPart {
-    /// Address, kind, and product id of the discovered device.
     Details = 0,
 
-    /// The discovered device's advertised name.
     Name = 1,
 }
 
-/// Decodes an unsolicited receiver message into the event it carries.
-///
 /// Returns `None` for a report this crate does not model, one addressed
 /// elsewhere, or one whose payload does not parse — all of which the listener
 /// drops.
@@ -116,16 +104,13 @@ pub fn decode(msg: &v10::Message) -> Option<Event> {
     }
 }
 
-/// The little-endian counter that pairs a discovery details report with the
-/// name report describing the same device.
+/// Pairs a discovery details report with the name report describing the same
+/// device.
 fn discovery_counter(payload: &[u8; 17]) -> u16 {
     u16::from_le_bytes([payload[0], payload[1]])
 }
 
-/// Extracts 6 contiguous bytes starting at `start` from a receiver-event
-/// payload into a BTLE device-address array.
-///
-/// Every call site above passes a compile-time-fixed `start` (1, 2, or 7)
+/// Every call site above passes a compile-time-fixed `start` (1 or 7)
 /// comfortably within the fixed 17-byte payload, so this never panics in
 /// practice.
 fn address6(payload: &[u8; 17], start: usize) -> [u8; 6] {
@@ -139,8 +124,6 @@ fn address6(payload: &[u8; 17], start: usize) -> [u8; 6] {
     ]
 }
 
-/// Reads the name out of a device-discovery name notification.
-///
 /// `payload[3]` is the device-reported name length. The byte comes straight
 /// off the radio, so it must never index past the report: a length that does
 /// not fit the packet (or non-UTF-8 bytes) drops the event instead of
@@ -150,8 +133,6 @@ fn discovery_name(payload: &[u8; 17]) -> Option<&str> {
     str::from_utf8(payload.get(4..end)?).ok()
 }
 
-/// Reads the passkey out of a passkey-request notification.
-///
 /// The passkey occupies 6 bytes and is NUL-padded when it is shorter.
 fn passkey(payload: &[u8; 17]) -> Option<&str> {
     let digits = &payload[1..=6];
@@ -159,26 +140,15 @@ fn passkey(payload: &[u8; 17]) -> Option<&str> {
     str::from_utf8(&digits[..len]).ok()
 }
 
-/// Represents an event emitted by the receiver.
-///
-/// You can listen to these events using [`super::Receiver::listen`]. Only
-/// enabled notifications as indicated by
+/// Only enabled notifications as indicated by
 /// [`super::Receiver::get_notification_flags`] are emitted.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum Event {
-    /// Is emitted whenever a device connects to or disconnects from the
-    /// receiver, but only if
+    /// Is only emitted if
     /// [`NotificationFlags::WIRELESS`](crate::receiver::NotificationFlags::WIRELESS)
     /// is enabled.
-    ///
-    /// Can be triggered for all paired devices using
-    /// [`Receiver::trigger_device_arrival`](super::Receiver::trigger_device_arrival)
-    /// to allow easy device enumeration.
-    ///
-    /// [`Receiver::collect_paired_devices`](super::Receiver::collect_paired_devices)
-    /// implements a simple mechanism to collect all paired devices.
     DeviceConnection(DeviceConnection),
 
     /// Is emitted whenever the device discovery status changes.
@@ -187,16 +157,9 @@ pub enum Event {
         discovery_enabled: bool,
     },
 
-    /// Is emitted many times for every device discovered using
-    /// [`Receiver::discover_devices`](super::Receiver::discover_devices).
-    ///
-    /// This event contains device details, including its address required to
-    /// start pairing. The [`Event::DeviceDiscoveryDeviceName`] event will also
-    /// be emitted and contains the device name.
+    /// Is emitted many times for every discovered device.
     DeviceDiscoveryDeviceDetails {
-        /// The incrementing event counter. This can be used to map
-        /// [`Event::DeviceDiscoveryDeviceDetails`] and
-        /// [`Event::DeviceDiscoveryDeviceName`] events.
+        /// Incrementing; maps this to an [`Event::DeviceDiscoveryDeviceName`].
         counter: u16,
 
         /// Device kind reported by discovery.
@@ -205,8 +168,7 @@ pub enum Event {
         /// Wireless product ID of the discovered device.
         wpid: u16,
 
-        /// The address of the device required to pair it using
-        /// [`Receiver::pair_device`](super::Receiver::pair_device).
+        /// Required by [`Receiver::pair_device`](super::Receiver::pair_device).
         ///
         /// This can also be used as the unique device identifier when
         /// collecting discovered devices.
@@ -218,29 +180,20 @@ pub enum Event {
         authentication: u8,
     },
 
-    /// Is emitted many times for every device discovered using
-    /// [`Receiver::discover_devices`](super::Receiver::discover_devices).
-    ///
-    /// This event only contains the device name. Device details will be
-    /// provided using the [`Event::DeviceDiscoveryDeviceDetails`] event.
+    /// Is emitted many times for every discovered device.
     DeviceDiscoveryDeviceName {
-        /// The incrementing event counter. This can be used to map
-        /// [`Event::DeviceDiscoveryDeviceDetails`] and
-        /// [`Event::DeviceDiscoveryDeviceName`] events.
+        /// Incrementing; maps this to an [`Event::DeviceDiscoveryDeviceDetails`].
         counter: u16,
 
         /// Discovered device name.
         name: String,
     },
 
-    /// Is emitted once the receiver requests a passkey to be entered on a
-    /// device that should be paired to it.
+    /// Is emitted once the receiver requests a passkey for pairing a device.
     PairingPasskeyRequest {
         /// BTLE address of the device being paired.
         device_address: [u8; 6],
 
-        /// The passkey the user has to enter in order to pair the device.
-        ///
         /// Depending on the device and authentication type, this value has
         /// different implications.
         ///
@@ -255,29 +208,17 @@ pub enum Event {
         passkey: String,
     },
 
-    /// Is emitted for every keypress a user performs while entering a pairing
-    /// passkey.
+    /// Is emitted for every keypress while entering a pairing passkey.
     PairingPasskeyPressed {
         /// BTLE address of the device being paired.
         device_address: [u8; 6],
 
         /// The type of the keypress the user performed.
-        ///
-        /// Every passkey sequence starts with an event where this value is set
-        /// to [`PairingPasskeyPressType::Initialization`]. Each time the user
-        /// presses a key, an event with a press type of
-        /// [`PairingPasskeyPressType::Keypress`] is emitted. Once the user
-        /// submits their passkey, this value will be
-        /// [`PairingPasskeyPressType::Submit`].
         press_type: PairingPasskeyPressType,
     },
 }
 
 /// Represents a device connected to a Bolt receiver.
-///
-/// This information is emitted by the [`Event::DeviceConnection`] event and can
-/// be conveniently collected using
-/// [`Receiver::collect_paired_devices`](super::Receiver::collect_paired_devices).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -304,8 +245,8 @@ pub struct DeviceConnection {
 #[non_exhaustive]
 #[repr(u8)]
 pub enum DeviceKind {
-    /// Unknown device kind — also the fold target for values this crate
-    /// does not model (kind is identity-only and must never drop an event).
+    /// Also the fold target for values this crate does not model (kind is
+    /// identity-only and must never drop an event).
     #[num_enum(default)]
     Unknown = 0x00,
     /// Keyboard device.
@@ -333,9 +274,6 @@ pub enum DeviceKind {
 }
 
 /// Represents the type of a single passkey press.
-///
-/// This is reported by the [`Event::PairingPasskeyPressed`] event, which also
-/// includes some further information about the context of these values.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, FromPrimitive, IntoPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -362,8 +300,6 @@ mod tests {
         receiver::RECEIVER_DEVICE_INDEX,
     };
 
-    /// Builds the long notification the receiver broadcasts, with `payload`
-    /// laid out exactly as the 17 bytes following the header.
     fn notification(device_index: u8, sub_id: u8, payload: [u8; 17]) -> Message {
         Message::Long(
             MessageHeader {
@@ -374,7 +310,6 @@ mod tests {
         )
     }
 
-    /// A receiver-addressed notification.
     fn from_receiver(sub_id: u8, payload: [u8; 17]) -> Message {
         notification(RECEIVER_DEVICE_INDEX, sub_id, payload)
     }

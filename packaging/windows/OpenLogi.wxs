@@ -135,14 +135,12 @@
         <File Id="OpenLogiExe" Name="OpenLogi.exe" Source="$(var.ExeFile)" KeyPath="yes" />
       </Component>
       <Component Id="AgentExecutable">
-        <!-- The background agent owns all device I/O, the input hook, and the
-             IPC server; the GUI is a thin client that spawns a sibling
-             `openlogi-agent.exe` when the pipe is absent (agent_binary_path()
-             in openlogi-desktop's ipc_client.rs) — the name must match exactly. -->
+        <!-- The GUI spawns a sibling `openlogi-agent.exe` when the pipe is absent
+             (agent_binary_path() in openlogi-desktop's services/ipc/launch.rs) —
+             the name must match exactly. -->
         <File Id="OpenLogiAgentExe" Name="openlogi-agent.exe" Source="$(var.AgentExeFile)" KeyPath="yes" />
       </Component>
       <Component Id="OverlayExecutable">
-        <!-- Warm, non-activating GPUI host for the Actions Ring. -->
         <File Id="OpenLogiOverlayExe" Name="openlogi-overlay.exe" Source="$(var.OverlayExeFile)" KeyPath="yes" />
       </Component>
     </ComponentGroup>

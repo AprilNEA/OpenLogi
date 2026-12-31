@@ -196,9 +196,8 @@ fn g_key_cards_sit_beside_the_board(asset: &ResolvedAsset) {
     );
 }
 
-/// M1–M3 and MR sit right above F1–F4. Their cards read as one row of their
-/// own — one lane, in key order — and the F-keys under them take the other
-/// lane, so neither row's cards interleave with the other's.
+/// M1–M3 and MR sit right above F1–F4: a lane per row keeps their cards from
+/// interleaving.
 #[test]
 fn the_m_key_row_takes_a_lane_of_its_own_above_the_f_keys() {
     for asset in [g913_asset("g913", "G913"), g815_asset("g815")] {
@@ -365,7 +364,6 @@ fn the_profile_picker_wins_over_a_selected_m_key_card(cx: &mut gpui::TestAppCont
     });
 }
 
-/// A G915 the desktop knows, with G-keys and M keys, saving to `path`.
 fn g915_state(path: &std::path::Path) -> AppState {
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};

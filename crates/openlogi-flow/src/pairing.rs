@@ -31,8 +31,6 @@ pub const DEFAULT_PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Durable storage used when a pairing session becomes authenticated.
 pub trait PeerKeyStore {
-    /// Persists a newly authenticated peer key.
-    ///
     /// Implementations must durably commit the key before returning success.
     fn persist_peer_key(&mut self, key: PublicKey) -> Result<(), PersistPeerKeyError>;
 }
@@ -94,7 +92,7 @@ pub enum PairingState {
     AwaitingPrompt,
     /// The responder sent its nonce and waits for `PairReveal`.
     AwaitingReveal {
-        /// Responder-declared timeout in milliseconds.
+        /// Responder-declared.
         timeout_ms: u32,
     },
     /// The initiator revealed its nonce and waits for `PairRevealed`.
@@ -102,8 +100,7 @@ pub enum PairingState {
         /// Responder-declared timeout in milliseconds.
         timeout_ms: u32,
     },
-    /// Both nonces are known and verified; the code may be shown and
-    /// confirmations are pending.
+    /// Both nonces are known and verified; the code may be shown.
     Prompted {
         /// Responder-declared timeout in milliseconds.
         timeout_ms: u32,
@@ -139,8 +136,6 @@ pub enum PairingError {
         /// Length mismatch detail.
         source: FixedBytesError,
     },
-    /// The revealed nonce does not open the initiator's commitment.
-    ///
     /// The session is aborted with [`PairingAbortReason::CodeMismatch`].
     #[error("revealed pairing nonce does not match its commitment")]
     CommitmentMismatch,
@@ -212,8 +207,6 @@ enum Phase {
     Aborted(PairingAbortReason),
 }
 
-/// One connection-scoped Flow pairing ceremony.
-///
 /// The session owns its nonces and code and discards them on every terminal
 /// path. A retry therefore requires a fresh connection and fresh nonces.
 #[derive(Clone, Debug)]
@@ -227,8 +220,7 @@ pub struct PairingSession {
 }
 
 impl PairingSession {
-    /// Creates an idle session from the TLS identities and the digests of the
-    /// two `Hello` payloads exchanged on this connection.
+    /// The digests are of the two `Hello` payloads exchanged on this connection.
     #[must_use]
     pub const fn new(
         local_key: PublicKey,
@@ -276,14 +268,12 @@ impl PairingSession {
         self.role
     }
 
-    /// Returns the TLS-authenticated peer key this ceremony can persist.
+    /// TLS-authenticated.
     #[must_use]
     pub const fn peer_key(&self) -> PublicKey {
         self.peer_key
     }
 
-    /// Returns whether this ceremony was created for exactly these
-    /// identities and `Hello` transcript.
     pub(crate) fn is_bound_to(
         &self,
         local_key: PublicKey,
@@ -297,8 +287,6 @@ impl PairingSession {
             && self.peer_hello == peer_hello
     }
 
-    /// Returns the code to show, only while confirmations are pending.
-    ///
     /// The code exists only after the responder verified the initiator's
     /// commitment, so neither side shows a code an attacker could have chosen.
     #[must_use]
@@ -321,8 +309,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles `PairStart` and answers with this side's nonce and deadline.
-    ///
     /// A malformed commitment leaves the session idle; answer it with
     /// `Error INVALID`.
     pub fn receive_start(
@@ -349,8 +335,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles `PairPrompted` on the initiator and creates its `PairReveal`.
-    ///
     /// A malformed nonce leaves the session waiting; the caller should
     /// [`abort`](Self::abort) it.
     pub fn receive_prompted(
@@ -380,8 +364,6 @@ impl PairingSession {
         })
     }
 
-    /// Handles `PairReveal` on the responder and verifies the commitment.
-    ///
     /// On [`PairingError::CommitmentMismatch`] the session is already aborted;
     /// answer with `Error INVALID`.
     pub fn receive_reveal(
@@ -412,8 +394,6 @@ impl PairingSession {
         Ok(proto::PairRevealed::default())
     }
 
-    /// Handles `PairRevealed` on the initiator; the code may now be shown.
-    ///
     /// A peer confirmation that arrived first is kept, so the local confirm
     /// completes the pairing.
     pub fn receive_revealed(&mut self, now: Instant) -> Result<(), PairingError> {
@@ -436,8 +416,6 @@ impl PairingSession {
         Ok(())
     }
 
-    /// Records that this side sent `PairConfirm`.
-    ///
     /// If the peer confirmation was already received, this persists the peer
     /// key and atomically moves the session to [`PairingState::Paired`].
     pub fn confirm_local(
@@ -448,7 +426,7 @@ impl PairingSession {
         self.confirm(ConfirmationSide::Local, now, store)
     }
 
-    /// Handles a peer `PairConfirm` and returns its idempotent RPC outcome.
+    /// The returned RPC outcome is idempotent.
     ///
     /// The responder may confirm as soon as it shows its code, and its
     /// `PairConfirm` travels on another stream than its `PairRevealed`, so it
@@ -464,8 +442,6 @@ impl PairingSession {
         Ok(pair_outcome(result))
     }
 
-    /// Applies a peer-provided `PairOutcome` after validating its open enum.
-    ///
     /// The two confirms cross on the wire, so a valid ceremony can deliver
     /// either reply late: `PAIRED` while the peer's own `PairConfirm` is still
     /// in flight, or `PENDING_LOCAL` after that confirm already completed the

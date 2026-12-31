@@ -1,10 +1,7 @@
-//! Pointer speed and precision mode as the orchestrator drives them: which
-//! mice get the saved speed, and which reloads end precision mode.
-
 use openlogi_core::hid::PointerSpeed;
 use openlogi_hid::DpiTarget;
 
-use super::super::{assignments_changed, saved_speed};
+use super::super::devices::{assignments_changed, saved_speed};
 use super::*;
 use crate::pointer_speed::{PrecisionPress, SavedSpeed, SpeedTarget};
 
@@ -12,7 +9,6 @@ fn speed(raw: u16) -> PointerSpeed {
     PointerSpeed::try_new(raw).expect("a speed in range")
 }
 
-/// An online mouse `a` whose speed `0x2205` scales.
 fn scaled_mouse() -> AgentDevice {
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
@@ -22,7 +18,6 @@ fn scaled_mouse() -> AgentDevice {
     device
 }
 
-/// An online mouse `a` whose sensor DPI sets its speed.
 fn dpi_mouse() -> AgentDevice {
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
@@ -32,12 +27,10 @@ fn dpi_mouse() -> AgentDevice {
     device
 }
 
-/// An orchestrator with [`scaled_mouse`] online, its precision mode on.
 fn orchestrator_in_precision(config: Config) -> Orchestrator {
     orchestrator_with_precision_on(config, scaled_mouse())
 }
 
-/// An orchestrator with `mouse` online as `a`, its precision mode on.
 fn orchestrator_with_precision_on(config: Config, mouse: AgentDevice) -> Orchestrator {
     let mut orch = orchestrator(config);
     orch.devices = vec![mouse];
@@ -78,7 +71,6 @@ fn saved_speed_follows_the_speed_feature_and_the_saved_value() {
         Some(SavedSpeed::Dpi(Some(Dpi::new(1600))))
     );
 
-    // A mouse without either feature, or not yet probed, is never written.
     device.capabilities = Some(Capabilities::default());
     assert_eq!(saved_speed(&config, &device), None);
     device.capabilities = None;
@@ -98,7 +90,6 @@ fn assignments_change_with_bindings_but_not_with_other_settings() {
     same.set_dpi_presets("a", vec![Dpi::new(800), Dpi::new(1600)]);
     assert!(!assignments_changed(&previous, &same, "a"));
     assert!(!assignments_changed(&previous, &previous, "absent"));
-    // Creating the entry with a first preset leaves the default assignments.
     let mut created = Config::default();
     created.set_dpi_presets("b", vec![Dpi::new(800)]);
     assert!(!assignments_changed(&Config::default(), &created, "b"));
@@ -162,7 +153,6 @@ fn a_reload_ends_precision_mode_on_a_mouse_that_is_offline() {
     orch.replace_config(rebound);
 
     assert!(!orch.shared.pointer_speeds.precision("a"));
-    // Nothing is saved, so the reconnect writes 1×, not the precision speed.
     let route = orch.devices[0].route.clone().expect("a route");
     let write = orch
         .shared

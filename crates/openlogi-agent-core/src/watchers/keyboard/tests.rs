@@ -4,7 +4,6 @@ use crate::test_support::bounded;
 use openlogi_core::binding::Action;
 use openlogi_hid::{CaptureChannelSlot, ChannelRegistry, ModeMove};
 
-/// The Search key (`0x1b04` control `0x00d4`).
 const SEARCH_KEY: ButtonId = ButtonId::control(0x00d4);
 
 fn target() -> KeyboardTarget {
@@ -16,7 +15,6 @@ fn target() -> KeyboardTarget {
     }
 }
 
-/// A published spec for the keyboard at `route`, named `config_key`.
 fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
     KeyboardSpec {
         config_key: config_key.to_owned(),
@@ -30,7 +28,6 @@ fn spec_at(config_key: &str, route: DeviceRoute) -> KeyboardSpec {
     }
 }
 
-/// A second keyboard: a keypad wired next to the receiver keyboard.
 fn keypad_route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -166,9 +163,8 @@ fn binding_changes_refresh_without_rearming_hardware() {
     assert_eq!(session.dispatch(), &new_dispatch);
 }
 
-/// A per-app profile that binds one more key changes the plan, not the
-/// target (#2140): the session stays active, and the new divert set reaches
-/// it. A plan with the same divert set publishes nothing.
+/// A per-app profile that binds one more key changes the plan, not the target
+/// (#2140).
 #[tokio::test]
 async fn divert_set_changes_reach_the_running_session_in_place() {
     let access = ReceiverAccess::default();
@@ -196,7 +192,6 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
         .bindings
         .insert(backlight_down, Binding::Single(Action::Copy));
     per_app.keys.controls.insert(0x01a1, backlight_down);
-    // A keypad grid key bound by the same profile joins in place too.
     let grid_key = ButtonId::grid(openlogi_core::binding::GridKey::TopLeft);
     per_app
         .bindings
@@ -407,8 +402,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         }));
 
         for _ in 0..3 {
-            // Poll the actual manager and its detached forwarder/session tasks
-            // through repeated failures. Each poll must return to event wait.
+            // Through repeated failures, each poll must return to event wait.
             for _ in 0..4 {
                 assert!(poll_once(&mut manager).await.is_none());
                 tokio::task::yield_now().await;
@@ -619,8 +613,6 @@ async fn a_late_restore_hands_its_mode_move_to_the_agent() {
     actions.shutdown();
 }
 
-/// Two published keyboards get two concurrent sessions, one per route, and
-/// withdrawing one retires only its own.
 #[tokio::test(start_paused = true)]
 async fn each_published_keyboard_runs_its_own_session() {
     let access = ReceiverAccess::default();
@@ -691,8 +683,8 @@ async fn each_published_keyboard_runs_its_own_session() {
 /// `0x1b04` index of the keyboard [`publish_search_keyboard`] scripts.
 const REPROG: u8 = 2;
 
-/// A keyboard at `route` whose only `0x1b04` control is the divertable
-/// Search key. `setCidReporting` writes are echoed.
+/// The Search key is the only `0x1b04` control. `setCidReporting` writes are
+/// echoed.
 async fn publish_search_keyboard(
     registry: &ChannelRegistry,
     node_id: &str,
@@ -831,7 +823,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     );
     assert_eq!(search_key_writes(&handle), [true, false]);
 
-    // Only the restart pacing remains; once it elapses the keyboard re-arms.
+    // Only the restart pacing remains.
     tokio::time::sleep(RETRY_DELAY).await;
     tokio::time::timeout(wait, state.reconcile(&idle, true, &published, &channels))
         .await
@@ -932,7 +924,6 @@ fn a_selected_g_key_profile_belongs_to_the_session_that_selected_it() {
         profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    // A wake inside the same session puts the keyboard back on M1 too.
     profiles.resolve(&keyboard, 8, mode, m2);
     assert_eq!(
         profiles.resolve(&keyboard, 8, mode, CapturedInput::Interrupted),
@@ -942,13 +933,11 @@ fn a_selected_g_key_profile_belongs_to_the_session_that_selected_it() {
         profiles.resolve(&keyboard, 8, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    // Another keyboard never runs this one's profile.
     profiles.resolve(&keyboard, 9, mode, m2);
     assert_eq!(
         profiles.resolve(&keypad_route(), 9, mode, CapturedInput::ButtonDown(g1)),
         g1_on(GKeyProfile::M1)
     );
-    // Nine keys: M2 is a key of its own and G1 stays on its M1 binding.
     assert_eq!(
         profiles.resolve(&keyboard, 9, GamingKeyMode::NineButtons, m2),
         Resolved::Dispatch(m2)
@@ -964,8 +953,7 @@ fn a_selected_g_key_profile_belongs_to_the_session_that_selected_it() {
     );
 }
 
-/// Drive the real manager against a registry with no channel, so every
-/// arming attempt fails, and report when each attempt after the first is due.
+/// The registry has no channel, so every arming attempt fails.
 struct UnreachableKeyboard {
     state: KeyboardManagerState,
     channels: KeyboardSessionChannels,
@@ -1017,7 +1005,6 @@ impl UnreachableKeyboard {
             .await;
     }
 
-    /// Let one attempt fail, and return how long the manager waits after it.
     async fn delay_after_failure(&mut self, spec: &KeyboardSpec) -> std::time::Duration {
         self.reconcile(spec).await;
         assert!(
@@ -1043,8 +1030,7 @@ impl UnreachableKeyboard {
 
 /// A keyboard paired to two slots of one receiver answers on one of them, and
 /// the other stays offline for as long as the pairing exists. Arming it fails
-/// every time, so the attempts must thin out instead of repeating every
-/// second. Coming online ends the wait and the backoff.
+/// every time, so the attempts must thin out instead of repeating every second.
 #[tokio::test(start_paused = true)]
 async fn an_offline_keyboard_backs_off_until_it_comes_online() {
     let mut keyboard = UnreachableKeyboard::new();

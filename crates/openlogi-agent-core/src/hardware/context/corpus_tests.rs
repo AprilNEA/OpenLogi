@@ -1,5 +1,3 @@
-//! Recorded setting reads through the agent's lifecycle gate and exact-route registry.
-
 use super::*;
 use crate::{observable::ObservableState, orchestrator::Orchestrator};
 use openlogi_fixture::{ProfileSetting, fs::repository_corpus};

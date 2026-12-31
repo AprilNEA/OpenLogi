@@ -9,12 +9,11 @@ const AGENT: &str = "org.openlogi.agent";
 const TEAM: &str = "ABCDE12345";
 const CERT: &[u8] = b"leaf certificate";
 
-/// The day the tests run "at": every profile below expires a year later.
+/// Every profile below expires a year later.
 fn now() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_hours(500_000)
 }
 
-/// A Developer ID profile for the agent, as `security cms -D` decodes one.
 fn developer_id_profile() -> Dictionary {
     let mut entitlements = Dictionary::new();
     entitlements.insert(

@@ -1,5 +1,3 @@
-//! send: widening, responses, timeouts, cancellation and the pending table.
-
 use super::*;
 
 #[test]

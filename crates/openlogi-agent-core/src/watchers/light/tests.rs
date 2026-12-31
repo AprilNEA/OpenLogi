@@ -1,5 +1,3 @@
-//! How the light watcher schedules its watches. What a watched light reports
-//! is covered at the device layer, next to the HID++ `0x1990` light fixture.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,8 +13,7 @@ use tokio::task::JoinHandle;
 use super::{LightEvent, ManagerCompletion, WatchedLight, manage};
 use crate::hardware::HardwareContext;
 
-/// A manager running in the test's runtime, so paused time drives its
-/// retries.
+/// The manager runs in the test's runtime, so paused time drives its retries.
 struct Running {
     backend: Arc<ReplayBackend>,
     node: NodeId,
@@ -28,8 +25,8 @@ struct Running {
 }
 
 impl Running {
-    /// Watch one Litra Glow whose HID++ open has `outcome`. `serial` must be
-    /// unique per test: the raw-only answer is remembered per node.
+    /// `serial` must be unique per test: the raw-only answer is remembered per
+    /// node.
     fn start(serial: &str, outcome: OpenOutcome) -> Self {
         let node = NodeId::from(format!("light-watcher-{serial}"));
         let topology = ReplayTopology {
@@ -92,8 +89,8 @@ impl Running {
         self.lights.send_replace(Arc::new(lights));
     }
 
-    /// Stop the manager. None of these lights answers over HID++, so none
-    /// may have reported anything.
+    /// None of these lights answers over HID++, so none may have reported
+    /// anything.
     async fn stop(mut self) {
         let _ = self.stop.send(());
         let completion = self.manager.await.expect("the manager does not panic");
@@ -110,7 +107,6 @@ async fn a_light_reached_only_raw_is_asked_once() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(running.opens(), 1);
 
-    // The same light published again is not asked again.
     running.publish(vec![running.light.clone()]);
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(running.opens(), 1);
