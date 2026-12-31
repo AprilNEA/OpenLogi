@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn host_switch_target_edits_are_idempotent_and_ordered() {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
 
         config.link_host_switch_target("keyboard", "mouse-b");
         config.link_host_switch_target("keyboard", "mouse-a");

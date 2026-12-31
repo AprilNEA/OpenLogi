@@ -78,7 +78,7 @@ fn the_hardcoded_default_is_shown_with_neither_a_live_read_nor_a_configured_valu
 const SAVED: Dpi = Dpi::new(800);
 
 fn mouse_with_a_saved_dpi() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_dpi(KNOWN_MOUSE_KEY, SAVED);
     let (state, mut receiver) =
         state_with_inventory(config, &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])]);
@@ -397,7 +397,7 @@ fn selected(
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     drain(&mut receiver);
     assert!(

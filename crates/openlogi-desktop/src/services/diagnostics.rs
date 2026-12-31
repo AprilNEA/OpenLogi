@@ -262,7 +262,7 @@ mod collect_devices_tests {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let mut state =
-                AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+                AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
             let _ = state.refresh_inventories(&inventories, &[], &resolver, &[]);
             state.store_inventory_snapshot(&inventories);
 

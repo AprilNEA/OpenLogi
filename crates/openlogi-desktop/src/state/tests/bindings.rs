@@ -70,7 +70,7 @@ fn picking_a_short_action_preserves_the_long_press_binding() {
 
 #[test]
 fn per_app_action_edits_leave_the_global_long_press_intact() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl));
     config.set_binding(KNOWN_MOUSE_KEY, ButtonId::HapticPanel, binding.clone());
     let resolver = AssetResolver::new();
@@ -110,7 +110,7 @@ fn per_app_action_edits_leave_the_global_long_press_intact() {
 
 #[test]
 fn failed_short_action_save_restores_both_long_press_actions() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let binding = Binding::LongPress(LongPressBinding::new(Action::Copy, Action::MissionControl));
     config.set_binding(KNOWN_MOUSE_KEY, ButtonId::HapticPanel, binding.clone());
     let resolver = AssetResolver::new();
@@ -145,7 +145,7 @@ fn failed_short_action_save_restores_both_long_press_actions() {
 #[test]
 fn thumbwheel_pair_updates_both_memory_and_config_entries() {
     let mut bindings = std::collections::BTreeMap::new();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let key = "2b034";
 
     assert!(apply_thumbwheel_pair(
@@ -177,7 +177,7 @@ fn thumbwheel_pair_updates_both_memory_and_config_entries() {
 #[test]
 fn transient_thumbwheel_pair_stays_in_memory_without_persistence() {
     let mut bindings = std::collections::BTreeMap::new();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
 
     assert!(!apply_thumbwheel_pair(
         &mut bindings,
@@ -476,7 +476,7 @@ fn middle_click_gesture_can_be_edited_disabled_and_reenabled() {
         (GestureDirection::Click, Action::MiddleClick),
         (GestureDirection::Up, Action::Copy),
     ]);
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_binding(
         KNOWN_MOUSE_KEY,
         ButtonId::MiddleClick,

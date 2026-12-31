@@ -188,7 +188,7 @@ pub(super) fn state_with_a_known_mouse() -> AppState {
         .as_mut()
         .unwrap()
         .dpi_gestures = true;
-    state_with_inventory(Config::ephemeral(), &[inventory]).0
+    state_with_inventory(Config::default(), &[inventory]).0
 }
 
 fn app(id: &str, display_name: &str) -> ForegroundApp {

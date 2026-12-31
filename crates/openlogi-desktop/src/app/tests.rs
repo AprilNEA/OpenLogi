@@ -28,7 +28,7 @@ fn config_error_folder_button_opens_from_the_active_window(cx: &mut gpui::TestAp
             AppState::new(Sources {
                 persistence: ConfigPersistence::ReadOnly("invalid config".into()),
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -77,7 +77,7 @@ fn main_window_renders_profile_confirmation_dialogs(cx: &mut gpui::TestAppContex
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ))
@@ -138,7 +138,7 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
                     0xa3, 0x93, 0xca, 0xe0,
                 ])],
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -246,7 +246,7 @@ fn open_device_tab(
     let (app_view, cx) = open_device_detail(
         cx,
         direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
     );
     cx.simulate_resize(size);
     cx.update(|window, cx| {
@@ -332,7 +332,7 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .hires_wheel = true;
-    let mut config = openlogi_core::config::Config::ephemeral();
+    let mut config = openlogi_core::config::Config::default();
     config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
     let (app_view, cx) = open_device_detail(cx, inventory, config);
     cx.simulate_resize(size(px(1280.), px(900.)));
@@ -380,7 +380,7 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     let (_view, cx) = open_device_detail(
         cx,
         direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
     );
     // Short enough that both tabs scroll: a tab that fits clamps any offset
     // to zero and would hide a shared one.
@@ -426,7 +426,7 @@ fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     let (_view, cx) = open_device_detail(
         cx,
         direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
     );
     rust_i18n::set_locale("es");
     cx.update(|window, cx| {
@@ -463,7 +463,7 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
 
     let _locale = LOCALE_LOCK.lock().unwrap();
     let window_size = size(px(720.), px(680.));
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.app_settings.ui_scale = UiScale::ExtraLarge;
     let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
     rust_i18n::set_locale("es");
@@ -514,7 +514,7 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
 
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let mut config = openlogi_core::config::Config::ephemeral();
+    let mut config = openlogi_core::config::Config::default();
     for index in 0..30 {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
@@ -758,7 +758,7 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
     use crate::services::assets::AssetResolver;
     use crate::state::{AppState, Sources};
 
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(
         "unit:01020304",
         DeviceIdentity {
@@ -882,7 +882,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
             inventories: std::slice::from_ref(&inventory),
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         let record = state.current_record().expect("connected keyboard");
         assert!(record.is_online());
@@ -955,7 +955,7 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
         (&["direct:046d:c355:extra"], "action-icons/circle-dot.svg"),
     ];
     for (links, expected) in cases {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         let key = PhysicalDeviceKey::parse("unit:01020304").expect("synthetic identity");
         config.set_device_identity(
             key.as_str(),
@@ -1107,7 +1107,7 @@ fn assert_keyboard_modes(
 
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     let mut original_key = None;
     for (inventory, icon) in observations.iter().chain(observations.iter()) {
         let before = state
@@ -1397,7 +1397,7 @@ fn home_grid_cards_share_one_column_width(cx: &mut gpui::TestAppContext) {
             let mut state = AppState::new(Sources {
                 inventories: &inventories,
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -1819,7 +1819,7 @@ fn open_main_window_with_secure_input(
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
-        let mut config = openlogi_core::config::Config::ephemeral();
+        let mut config = openlogi_core::config::Config::default();
         if bind_a_key {
             config.keyboard.bindings.insert(f1(), Action::VolumeUp);
         }
@@ -1951,7 +1951,7 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ));
@@ -2064,7 +2064,7 @@ fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppCo
             let mut state = AppState::new(Sources {
                 inventories: &inventories,
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -2157,7 +2157,7 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ));

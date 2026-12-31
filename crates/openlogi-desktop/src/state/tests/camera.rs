@@ -67,7 +67,7 @@ fn a_camera_batch_persists_together_and_preserves_unmentioned_controls() {
 
 #[test]
 fn migrate_lifts_legacy_port_bound_camera_key() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let model = "camera:046d:0893";
     let legacy = "camera-0x1123000046d0893";
     config.set_camera_controls(legacy, camera_controls(42));
@@ -87,7 +87,7 @@ fn migrate_lifts_legacy_port_bound_camera_key() {
 
 #[test]
 fn migrate_does_not_overwrite_existing_model_settings() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     let model = "camera:046d:0893";
     let legacy = "camera-0x1123000046d0893";
     config.set_camera_controls(model, camera_controls(1));
@@ -120,13 +120,13 @@ fn stream_mode(width: u32, height: u32, fps: u32) -> openlogi_camera::StreamMode
 
 #[test]
 fn no_stream_mode_is_saved_until_one_is_chosen() {
-    let state = camera_state(Config::ephemeral());
+    let state = camera_state(Config::default());
     assert_eq!(state.camera_stream_mode(STREAM_KEY), None);
 }
 
 #[test]
 fn a_chosen_stream_mode_is_saved_and_announced() {
-    let mut state = camera_state(Config::ephemeral());
+    let mut state = camera_state(Config::default());
     let mode = stream_mode(1920, 1080, 60);
 
     let events = state.commit_camera_stream_mode(STREAM_KEY, mode);
@@ -138,7 +138,7 @@ fn a_chosen_stream_mode_is_saved_and_announced() {
 
 #[test]
 fn choosing_the_saved_stream_mode_again_announces_nothing() {
-    let mut state = camera_state(Config::ephemeral());
+    let mut state = camera_state(Config::default());
     let mode = stream_mode(1280, 720, 30);
     let _ = state.commit_camera_stream_mode(STREAM_KEY, mode);
 
@@ -151,7 +151,7 @@ fn choosing_the_saved_stream_mode_again_announces_nothing() {
 
 #[test]
 fn a_changed_stream_mode_replaces_the_saved_one() {
-    let mut state = camera_state(Config::ephemeral());
+    let mut state = camera_state(Config::default());
     let _ = state.commit_camera_stream_mode(STREAM_KEY, stream_mode(1920, 1080, 60));
 
     let events = state.commit_camera_stream_mode(STREAM_KEY, stream_mode(640, 480, 15));
@@ -167,7 +167,7 @@ fn a_changed_stream_mode_replaces_the_saved_one() {
 fn a_stream_mode_is_not_saved_among_the_uvc_controls() {
     // The controls map is what the panel writes to the camera and what a
     // profile snapshots; the preview's mode is neither.
-    let mut state = camera_state(Config::ephemeral());
+    let mut state = camera_state(Config::default());
 
     let _ = state.commit_camera_stream_mode(STREAM_KEY, stream_mode(1280, 720, 30));
 
@@ -177,7 +177,7 @@ fn a_stream_mode_is_not_saved_among_the_uvc_controls() {
 
 #[test]
 fn saving_a_stream_mode_keeps_the_uvc_controls_and_they_keep_it() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_camera_controls(STREAM_KEY, camera_controls(42));
     let mut state = camera_state(config);
     let mode = stream_mode(1920, 1080, 30);
@@ -200,7 +200,7 @@ fn saving_a_stream_mode_keeps_the_uvc_controls_and_they_keep_it() {
 
 #[test]
 fn a_stream_mode_with_a_zero_is_not_saved() {
-    let mut state = camera_state(Config::ephemeral());
+    let mut state = camera_state(Config::default());
 
     let events = state.commit_camera_stream_mode(STREAM_KEY, stream_mode(1920, 1080, 0));
 

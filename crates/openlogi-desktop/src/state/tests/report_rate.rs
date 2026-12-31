@@ -35,7 +35,7 @@ fn mouse_inventory(report_rate: bool) -> DeviceInventory {
 }
 
 fn mouse_state(report_rate: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_with_inventory(Config::ephemeral(), &[mouse_inventory(report_rate)])
+    state_with_inventory(Config::default(), &[mouse_inventory(report_rate)])
 }
 
 fn move_onto_receiver(state: &mut AppState, key: &DeviceKey) -> DeviceRoute {

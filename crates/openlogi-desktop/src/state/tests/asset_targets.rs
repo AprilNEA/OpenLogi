@@ -10,7 +10,7 @@ fn known_offline_device_is_an_asset_sync_target() {
         model_ids: [0xb034, 0, 0],
         extended_model_id: 2,
     };
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(
         "2b034",
         DeviceIdentity {

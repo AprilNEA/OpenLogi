@@ -133,7 +133,7 @@ fn panel_for(
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources {
                 cameras: std::slice::from_ref(&camera),
-                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                ..Sources::in_memory(Config::default(), &resolver, commands)
             });
             let _ = state.select_device(0);
             state

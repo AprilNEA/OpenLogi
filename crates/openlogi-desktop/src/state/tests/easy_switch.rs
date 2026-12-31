@@ -57,7 +57,7 @@ fn keyboard_inventory(easy_switch: bool) -> DeviceInventory {
 }
 
 fn keyboard_state(easy_switch: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(easy_switch)])
+    state_with_inventory(Config::default(), &[keyboard_inventory(easy_switch)])
 }
 
 fn answer_hosts_read(
@@ -275,7 +275,7 @@ fn an_offline_receiver_device_keeps_its_channels_and_takes_no_rename(
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[on_receiver(keyboard_inventory(true))],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let (key, route) = installed_and_read(cx, &mut receiver, state, hosts());
     let reachable = |cx: &gpui::TestAppContext| {
@@ -314,7 +314,7 @@ fn a_rename_for_a_device_no_longer_selected_writes_nothing(cx: &mut gpui::TestAp
         .unit_id = [0x01, 0x02, 0x03, 0x04];
     let state = AppState::new(Sources {
         inventories: &[keyboard_inventory(true), other_keyboard],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let (first, first_route) = installed_and_read(cx, &mut receiver, state, hosts());
 

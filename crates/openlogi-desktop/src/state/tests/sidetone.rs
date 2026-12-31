@@ -20,7 +20,7 @@ fn headset_inventory(sidetone: bool) -> DeviceInventory {
 }
 
 fn headset_state(sidetone: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_with_inventory(Config::ephemeral(), &[headset_inventory(sidetone)])
+    state_with_inventory(Config::default(), &[headset_inventory(sidetone)])
 }
 
 fn answer_read(
@@ -98,7 +98,7 @@ fn an_offline_headset_is_not_written() {
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     drain(&mut receiver);
     let record = state.current_record().expect("the headset is selected");

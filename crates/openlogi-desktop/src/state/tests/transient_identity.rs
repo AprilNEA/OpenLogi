@@ -7,7 +7,7 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[transient_inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let transient_key = "direct:046d:b023:unit:00000000";
 
@@ -78,7 +78,7 @@ fn transient_probe_folds_into_its_known_card() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let stable_key = "unit:a393cae0";
     assert_eq!(state.devices()[0].config_key, stable_key);
@@ -108,7 +108,7 @@ fn transient_record_beside_its_live_device_is_dropped() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let both = build_device_list(
@@ -140,7 +140,7 @@ fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
             direct_inventory([1, 1, 1, 1]),
             direct_inventory([2, 2, 2, 2]),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let snapshot = build_device_list(
@@ -173,7 +173,7 @@ fn ambiguous_transient_probe_is_not_adopted() {
             direct_inventory([1, 1, 1, 1]),
             direct_inventory([2, 2, 2, 2]),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     assert_eq!(state.devices().len(), 2);
 
@@ -200,7 +200,7 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
     // so neither claims it.
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
 
     let _ = state.refresh_inventories(
         &[
@@ -231,7 +231,7 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
 #[test]
 fn historical_transient_lighting_is_not_exposed_for_a_transient_record() {
     let transient_key = "direct:046d:b023:unit:00000000";
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_lighting(transient_key, Lighting::default());
     assert!(config.lighting(transient_key).is_some());
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();

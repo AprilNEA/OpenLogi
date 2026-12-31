@@ -46,7 +46,7 @@ fn stale_smartshift_reads_do_not_resolve_newer_writes(cx: &mut gpui::TestAppCont
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     install(state, cx);
     answer_smartshift_read(&mut receiver, status(SmartShiftMode::Ratchet));
@@ -100,7 +100,7 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
             inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         drain(&mut receiver);
         let free_spin = SmartShiftStatus {
@@ -186,7 +186,7 @@ fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppCon
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(unit_id)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);
@@ -220,7 +220,7 @@ fn a_mode_change_during_a_read_starts_a_new_read(cx: &mut gpui::TestAppContext) 
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[direct_inventory(unit_id)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let key = state.current_record().expect("mouse").device_key();
     install(state, cx);

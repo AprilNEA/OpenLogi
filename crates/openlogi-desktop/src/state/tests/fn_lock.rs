@@ -37,7 +37,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
 }
 
 fn keyboard_state(fn_lock: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(fn_lock)])
+    state_with_inventory(Config::default(), &[keyboard_inventory(fn_lock)])
 }
 
 pub(super) fn drain(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
@@ -283,7 +283,7 @@ fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpu
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[inventory.clone()],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     inventory.paired[0].online = false;
     let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
@@ -331,7 +331,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
         .unit_id = [1, 2, 3, 4];
     let mut state = AppState::new(Sources {
         inventories: &[keyboard_inventory(true), other],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let index = |state: &AppState, fn_lock: bool| {
         state

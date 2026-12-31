@@ -211,7 +211,7 @@ mod tests {
                 &[HOSTS_INFO],
             ),
         ];
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_selected_device(Some("unit:01020304".to_string()));
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         let state = AppState::new(Sources {

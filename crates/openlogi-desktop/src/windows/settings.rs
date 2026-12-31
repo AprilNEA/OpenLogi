@@ -544,7 +544,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))
@@ -664,7 +664,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::ui::theme::register_builtin_themes(cx);
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             AppState::set_global(
                 cx.new(|_| {

@@ -10,7 +10,7 @@ fn read_only_config_rolls_back_mutations_and_does_not_reload_agent() {
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         persistence: ConfigPersistence::ReadOnly("invalid config".into()),
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let _ = state.commit_thumbwheel_sensitivity(ThumbwheelSensitivity::from_rounded(50.0));
@@ -146,7 +146,7 @@ fn mouse_profile_target_persists_and_reloads_only_when_changed() {
 fn smooth_scroll_change_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
 
     let _ = state.commit_smooth_scroll(true);
 
@@ -164,7 +164,7 @@ fn smooth_scroll_change_reloads_the_agent_once() {
 fn momentum_scrolling_change_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     assert!(
         !state.app_settings().momentum_scrolling.enabled,
         "off unless turned on"
@@ -190,7 +190,7 @@ fn momentum_scrolling_change_reloads_the_agent_once() {
 fn a_device_momentum_override_clears_when_it_matches_general() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     let key = DeviceKey::from("mouse");
     let own = openlogi_core::config::MomentumScrolling {
         enabled: true,
@@ -221,7 +221,7 @@ fn a_device_momentum_override_clears_when_it_matches_general() {
 fn turning_off_low_battery_notifications_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     assert!(
         state.app_settings().low_battery_notifications,
         "notices are on unless the user turns them off"
@@ -301,7 +301,7 @@ fn language_switch_rebuilds_menus_after_the_state_update(cx: &mut gpui::TestAppC
     let _locale = crate::services::i18n::LOCALE_LOCK.lock();
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
 
     cx.update(|cx| {
         AppState::set_global(cx.new(|_| state), cx);
@@ -320,7 +320,7 @@ fn language_switch_rebuilds_menus_after_the_state_update(cx: &mut gpui::TestAppC
 fn agent_reload_error_stays_visible_until_a_successful_confirmation() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     assert_eq!(
         state.apply_config_reload_result(Err(openlogi_ipc::ConfigReloadError {
             message: "agent rejected config".into(),

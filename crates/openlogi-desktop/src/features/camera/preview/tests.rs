@@ -119,7 +119,7 @@ fn preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCapture>) 
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
     let capture = Rc::new(FakeCapture::default());
@@ -564,7 +564,7 @@ fn camera_preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCap
         let state = cx.new(|_| {
             AppState::new(Sources {
                 cameras: &[camera],
-                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                ..Sources::in_memory(Config::default(), &resolver, commands)
             })
         });
         let key = state

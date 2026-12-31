@@ -1115,7 +1115,7 @@ mod tests {
         cx.update(|cx| {
             let resolver = AssetResolver::new();
             let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             let state = cx.new(|_| {
                 let mut state = AppState::new(Sources {
@@ -1321,7 +1321,7 @@ mod tests {
         // switch out of the card.
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("el");
-        let cx = smooth_wheel_row_view(cx, HiresWheel::Here, true, Config::ephemeral());
+        let cx = smooth_wheel_row_view(cx, HiresWheel::Here, true, Config::default());
         let row = cx
             .debug_bounds("smooth-wheel-row")
             .expect("the row renders");
@@ -1346,7 +1346,7 @@ mod tests {
     fn an_unavailable_smooth_wheel_switch_changes_nothing(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
-        let cx = smooth_wheel_row_view(cx, HiresWheel::Nowhere, true, Config::ephemeral());
+        let cx = smooth_wheel_row_view(cx, HiresWheel::Nowhere, true, Config::default());
         click_switch(cx);
         assert!(!smooth_wheel_on(cx));
     }
@@ -1355,7 +1355,7 @@ mod tests {
     fn a_switch_whose_wheel_is_on_another_link_changes_nothing(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
-        let cx = smooth_wheel_row_view(cx, HiresWheel::Elsewhere, true, Config::ephemeral());
+        let cx = smooth_wheel_row_view(cx, HiresWheel::Elsewhere, true, Config::default());
         click_switch(cx);
         assert!(!smooth_wheel_on(cx));
     }
@@ -1364,7 +1364,7 @@ mod tests {
     fn a_smooth_wheel_set_on_another_link_can_be_turned_off_here(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
         let cx = smooth_wheel_row_view(cx, HiresWheel::Elsewhere, false, config);
         assert!(smooth_wheel_on(cx));
@@ -1376,7 +1376,7 @@ mod tests {
     fn turning_off_the_smooth_wheel_under_the_glide_asks_first(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
         config.set_device_momentum_scrolling(
             KNOWN_MOUSE_KEY,

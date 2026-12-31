@@ -283,7 +283,7 @@ fn the_profile_picker_wins_over_a_selected_m_key_card(cx: &mut gpui::TestAppCont
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ))
@@ -376,7 +376,7 @@ fn a_mode_change_drops_the_selection_and_its_draft(cx: &mut gpui::TestAppContext
         .expect("G1 shows")
         .target;
     let (state, _commands) =
-        crate::state::tests::state_with_inventory(openlogi_core::config::Config::ephemeral(), &[]);
+        crate::state::tests::state_with_inventory(openlogi_core::config::Config::default(), &[]);
     cx.update(|cx| {
         gpui_kit::init(cx);
         let state = cx.new(|_| state);

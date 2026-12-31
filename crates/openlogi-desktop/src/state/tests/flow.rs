@@ -382,8 +382,10 @@ fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppStat
         .as_mut()
         .expect("the fixture device has model info")
         .serial_number = serial.map(str::to_owned);
-    let mut config = openlogi_core::config::Config::ephemeral();
-    config.flow = flow;
+    let config = openlogi_core::config::Config {
+        flow,
+        ..openlogi_core::config::Config::default()
+    };
     state_with_inventory(config, &[inventory]).0
 }
 

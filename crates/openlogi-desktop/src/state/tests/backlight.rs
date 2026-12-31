@@ -45,7 +45,7 @@ fn keyboard_inventory(backlight: bool) -> DeviceInventory {
 }
 
 fn keyboard_state(backlight: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_with_inventory(Config::ephemeral(), &[keyboard_inventory(backlight)])
+    state_with_inventory(Config::default(), &[keyboard_inventory(backlight)])
 }
 
 fn answer_backlight_read(

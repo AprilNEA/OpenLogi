@@ -148,13 +148,6 @@ impl Config {
         self.devices.entry(key.to_owned()).or_default()
     }
 
-    /// A default configuration for in-memory callers. Persistence belongs to
-    /// the caller's `ConfigFile`, not to this document.
-    #[must_use]
-    pub fn ephemeral() -> Self {
-        Self::default()
-    }
-
     /// Keyboard bindings are device-agnostic: one map applies across all keyboards.
     pub fn set_keyboard_binding(&mut self, trigger: KeyTrigger, action: Option<Action>) {
         match action {
