@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(crate) use self::catalog::{AppCatalogPicker, ProfileIconCache};
 use self::shell::ProfileScopeShell;
-use crate::state::{AppState, DeviceKey};
+use crate::state::{AppState, ConfigKey};
 use crate::ui::components::Confirmation;
 use crate::ui::theme::{self, Typography as _};
 
@@ -115,7 +115,7 @@ enum ProfileScope {
 #[derive(Clone)]
 pub(super) struct ProfileScopeActions {
     scope: ProfileScope,
-    key: DeviceKey,
+    key: ConfigKey,
 }
 
 impl ProfileScopeActions {
@@ -320,7 +320,7 @@ enum ProfileCommand {
 }
 
 impl ProfileCommand {
-    fn apply(self, key: &DeviceKey, app: &AppProfileKey, cx: &mut App) {
+    fn apply(self, key: &ConfigKey, app: &AppProfileKey, cx: &mut App) {
         AppState::apply(cx, |state| match self {
             Self::ResetButtons => state.reset_app_profile(key, app),
             Self::RemoveButtons => state.remove_app_profile(key, app),
@@ -330,7 +330,7 @@ impl ProfileCommand {
         });
     }
 
-    fn confirm(self, key: &DeviceKey, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
+    fn confirm(self, key: &ConfigKey, profile: &ProfileChoice, window: &mut Window, cx: &mut App) {
         // A draft in this editor may still have saved settings in the other.
         if !profile.persisted && !matches!(self, Self::RemoveAll) {
             self.apply(key, &profile.app, cx);

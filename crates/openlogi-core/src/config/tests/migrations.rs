@@ -19,7 +19,7 @@ Click = \"Paste\"
     fs::write(&path, v1).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load v1");
-    let bindings = cfg.stored_bindings("2b042");
+    let bindings = &cfg.device(&ConfigKey::legacy_model("2b042")).bindings;
     assert_eq!(
         bindings.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
@@ -56,7 +56,9 @@ ThumbwheelScrollDown = \"HorizontalScrollLeft\"
     fs::write(&path, v6).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load v6");
-    let bindings = cfg.stored_bindings("unit:6be9d300");
+    let bindings = &cfg
+        .device(&ConfigKey::legacy_model("unit:6be9d300"))
+        .bindings;
     assert_eq!(
         bindings.get(&ButtonId::ThumbwheelScrollUp),
         Some(&Binding::Single(Action::HorizontalScrollLeft))
@@ -88,7 +90,7 @@ ThumbwheelScrollUp = \"HorizontalScrollRight\"
 
     let cfg = Config::load_from_path(&path).expect("load v6");
     let app = cfg.effective_bindings(
-        "unit:6be9d300",
+        &ConfigKey::legacy_model("unit:6be9d300"),
         Some(crate::app::AppContext::Foreground(
             &"com.example.Editor".into(),
         )),
@@ -102,7 +104,8 @@ ThumbwheelScrollUp = \"HorizontalScrollRight\"
         Some(&Binding::Single(Action::HorizontalScrollRight))
     );
     assert_eq!(
-        cfg.stored_bindings("unit:6be9d300")
+        cfg.device(&ConfigKey::legacy_model("unit:6be9d300"))
+            .bindings
             .get(&ButtonId::ThumbwheelScrollUp),
         Some(&Binding::Single(Action::NextTab)),
         "the custom global pair must stay literal"
@@ -123,7 +126,9 @@ ThumbwheelScrollDown = \"NextTab\"
     fs::write(&path, v6).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load v6");
-    let bindings = cfg.stored_bindings("unit:6be9d300");
+    let bindings = &cfg
+        .device(&ConfigKey::legacy_model("unit:6be9d300"))
+        .bindings;
     assert_eq!(
         bindings.get(&ButtonId::ThumbwheelScrollUp),
         Some(&Binding::Single(Action::HorizontalScrollRight))
@@ -148,7 +153,9 @@ ThumbwheelScrollDown = \"HorizontalScrollLeft\"
     fs::write(&path, v6).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load v6");
-    let bindings = cfg.stored_bindings("unit:6be9d300");
+    let bindings = &cfg
+        .device(&ConfigKey::legacy_model("unit:6be9d300"))
+        .bindings;
     let Some(Binding::LongPress(up)) = bindings.get(&ButtonId::ThumbwheelScrollUp) else {
         panic!("custom long-press binding must keep its shape");
     };
@@ -174,7 +181,9 @@ ThumbwheelScrollDown = \"HorizontalScrollLeft\"
     fs::write(&path, v7).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load v7");
-    let bindings = cfg.stored_bindings("unit:6be9d300");
+    let bindings = &cfg
+        .device(&ConfigKey::legacy_model("unit:6be9d300"))
+        .bindings;
     assert_eq!(
         bindings.get(&ButtonId::ThumbwheelScrollUp),
         Some(&Binding::Single(Action::HorizontalScrollRight))
@@ -210,7 +219,9 @@ Down = \"Paste\"
     gesture.insert(GestureDirection::Up, Action::Copy);
     gesture.insert(GestureDirection::Down, Action::Paste);
     assert_eq!(
-        cfg.stored_bindings("2b042").get(&ButtonId::GestureButton),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::GestureButton),
         Some(&Binding::Gesture(gesture)),
         "gesture map must win over the legacy single GestureButton entry"
     );
@@ -231,9 +242,8 @@ Back = \"BrowserBack\"
     let path = dir.path().join("config.toml");
     fs::write(&path, v1).expect("write");
 
-    let bindings = Config::load_from_path(&path)
-        .expect("load v1")
-        .stored_bindings("2b042");
+    let config = Config::load_from_path(&path).expect("load v1");
+    let bindings = &config.device(&ConfigKey::legacy_model("2b042")).bindings;
     assert_eq!(
         bindings.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
@@ -260,10 +270,18 @@ MiddleClick = { Up = \"MissionControl\", Click = \"MiddleClick\" }
     fs::write(&path, toml).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load");
-    assert!(cfg.is_gesture_mode("2b042", ButtonId::MiddleClick));
-    assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::MiddleClick)
+    );
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
     assert_eq!(
-        cfg.stored_bindings("2b042").get(&ButtonId::GestureButton),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::GestureButton),
         Some(&Binding::Single(Action::Paste)),
         "the dormant map demotes to its Click choice"
     );
@@ -284,14 +302,18 @@ gesture_owner = \"Off\"
     fs::write(&path, toml).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load");
-    assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
     assert!(
-        ButtonId::ALL
-            .iter()
-            .all(|button| !cfg.is_gesture_mode("2b042", *button))
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
     );
+    assert!(ButtonId::ALL.iter().all(|button| {
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(*button)
+    }));
     assert_eq!(
-        cfg.stored_bindings("2b042").get(&ButtonId::GestureButton),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::GestureButton),
         Some(&Binding::Single(default_binding(ButtonId::GestureButton)))
     );
 }
@@ -309,8 +331,15 @@ gesture_owner = \"HapticPanel\"
     fs::write(&path, toml).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load");
-    assert!(cfg.is_gesture_mode("2b042", ButtonId::HapticPanel));
-    match cfg.stored_bindings("2b042").get(&ButtonId::HapticPanel) {
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::HapticPanel)
+    );
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::HapticPanel)
+    {
         Some(Binding::Gesture(map)) => {
             for dir in GestureDirection::ALL {
                 assert_eq!(map.get(&dir), Some(&default_gesture_binding(dir)));
@@ -318,7 +347,10 @@ gesture_owner = \"HapticPanel\"
         }
         other => panic!("expected the owner's materialized default map, got {other:?}"),
     }
-    assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
 }
 
 #[test]
@@ -339,8 +371,15 @@ GestureButton = \"CycleDpiPresets\"
     fs::write(&path, toml).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load");
-    assert!(cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
-    match cfg.stored_bindings("2b042").get(&ButtonId::GestureButton) {
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::GestureButton)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(
                 map.get(&GestureDirection::Click),
@@ -369,10 +408,19 @@ MiddleClick = { Up = \"MissionControl\", Click = \"MiddleClick\" }
     fs::write(&path, toml).expect("write");
 
     let mut cfg = Config::load_from_path(&path).expect("load");
-    assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
 
-    cfg.set_gesture_mode("2b042", ButtonId::GestureButton, true);
-    match cfg.stored_bindings("2b042").get(&ButtonId::GestureButton) {
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_gesture_mode(ButtonId::GestureButton, true);
+    });
+    match cfg
+        .device(&ConfigKey::legacy_model("2b042"))
+        .bindings
+        .get(&ButtonId::GestureButton)
+    {
         Some(Binding::Gesture(map)) => {
             assert_eq!(
                 map.get(&GestureDirection::Up),
@@ -399,10 +447,18 @@ Back = { Up = \"Copy\" }
     fs::write(&path, toml).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load");
-    assert!(cfg.is_gesture_mode("2b042", ButtonId::Back));
-    assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
+    assert!(
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::Back)
+    );
+    assert!(
+        !cfg.device(&ConfigKey::legacy_model("2b042"))
+            .is_gesture_mode(ButtonId::GestureButton)
+    );
     assert_eq!(
-        cfg.stored_bindings("2b042").get(&ButtonId::GestureButton),
+        cfg.device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::GestureButton),
         Some(&Binding::Single(default_binding(ButtonId::GestureButton)))
     );
 }
@@ -531,7 +587,11 @@ dpi = 1600
     );
     assert_eq!(config.selected_device.as_deref(), Some("unit:ffffffff"));
     assert_eq!(
-        config.devices["keyboard"].host_switch_targets,
+        config.devices["keyboard"]
+            .host_switch_targets
+            .iter()
+            .map(ConfigKey::as_str)
+            .collect::<Vec<_>>(),
         vec!["unit:ffffffff".to_string()],
         "repairing an index does not rename the referenced device entry"
     );
@@ -576,7 +636,11 @@ dpi = 800
         "selection follows the migrated device key"
     );
     assert_eq!(
-        config.devices["keyboard"].host_switch_targets,
+        config.devices["keyboard"]
+            .host_switch_targets
+            .iter()
+            .map(ConfigKey::as_str)
+            .collect::<Vec<_>>(),
         vec!["unit:11111111".to_string()],
         "host-switch references follow the migrated device key"
     );
@@ -593,7 +657,11 @@ host_switch_targets = ["direct:046d:c08d:unit:6be9d300"]
     let mut config: Config = toml::from_str(source).expect("parses");
     config.migrate_transport_scoped_keys();
     assert_eq!(
-        config.devices["receiver:82839805:slot:2"].host_switch_targets,
+        config.devices["receiver:82839805:slot:2"]
+            .host_switch_targets
+            .iter()
+            .map(ConfigKey::as_str)
+            .collect::<Vec<_>>(),
         vec!["unit:6be9d300".to_string()],
     );
 }

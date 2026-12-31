@@ -10,10 +10,10 @@
 use openlogi_core::hid::{BacklightChange, BacklightState, DeviceRoute, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::BacklightLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 /// A disclosure, not a keyboard setting: the keyboard keeps whatever duration
 /// was last written, and switching shows or hides steps without writing
@@ -129,7 +129,7 @@ impl AppState {
     /// answer is dropped too.
     pub fn apply_backlight_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         write: super::WriteId,
         result: Result<BacklightState, WriteError>,
@@ -164,7 +164,7 @@ impl AppState {
         self.for_current_device(StateEvent::BacklightChanged)
     }
 
-    pub(crate) fn retry_backlight_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_backlight_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<BacklightState>(key)
     }
 }

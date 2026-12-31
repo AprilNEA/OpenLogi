@@ -15,7 +15,7 @@ use std::time::Duration;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
 };
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -370,11 +370,11 @@ pub enum FlowPairingCommandError {
 
 /// The user set these controls in the GUI without a write to the light. A
 /// change made on the light to one of them gives way to the saved value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenLight {
     /// The `[lights.<key>]` config key, which names the light whether it is
     /// online or not.
-    pub device: String,
+    pub device: ConfigKey,
     /// The user set the power.
     pub power: bool,
     /// The user set the brightness.

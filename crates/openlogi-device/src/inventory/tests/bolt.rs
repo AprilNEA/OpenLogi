@@ -170,7 +170,7 @@ fn bolt_receiver_with_a_silent_slot(request: &[u8]) -> Option<Vec<u8>> {
 /// A Bolt receiver node whose register phase no other test shares.
 fn bolt_receiver_node(tag: &str) -> NodeInfo {
     let mut info = scripted_node_info(&format!("{tag}-{}", std::process::id()));
-    info.product_id = BOLT_RECEIVER_PID;
+    info.usb.product = BOLT_RECEIVER_PID;
     info
 }
 

@@ -10,7 +10,7 @@ use gpui::{
 use gpui_kit::component::{slider::Slider, v_flex};
 use openlogi_core::hid::SidetoneLevel;
 
-use crate::state::{AppState, DeviceKey, SidetoneLoad, StateEvent};
+use crate::state::{AppState, ConfigKey, SidetoneLoad, StateEvent};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
@@ -51,7 +51,7 @@ impl Render for AudioPanel {
 }
 
 struct SidetoneFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: SidetoneLoad,
     reachable: bool,
 }

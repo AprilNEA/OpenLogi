@@ -10,13 +10,14 @@
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
+use crate::config::ConfigKey;
 use crate::device::{ReceiverUid, UnitId};
 use crate::hid::DeviceRoute;
 
 /// Identifies one physical device across inventory snapshots and restarts.
 #[derive(Debug, Clone)]
 pub struct PhysicalDeviceKey {
-    serialized: String,
+    serialized: ConfigKey,
     parts: DeviceKeyParts,
 }
 
@@ -233,7 +234,7 @@ impl DeviceStableId {
     #[must_use]
     pub fn physical_key(&self) -> Option<PhysicalDeviceKey> {
         self.is_physical().then(|| PhysicalDeviceKey {
-            serialized: self.runtime_key(),
+            serialized: ConfigKey(self.runtime_key()),
             parts: DeviceKeyParts::Route(self.clone()),
         })
     }
@@ -254,7 +255,7 @@ impl DeviceIdentity {
     #[must_use]
     pub fn physical_key(&self) -> Option<PhysicalDeviceKey> {
         self.is_physical().then(|| PhysicalDeviceKey {
-            serialized: self.key(),
+            serialized: ConfigKey(self.key()),
             parts: DeviceKeyParts::Identity(self.clone()),
         })
     }
@@ -290,7 +291,7 @@ impl PhysicalDeviceKey {
         }
         Some(Self {
             parts,
-            serialized: value.to_owned(),
+            serialized: ConfigKey(value.to_owned()),
         })
     }
 
@@ -348,7 +349,19 @@ impl PhysicalDeviceKey {
     /// Consume the wrapper and return its serialized configuration key.
     #[must_use]
     pub fn into_string(self) -> String {
+        self.serialized.into_string()
+    }
+
+    /// Consume the parsed identity as an exact configuration entry key.
+    #[must_use]
+    pub fn into_config_key(self) -> ConfigKey {
         self.serialized
+    }
+}
+
+impl AsRef<ConfigKey> for PhysicalDeviceKey {
+    fn as_ref(&self) -> &ConfigKey {
+        &self.serialized
     }
 }
 

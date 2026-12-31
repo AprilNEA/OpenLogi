@@ -3,7 +3,7 @@
 use super::*;
 use crate::services::assets::AssetResolver;
 use crate::services::ipc::Command;
-use crate::state::{ConfigPersistence, DeviceKey, Sources, StateEvent};
+use crate::state::{ConfigKey, ConfigPersistence, Sources, StateEvent};
 use openlogi_core::binding::{Binding, LongPressBinding};
 use openlogi_core::config::{Config, ConfigFile};
 
@@ -47,7 +47,11 @@ fn keyboard_native_row_click_removes_the_persisted_binding(cx: &mut gpui::TestAp
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
-    config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device
+            .bindings
+            .insert(CALCULATOR, Binding::Single(Action::Copy));
+    });
     file.save(&config).unwrap();
     let (state, mut receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
     cx.update(|cx| {
@@ -68,7 +72,8 @@ fn keyboard_native_row_click_removes_the_persisted_binding(cx: &mut gpui::TestAp
     assert!(
         !Config::load_from_path(&path)
             .unwrap()
-            .stored_bindings(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
             .contains_key(&CALCULATOR)
     );
     cx.read(|cx| {
@@ -110,7 +115,8 @@ fn keyboard_native_removes_the_saved_control_and_reloads_once() {
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .stored_bindings(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
             .get(&CALCULATOR),
         Some(&Binding::Single(Action::Copy))
     );
@@ -121,14 +127,18 @@ fn keyboard_native_removes_the_saved_control_and_reloads_once() {
     assert!(
         !Config::load_from_path(&path)
             .unwrap()
-            .stored_bindings(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
             .contains_key(&CALCULATOR),
         "native means an absent assignment, not an explicit suppress action"
     );
     assert_eq!(bound_action(&state, &target), None);
     assert!(selected_key_action(&state, &target).is_none());
     assert!(!state.button_bindings().contains_key(&CALCULATOR));
-    assert_eq!(events, [StateEvent::BindingsChanged(DeviceKey::from(KEY))]);
+    assert_eq!(
+        events,
+        [StateEvent::BindingsChanged(ConfigKey::legacy_model(KEY))]
+    );
     let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
     assert!(matches!(commands.as_slice(), [Command::ReloadConfig(_)]));
 }
@@ -148,7 +158,8 @@ fn keyboard_native_does_not_disguise_explicit_suppression() {
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .stored_bindings(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
             .get(&CALCULATOR),
         Some(&Binding::Single(Action::None))
     );
@@ -158,7 +169,8 @@ fn keyboard_native_does_not_disguise_explicit_suppression() {
     assert!(
         !Config::load_from_path(&path)
             .unwrap()
-            .stored_bindings(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
             .contains_key(&CALCULATOR)
     );
 }
@@ -184,43 +196,70 @@ fn keyboard_native_removes_the_whole_compound_binding_but_not_other_settings() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
-    config.set_binding(
-        KEY,
-        CALCULATOR,
-        Binding::LongPress(LongPressBinding::new(Action::Copy, Action::Paste)),
-    );
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.bindings.insert(
+            CALCULATOR,
+            Binding::LongPress(LongPressBinding::new(Action::Copy, Action::Paste)),
+        );
+    });
     let other_key = ButtonId::control(0x006f);
-    config.set_binding(KEY, other_key, Binding::Single(Action::MuteVolume));
-    config.set_binding("other-device", CALCULATOR, Binding::Single(Action::Undo));
-    config.set_per_app_binding(
-        KEY,
-        &"com.example.Editor".into(),
-        CALCULATOR,
-        Some(Action::Paste),
-    );
-    config.set_fn_lock(KEY, true);
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device
+            .bindings
+            .insert(other_key, Binding::Single(Action::MuteVolume));
+    });
+    config.edit_device(&ConfigKey::legacy_model("other-device"), |device| {
+        device
+            .bindings
+            .insert(CALCULATOR, Binding::Single(Action::Undo));
+    });
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.set_per_app_binding(
+            &"com.example.Editor".into(),
+            CALCULATOR,
+            Some(Action::Paste),
+        );
+    });
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.fn_lock = Some(true);
+    });
     file.save(&config).unwrap();
     let (mut state, _receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
 
     let _ = commit_key_action(&mut state, &KeyTarget::Control(CALCULATOR), None);
 
     let saved = Config::load_from_path(&path).unwrap();
-    assert!(!saved.stored_bindings(KEY).contains_key(&CALCULATOR));
+    assert!(
+        !saved
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
+            .contains_key(&CALCULATOR)
+    );
     assert_eq!(
-        saved.stored_bindings(KEY).get(&other_key),
+        saved
+            .device(&ConfigKey::legacy_model(KEY))
+            .bindings
+            .get(&other_key),
         Some(&Binding::Single(Action::MuteVolume))
     );
     assert_eq!(
-        saved.stored_bindings("other-device").get(&CALCULATOR),
+        saved
+            .device(&ConfigKey::legacy_model("other-device"))
+            .bindings
+            .get(&CALCULATOR),
         Some(&Binding::Single(Action::Undo))
     );
     assert_eq!(
         saved
-            .per_app_overrides(KEY, &"com.example.Editor".into())
+            .device(&ConfigKey::legacy_model(KEY))
+            .per_app_overrides(&"com.example.Editor".into())
             .unwrap()[&CALCULATOR],
         Action::Paste
     );
-    assert_eq!(saved.fn_lock(KEY), Some(true));
+    assert_eq!(
+        saved.device(&ConfigKey::legacy_model(KEY)).fn_lock,
+        Some(true)
+    );
 }
 
 #[test]
@@ -230,20 +269,26 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
         let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
         let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
         if let Some(action) = &default {
-            config.set_binding(KEY, CALCULATOR, Binding::Single(action.clone()));
+            config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+                device
+                    .bindings
+                    .insert(CALCULATOR, Binding::Single(action.clone()));
+            });
         }
-        config.set_per_app_binding(
-            KEY,
-            &"com.example.Editor".into(),
-            CALCULATOR,
-            Some(Action::Paste),
-        );
-        config.set_per_app_binding(
-            KEY,
-            &"com.example.Browser".into(),
-            CALCULATOR,
-            Some(Action::Undo),
-        );
+        config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+            device.set_per_app_binding(
+                &"com.example.Editor".into(),
+                CALCULATOR,
+                Some(Action::Paste),
+            );
+        });
+        config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+            device.set_per_app_binding(
+                &"com.example.Browser".into(),
+                CALCULATOR,
+                Some(Action::Undo),
+            );
+        });
         file.save(&config).unwrap();
         let (mut state, mut receiver) = keyboard_state(config, ConfigPersistence::UserFile(file));
         let _ = state.set_editing_app(Some("com.example.Editor".into()));
@@ -261,21 +306,30 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
         );
         let saved = Config::load_from_path(&path).unwrap();
         assert_eq!(
-            saved.stored_bindings(KEY).get(&CALCULATOR).cloned(),
+            saved
+                .device(&ConfigKey::legacy_model(KEY))
+                .bindings
+                .get(&CALCULATOR)
+                .cloned(),
             default.map(Binding::Single)
         );
         assert!(
             saved
-                .per_app_overrides(KEY, &"com.example.Editor".into())
+                .device(&ConfigKey::legacy_model(KEY))
+                .per_app_overrides(&"com.example.Editor".into())
                 .is_none()
         );
         assert_eq!(
             saved
-                .per_app_overrides(KEY, &"com.example.Browser".into())
+                .device(&ConfigKey::legacy_model(KEY))
+                .per_app_overrides(&"com.example.Browser".into())
                 .unwrap()[&CALCULATOR],
             Action::Undo
         );
-        assert_eq!(events, [StateEvent::BindingsChanged(DeviceKey::from(KEY))]);
+        assert_eq!(
+            events,
+            [StateEvent::BindingsChanged(ConfigKey::legacy_model(KEY))]
+        );
         let commands: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
         assert!(matches!(commands.as_slice(), [Command::ReloadConfig(_)]));
     }
@@ -285,9 +339,15 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
 fn keyboard_native_failed_save_keeps_assignment_and_does_not_reload() {
     for app in [None, Some("com.example.Editor")] {
         let mut config = Config::default();
-        config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
+        config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+            device
+                .bindings
+                .insert(CALCULATOR, Binding::Single(Action::Copy));
+        });
         if let Some(app) = app {
-            config.set_per_app_binding(KEY, &app.into(), CALCULATOR, Some(Action::Paste));
+            config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+                device.set_per_app_binding(&app.into(), CALCULATOR, Some(Action::Paste));
+            });
         }
         let (mut state, mut receiver) =
             keyboard_state(config, ConfigPersistence::ReadOnly("read-only".into()));
@@ -312,7 +372,10 @@ fn keyboard_native_failed_save_keeps_assignment_and_does_not_reload() {
             app
         );
         assert_eq!(state.config_issue(), Some("read-only"));
-        assert_eq!(events, [StateEvent::BindingsChanged(DeviceKey::from(KEY))]);
+        assert_eq!(
+            events,
+            [StateEvent::BindingsChanged(ConfigKey::legacy_model(KEY))]
+        );
         assert!(
             receiver.try_recv().is_err(),
             "failed saves must not reload the agent"

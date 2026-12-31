@@ -184,7 +184,7 @@ fn send(cx: &App, command: impl Into<Command>) {
 }
 
 fn receiver_selector(receiver: &ReceiverInfo) -> Option<ReceiverSelector> {
-    find_receiver(receiver.vendor_id, receiver.product_id)?;
+    find_receiver(receiver.usb_id())?;
     let uid = receiver.unique_id.as_ref().filter(|uid| !uid.is_empty())?;
     Some(ReceiverSelector::ReceiverUid {
         product_id: receiver.product_id,
@@ -339,7 +339,7 @@ impl AddDeviceView {
             .into_iter()
             .flat_map(AppState::last_inventory)
             .map(|inventory| &inventory.receiver)
-            .filter(|receiver| find_receiver(receiver.vendor_id, receiver.product_id).is_some())
+            .filter(|receiver| find_receiver(receiver.usb_id()).is_some())
             .cloned()
             .collect();
         let mut col = v_flex().w_full().gap_3();

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "fs")]
 use super::settings::GestureOwner;
-use super::{Config, identity};
+use super::{Config, ConfigKey, identity};
 #[cfg(feature = "fs")]
 use crate::binding::{
     Action, Binding, ButtonId, default_binding, default_binding_for, default_gesture_map,
@@ -142,17 +142,17 @@ impl Config {
     /// where this pass would otherwise not be lossless.
     pub fn migrate_transport_scoped_keys(&mut self) {
         // A v4 direct key is `direct:<vid>:<pid>:<identity-kind>:<identity>`.
-        let parse_rename = |key: &str| -> Option<(String, String)> {
+        let parse_rename = |key: &str| -> Option<(ConfigKey, String)> {
             let rest = key.strip_prefix("direct:")?;
             let mut parts = rest.splitn(3, ':');
             let vendor = parts.next()?;
             let product = parts.next()?;
             let identity = parts.next()?;
-            PhysicalDeviceKey::parse(identity)?;
-            Some((identity.to_string(), format!("direct:{vendor}:{product}")))
+            let identity = PhysicalDeviceKey::parse(identity)?;
+            Some((identity.into(), format!("direct:{vendor}:{product}")))
         };
 
-        let renames: BTreeMap<String, (String, String)> = self
+        let renames: BTreeMap<ConfigKey, (ConfigKey, String)> = self
             .devices
             .keys()
             .cloned()

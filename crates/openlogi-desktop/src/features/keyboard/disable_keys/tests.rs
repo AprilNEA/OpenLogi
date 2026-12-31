@@ -216,7 +216,9 @@ fn general_external_reload_requires_latest_revision_receipt_then_fresh_read(
     let mut external = Config::load_from_path(&path).unwrap();
     external.app_settings.animate_desktop_switch = false;
     external.save_to_path(&path).unwrap(); // R2, already loaded by the agent.
-    external.set_disabled_keys(key.as_str(), BTreeSet::from([DisableKey::CapsLock]));
+    external.edit_device(key.as_ref(), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
     external.save_to_path(&path).unwrap(); // R3, adopted by the GUI below.
     let external_text = std::fs::read_to_string(&path).unwrap();
     cx.update(|cx| {
@@ -295,7 +297,7 @@ fn general_external_reload_requires_latest_revision_receipt_then_fresh_read(
 
 fn answer_post_receipt_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
-    key: &DeviceKey,
+    key: &ConfigKey,
     cx: &mut TestAppContext,
 ) {
     cx.run_until_parked();
@@ -438,7 +440,7 @@ fn unavailable_agent_recovery_uses_the_current_language(cx: &mut TestAppContext)
 }
 
 struct LoadHarness {
-    key: DeviceKey,
+    key: ConfigKey,
     disabled: DisableKeysMask,
     enabled: bool,
     supported: DisableKeysMask,
@@ -473,7 +475,7 @@ impl Render for OfflineLoadHarness {
             true,
             false,
             None,
-            &DeviceKey::from("unit:01020304"),
+            &ConfigKey::legacy_model("unit:01020304"),
             theme::palette(cx),
         ))
     }
@@ -504,7 +506,7 @@ fn switch_focus_is_stable_but_not_shared_between_devices(cx: &mut TestAppContext
     cx.update(theme::register_builtin_themes);
     let _receiver = install_keyboard(cx);
     let (view, visual) = cx.add_window_view(|_, _| LoadHarness {
-        key: DeviceKey::from("unit:01020304"),
+        key: ConfigKey::legacy_model("unit:01020304"),
         disabled: DisableKeysMask::EMPTY,
         enabled: true,
         supported: DisableKeysMask::CAPS_LOCK | DisableKeysMask::NUM_LOCK,
@@ -527,7 +529,7 @@ fn switch_focus_is_stable_but_not_shared_between_devices(cx: &mut TestAppContext
     );
 
     view.update(visual, |view, cx| {
-        view.key = DeviceKey::from("unit:05060708");
+        view.key = ConfigKey::legacy_model("unit:05060708");
         cx.notify();
     });
     visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -593,7 +595,7 @@ fn disabled_switch_does_not_write_or_take_focus(cx: &mut TestAppContext) {
     let mut receiver = install_keyboard(cx);
     let _other_requests = answer_initial_read(&mut receiver, cx);
     let (_, visual) = cx.add_window_view(|_, _| LoadHarness {
-        key: DeviceKey::from("unit:01020304"),
+        key: ConfigKey::legacy_model("unit:01020304"),
         disabled: DisableKeysMask::EMPTY,
         enabled: false,
         supported: DisableKeysMask::CAPS_LOCK,
@@ -609,7 +611,7 @@ fn disabled_switch_does_not_write_or_take_focus(cx: &mut TestAppContext) {
 
 struct RecoveryHarness {
     status: DisableKeysPersistenceStatus,
-    key: DeviceKey,
+    key: ConfigKey,
     online: bool,
 }
 
@@ -739,7 +741,7 @@ fn exercise_save_retry(cx: &mut TestAppContext, keypress: Option<&'static str>) 
     );
     let saved = Config::load_from_path(&path).unwrap();
     assert_eq!(
-        saved.disabled_keys(key.as_str()),
+        saved.device(key.as_ref()).disabled_keys.as_ref(),
         Some(&BTreeSet::from([DisableKey::CapsLock]))
     );
     assert_eq!(saved.keyboard.bindings, external.keyboard.bindings);

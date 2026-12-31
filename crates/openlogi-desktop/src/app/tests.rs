@@ -3,7 +3,7 @@ mod glow_review;
 use super::home::{ConnectionGlyph, connection_glyph, ordered_device_indices};
 use super::{DetailTab, DeviceKind, DeviceRecord};
 use crate::services::assets::ResolvedAsset;
-use crate::state::{Link, Presence};
+use crate::state::{ConfigKey, Link, Presence};
 use crate::ui::battery::battery_charging_no_reading;
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceModelInfo, DeviceTransports,
@@ -335,7 +335,9 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
         .expect("the fixture mouse has capabilities")
         .hires_wheel = true;
     let mut config = openlogi_core::config::Config::default();
-    config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.smooth_wheel = true;
+    });
     let (app_view, cx) = open_device_detail(cx, inventory, config);
     cx.simulate_resize(size(px(1280.), px(900.)));
     cx.update(|window, cx| {
@@ -522,12 +524,13 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     let _locale = LOCALE_LOCK.lock().unwrap();
     let mut config = openlogi_core::config::Config::default();
     for index in 0..30 {
-        config.set_per_app_binding(
-            KNOWN_MOUSE_KEY,
-            &format!("com.example.Application{index:02}").into(),
-            ButtonId::Back,
-            Some(Action::Undo),
-        );
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.set_per_app_binding(
+                &format!("com.example.Application{index:02}").into(),
+                ButtonId::Back,
+                Some(Action::Undo),
+            );
+        });
     }
     let (app_view, cx) = open_device_detail(
         cx,
@@ -769,9 +772,8 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
     use crate::state::{AppState, Sources};
 
     let mut config = Config::default();
-    config.set_device_identity(
-        "unit:01020304",
-        DeviceIdentity {
+    config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "Wired keyboard".into(),
             model_info: Some(model_with_pids(
                 DeviceTransports {
@@ -786,8 +788,8 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(config, &resolver, commands));
@@ -967,9 +969,8 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
     for (links, expected) in cases {
         let mut config = Config::default();
         let key = PhysicalDeviceKey::parse("unit:01020304").expect("synthetic identity");
-        config.set_device_identity(
-            key.as_str(),
-            DeviceIdentity {
+        config.edit_device(key.as_ref(), |device| {
+            device.set_identity(DeviceIdentity {
                 display_name: "G515 LS TKL".into(),
                 model_info: Some(model_with_pids(
                     DeviceTransports {
@@ -986,8 +987,8 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
                 light_capabilities: None,
                 driver_id: None,
                 registry_model_id: None,
-            },
-        );
+            });
+        });
         for link in *links {
             config.adopt_route(&key, link, None);
         }
@@ -1306,7 +1307,7 @@ fn keyboard_bolt_and_bluetooth_switch_does_not_duplicate_the_profile() {
 
 fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord {
     DeviceRecord {
-        config_key: "test".to_string(),
+        config_key: ConfigKey::legacy_model("test"),
         canonical_key: None,
         persistent: true,
         route_key: "test".to_string(),
@@ -1886,7 +1887,7 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
 
     use openlogi_core::binding::Action;
 
-    use crate::state::{AppState, DeviceKey, StateEvent};
+    use crate::state::{AppState, ConfigKey, StateEvent};
 
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (view, cx) = open_main_window_with_secure_input(cx, false);
@@ -1901,7 +1902,7 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
         cx.update(|_, cx| {
             AppState::apply(cx, |state| {
                 let _ = state.commit_keyboard_binding(f1(), action);
-                StateEvent::BindingsChanged(DeviceKey::from("unit:00000001")).into()
+                StateEvent::BindingsChanged(ConfigKey::legacy_model("unit:00000001")).into()
             });
         });
         cx.run_until_parked();

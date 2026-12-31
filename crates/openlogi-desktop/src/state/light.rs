@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::num::NonZeroUsize;
 
-use openlogi_core::config::LightSettings;
+use openlogi_core::config::{ConfigKey, LightSettings};
 use openlogi_core::device::LightState;
 use openlogi_core::hid::{DeviceRoute, LightCommand, WriteError};
 use openlogi_ipc::{ChosenLight, ObservedLight};
 use tracing::debug;
 
-use super::device_key::DeviceKey;
 use super::device_session::{DeviceSession, WriteId};
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
@@ -73,7 +72,7 @@ struct LightWriteRequest {
 #[derive(Debug)]
 struct LightWriteSetup {
     settings: LightSettings,
-    persistent_key: Option<String>,
+    persistent_key: Option<ConfigKey>,
     rollback_settings: LightSettings,
     previous_volatile: Option<LightSettings>,
     manual_override_rollback: Option<ManualOverrideRollback>,
@@ -274,7 +273,7 @@ impl AppState {
 
     /// Effective power state for any standalone-light key.
     #[must_use]
-    pub fn light_enabled_for(&self, key: &DeviceKey) -> bool {
+    pub fn light_enabled_for(&self, key: &ConfigKey) -> bool {
         let light = self.light_for(key);
         if camera_policy_applies(light) {
             self.devices
@@ -317,7 +316,7 @@ impl AppState {
 
     fn begin_light_write(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         sent: NonZeroUsize,
         setup: LightWriteSetup,
     ) -> WriteId {
@@ -329,7 +328,7 @@ impl AppState {
 
     /// A write still in flight is dropped: its late answers are stale and cannot
     /// overwrite the newer change, which is saved directly.
-    fn light_found_offline(&mut self, key: &DeviceKey) {
+    fn light_found_offline(&mut self, key: &ConfigKey) {
         self.devices
             .sessions
             .entry(key.clone())
@@ -340,7 +339,7 @@ impl AppState {
 
     fn send_light_command(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         request_id: WriteId,
         route: DeviceRoute,
         command: LightCommand,
@@ -359,7 +358,7 @@ impl AppState {
     /// overwrite the status of a newer slider release.
     pub fn apply_light_command_result(
         &mut self,
-        key: DeviceKey,
+        key: ConfigKey,
         request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
@@ -395,7 +394,7 @@ impl AppState {
 
     fn answer_light_command(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         request_id: WriteId,
         command: LightCommand,
         result: Result<(), WriteError>,
@@ -417,7 +416,7 @@ impl AppState {
     }
 
     /// The write's status is already its outcome.
-    fn finish_light_write(&mut self, key: &DeviceKey, settled: SettledLightWrite) {
+    fn finish_light_write(&mut self, key: &ConfigKey, settled: SettledLightWrite) {
         let SettledLightWrite {
             failure,
             applied,
@@ -425,8 +424,11 @@ impl AppState {
         } = settled;
         if failure.is_none() {
             if let Some(persistent_key) = setup.persistent_key {
-                self.config
-                    .edit(|config| config.set_light(&persistent_key, setup.settings));
+                self.config.edit(|config| {
+                    config.edit_device(&persistent_key, |device| {
+                        device.light = Some(setup.settings);
+                    });
+                });
                 if let Some(entry) = self.devices.sessions.get_mut(key) {
                     entry.light.volatile_settings = None;
                 }
@@ -456,8 +458,9 @@ impl AppState {
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.light.volatile_settings = None;
             }
-            self.config
-                .edit(|config| config.set_light(&persistent_key, accepted));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.light = Some(accepted));
+            });
             self.persist_and_reload("partial light");
         } else {
             self.devices
@@ -491,16 +494,16 @@ impl AppState {
 
     /// The standalone-light settings for any persistent or runtime device key.
     #[must_use]
-    pub fn light_for(&self, key: &DeviceKey) -> LightSettings {
+    pub fn light_for(&self, key: &ConfigKey) -> LightSettings {
         self.saved_light_for(key).unwrap_or_default()
     }
 
-    fn saved_light_for(&self, key: &DeviceKey) -> Option<LightSettings> {
+    fn saved_light_for(&self, key: &ConfigKey) -> Option<LightSettings> {
         self.devices
             .sessions
             .get(key)
             .and_then(|entry| entry.light.volatile_settings)
-            .or_else(|| self.config.light(key.as_str()))
+            .or_else(|| self.config.device(key).light)
     }
 
     /// Keep each change made on a light itself as its setting, as Options+ does. A
@@ -519,12 +522,7 @@ impl AppState {
                 .records
                 .iter()
                 .find(|record| record.addressable_route() == Some(&light.route))
-                .map(|record| {
-                    (
-                        record.device_key(),
-                        record.persistent_config_key().map(str::to_string),
-                    )
-                })
+                .map(|record| (record.device_key(), record.persistent_config_key().cloned()))
             else {
                 continue;
             };
@@ -545,7 +543,8 @@ impl AppState {
                 if let Some(entry) = self.devices.sessions.get_mut(&runtime_key) {
                     entry.light.volatile_settings = None;
                 }
-                self.config.edit(|config| config.set_light(&key, adopted));
+                self.config
+                    .edit(|config| config.edit_device(&key, |device| device.light = Some(adopted)));
                 saved = true;
             } else {
                 self.devices
@@ -569,7 +568,7 @@ impl AppState {
     /// always rolls back to the last *accepted* value, never a still-pending one.
     fn light_write_rollback(
         &self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         fallback: LightSettings,
     ) -> (LightSettings, Option<LightSettings>) {
         self.devices
@@ -597,7 +596,7 @@ impl AppState {
 
     fn light_mode_override_rollback(
         &self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         camera_mode_changed: bool,
     ) -> Option<ManualOverrideRollback> {
         self.devices
@@ -623,7 +622,7 @@ impl AppState {
         let Some((runtime_key, key, route, capabilities)) = self.current_record().map(|record| {
             (
                 record.device_key(),
-                record.persistent_config_key().map(str::to_string),
+                record.persistent_config_key().cloned(),
                 record.addressable_route().cloned(),
                 record.light_capabilities,
             )
@@ -686,7 +685,8 @@ impl AppState {
                 entry.light.volatile_settings = None;
             }
             let chosen = chosen_light(&key, previous, light);
-            self.config.edit(|config| config.set_light(&key, light));
+            self.config
+                .edit(|config| config.edit_device(&key, |device| device.light = Some(light)));
             self.persist_and_reload_choosing("light", chosen);
         } else {
             self.devices
@@ -706,7 +706,7 @@ impl AppState {
         let Some((runtime_key, key, route)) = self.current_record().map(|record| {
             (
                 record.device_key(),
-                record.persistent_config_key().map(str::to_string),
+                record.persistent_config_key().cloned(),
                 record.addressable_route().cloned(),
             )
         }) else {
@@ -770,9 +770,11 @@ impl AppState {
             let chosen = ChosenLight {
                 device: key.clone(),
                 power: true,
-                ..ChosenLight::default()
+                brightness: false,
+                temperature: false,
             };
-            self.config.edit(|config| config.set_light(&key, light));
+            self.config
+                .edit(|config| config.edit_device(&key, |device| device.light = Some(light)));
             self.persist_and_reload_choosing("manual light power", vec![chosen]);
         }
         events
@@ -802,8 +804,8 @@ fn read_back_light(state: &LightState) -> LightSettings {
 }
 
 fn restore_manual_override(
-    sessions: &mut BTreeMap<DeviceKey, DeviceSession>,
-    key: &DeviceKey,
+    sessions: &mut BTreeMap<ConfigKey, DeviceSession>,
+    key: &ConfigKey,
     rollback: Option<ManualOverrideRollback>,
 ) {
     if let Some(rollback) = rollback {
@@ -815,9 +817,9 @@ fn restore_manual_override(
     }
 }
 
-fn chosen_light(key: &str, before: LightSettings, after: LightSettings) -> Vec<ChosenLight> {
+fn chosen_light(key: &ConfigKey, before: LightSettings, after: LightSettings) -> Vec<ChosenLight> {
     let chosen = ChosenLight {
-        device: key.to_string(),
+        device: key.clone(),
         power: before.enabled != after.enabled,
         brightness: before.brightness_percent != after.brightness_percent,
         temperature: before.temperature_kelvin != after.temperature_kelvin,

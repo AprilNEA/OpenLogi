@@ -19,7 +19,7 @@ impl ReceiverIdentityCache {
         let Ok(mut entries) = self.entries.write() else {
             return;
         };
-        if crate::find_receiver(receiver.vendor_id, receiver.product_id).is_some()
+        if crate::find_receiver(receiver.usb_id()).is_some()
             && let Some(uid) = receiver.unique_id.as_ref().filter(|uid| !uid.is_empty())
         {
             entries.insert(node.clone(), (receiver.product_id, uid.clone()));

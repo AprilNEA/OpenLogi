@@ -86,7 +86,7 @@ impl DeviceRecord {
     /// An offline route/identity pairing would be a guess, and a grace-kept record
     /// was not read at all — even one still shown online, and even one naming a key
     /// a route adoption has just retired.
-    pub(in crate::state) fn sighting_key(&self) -> Option<&str> {
+    pub(in crate::state) fn sighting_key(&self) -> Option<&openlogi_core::config::ConfigKey> {
         self.presence
             .sighted()
             .then(|| self.persistent_config_key())
@@ -122,6 +122,7 @@ impl DeviceRecord {
 
 #[cfg(test)]
 mod tests {
+    use openlogi_core::config::ConfigKey;
     use openlogi_core::device::DeviceKind;
     use openlogi_core::hid::DeviceRoute;
 
@@ -185,7 +186,7 @@ mod tests {
                         "{case}"
                     );
                     assert_eq!(
-                        record.sighting_key(),
+                        record.sighting_key().map(ConfigKey::as_str),
                         (sighted && persistent).then_some("unit:6be9d300"),
                         "{case}"
                     );

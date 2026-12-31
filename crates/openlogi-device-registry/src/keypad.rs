@@ -9,15 +9,13 @@
 //! no protocol feature reports: the panel is driven over a vendor report, so
 //! only the product identity says it exists and where its keys sit.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::UsbId;
 
 /// A known Logitech keypad identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeypadDescriptor {
-    /// USB vendor ID.
-    pub vendor_id: u16,
-    /// USB product ID.
-    pub product_id: u16,
+    /// USB vendor and product identity.
+    pub usb: UsbId,
     /// Marketed product name.
     pub name: &'static str,
     /// The LCD panel behind the key grid.
@@ -27,8 +25,7 @@ pub struct KeypadDescriptor {
 impl KeypadDescriptor {
     const fn logitech(product_id: u16, name: &'static str, key_display: KeyDisplay) -> Self {
         Self {
-            vendor_id: LOGITECH_VENDOR_ID,
-            product_id,
+            usb: UsbId::logitech(product_id),
             name,
             key_display,
         }
@@ -133,15 +130,14 @@ pub const KEYPADS: &[KeypadDescriptor] = &[
 
 /// Finds a keypad descriptor by its USB identity.
 #[must_use]
-pub fn find_keypad(vendor_id: u16, product_id: u16) -> Option<&'static KeypadDescriptor> {
-    KEYPADS
-        .iter()
-        .find(|device| device.vendor_id == vendor_id && device.product_id == product_id)
+pub fn find_keypad(usb: UsbId) -> Option<&'static KeypadDescriptor> {
+    KEYPADS.iter().find(|device| device.usb == usb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{KEYPADS, KeyDisplay, KeyGrid, KeyPosition, PanelPoint, find_keypad};
+    use crate::UsbId;
 
     const fn at(row: u16, col: u16) -> KeyPosition {
         KeyPosition { row, col }
@@ -150,33 +146,29 @@ mod tests {
     const fn point(x: u16, y: u16) -> PanelPoint {
         PanelPoint { x, y }
     }
-    use crate::LOGITECH_VENDOR_ID;
 
     #[test]
     fn keypad_identities_are_unique() {
         for (index, device) in KEYPADS.iter().enumerate() {
             assert!(
-                KEYPADS[..index]
-                    .iter()
-                    .all(|other| (other.vendor_id, other.product_id)
-                        != (device.vendor_id, device.product_id)),
+                KEYPADS[..index].iter().all(|other| other.usb != device.usb),
                 "duplicate keypad identity {:04x}:{:04x}",
-                device.vendor_id,
-                device.product_id
+                device.usb.vendor,
+                device.usb.product
             );
         }
     }
 
     #[test]
     fn complete_identity_selects_mx_creative_keypad_metadata() {
-        let keypad = find_keypad(LOGITECH_VENDOR_ID, 0xc354).expect("MX Creative Keypad identity");
+        let keypad = find_keypad(UsbId::logitech(0xc354)).expect("MX Creative Keypad identity");
 
         assert_eq!(keypad.name, "MX Creative Keypad");
     }
 
     #[test]
     fn mx_creative_keypad_keys_sit_on_the_verified_panel_grid() {
-        let display = find_keypad(LOGITECH_VENDOR_ID, 0xc354)
+        let display = find_keypad(UsbId::logitech(0xc354))
             .map(|keypad| keypad.key_display)
             .expect("the MX Creative Keypad's keys are displays");
 
@@ -213,7 +205,13 @@ mod tests {
 
     #[test]
     fn lookup_requires_the_matching_vendor_and_product() {
-        assert!(find_keypad(0xffff, 0xc354).is_none());
-        assert!(find_keypad(LOGITECH_VENDOR_ID, 0xc355).is_none());
+        assert!(
+            find_keypad(UsbId {
+                vendor: 0xffff,
+                product: 0xc354
+            })
+            .is_none()
+        );
+        assert!(find_keypad(UsbId::logitech(0xc355)).is_none());
     }
 }

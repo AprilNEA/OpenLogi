@@ -8,11 +8,11 @@
 use openlogi_core::hid::{DeviceRoute, SidetoneLevel, WriteError};
 use tracing::warn;
 
-use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::load::SidetoneLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active device is a headset with HID++ `0x8300` sidetone.
@@ -70,7 +70,7 @@ impl AppState {
     /// its own.
     pub fn apply_sidetone_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: super::WriteId,
         result: Result<SidetoneLevel, WriteError>,
     ) -> StateEvents {
@@ -87,12 +87,12 @@ impl AppState {
         StateEvent::SidetoneChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_sidetone_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_sidetone_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<SidetoneLevel>(key)
     }
 
     /// Read again in case another host changed its level.
-    pub(super) fn sidetone_reconnected(&mut self, key: &DeviceKey) {
+    pub(super) fn sidetone_reconnected(&mut self, key: &ConfigKey) {
         self.pointer.reads.refresh::<SidetoneLevel>(key);
     }
 }

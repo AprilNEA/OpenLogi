@@ -22,7 +22,7 @@ impl AppState {
     pub fn current_keep_os_layout(&self) -> bool {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .is_none_or(|key| self.config.keep_os_layout(key))
+            .is_none_or(|key| self.config.device(key).keep_os_layout())
     }
 
     /// Persist whether the agent keeps the active keyboard on the host OS's
@@ -38,13 +38,13 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("no persistent device key — keep-OS-layout change ignored");
             return events;
         };
         self.config
-            .edit(|config| config.set_keep_os_layout(&key, keep));
+            .edit(|config| config.edit_device(&key, |device| device.keep_os_layout = Some(keep)));
         self.persist_and_reload("keep OS layout");
         events
     }

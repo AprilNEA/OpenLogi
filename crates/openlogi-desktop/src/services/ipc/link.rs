@@ -315,7 +315,7 @@ mod tests {
 
     use super::super::request::{LinkLost, SetFnLock, SetLight};
     use super::*;
-    use crate::state::{DeviceKey, WriteId};
+    use crate::state::{ConfigKey, WriteId};
 
     fn newer_agent() -> ConnectError {
         ConnectError::Skew(ProtocolSkew::AgentNewer { agent: u32::MAX })
@@ -448,7 +448,7 @@ mod tests {
     ) -> PendingDelivery {
         PendingDelivery::for_test(transport, move |tx| {
             let _ = tx.send(GuiUpdate::FnLockWritten {
-                key: DeviceKey::from("keyboard"),
+                key: ConfigKey::legacy_model("keyboard"),
                 write: crate::state::WriteId::next(),
                 result,
             });
@@ -461,7 +461,7 @@ mod tests {
     ) -> PendingDelivery {
         PendingDelivery::for_test(transport, move |tx| {
             let _ = tx.send(GuiUpdate::PointerSpeedWritten {
-                key: DeviceKey::from("mouse"),
+                key: ConfigKey::legacy_model("mouse"),
                 write: crate::state::WriteId::next(),
                 result,
             });
@@ -505,7 +505,7 @@ mod tests {
                         slot: 1,
                     },
                     fn_lock: true,
-                    key: DeviceKey::from("keyboard"),
+                    key: ConfigKey::legacy_model("keyboard"),
                     write: crate::state::WriteId::next(),
                 }
                 .into(),
@@ -592,7 +592,7 @@ mod tests {
                             product_id: 0xc900,
                         },
                         command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(80)),
-                        key: DeviceKey::from("litra"),
+                        key: ConfigKey::legacy_model("litra"),
                         request_id: id,
                     }
                     .into(),
@@ -613,17 +613,17 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(
-                    updates.try_recv(),
-                    Ok(GuiUpdate::LightCommandResult {
-                        key,
-                        request_id,
-                        command: LightCommand::BrightnessPercent(percent),
-                        result: Err(WriteError::AgentUnavailable),
-                    }) if key == DeviceKey::from("litra") && request_id == id && percent.into_inner() == 80
-                ),
-                "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
-            );
+                            matches!(
+                                updates.try_recv(),
+                                Ok(GuiUpdate::LightCommandResult {
+                                    key,
+                                    request_id,
+                                    command: LightCommand::BrightnessPercent(percent),
+                                    result: Err(WriteError::AgentUnavailable),
+                                }) if key == ConfigKey::legacy_model("litra") && request_id == id && percent.into_inner() == 80
+                            ),
+                            "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
+                        );
             assert!(updates.try_recv().is_err());
         })
         .await;
@@ -653,7 +653,7 @@ mod tests {
                     command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(
                         55,
                     )),
-                    key: DeviceKey::from("litra"),
+                    key: ConfigKey::legacy_model("litra"),
                     request_id: first,
                 }
                 .into(),
@@ -677,7 +677,7 @@ mod tests {
                     request_id,
                     command: LightCommand::BrightnessPercent(percent),
                     result: Err(WriteError::AgentUnavailable),
-                }) if key == DeviceKey::from("litra") && request_id == first && percent.into_inner() == 55
+                }) if key == ConfigKey::legacy_model("litra") && request_id == first && percent.into_inner() == 55
             ),
             "unpolled SetLight must settle as unavailable on disconnect"
         );
@@ -697,7 +697,7 @@ mod tests {
                     command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(
                         40,
                     )),
-                    key: DeviceKey::from("litra"),
+                    key: ConfigKey::legacy_model("litra"),
                     request_id: second,
                 }
                 .into(),
@@ -724,7 +724,7 @@ mod tests {
                     request_id,
                     command: LightCommand::BrightnessPercent(percent),
                     result: Err(WriteError::AgentUnavailable),
-                }) if key == DeviceKey::from("litra") && request_id == second && percent.into_inner() == 40
+                }) if key == ConfigKey::legacy_model("litra") && request_id == second && percent.into_inner() == 40
             ),
             "stalled SetLight must settle as unavailable on disconnect"
         );

@@ -1,5 +1,6 @@
 //! Builders for synthetic replay nodes, channels, and exact wire exchanges.
 
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
 };
@@ -12,10 +13,11 @@ use crate::{NodeId, NodeInfo};
 pub fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
     NodeInfo {
         id,
-        vendor_id: crate::LOGITECH_VENDOR_ID,
-        product_id,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
+        usb: UsbId::logitech(product_id),
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
         name: name.to_string(),
         manufacturer: Some("Logitech".to_string()),
         serial_number: None,

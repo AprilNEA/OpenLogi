@@ -39,7 +39,7 @@ use openlogi_core::binding::{
     GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
@@ -340,7 +340,7 @@ fn reload_saved_config() {
             saved: SavedConfig {
                 revision: ConfigRevision::of(""),
                 chosen: vec![ChosenLight {
-                    device: "serial:ABC123".into(),
+                    device: ConfigKey::legacy_model("serial:ABC123"),
                     power: false,
                     brightness: true,
                     temperature: true,
@@ -365,7 +365,7 @@ fn reload_saved_config() {
             saved: SavedConfig {
                 revision: ConfigRevision::of(""),
                 chosen: vec![ChosenLight {
-                    device: "serial:ABC123".into(),
+                    device: ConfigKey::legacy_model("serial:ABC123"),
                     power: false,
                     brightness: true,
                     temperature: true,

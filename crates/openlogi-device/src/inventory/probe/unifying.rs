@@ -142,8 +142,8 @@ pub(super) async fn probe_unifying_receiver(
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
-        log_missing_receiver_uid(info.product_id);
-        receiver_uid_fallback = format!("pid:{:04x}", info.product_id).into();
+        log_missing_receiver_uid(info.usb.product);
+        receiver_uid_fallback = format!("pid:{:04x}", info.usb.product).into();
         &receiver_uid_fallback
     };
     let slot_results = connections
@@ -179,9 +179,9 @@ pub(super) async fn probe_unifying_receiver(
 
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
-            name: crate::channel::route::receiver_display_name(info.product_id).to_string(),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
+            name: crate::channel::route::receiver_display_name(info.usb.product).to_string(),
+            vendor_id: info.usb.vendor,
+            product_id: info.usb.product,
             unique_id,
         },
         paired,

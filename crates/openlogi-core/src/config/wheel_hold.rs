@@ -1,14 +1,15 @@
 //! Like gesture mode, the mode is the binding's shape ([`Binding::WheelHold`]),
 //! never a separate flag. Switching it keeps the button's click action, so a
 //! press without scrolling does what it did.
-use super::Config;
+use super::DeviceConfig;
 use crate::binding::{Binding, ButtonId, WheelHoldBinding, default_binding};
 
-impl Config {
+impl DeviceConfig {
     /// No button holds the wheel by default.
     #[must_use]
-    pub fn is_wheel_hold(&self, device_key: &str, button: ButtonId) -> bool {
-        self.stored_binding(device_key, button)
+    pub fn is_wheel_hold(&self, button: ButtonId) -> bool {
+        self.bindings
+            .get(&button)
             .is_some_and(Binding::is_wheel_hold)
     }
 
@@ -19,27 +20,22 @@ impl Config {
     ///
     /// A no-op for a button that cannot hold the wheel
     /// ([`ButtonId::supports_wheel_hold`]).
-    pub fn set_wheel_hold(&mut self, device_key: &str, button: ButtonId, enabled: bool) {
-        if !button.supports_wheel_hold() || self.is_wheel_hold(device_key, button) == enabled {
+    pub fn set_wheel_hold(&mut self, button: ButtonId, enabled: bool) {
+        if !button.supports_wheel_hold() || self.is_wheel_hold(button) == enabled {
             return;
         }
-        if enabled && self.is_gesture_mode(device_key, button) {
-            self.set_gesture_mode(device_key, button, false);
+        if enabled && self.is_gesture_mode(button) {
+            self.set_gesture_mode(button, false);
         }
         let click = self
-            .stored_binding(device_key, button)
+            .bindings
+            .get(&button)
             .map_or_else(|| default_binding(button), Binding::click_action);
         let binding = if enabled {
             Binding::WheelHold(WheelHoldBinding::horizontal_scroll(click))
         } else {
             Binding::Single(click)
         };
-        self.set_binding(device_key, button, binding);
-    }
-
-    pub(super) fn stored_binding(&self, device_key: &str, button: ButtonId) -> Option<&Binding> {
-        self.devices
-            .get(device_key)
-            .and_then(|device| device.bindings.get(&button))
+        self.bindings.insert(button, binding);
     }
 }

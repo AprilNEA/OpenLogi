@@ -33,7 +33,7 @@ use tracing::{debug, warn};
 use super::{
     ConfigReloadContext, DisableKeysRequestContext, GuiUpdate, UnpairFailure, UnpairIntent,
 };
-use crate::state::{DeviceKey, FlowPairingRefusal, WriteId};
+use crate::state::{ConfigKey, FlowPairingRefusal, WriteId};
 
 pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 
@@ -191,7 +191,7 @@ fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable
 pub struct SetDpi {
     pub route: DeviceRoute,
     pub dpi: Dpi,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the write it answers.
     pub write: WriteId,
 }
@@ -244,7 +244,7 @@ impl Request for SetLighting {
 pub struct SetFnLock {
     pub route: DeviceRoute,
     pub fn_lock: bool,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -271,7 +271,7 @@ impl Request for SetFnLock {
 pub struct SetReportRate {
     pub route: DeviceRoute,
     pub rate: ReportRate,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -299,7 +299,7 @@ impl Request for SetReportRate {
 pub struct SetPointerSpeed {
     pub route: DeviceRoute,
     pub speed: PointerSpeed,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -326,7 +326,7 @@ impl Request for SetPointerSpeed {
 pub struct SetSidetone {
     pub route: DeviceRoute,
     pub level: SidetoneLevel,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub write: WriteId,
 }
 
@@ -353,7 +353,7 @@ impl Request for SetSidetone {
 pub struct SetForceSensing {
     pub route: DeviceRoute,
     pub force: u16,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the write it answers.
     pub write: WriteId,
 }
@@ -382,7 +382,7 @@ impl Request for SetForceSensing {
 pub struct SetBacklight {
     pub route: DeviceRoute,
     pub change: BacklightChange,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the change it answers.
     pub write: WriteId,
 }
@@ -413,7 +413,7 @@ pub struct RenameEasySwitchHost {
     /// Zero-based.
     pub slot: u8,
     pub name: String,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the rename it answers.
     pub write: WriteId,
 }
@@ -466,7 +466,7 @@ impl Request for SetSmartShift {
 /// the status of a newer slider release.
 fn report_light_result(
     updates: &UpdateSender,
-    key: DeviceKey,
+    key: ConfigKey,
     request_id: WriteId,
     command: LightCommand,
     outcome: Result<Result<(), WriteError>, Unavailable>,
@@ -484,7 +484,7 @@ fn report_light_result(
 pub struct SetLight {
     pub route: DeviceRoute,
     pub command: LightCommand,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub request_id: WriteId,
 }
 
@@ -507,7 +507,7 @@ impl Request for SetLight {
 pub struct SetLightManualPower {
     pub route: DeviceRoute,
     pub enabled: bool,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     pub request_id: WriteId,
 }
 

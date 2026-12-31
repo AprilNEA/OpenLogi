@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey};
 use openlogi_core::bindings::{GamingPress, gaming_press};
-use openlogi_core::config::GamingKeyMode;
+use openlogi_core::config::{ConfigKey, GamingKeyMode};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
@@ -52,7 +52,7 @@ mod rearm;
 pub struct KeyboardSpec {
     /// Settings adoption may change this without cycling an unchanged hardware
     /// target.
-    pub config_key: String,
+    pub config_key: ConfigKey,
     /// HID++ route of the keyboard.
     pub route: DeviceRoute,
     /// As inventory last saw it. Paces arming only: a running session outlives
@@ -93,7 +93,7 @@ impl KeyboardTarget {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct KeyboardDispatchPlan {
-    config_key: String,
+    config_key: ConfigKey,
     bindings: BTreeMap<ButtonId, Binding>,
     gaming_mode: GamingKeyMode,
     keys: KeyboardWanted,

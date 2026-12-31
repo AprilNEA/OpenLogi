@@ -41,7 +41,7 @@ use openlogi_agent_core::watchers::input_monitoring::InputMonitoring;
 use openlogi_agent_core::watchers::inventory::{InventoryEvent, InventoryRefresh};
 use openlogi_agent_core::watchers::light::LightEvent;
 use openlogi_agent_core::watchers::shutdown::StopOutcome;
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_hook::Hook;
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
@@ -348,7 +348,7 @@ impl Armed {
                 }
                 Some(request) = running.inputs.triggers.recv() => match request {
                     ActionRequest::ShowActionsRing { device_key } => {
-                        running.begin_action_ring(device_key.as_deref()).await;
+                        running.begin_action_ring(device_key.as_ref()).await;
                     }
                     ActionRequest::ActionsRingTriggerReleased => running.release_action_ring(),
                     ActionRequest::TurnKeypadPage { device_key, turn } => {
@@ -356,14 +356,14 @@ impl Armed {
                             .orchestrator
                             .lock()
                             .await
-                            .turn_keypad_page(device_key.as_deref(), turn);
+                            .turn_keypad_page(device_key.as_ref(), turn);
                     }
                     ActionRequest::SwitchHost { device_key, slot } => {
                         running
                             .orchestrator
                             .lock()
                             .await
-                            .switch_host_for_action(device_key.as_deref(), slot);
+                            .switch_host_for_action(device_key.as_ref(), slot);
                     }
                     ActionRequest::SettingsWritten { route } => {
                         running
@@ -614,7 +614,7 @@ impl Running {
         }
     }
 
-    async fn begin_action_ring(&self, device_key: Option<&str>) {
+    async fn begin_action_ring(&self, device_key: Option<&ConfigKey>) {
         // A second trigger press while the ring is showing closes it.
         if let Some(dismissed) = self.inputs.ring.dismiss_active() {
             self.ring_haptics.end_session(dismissed);

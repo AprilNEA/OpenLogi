@@ -26,7 +26,7 @@ use super::ipc::{
     ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
 use crate::state::{
-    AppState, DeviceKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
+    AppState, ConfigKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
 };
 
 const ROOT: &str = "device-read";
@@ -39,7 +39,7 @@ pub(super) const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
 
 type Cached<T> = Option<Arc<T>>;
 type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
-type Reads<T> = BTreeMap<DeviceKey, DeviceRead<T>>;
+type Reads<T> = BTreeMap<ConfigKey, DeviceRead<T>>;
 
 /// A setting [`DeviceReads`] reads, identified by the value the device
 /// answers with.
@@ -61,7 +61,7 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 
     fn request(route: DeviceRoute, reply: Reply<Self>) -> Command;
 
-    fn changed(key: DeviceKey) -> StateEvent;
+    fn changed(key: ConfigKey) -> StateEvent;
 
     /// A permanent error is not retried and shows the setting as unsupported.
     fn is_permanent(error: &WriteError) -> bool {
@@ -76,7 +76,7 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
     /// query was started to confirm.
     fn answered(
         _state: &mut AppState,
-        _key: &DeviceKey,
+        _key: &ConfigKey,
         _query: &QueryState<Cached<Self>, WriteError>,
         _confirms: Option<WriteId>,
     ) {
@@ -103,7 +103,7 @@ impl DeviceSetting for DpiInfo {
         ReadDpi { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::DpiChanged(key)
     }
 
@@ -116,7 +116,7 @@ impl DeviceSetting for DpiInfo {
 
     fn answered(
         state: &mut AppState,
-        key: &DeviceKey,
+        key: &ConfigKey,
         _query: &QueryState<Cached<Self>, WriteError>,
         _confirms: Option<WriteId>,
     ) {
@@ -148,13 +148,13 @@ impl DeviceSetting for SmartShiftStatus {
         ReadSmartShift { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::SmartShiftChanged(key)
     }
 
     fn answered(
         state: &mut AppState,
-        key: &DeviceKey,
+        key: &ConfigKey,
         query: &QueryState<Cached<Self>, WriteError>,
         confirms: Option<WriteId>,
     ) {
@@ -186,7 +186,7 @@ impl DeviceSetting for FnLockState {
         ReadFnLock { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::FnLockChanged(key)
     }
 }
@@ -211,7 +211,7 @@ impl DeviceSetting for ReportRateInfo {
         ReadReportRate { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::ReportRateChanged(key)
     }
 }
@@ -236,7 +236,7 @@ impl DeviceSetting for PointerSpeed {
         ReadPointerSpeed { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::PointerSpeedChanged(key)
     }
 }
@@ -261,7 +261,7 @@ impl DeviceSetting for SidetoneLevel {
         ReadSidetone { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::SidetoneChanged(key)
     }
 }
@@ -286,7 +286,7 @@ impl DeviceSetting for ForceSensingInfo {
         ReadForceSensing { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::ForceSensingChanged(key)
     }
 }
@@ -311,7 +311,7 @@ impl DeviceSetting for BacklightState {
         ReadBacklight { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::BacklightChanged(key)
     }
 
@@ -342,7 +342,7 @@ impl DeviceSetting for EasySwitchHosts {
         ReadEasySwitchHosts { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::EasySwitchChanged(key)
     }
 
@@ -377,7 +377,7 @@ impl DeviceSetting for OnboardState {
         ReadOnboard { route, reply }.into()
     }
 
-    fn changed(key: DeviceKey) -> StateEvent {
+    fn changed(key: ConfigKey) -> StateEvent {
         StateEvent::OnboardChanged(key)
     }
 }
@@ -497,7 +497,7 @@ impl DeviceReads {
 
     pub(crate) fn ensure<T: DeviceSetting>(
         &mut self,
-        key: DeviceKey,
+        key: ConfigKey,
         route: DeviceRoute,
         commands: mpsc::UnboundedSender<Command>,
         cx: &mut Context<AppState>,
@@ -513,7 +513,7 @@ impl DeviceReads {
 
     pub(crate) fn confirm_smartshift(
         &mut self,
-        key: DeviceKey,
+        key: ConfigKey,
         route: DeviceRoute,
         write_id: WriteId,
         commands: mpsc::UnboundedSender<Command>,
@@ -526,7 +526,7 @@ impl DeviceReads {
     /// device afresh.
     fn subscribe<T: DeviceSetting>(
         &mut self,
-        key: DeviceKey,
+        key: ConfigKey,
         route: DeviceRoute,
         confirms: Option<WriteId>,
         commands: mpsc::UnboundedSender<Command>,
@@ -587,7 +587,7 @@ impl DeviceReads {
     }
 
     #[must_use]
-    pub(crate) fn load<T: DeviceSetting>(&self, key: &DeviceKey) -> Option<&Load<Arc<T>>> {
+    pub(crate) fn load<T: DeviceSetting>(&self, key: &ConfigKey) -> Option<&Load<Arc<T>>> {
         T::reads(self).get(key).map(|read| &read.load)
     }
 
@@ -597,7 +597,7 @@ impl DeviceReads {
     /// An answer from a route the device has since left still holds, because
     /// the value belongs to the device. A report rate depends on the
     /// connection and goes through [`Self::set_report_rate_ready`] instead.
-    pub(crate) fn set_ready<T: DeviceSetting<Writes = ()>>(&mut self, key: &DeviceKey, value: T) {
+    pub(crate) fn set_ready<T: DeviceSetting<Writes = ()>>(&mut self, key: &ConfigKey, value: T) {
         let value = Arc::new(value);
         publish(self.client.as_ref(), key, Some(value.clone()));
         if let Some(read) = T::reads_mut(self).get_mut(key) {
@@ -608,13 +608,13 @@ impl DeviceReads {
     /// For after a write the device refused, or a change it announced, when the
     /// shown value is no longer known to be its own. The last value stays on
     /// screen while it answers.
-    pub(crate) fn refresh<T: DeviceSetting>(&mut self, key: &DeviceKey) {
+    pub(crate) fn refresh<T: DeviceSetting>(&mut self, key: &ConfigKey) {
         if let Some(read) = T::reads_mut(self).get_mut(key) {
             read.query.revalidate();
         }
     }
 
-    pub(crate) fn retry<T: DeviceSetting>(&mut self, key: &DeviceKey) {
+    pub(crate) fn retry<T: DeviceSetting>(&mut self, key: &ConfigKey) {
         let Some(read) = T::reads_mut(self).get_mut(key) else {
             return;
         };
@@ -626,7 +626,7 @@ impl DeviceReads {
 
     /// SmartShift's failure may also be a write's, which
     /// [`AppState::retry_smartshift`] settles, so call that first.
-    pub(crate) fn retry_failed(&mut self, key: &DeviceKey) {
+    pub(crate) fn retry_failed(&mut self, key: &ConfigKey) {
         for_each_setting!(Setting => {
             if matches!(self.load::<Setting>(key), Some(Load::Failed(_))) {
                 self.retry::<Setting>(key);
@@ -636,7 +636,7 @@ impl DeviceReads {
 
     fn update<T: DeviceSetting>(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         flight: u64,
         load: Load<Arc<T>>,
     ) -> bool {
@@ -657,7 +657,7 @@ impl DeviceReads {
         true
     }
 
-    fn forget<T: DeviceSetting>(&mut self, key: &DeviceKey) {
+    fn forget<T: DeviceSetting>(&mut self, key: &ConfigKey) {
         if let Some(read) = T::reads_mut(self).remove(key) {
             drop(read);
             // Publishing `None` fences the old flight: whatever it answers is
@@ -670,14 +670,14 @@ impl DeviceReads {
         }
     }
 
-    pub(crate) fn remove(&mut self, key: &DeviceKey) {
+    pub(crate) fn remove(&mut self, key: &ConfigKey) {
         for_each_setting!(Setting => self.forget::<Setting>(key));
     }
 
-    pub(crate) fn retain_present(&mut self, present: impl Fn(&str) -> bool) {
+    pub(crate) fn retain_present(&mut self, present: impl Fn(&ConfigKey) -> bool) {
         let mut keys = BTreeSet::new();
         for_each_setting!(Setting => keys.extend(Setting::reads(self).keys().cloned()));
-        for key in keys.into_iter().filter(|key| !present(key.as_str())) {
+        for key in keys.into_iter().filter(|key| !present(key)) {
             self.remove(&key);
         }
     }
@@ -686,7 +686,7 @@ impl DeviceReads {
     /// [`PairedDevice::settings_revision`]).
     ///
     /// [`PairedDevice::settings_revision`]: openlogi_core::device::PairedDevice::settings_revision
-    pub(crate) fn revalidate_device_settings(&mut self, key: &DeviceKey) {
+    pub(crate) fn revalidate_device_settings(&mut self, key: &ConfigKey) {
         self.refresh::<DpiInfo>(key);
         if self.smartshift.contains_key(key)
             && let Some(client) = &self.client
@@ -713,7 +713,7 @@ impl DeviceReads {
 
     /// Only a ready reading takes the value, because the supported values come from
     /// the device's own read.
-    pub(crate) fn set_dpi_current(&mut self, key: &DeviceKey, current: Dpi) {
+    pub(crate) fn set_dpi_current(&mut self, key: &ConfigKey, current: Dpi) {
         let Some(Load::Ready(info)) = self.load::<DpiInfo>(key) else {
             return;
         };
@@ -732,7 +732,7 @@ impl DeviceReads {
     /// only the read subscribed on `route` takes it.
     pub(crate) fn set_report_rate_ready(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         info: ReportRateInfo,
     ) -> bool {
@@ -744,7 +744,7 @@ impl DeviceReads {
     }
 
     /// `route` is the connection a refused write went out on.
-    pub(crate) fn refresh_report_rate(&mut self, key: &DeviceKey, route: &DeviceRoute) -> bool {
+    pub(crate) fn refresh_report_rate(&mut self, key: &ConfigKey, route: &DeviceRoute) -> bool {
         if !self.report_rate_is_on(key, route) {
             return false;
         }
@@ -752,7 +752,7 @@ impl DeviceReads {
         true
     }
 
-    fn report_rate_is_on(&self, key: &DeviceKey, route: &DeviceRoute) -> bool {
+    fn report_rate_is_on(&self, key: &ConfigKey, route: &DeviceRoute) -> bool {
         self.report_rate
             .get(key)
             .is_some_and(|read| read.route == *route)
@@ -768,7 +768,7 @@ impl DeviceReads {
     /// taken for a click on what is already shown.
     pub(crate) fn begin_backlight_write(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         change: BacklightChange,
         shown: BacklightState,
@@ -794,7 +794,7 @@ impl DeviceReads {
     /// predate another client's write.
     pub(crate) fn finish_backlight_write(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         write: WriteId,
         read_back: Option<BacklightState>,
@@ -836,7 +836,7 @@ impl DeviceReads {
     /// in, so the answer to an earlier rename cannot hide a later one.
     pub(crate) fn begin_host_rename(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         slot: u8,
         name: &str,
@@ -864,7 +864,7 @@ impl DeviceReads {
     /// takes the answer, and an answer older than one already taken is dropped.
     pub(crate) fn finish_host_rename(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
         write: WriteId,
         result: Result<EasySwitchHosts, WriteError>,
@@ -901,7 +901,7 @@ impl DeviceReads {
     }
 
     #[must_use]
-    pub(crate) fn host_rename_refusal(&self, key: &DeviceKey) -> Option<&HostRenameRefusal> {
+    pub(crate) fn host_rename_refusal(&self, key: &ConfigKey) -> Option<&HostRenameRefusal> {
         self.easy_switch
             .get(key)
             .and_then(|read| read.writes.as_ref())
@@ -922,12 +922,12 @@ impl DeviceReads {
     }
 }
 
-fn query_key<T: DeviceSetting>(key: &DeviceKey) -> (&'static str, &'static str, String) {
+fn query_key<T: DeviceSetting>(key: &ConfigKey) -> (&'static str, &'static str, String) {
     (ROOT, T::KIND, key.to_string())
 }
 
 /// Discards a fetch still in flight.
-fn publish<T: DeviceSetting>(client: Option<&SwrClient>, key: &DeviceKey, value: Cached<T>) {
+fn publish<T: DeviceSetting>(client: Option<&SwrClient>, key: &ConfigKey, value: Cached<T>) {
     if let Some(client) = client {
         client.set::<_, Cached<T>, WriteError>(query_key::<T>(key), value);
     }

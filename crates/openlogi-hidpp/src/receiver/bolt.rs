@@ -114,7 +114,7 @@ pub struct Receiver {
 impl Receiver {
     /// Tries to initialize a new [`Receiver`] from a raw HID++ channel.
     pub fn new(chan: Arc<HidppChannel>) -> Result<Self, ReceiverError> {
-        if find_receiver(chan.vendor_id, chan.product_id)
+        if find_receiver(chan.usb_id())
             .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Bolt)
         {
             return Err(ReceiverError::UnknownReceiver);

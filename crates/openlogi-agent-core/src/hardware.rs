@@ -24,8 +24,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use openlogi_core::color::Rgb;
-use openlogi_core::config::Lighting;
+use openlogi_core::config::{ConfigKey, Lighting};
 use openlogi_core::device::{ReceiverUid, UnitId};
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
@@ -61,8 +62,8 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 enum TransportKey {
     Bolt(ReceiverUid),
     Unifying(ReceiverUid),
-    Direct(u16, u16),
-    RawHid(u16, u16, u16, u16, String),
+    Direct(UsbId),
+    RawHid(UsbId, HidUsage, String),
 }
 
 impl From<&DeviceRoute> for TransportKey {
@@ -73,7 +74,10 @@ impl From<&DeviceRoute> for TransportKey {
             DeviceRoute::Direct {
                 vendor_id,
                 product_id,
-            } => Self::Direct(*vendor_id, *product_id),
+            } => Self::Direct(UsbId {
+                vendor: *vendor_id,
+                product: *product_id,
+            }),
             DeviceRoute::RawHid {
                 vendor_id,
                 product_id,
@@ -81,10 +85,14 @@ impl From<&DeviceRoute> for TransportKey {
                 usage_id,
                 identity,
             } => Self::RawHid(
-                *vendor_id,
-                *product_id,
-                *usage_page,
-                *usage_id,
+                UsbId {
+                    vendor: *vendor_id,
+                    product: *product_id,
+                },
+                HidUsage {
+                    page: *usage_page,
+                    id: *usage_id,
+                },
                 identity.clone(),
             ),
         }
@@ -952,22 +960,22 @@ enum Landed {
 /// this set when it starts and again just before it writes, and does not land
 /// after the user opted out.
 #[derive(Debug, Default)]
-pub(crate) struct KeptOsLayouts(Mutex<HashSet<String>>);
+pub(crate) struct KeptOsLayouts(Mutex<HashSet<ConfigKey>>);
 
 impl KeptOsLayouts {
-    pub(crate) fn keep(&self, key: &str) {
+    pub(crate) fn keep(&self, key: &ConfigKey) {
         self.lock().insert(key.to_owned());
     }
 
-    pub(crate) fn retain(&self, still_kept: impl Fn(&str) -> bool) {
+    pub(crate) fn retain(&self, still_kept: impl Fn(&ConfigKey) -> bool) {
         self.lock().retain(|key| still_kept(key));
     }
 
-    pub(crate) fn contains(&self, key: &str) -> bool {
+    pub(crate) fn contains(&self, key: &ConfigKey) -> bool {
         self.lock().contains(key)
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashSet<String>> {
+    fn lock(&self) -> MutexGuard<'_, HashSet<ConfigKey>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -976,7 +984,7 @@ pub(crate) fn keep_os_layout_in_background(
     op: DeviceOp,
     host: HostOs,
     kept: Arc<KeptOsLayouts>,
-    key: String,
+    key: ConfigKey,
 ) {
     let index = op.route.device_index();
     op.spawn_replay(
@@ -2156,7 +2164,7 @@ mod tests {
                     "unit:00000001",
                 )
                 .expect("fixture is a physical key"),
-                config_key: "mouse",
+                config_key: &ConfigKey::legacy_model("mouse"),
                 route: route.clone(),
                 layout: None,
             },
@@ -2441,10 +2449,11 @@ mod tests {
         let node = |id: NodeId, presence: NodePresence, channel: &str| ReplayNode {
             info: NodeInfo {
                 id,
-                vendor_id: 0x046d,
-                product_id: 0xb35b,
-                usage_page: 0xff00,
-                usage_id: 0x0002,
+                usb: UsbId::logitech(0xb35b),
+                usage: HidUsage {
+                    page: 0xff00,
+                    id: 0x0002,
+                },
                 name: "Replay Mouse".to_string(),
                 manufacturer: Some("Logitech".to_string()),
                 serial_number: None,

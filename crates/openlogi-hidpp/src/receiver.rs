@@ -127,7 +127,7 @@ pub async fn write_notification_flags(
 
 /// Tries to detect the receiver present on a HID++ channel.
 pub fn detect(chan: Arc<HidppChannel>) -> Option<Receiver> {
-    match find_receiver(chan.vendor_id, chan.product_id)?.protocol {
+    match find_receiver(chan.usb_id())?.protocol {
         ReceiverProtocol::Bolt => bolt::Receiver::new(chan).ok().map(Receiver::Bolt),
         ReceiverProtocol::Unifying => unifying::Receiver::new(chan).ok().map(Receiver::Unifying),
     }

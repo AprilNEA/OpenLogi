@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use core_graphics::event::CGEventFlags;
+use openlogi_device_registry::UsbId;
 
 use super::super::KeyPhase;
 use super::keyboard::post_cg_key_phase;
@@ -183,7 +184,14 @@ impl VirtualKeyboard {
             tracing::warn!("a virtual HID keyboard is already installed");
             return None;
         }
-        let Some(device) = Device::create(PRODUCT, VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR) else {
+        let Some(device) = Device::create(
+            PRODUCT,
+            UsbId {
+                vendor: VENDOR_ID,
+                product: PRODUCT_ID,
+            },
+            REPORT_DESCRIPTOR,
+        ) else {
             tracing::info!(
                 "virtual HID keyboard unavailable (no com.apple.developer.hid.virtual.device \
                  entitlement?); synthesized keys use CGEventPost"

@@ -13,6 +13,7 @@ use futures_lite::StreamExt as _;
 use hidpp::channel::{LONG_REPORT_ID, SHORT_REPORT_ID};
 #[cfg(target_os = "windows")]
 use hidpp::{async_trait, channel::RawHidChannel};
+use openlogi_device_registry::HidUsage;
 #[cfg(target_os = "windows")]
 use tokio::sync::Mutex;
 #[cfg(target_os = "windows")]
@@ -57,49 +58,31 @@ fn endpoint_for_report_id(
 /// MX Creative Keypad.
 const LOGITECH_VENDOR_PAGE: u16 = 0xff43;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CollectionUsage {
-    page: u16,
-    id: u16,
+/// The low byte of a [`LOGITECH_VENDOR_PAGE`] collection's usage id sets one
+/// bit, and bit `n` is report `0x10 + n`:
+///
+/// - `0x0202`, `0x0602` and `0x1a02` carry the 20-byte long report `0x11`.
+/// - `0x0604` carries the 64-byte very-long report `0x12`: the wired
+///   G-series collection that OpenRGB opens as a second handle on Windows
+///   for exactly that report.
+/// - The MX Creative Keypad's `0x1a08` and `0x1a10` decode to its vendor
+///   input `0x13` (grid keys, image acknowledgements) and its vendor
+///   output `0x14` (LCD images).
+fn vendor_report_id(usage: HidUsage) -> Option<u8> {
+    let [_, report_bit] = usage.id.to_be_bytes();
+    if usage.page != LOGITECH_VENDOR_PAGE || report_bit.count_ones() != 1 {
+        return None;
+    }
+    u8::try_from(report_bit.trailing_zeros())
+        .ok()
+        .map(|bit| SHORT_REPORT_ID + bit)
 }
 
-#[cfg(target_os = "windows")]
-impl From<&DeviceInfo> for CollectionUsage {
-    fn from(info: &DeviceInfo) -> Self {
-        Self {
-            page: info.usage_page,
-            id: info.usage_id,
-        }
+fn vendor_report_beside(usage: HidUsage, long: HidUsage) -> Option<u8> {
+    if long.page != LOGITECH_VENDOR_PAGE || usage == long {
+        return None;
     }
-}
-
-impl CollectionUsage {
-    /// The low byte of a [`LOGITECH_VENDOR_PAGE`] collection's usage id sets one
-    /// bit, and bit `n` is report `0x10 + n`:
-    ///
-    /// - `0x0202`, `0x0602` and `0x1a02` carry the 20-byte long report `0x11`.
-    /// - `0x0604` carries the 64-byte very-long report `0x12`: the wired
-    ///   G-series collection that OpenRGB opens as a second handle on Windows
-    ///   for exactly that report.
-    /// - The MX Creative Keypad's `0x1a08` and `0x1a10` decode to its vendor
-    ///   input `0x13` (grid keys, image acknowledgements) and its vendor
-    ///   output `0x14` (LCD images).
-    fn vendor_report_id(self) -> Option<u8> {
-        let [_, report_bit] = self.id.to_be_bytes();
-        if self.page != LOGITECH_VENDOR_PAGE || report_bit.count_ones() != 1 {
-            return None;
-        }
-        u8::try_from(report_bit.trailing_zeros())
-            .ok()
-            .map(|bit| SHORT_REPORT_ID + bit)
-    }
-
-    fn vendor_report_beside(self, long: Self) -> Option<u8> {
-        if long.page != LOGITECH_VENDOR_PAGE || self == long {
-            return None;
-        }
-        self.vendor_report_id().filter(|&id| id > LONG_REPORT_ID)
-    }
+    vendor_report_id(usage).filter(|&id| id > LONG_REPORT_ID)
 }
 
 /// Dropping the losing reads loses no report:
@@ -427,7 +410,7 @@ fn short_collection<'a>(
     // request to a collection no other OS uses for HID++ — the likely reason
     // the headset never enumerated on Windows (#1957), while Linux, which
     // treats the interface as long-only, reads its battery.
-    if super::is_long_only_collection(long_info.usage_page, long_info.usage_id) {
+    if super::is_long_only_collection(super::hid_usage(long_info)) {
         return None;
     }
     siblings
@@ -444,11 +427,11 @@ async fn open_vendor_collections(
     long_info: &DeviceInfo,
     siblings: &[async_hid::Device],
 ) -> Vec<VendorCollection> {
-    let long = CollectionUsage::from(long_info);
+    let long = super::hid_usage(long_info);
     let mut collections = Vec::new();
     for dev in siblings {
-        let usage = CollectionUsage::from(&**dev);
-        let Some(report_id) = usage.vendor_report_beside(long) else {
+        let usage = super::hid_usage(dev);
+        let Some(report_id) = vendor_report_beside(usage, long) else {
             continue;
         };
         if let Some(collection) = VendorCollection::open(dev, report_id).await {
@@ -576,8 +559,8 @@ mod tests {
     /// The MX Creative Keypad's vendor output: LCD images.
     const KEYPAD_IMAGE_REPORT_ID: u8 = 0x14;
 
-    fn vendor(id: u16) -> CollectionUsage {
-        CollectionUsage {
+    fn vendor(id: u16) -> HidUsage {
+        HidUsage {
             page: LOGITECH_VENDOR_PAGE,
             id,
         }
@@ -641,52 +624,52 @@ mod tests {
         ];
         for (usage_id, report_id) in cases {
             assert_eq!(
-                vendor(usage_id).vendor_report_id(),
+                vendor_report_id(vendor(usage_id)),
                 report_id,
                 "usage {usage_id:#06x}"
             );
         }
         // Only the vendor page encodes a report in its usage.
-        let receiver_long = CollectionUsage {
+        let receiver_long = HidUsage {
             page: 0xff00,
             id: 0x0002,
         };
-        assert_eq!(receiver_long.vendor_report_id(), None);
+        assert_eq!(vendor_report_id(receiver_long), None);
     }
 
     #[test]
     fn only_siblings_with_a_report_beyond_hidpp_are_vendor_collections() {
         let keypad = vendor(0x1a02);
         assert_eq!(
-            vendor(0x1a08).vendor_report_beside(keypad),
+            vendor_report_beside(vendor(0x1a08), keypad),
             Some(KEYPAD_INPUT_REPORT_ID)
         );
         assert_eq!(
-            vendor(0x1a10).vendor_report_beside(keypad),
+            vendor_report_beside(vendor(0x1a10), keypad),
             Some(KEYPAD_IMAGE_REPORT_ID)
         );
         assert_eq!(
-            vendor(0x0604).vendor_report_beside(vendor(0x0602)),
+            vendor_report_beside(vendor(0x0604), vendor(0x0602)),
             Some(VERY_LONG_REPORT_ID)
         );
-        assert_eq!(keypad.vendor_report_beside(keypad), None);
-        assert_eq!(vendor(0x0601).vendor_report_beside(vendor(0x0602)), None);
+        assert_eq!(vendor_report_beside(keypad, keypad), None);
+        assert_eq!(vendor_report_beside(vendor(0x0601), vendor(0x0602)), None);
         // The keypad's consumer-control and system-control collections.
-        let consumer = CollectionUsage {
+        let consumer = HidUsage {
             page: 0x000c,
             id: 0x0001,
         };
-        let system = CollectionUsage {
+        let system = HidUsage {
             page: 0x0001,
             id: 0x0080,
         };
-        assert_eq!(consumer.vendor_report_beside(keypad), None);
-        assert_eq!(system.vendor_report_beside(keypad), None);
-        let receiver_long = CollectionUsage {
+        assert_eq!(vendor_report_beside(consumer, keypad), None);
+        assert_eq!(vendor_report_beside(system, keypad), None);
+        let receiver_long = HidUsage {
             page: 0xff00,
             id: 0x0002,
         };
-        assert_eq!(vendor(0x0604).vendor_report_beside(receiver_long), None);
+        assert_eq!(vendor_report_beside(vendor(0x0604), receiver_long), None);
     }
 
     /// `None` never delivers a report.

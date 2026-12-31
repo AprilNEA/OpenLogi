@@ -2,11 +2,10 @@
 //! swr-backed queries owned by the device-read service.
 
 use gpui::App;
-use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
+use openlogi_core::config::{ConfigKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
 use openlogi_core::hid::{DeviceRoute, SmartShiftAutoDisengage, SmartShiftStatus};
 use tracing::debug;
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::SmartShiftLoad;
 use super::{AppState, SmartShiftWriteStatus, StateEvent, WriteId};
@@ -62,7 +61,7 @@ impl SmartShiftDeviceState {
 }
 
 impl AppState {
-    pub(crate) fn retry_smartshift_read(&mut self, key: &DeviceKey) -> StateEvents {
+    pub(crate) fn retry_smartshift_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_smartshift(key);
         StateEvent::SmartShiftChanged(key.clone()).into()
     }
@@ -106,7 +105,7 @@ impl AppState {
             })
     }
 
-    pub(crate) fn smartshift_load_for(&self, key: &DeviceKey) -> SmartShiftLoad {
+    pub(crate) fn smartshift_load_for(&self, key: &ConfigKey) -> SmartShiftLoad {
         self.pointer
             .reads
             .load::<SmartShiftStatus>(key)
@@ -128,7 +127,7 @@ impl AppState {
     /// discovery, and clear any post-write confirmation banner along with it.
     /// Backs the "click to retry" affordance on a [`SmartShiftLoad::Failed`]
     /// device and on a failed write confirmation.
-    pub fn retry_smartshift(&mut self, key: &DeviceKey) {
+    pub fn retry_smartshift(&mut self, key: &ConfigKey) {
         self.pointer.reads.retry::<SmartShiftStatus>(key);
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.reset();
@@ -136,7 +135,7 @@ impl AppState {
     }
     /// The service's flight guard independently rejects callbacks from queries
     /// replaced by a newer confirmation.
-    pub(crate) fn apply_smartshift_read(&mut self, key: &DeviceKey, write_id: WriteId) {
+    pub(crate) fn apply_smartshift_read(&mut self, key: &ConfigKey, write_id: WriteId) {
         let expected = self
             .devices
             .sessions
@@ -164,7 +163,7 @@ impl AppState {
     pub(super) fn commit_smartshift(
         &mut self,
         status: SmartShiftStatus,
-    ) -> (StateEvents, Option<(DeviceKey, DeviceRoute, WriteId)>) {
+    ) -> (StateEvents, Option<(ConfigKey, DeviceRoute, WriteId)>) {
         let status = with_persistable_threshold(status);
         let events = self.for_current_device(StateEvent::SmartShiftChanged);
         let Some(record) = self.current_record() else {
@@ -172,14 +171,13 @@ impl AppState {
             return (events, None);
         };
         let key = record.device_key();
-        let persistent_key = record.persistent_config_key().map(str::to_string);
+        let persistent_key = record.persistent_config_key().cloned();
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
             self.config.edit(|config| {
-                config.set_smartshift(
-                    &persistent_key,
-                    openlogi_core::config::SmartShift::from(status),
-                );
+                config.edit_device(&persistent_key, |device| {
+                    device.smartshift = Some(openlogi_core::config::SmartShift::from(status));
+                });
             });
             if !self.persist_and_reload("SmartShift") {
                 return (events, None);
@@ -214,7 +212,7 @@ impl AppState {
         (events, confirmation)
     }
     /// Mark a post-write confirmation as failed when its reply channel closes.
-    pub fn fail_smartshift_confirm(&mut self, key: &DeviceKey, write_id: WriteId) {
+    pub fn fail_smartshift_confirm(&mut self, key: &ConfigKey, write_id: WriteId) {
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.fail_confirmation(write_id);
         }

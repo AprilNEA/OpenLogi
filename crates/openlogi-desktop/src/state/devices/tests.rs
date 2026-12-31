@@ -1,4 +1,4 @@
-use openlogi_core::config::{Config, DeviceConfig, LinkConfig};
+use openlogi_core::config::{Config, ConfigKey, DeviceConfig, LinkConfig};
 use openlogi_core::device::{
     DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
@@ -146,7 +146,10 @@ fn one_mouse_on_two_routes_is_one_record() {
     let config = Config::default();
     let records = records_from(&config, &[receiver_inventory(), cabled_inventory()]);
     assert_eq!(records.len(), 1, "got {records:#?}");
-    assert_eq!(records[0].config_key, "unit:6be9d300");
+    assert_eq!(
+        records[0].config_key,
+        ConfigKey::legacy_model("unit:6be9d300")
+    );
 }
 
 #[test]
@@ -193,7 +196,7 @@ fn an_adopted_card_takes_its_receiver_family_from_the_live_route() {
 
 pub(super) fn online_record(key: &str) -> DeviceRecord {
     DeviceRecord {
-        config_key: key.to_string(),
+        config_key: ConfigKey::legacy_model(key),
         canonical_key: None,
         persistent: true,
         route_key: key.to_string(),
@@ -281,7 +284,7 @@ fn receiver_only_config() -> Config {
     let mut config = Config::default();
     config
         .devices
-        .entry("receiver:82839805:slot:1".to_string())
+        .entry(ConfigKey::legacy_model("receiver:82839805:slot:1"))
         .or_default()
         .dpi = Some(Dpi::new(3200));
     config
@@ -294,7 +297,10 @@ fn a_receiver_paired_device_still_reads_its_pre_upgrade_entry() {
     let config = receiver_only_config();
     let records = records_from(&config, &[receiver_inventory()]);
     assert_eq!(records.len(), 1, "got {records:#?}");
-    assert_eq!(records[0].config_key, "receiver:82839805:slot:1");
+    assert_eq!(
+        records[0].config_key,
+        ConfigKey::legacy_model("receiver:82839805:slot:1")
+    );
     assert_eq!(
         records[0].canonical_key.as_deref(),
         Some("unit:6be9d300"),
@@ -320,7 +326,8 @@ fn adoption_folds_the_pre_upgrade_entry_and_converges() {
     );
     let list = build_device_list(&[receiver_inventory()], &[], &resolver, &config, &[]);
     assert_eq!(
-        list[0].config_key, "unit:6be9d300",
+        list[0].config_key,
+        ConfigKey::legacy_model("unit:6be9d300"),
         "the next build reads the canonical key"
     );
 }
@@ -377,7 +384,7 @@ fn standalone_registry_identity_is_preserved_without_hidpp_model_info() {
     assert_eq!(list[0].model_key, "raw:c901");
     // Online with a known serial: the device's own identity resolves the
     // key, transport-free — not the route-embedded `raw:…` runtime key.
-    assert_eq!(list[0].config_key, "serial:beam-1");
+    assert_eq!(list[0].config_key, ConfigKey::legacy_model("serial:beam-1"));
     assert!(list[0].asset.is_none());
 }
 
@@ -387,7 +394,10 @@ fn no_model_info_uses_receiver_slot_as_config_key() {
     let resolver = AssetResolver::new();
     let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[]);
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].config_key, "receiver:da2699e1:slot:1");
+    assert_eq!(
+        list[0].config_key,
+        ConfigKey::legacy_model("receiver:da2699e1:slot:1")
+    );
     assert_eq!(list[0].model_key, "wpid4076");
     assert!(list[0].serial_number.is_none());
     assert_eq!(list[0].unit_id, UnitId::UNKNOWN);
@@ -399,7 +409,10 @@ fn no_model_info_falls_back_to_slot_when_no_wpid() {
     let resolver = AssetResolver::new();
     let list = build_device_list(&[inv], &[], &resolver, &Config::default(), &[]);
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].config_key, "receiver:da2699e1:slot:3");
+    assert_eq!(
+        list[0].config_key,
+        ConfigKey::legacy_model("receiver:da2699e1:slot:3")
+    );
     assert_eq!(list[0].model_key, "slot3");
 }
 
@@ -419,7 +432,12 @@ fn saved_custom_name_identifies_the_device_without_replacing_its_model_name() {
     rust_i18n::set_locale("en");
     let inv = inventory_with(vec![paired_device_no_model_info(2, Some(0x4051))]);
     let mut config = Config::default();
-    config.set_device_custom_name("receiver:da2699e1:slot:2", Some("Office keyboard".into()));
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:da2699e1:slot:2"),
+        |device| {
+            device.custom_name = Some("Office keyboard".into());
+        },
+    );
 
     let list = build_device_list(&[inv], &[], &AssetResolver::new(), &config, &[]);
 
@@ -431,8 +449,8 @@ fn saved_custom_name_identifies_the_device_without_replacing_its_model_name() {
 fn offline_record_is_present_but_inert() {
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
-    let rec = offline_record("2b034", &id, &resolver);
-    assert_eq!(rec.config_key, "2b034");
+    let rec = offline_record(&ConfigKey::legacy_model("2b034"), &id, &resolver);
+    assert_eq!(rec.config_key, ConfigKey::legacy_model("2b034"));
     assert_eq!(rec.display_name, "MX Master 3S");
     assert!(!rec.is_online());
     assert!(rec.route.is_none());
@@ -452,7 +470,7 @@ fn offline_standalone_record_keeps_registry_and_physical_keys() {
         registry_model_id: Some("8c900".into()),
     };
     let record = offline_record(
-        "raw:046d:c900:ff43:0202:serial:known-light",
+        &ConfigKey::legacy_model("raw:046d:c900:ff43:0202:serial:known-light"),
         &id,
         &AssetResolver::new(),
     );
@@ -464,7 +482,7 @@ fn offline_standalone_record_keeps_registry_and_physical_keys() {
     );
     assert_eq!(
         record.config_key,
-        "raw:046d:c900:ff43:0202:serial:known-light"
+        ConfigKey::legacy_model("raw:046d:c900:ff43:0202:serial:known-light")
     );
     assert!(record.model_info.is_none());
 }
@@ -478,7 +496,11 @@ fn known_devices_are_appended_only_when_absent_from_live() {
     let resolver = AssetResolver::new();
     append_offline_known(
         &mut list,
-        [("A", &a), ("B", &b)].into_iter(),
+        [
+            (&ConfigKey::legacy_model("A"), &a),
+            (&ConfigKey::legacy_model("B"), &b),
+        ]
+        .into_iter(),
         &resolver,
         &HashSet::new(),
         &Config::default(),
@@ -486,11 +508,13 @@ fn known_devices_are_appended_only_when_absent_from_live() {
 
     assert_eq!(list.len(), 2);
     assert!(
-        list.iter().any(|r| r.config_key == "A" && r.is_online()),
+        list.iter()
+            .any(|r| r.config_key == ConfigKey::legacy_model("A") && r.is_online()),
         "the live record for A must win over its identity"
     );
     assert!(
-        list.iter().any(|r| r.config_key == "B" && !r.is_online()),
+        list.iter()
+            .any(|r| r.config_key == ConfigKey::legacy_model("B") && !r.is_online()),
         "B is added back as a persisted offline placeholder"
     );
 }
@@ -518,7 +542,10 @@ fn zero_unit_direct_inventory_is_transient() {
     );
 
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].config_key, "direct:046d:b023:unit:00000000");
+    assert_eq!(
+        list[0].config_key,
+        ConfigKey::legacy_model("direct:046d:b023:unit:00000000")
+    );
     assert!(!list[0].is_persistent());
     assert!(list[0].persistent_config_key().is_none());
 }
@@ -531,7 +558,11 @@ fn historical_zero_unit_identity_does_not_create_offline_card() {
 
     append_offline_known(
         &mut list,
-        [("direct:046d:b023:unit:00000000", &id)].into_iter(),
+        [(
+            &ConfigKey::legacy_model("direct:046d:b023:unit:00000000"),
+            &id,
+        )]
+        .into_iter(),
         &resolver,
         &HashSet::new(),
         &Config::default(),
@@ -551,8 +582,14 @@ fn same_model_physical_bluetooth_devices_remain_distinct() {
     append_offline_known(
         &mut list,
         [
-            ("direct:046d:b023:unit:01020304", &id_a),
-            ("direct:046d:b023:unit:05060708", &id_b),
+            (
+                &ConfigKey::legacy_model("direct:046d:b023:unit:01020304"),
+                &id_a,
+            ),
+            (
+                &ConfigKey::legacy_model("direct:046d:b023:unit:05060708"),
+                &id_b,
+            ),
         ]
         .into_iter(),
         &resolver,
@@ -571,7 +608,10 @@ fn persisted_selection_does_not_target_transient_identity() {
     let list = vec![stable, transient];
 
     assert_eq!(
-        pick_initial_device(&list, Some("direct:046d:b023:unit:00000000")),
+        pick_initial_device(
+            &list,
+            Some(&ConfigKey::legacy_model("direct:046d:b023:unit:00000000"))
+        ),
         0
     );
 }
@@ -583,7 +623,7 @@ fn placeholders_for_absent_receivers_are_hidden() {
     let mut list = Vec::new();
     append_offline_known(
         &mut list,
-        [("receiver:aabb:slot:1", &id)].into_iter(),
+        [(&ConfigKey::legacy_model("receiver:aabb:slot:1"), &id)].into_iter(),
         &resolver,
         &HashSet::new(),
         &Config::default(),
@@ -591,7 +631,7 @@ fn placeholders_for_absent_receivers_are_hidden() {
     assert!(list.is_empty());
     append_offline_known(
         &mut list,
-        [("receiver:aabb:slot:1", &id)].into_iter(),
+        [(&ConfigKey::legacy_model("receiver:aabb:slot:1"), &id)].into_iter(),
         &resolver,
         &HashSet::from(["aabb".into()]),
         &Config::default(),
@@ -608,14 +648,16 @@ fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
     device
         .links
         .insert("receiver:aabb:slot:1".to_string(), LinkConfig::default());
-    config.devices.insert("unit:6be9d300".to_string(), device);
+    config
+        .devices
+        .insert(ConfigKey::legacy_model("unit:6be9d300"), device);
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
 
     let mut list = Vec::new();
     append_offline_known(
         &mut list,
-        [("unit:6be9d300", &id)].into_iter(),
+        [(&ConfigKey::legacy_model("unit:6be9d300"), &id)].into_iter(),
         &resolver,
         &HashSet::new(),
         &config,
@@ -624,7 +666,7 @@ fn adopted_placeholder_is_hidden_when_its_linked_receiver_is_absent() {
 
     append_offline_known(
         &mut list,
-        [("unit:6be9d300", &id)].into_iter(),
+        [(&ConfigKey::legacy_model("unit:6be9d300"), &id)].into_iter(),
         &resolver,
         &HashSet::from(["aabb".into()]),
         &config,
@@ -644,14 +686,16 @@ fn adopted_placeholder_stays_visible_with_a_non_receiver_link_too() {
     device
         .links
         .insert("direct:046d:c08d".to_string(), LinkConfig::default());
-    config.devices.insert("unit:cafebabe".to_string(), device);
+    config
+        .devices
+        .insert(ConfigKey::legacy_model("unit:cafebabe"), device);
     let id = mouse_identity("MX Master 3S");
     let resolver = AssetResolver::new();
 
     let mut list = Vec::new();
     append_offline_known(
         &mut list,
-        [("unit:cafebabe", &id)].into_iter(),
+        [(&ConfigKey::legacy_model("unit:cafebabe"), &id)].into_iter(),
         &resolver,
         &HashSet::new(),
         &config,
@@ -676,7 +720,7 @@ fn same_model_placeholder_is_blocked_by_a_live_unit() {
     let resolver = AssetResolver::new();
     append_offline_known(
         &mut list,
-        [("0b034", &id)].into_iter(),
+        [(&ConfigKey::legacy_model("0b034"), &id)].into_iter(),
         &resolver,
         &HashSet::new(),
         &Config::default(),
@@ -694,7 +738,11 @@ fn legacy_same_model_placeholders_collapse_to_one_card() {
     let mut list = Vec::new();
     append_offline_known(
         &mut list,
-        [("0b034", &id_a), ("2b034", &id_b)].into_iter(),
+        [
+            (&ConfigKey::legacy_model("0b034"), &id_a),
+            (&ConfigKey::legacy_model("2b034"), &id_b),
+        ]
+        .into_iter(),
         &resolver,
         &HashSet::new(),
         &Config::default(),
@@ -759,8 +807,11 @@ fn webcams_are_appended_as_camera_records() {
 
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].kind, DeviceKind::Camera);
-    assert_eq!(list[0].config_key, "camera:046d:0893:serial:abc123");
-    assert_eq!(list[0].record_key(), list[0].config_key);
+    assert_eq!(
+        list[0].config_key,
+        ConfigKey::legacy_model("camera:046d:0893:serial:abc123")
+    );
+    assert_eq!(list[0].record_key(), list[0].config_key.as_str());
     assert_eq!(
         list[0].camera.as_ref().unwrap().capture_id.as_ref(),
         "0x1123000046d0893"
@@ -787,7 +838,10 @@ fn webcam_without_serial_uses_model_scoped_key() {
     let list = build_device_list(&[], &[], &resolver, &Config::default(), &[camera]);
     // Port-stable even without a serial: settings follow the model, not the
     // OS capture id (which embeds the USB location on macOS/Windows).
-    assert_eq!(list[0].config_key, "camera:046d:082d");
+    assert_eq!(
+        list[0].config_key,
+        ConfigKey::legacy_model("camera:046d:082d")
+    );
     assert_eq!(
         list[0].camera.as_ref().unwrap().capture_id.as_ref(),
         "0x14110000046d082d"
@@ -836,7 +890,10 @@ fn two_serial_less_same_model_cameras_stay_distinct() {
     let list = build_device_list(&[], &[], &resolver, &Config::default(), &[a, b]);
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].config_key, list[1].config_key);
-    assert_eq!(list[0].config_key, "camera:046d:0893");
+    assert_eq!(
+        list[0].config_key,
+        ConfigKey::legacy_model("camera:046d:0893")
+    );
     assert_ne!(list[0].inventory_key(), list[1].inventory_key());
     assert_ne!(list[0].record_key(), list[1].record_key());
     assert_ne!(list[0].camera, list[1].camera);

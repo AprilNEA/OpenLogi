@@ -45,11 +45,9 @@ fn drag_hold_capability_boundary() {
 fn a_carried_over_drag_hold_turns_off_without_raw_xy() {
     for raw_xy in [None, Some(false)] {
         let mut config = Config::default();
-        config.set_drag_hold(
-            KNOWN_MOUSE_KEY,
-            ButtonId::Back,
-            Some(HeldDrag::TwoFingerSwipe),
-        );
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.set_drag_hold(ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
+        });
         let mut state = mouse_state(raw_xy, config);
         assert!(state.drag_hold_buttons().contains_key(&ButtonId::Back));
 
@@ -57,7 +55,10 @@ fn a_carried_over_drag_hold_turns_off_without_raw_xy() {
 
         assert!(state.drag_hold_buttons().is_empty(), "{raw_xy:?}");
         assert_eq!(
-            state.config.drag_hold(KNOWN_MOUSE_KEY, ButtonId::Back),
+            state
+                .config
+                .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+                .drag_hold(ButtonId::Back),
             None
         );
     }
