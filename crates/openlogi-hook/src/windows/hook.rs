@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -25,18 +25,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::config::FunctionKey;
 
 use super::cursor::{MonitorDpi, PhysicalCursorPosition};
 use super::scroll_direction::ScrollDirection;
-use super::worker::{WorkerEvent, WorkerPhase, WorkerStatus};
+pub(crate) use super::worker::MessageThread as HookInner;
+use super::worker::{WorkerEvent, WorkerStatus, create_message_queue};
 use crate::pointer::{MotionTracking, note_activity};
 use crate::{
     ButtonId, CursorPosition, EventDisposition, ForegroundApp, HookBackend, HookError, HookEvent,
@@ -109,12 +109,6 @@ type HookCallback = Arc<dyn Fn(HookEvent) -> EventDisposition + Send + Sync + 's
 
 static CALLBACK: Mutex<Option<HookCallback>> = Mutex::new(None);
 
-pub(crate) struct HookInner {
-    thread_id: u32,
-    join: Option<thread::JoinHandle<()>>,
-    worker: Arc<WorkerStatus>,
-}
-
 pub(crate) struct Backend;
 
 impl HookBackend for Backend {
@@ -136,11 +130,7 @@ impl HookBackend for Backend {
             .recv()
             .map_err(|e| HookError::WindowsHook(format!("hook thread exited before setup: {e}")))?
         {
-            Ok(thread_id) => Ok(HookInner {
-                thread_id,
-                join: Some(join),
-                worker,
-            }),
+            Ok(thread_id) => Ok(HookInner::new(thread_id, join, worker)),
             Err(e) => {
                 let _ = join.join();
                 Err(e)
@@ -149,28 +139,11 @@ impl HookBackend for Backend {
     }
 
     fn stop(mut inner: HookInner) {
-        let previous = inner.worker.transition(WorkerEvent::StopRequested);
-        if previous == WorkerPhase::Running {
-            // SAFETY: PostThreadMessageW takes the target thread id and the message by
-            // value (no pointers); `thread_id` was returned by the hook thread's own
-            // GetCurrentThreadId, so it names a real thread with a message queue.
-            let posted = unsafe { PostThreadMessageW(inner.thread_id, WM_QUIT, 0, 0) };
-            if posted == 0 {
-                // SAFETY: GetLastError reads the calling thread's last-error code and
-                // has no preconditions.
-                let err = unsafe { GetLastError() };
-                tracing::warn!(error = err, "could not post WM_QUIT to Windows hook thread");
-            }
-        }
-        if let Some(join) = inner.join.take()
-            && let Err(e) = join.join()
-        {
-            tracing::warn!(?e, "Windows hook thread panicked while stopping");
-        }
+        inner.stop();
     }
 
     fn is_running(inner: &HookInner) -> bool {
-        inner.worker.phase().is_running()
+        inner.is_running()
     }
 
     fn frontmost_app() -> Option<ForegroundApp> {
@@ -258,22 +231,7 @@ fn hook_thread(
         }
     }
 
-    // SAFETY: GetCurrentThreadId returns the calling thread's id; no preconditions.
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let mut bootstrap_msg = MSG::default();
-    // SAFETY: `bootstrap_msg` is a live, owned MSG and a null window handle is
-    // valid (peek this thread's own queue); PM_NOREMOVE only inspects. The call
-    // forces the OS to create this thread's message queue up front, so a
-    // PostThreadMessageW from `stop` can't race queue creation and be lost.
-    unsafe {
-        PeekMessageW(
-            &raw mut bootstrap_msg,
-            std::ptr::null_mut(),
-            WM_USER,
-            WM_USER,
-            PM_NOREMOVE,
-        );
-    }
+    let thread_id = create_message_queue();
 
     // SAFETY: `mouse_proc` is a valid HOOKPROC with the matching `extern "system"`
     // signature; a null module handle plus thread id 0 install a global

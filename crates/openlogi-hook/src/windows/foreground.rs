@@ -9,15 +9,15 @@ use std::thread;
 
 use thiserror::Error;
 use windows_sys::Win32::Foundation::{GetLastError, HWND};
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_USER,
+    EVENT_SYSTEM_FOREGROUND, PostQuitMessage, PostThreadMessageW, WINEVENT_OUTOFCONTEXT, WM_APP,
 };
 
 use super::hook::{MessageLoopExit, message_loop};
-use super::worker::{NotificationLatch, WorkerEvent, WorkerPhase, WorkerStatus};
+use super::worker::{
+    MessageThread, NotificationLatch, WorkerEvent, WorkerStatus, create_message_queue,
+};
 use crate::pointer::note_activity;
 
 /// No `HWND` is carried: events queued before the initial snapshot must not
@@ -139,9 +139,7 @@ struct Ready {
 /// registration before the join completes.
 #[must_use]
 pub(crate) struct ForegroundApplicationObserver {
-    thread_id: u32,
-    join: Option<thread::JoinHandle<()>>,
-    worker: Arc<WorkerStatus>,
+    thread: MessageThread,
     failure: Arc<Mutex<Option<ForegroundApplicationObserverError>>>,
     target: Arc<CallbackTarget>,
 }
@@ -159,7 +157,7 @@ impl ForegroundApplicationObserver {
         {
             return Err(error);
         }
-        if self.worker.phase().is_running() {
+        if self.thread.is_running() {
             Ok(())
         } else {
             Err(ForegroundApplicationObserverError::WorkerStopped)
@@ -170,27 +168,7 @@ impl ForegroundApplicationObserver {
 impl Drop for ForegroundApplicationObserver {
     fn drop(&mut self) {
         clear_callback_target(&self.target);
-        let previous = self.worker.transition(WorkerEvent::StopRequested);
-        if previous == WorkerPhase::Running {
-            // SAFETY: `thread_id` came from the observer thread after it created
-            // its queue. The message carries no pointers.
-            if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) } == 0 {
-                // SAFETY: GetLastError immediately follows the failed post.
-                let code = unsafe { GetLastError() };
-                tracing::warn!(
-                    code,
-                    "could not post WM_QUIT to Windows foreground observer"
-                );
-            }
-        }
-        if let Some(join) = self.join.take()
-            && let Err(error) = join.join()
-        {
-            tracing::warn!(
-                ?error,
-                "Windows foreground observer panicked while stopping"
-            );
-        }
+        self.thread.stop();
     }
 }
 
@@ -214,9 +192,7 @@ pub(crate) fn watch_frontmost_application_activations(
 
     match ready_rx.recv() {
         Ok(Ok(ready)) => Ok(ForegroundApplicationObserver {
-            thread_id: ready.thread_id,
-            join: Some(join),
-            worker,
+            thread: MessageThread::new(ready.thread_id, join, worker),
             failure,
             target: ready.target,
         }),
@@ -237,20 +213,7 @@ fn observer_thread(
     worker: &WorkerStatus,
     failure: &Mutex<Option<ForegroundApplicationObserverError>>,
 ) {
-    // SAFETY: GetCurrentThreadId has no preconditions.
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let mut bootstrap_msg = MSG::default();
-    // SAFETY: this live MSG and null HWND inspect this thread's queue. The call
-    // creates the queue before callback ownership becomes visible to WinEvent.
-    unsafe {
-        PeekMessageW(
-            &raw mut bootstrap_msg,
-            std::ptr::null_mut(),
-            WM_USER,
-            WM_USER,
-            PM_NOREMOVE,
-        );
-    }
+    let thread_id = create_message_queue();
 
     let target = Arc::new(CallbackTarget::new(thread_id));
     if let Err(error) = claim_callback_target(&target) {
