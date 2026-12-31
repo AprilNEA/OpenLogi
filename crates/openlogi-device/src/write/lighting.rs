@@ -331,7 +331,8 @@ pub async fn release_rgb_control(
 
 /// Hand only the power-mode control and the activity events of `lease` back to
 /// the firmware on `shared`, and keep the painted lighting: the flags that the
-/// device had before the claim, plus cluster control. A host whose wake
+/// device had before the claim, plus cluster control and without power-mode
+/// control, also when an earlier process left that held. A host whose wake
 /// listener cannot run calls this, so the firmware wakes the lights by itself.
 /// `available` and the route-lock rules are those of [`release_rgb_control`].
 pub async fn release_power_control(

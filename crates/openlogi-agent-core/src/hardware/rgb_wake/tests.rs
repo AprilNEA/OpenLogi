@@ -732,6 +732,74 @@ async fn a_reload_during_a_reconnect_write_decides_the_next_wake_paint() {
     assert_eq!(keyboard.link.repaints_of(COLOR), 0, "not the old colour");
 }
 
+/// Hold the lighting lock of `route`, as a slow lighting write does, until the
+/// sender is used or dropped.
+async fn hold_route(route: &DeviceRoute) -> tokio::sync::oneshot::Sender<()> {
+    let (free, freed) = tokio::sync::oneshot::channel();
+    let (locked, held) = tokio::sync::oneshot::channel();
+    LightingJob::spawn(route, move |_| async move {
+        let _ = locked.send(());
+        let _ = freed.await;
+        Ok(())
+    })
+    .unwrap()
+    .detach();
+    bounded("the route lock", held).await.unwrap();
+    free
+}
+
+/// A keyboard that woke once and has its first repaint behind it.
+async fn woken_keyboard(name: &str) -> Keyboard {
+    let keyboard = keyboard(name).await;
+    keyboard.link.wake().await;
+    assert!(
+        until(|| keyboard.link.repaints_of(COLOR) > 0).await,
+        "no repaint"
+    );
+    bounded("the repaint to finish", SESSION.settled()).await;
+    keyboard
+}
+
+#[tokio::test]
+async fn a_colour_change_wins_over_a_repaint_that_waits_for_the_route() {
+    let keyboard = woken_keyboard("rgb-wake-queued-colour").await;
+    let free = hold_route(&keyboard.route).await;
+    keyboard.link.send_power_reset();
+    // The listener gets time to queue its repaint before the colour changes.
+    tokio::time::sleep(QUIET).await;
+    crate::hardware::set_rgb_repaint(&keyboard.route, Some(lighting(RELOADED)), true);
+    free.send(()).unwrap();
+
+    assert!(
+        until(|| keyboard.link.repaints_of(RELOADED) > 0).await,
+        "the queued repaint writes the newer colour"
+    );
+    assert_eq!(keyboard.link.repaints_of(COLOR), 1, "not the older colour");
+}
+
+#[tokio::test]
+async fn a_disable_stops_a_wake_and_a_repaint_that_wait_for_the_route() {
+    for (name, event) in [
+        (
+            "rgb-wake-queued-wake",
+            Link::send_idle_and_activity as fn(&Link),
+        ),
+        ("rgb-wake-queued-repaint", Link::send_power_reset),
+    ] {
+        let keyboard = woken_keyboard(name).await;
+        let free = hold_route(&keyboard.route).await;
+        event(&keyboard.link);
+        // The listener gets time to queue its write before the disable.
+        tokio::time::sleep(QUIET).await;
+        crate::hardware::set_rgb_repaint(&keyboard.route, Some(lighting(COLOR)), false);
+        free.send(()).unwrap();
+
+        tokio::time::sleep(QUIET).await;
+        assert_eq!(keyboard.link.full_power_writes(), 1, "{name}: no wake");
+        assert_eq!(keyboard.link.repaints_of(COLOR), 1, "{name}: no repaint");
+    }
+}
+
 #[tokio::test]
 async fn a_disabled_keyboard_parks_the_listener_until_it_is_enabled() {
     let keyboard = keyboard("rgb-wake-disabled").await;

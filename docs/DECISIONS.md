@@ -813,6 +813,10 @@ able to take it until a power cycle.
   The response does not say which mode was set: its payload is `01 00`, and a
   G915 TKL answers the agent's own full-power write the same way. So an
   unknown mode repeats the paint too.
+- **A repaint reads its colour under the route lock.** A colour change or a
+  disable sets the desired lighting before its own write queues. A wake or a
+  repaint that waited for the lock therefore acts on the newest choice, and
+  writes nothing to a device that was disabled in the meantime.
 - **The standalone CLI keeps the colour, not power control.** Leaving a
   colour set is the point of `openlogi diag lighting`, so only the agent's
   exit consumes the leases. Its claim takes `ALL_CLUSTERS` and keeps the found
@@ -820,7 +824,8 @@ able to take it until a power cycle.
   wake the lights.
 - **An agent that stops without a release leaves both bits set.** A kill
   leaves `0x8071` function 5 reading `03 06`. A later agent from this build
-  clears both control bits on its own exit, and the events stay at `06`.
+  clears both control bits on its own exit, and the events stay at `06`. When
+  its listener cannot open, it clears only the power-mode bit.
   0.9.0 keeps the flags it finds, holds `POWER_MODES` with no listener, and
   can leave a G915 TKL dark after idle.
 - **A disabled keyboard gets no wake.** Disabled devices get no hardware

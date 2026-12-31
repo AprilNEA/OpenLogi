@@ -30,6 +30,20 @@ impl Default for WakePaint {
     }
 }
 
+/// The lighting `painted` asks for now: `None` with no configured lighting, for
+/// a disabled device, and once the lease has ended.
+pub(super) fn current_paint(painted: &watch::Receiver<WakePaint>) -> Option<Lighting> {
+    if !may_wake(painted) {
+        return None;
+    }
+    painted.borrow().lighting.clone()
+}
+
+/// Whether the lease behind `painted` is still held and its device enabled.
+pub(super) fn may_wake(painted: &watch::Receiver<WakePaint>) -> bool {
+    painted.has_changed().is_ok() && painted.borrow().enabled
+}
+
 pub(crate) static SESSION: LazyLock<Leases<WeakSharedChannel, RgbControlLease, WakePaint>> =
     LazyLock::new(Leases::default);
 

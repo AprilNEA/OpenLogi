@@ -14,7 +14,7 @@ use tracing::{debug, info, warn};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::rgb_control::{SESSION, WakePaint};
+use super::rgb_control::{SESSION, WakePaint, current_paint, may_wake};
 use super::{DeviceAccess, WRITE_TIMEOUT};
 
 // why: the wake budget covers the route lock, the receiver lease and the writes, and must end before the agent wait.
@@ -120,21 +120,15 @@ async fn listen(
                     let powered = match wake {
                         RgbWake::Activity => {
                             info!(%route, "user activity after idle: waking the lighting");
-                            wake_up(&route, &channel, &access, unit).await
+                            wake_up(&route, &channel, &access, unit, &painted).await
                         }
                         RgbWake::PowerReset => {
                             info!(%route, "full power set again after the wake: painting again");
                             true
                         }
                     };
-                    if powered {
-                        // The repaint replaces this paint, so no borrow may live across it.
-                        let paint = painted.borrow_and_update().clone();
-                        if paint.enabled
-                            && let Some(lighting) = paint.lighting
-                        {
-                            repaint(&route, &access, unit, &lighting).await;
-                        }
+                    if powered && current_paint(&painted).is_some() {
+                        repaint(&route, &access, unit, &painted).await;
                     }
                 }
                 released = painted.changed() => if released.is_err() {
@@ -225,13 +219,15 @@ async fn give_power_back(
     }
 }
 
-/// Send full power to the device on `channel`, when it reports `unit`.
-/// Returns whether it went out.
+/// Send full power to the device on `channel`, when it reports `unit` and
+/// `painted` still has it enabled once the route is free. Returns whether it
+/// went out.
 async fn wake_up(
     route: &DeviceRoute,
     channel: &SharedChannel,
     access: &DeviceAccess,
     unit: Option<[u8; 4]>,
+    painted: &watch::Receiver<WakePaint>,
 ) -> bool {
     // The budget starts before the job waits for the route lock, so the whole wake ends in time.
     let deadline = tokio::time::Instant::now() + WAKE_BUDGET;
@@ -241,12 +237,18 @@ async fn wake_up(
         let registry = access.registry.clone();
         let receiver_access = access.receiver_access.clone();
         let device_io = access.device_io.clone();
+        let painted = painted.clone();
         move |_| async move {
             let _lease = tokio::time::timeout_at(deadline, receiver_access.acquire_for_io(&route))
                 .await
                 .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
                     operation: HidppOperation::Lighting,
                 })?;
+            if !may_wake(&painted) {
+                return Err(openlogi_hid::WriteError::WriteSuperseded {
+                    operation: HidppOperation::Lighting,
+                });
+            }
             wake_rgb(&channel, unit, deadline, || {
                 device_io.allows_io() && registry.is_current(&channel)
             })
@@ -269,21 +271,25 @@ async fn wake_up(
     }
 }
 
-/// Write `lighting` again, as any lighting write: full power alone shows the
-/// onboard effect, not the colours the agent painted. Refused once the agent
-/// is leaving.
+/// Write the lighting of `painted` again, as any lighting write: full power
+/// alone shows the onboard effect, not the colours the agent painted. The
+/// write reads `painted` itself, so a colour change or a disable that comes
+/// while it waits wins. Refused once the agent is leaving.
 async fn repaint(
     route: &DeviceRoute,
     access: &DeviceAccess,
     unit: Option<[u8; 4]>,
-    lighting: &openlogi_core::config::Lighting,
+    painted: &watch::Receiver<WakePaint>,
 ) {
-    let result = match access.op(route).repaint_lighting(lighting, unit) {
+    let result = match access.op(route).repaint_lighting(painted.clone(), unit) {
         Ok(job) => job.wait().await,
         Err(error) => Err(error),
     };
     match result {
         Ok(()) => info!(%route, "painted the lighting again after the wake"),
+        Err(openlogi_hid::WriteError::WriteSuperseded { .. }) => {
+            debug!(%route, "nothing to paint any more after the wake");
+        }
         Err(error) => warn!(%route, ?error, "could not paint the lighting again"),
     }
 }

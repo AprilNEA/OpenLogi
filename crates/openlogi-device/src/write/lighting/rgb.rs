@@ -296,9 +296,9 @@ pub(super) async fn release(
 
 /// Return only power-mode control and the activity events to the firmware,
 /// and keep cluster control and the painted lighting. The control flags are
-/// those of the device before the claim, plus [`SwControlFlags::ALL_CLUSTERS`].
-/// The firmware then dims and wakes the lights by itself. The unit-ID check
-/// of [`release`] applies.
+/// those of the device before the claim, plus [`SwControlFlags::ALL_CLUSTERS`]
+/// and always without [`SwControlFlags::POWER_MODES`]. The firmware then dims
+/// and wakes the lights by itself. The unit-ID check of [`release`] applies.
 pub(super) async fn release_power_control(
     channel: &Arc<HidppChannel>,
     index: u8,
@@ -343,7 +343,10 @@ async fn give_back(
         Handback::Everything => lease
             .control
             .difference(SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES),
-        Handback::PowerOnly => lease.control | SwControlFlags::ALL_CLUSTERS,
+        // A stale claim of a killed agent holds the power modes in the lease too.
+        Handback::PowerOnly => {
+            lease.control.difference(SwControlFlags::POWER_MODES) | SwControlFlags::ALL_CLUSTERS
+        }
     };
     feature
         .set_sw_control(control, lease.events)

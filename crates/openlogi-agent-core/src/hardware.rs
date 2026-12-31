@@ -477,26 +477,35 @@ impl DeviceOp {
             paint.lighting = Some(lighting.clone());
             paint.enabled = true;
         });
-        self.lighting_as(lighting, openlogi_hid::write::LightingClaim::Agent)
+        let lighting = lighting.clone();
+        self.lighting_as(
+            move || Some(lighting),
+            openlogi_hid::write::LightingClaim::Agent,
+        )
     }
 
     /// [`Self::lighting`] for the repaint after a wake: the write refuses with
     /// [`WriteError::DeviceNotFound`] when the device on the route does not
-    /// report `unit`, the unit ID of the claim.
+    /// report `unit`, the unit ID of the claim, and with
+    /// [`WriteError::WriteSuperseded`] when `painted` has nothing to paint by
+    /// the time the write runs.
     fn repaint_lighting(
         self,
-        lighting: &Lighting,
+        painted: tokio::sync::watch::Receiver<rgb_control::WakePaint>,
         unit: Option<[u8; 4]>,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         self.lighting_as(
-            lighting,
+            move || rgb_control::current_paint(&painted),
             openlogi_hid::write::LightingClaim::AgentRepaint { unit },
         )
     }
 
+    /// `paint` runs under the route's lighting lock. A newer write changes the
+    /// desired paint before it queues for that lock, so a repaint that waited
+    /// there either paints the newer colour or runs before the newer write.
     fn lighting_as(
         self,
-        lighting: &Lighting,
+        paint: impl FnOnce() -> Option<Lighting> + Send + 'static,
         claim: openlogi_hid::write::LightingClaim,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
@@ -511,12 +520,6 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
-        let (r, g, b) = lighting_rgb(lighting);
-        let write = openlogi_hid::write::LightingWrite {
-            method: openlogi_hid::LightingMethod::Auto,
-            color: openlogi_core::color::Rgb::new(r, g, b),
-            claim,
-        };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             let _lease =
                 tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io(&route))
@@ -528,6 +531,15 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+            let lighting = paint().ok_or(WriteError::WriteSuperseded {
+                operation: HidppOperation::Lighting,
+            })?;
+            let (r, g, b) = lighting_rgb(&lighting);
+            let write = openlogi_hid::write::LightingWrite {
+                method: openlogi_hid::LightingMethod::Auto,
+                color: openlogi_core::color::Rgb::new(r, g, b),
+                claim,
+            };
             let lease = write
                 .apply_on(
                     &channel,

@@ -7,7 +7,7 @@ use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_ch
 use crate::write::lighting::rgb::RgbControlLease;
 use crate::write::{
     HidppFeatureErrorKind, HidppOperation, LightingClaim, LightingMethod, LightingWrite,
-    WriteError, release_rgb_control,
+    WriteError, release_power_control, release_rgb_control,
 };
 use crate::{DeviceRoute, SharedChannel};
 use hidpp::feature::rgb_effects::{EventsNotificationFlags, SwControlFlags};
@@ -477,6 +477,24 @@ async fn rgb_release_hands_a_stale_power_mode_claim_to_the_firmware() {
     assert_eq!(
         control_writes(&handle.written_reports()),
         [[1, 0x03, 0x06].as_slice(), [1, 0x00, 0x06].as_slice()]
+    );
+}
+
+/// A killed agent leaves `03 06`, so the lease of the next one holds it too.
+#[tokio::test]
+async fn rgb_power_release_hands_a_stale_power_mode_claim_to_the_firmware() {
+    let (shared, handle) = device(reporting(response, 0x03, 0x06)).await;
+    let lease = write()
+        .apply_on(&shared, || false, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    release_power_control(&shared, lease, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        control_writes(&handle.written_reports()),
+        [[1, 0x03, 0x06].as_slice(), [1, 0x01, 0x06].as_slice()]
     );
 }
 
