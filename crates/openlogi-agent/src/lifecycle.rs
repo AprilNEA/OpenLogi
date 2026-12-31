@@ -844,7 +844,7 @@ impl Running {
 
     /// End after [`Self::complete_replacement`] resolved firmware
     /// ownership, so a successor starts from native device state. A handover
-    /// like [`Self::hand_over`]: the successor finds the armed session.
+    /// like `hand_over`: the successor finds the armed session.
     #[cfg(any(target_os = "macos", not(unix)))]
     fn exit_after_replacement_teardown(&mut self, reason: &str) -> ! {
         self.release_and_exit(reason, None)
