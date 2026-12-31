@@ -22,6 +22,8 @@ use tracing::warn;
 
 #[derive(Default)]
 pub(super) struct SessionOwner {
+    /// The agent is leaving, so no session starts.
+    closed: bool,
     next_id: u64,
     state: SessionState,
 }
@@ -97,6 +99,9 @@ impl SessionOwner {
     }
 
     pub(super) fn begin_admission(&mut self) -> Result<PairingSessionId, PairingCommandError> {
+        if self.closed {
+            return Err(PairingCommandError::ReceiverBusy);
+        }
         let id = PairingSessionId::new(self.next_id);
         self.step(|state| match state {
             SessionState::Idle(idle) => (SessionState::Admitting(idle.admit(id)), Ok(())),
@@ -182,6 +187,20 @@ impl SessionOwner {
         {
             *shown = None;
         }
+    }
+
+    /// An admission still waiting for the receiver is rolled back. A live session
+    /// stays, because only the watcher can restore its receiver.
+    pub(super) fn close(&mut self) {
+        self.closed = true;
+        self.step(|state| match state {
+            SessionState::Admitting(admitting) => (SessionState::Idle(admitting.roll_back()), ()),
+            other => (other, ()),
+        });
+    }
+
+    pub(super) fn reopen(&mut self) {
+        self.closed = false;
     }
 
     /// The watcher is gone, so the receiver lease goes with the session and capture
