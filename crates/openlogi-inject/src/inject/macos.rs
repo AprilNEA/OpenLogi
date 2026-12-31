@@ -330,11 +330,9 @@ fn sleep_system() {
         .arg("sleepnow")
         .spawn()
     {
-        Ok(mut child) => {
+        Ok(child) => {
             tracing::debug!("Sleep via pmset sleepnow");
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+            super::reap_in_background(child);
         }
         Err(e) => tracing::warn!(error = %e, "pmset sleepnow spawn failed"),
     }

@@ -1534,10 +1534,8 @@ fn launch_entry_with(entry: &Path, find: impl Fn(&str) -> Option<PathBuf>) -> bo
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+            Ok(child) => {
+                super::reap_in_background(child);
                 return true;
             }
             Err(error) => tracing::warn!(
@@ -1598,10 +1596,8 @@ fn spawn_first(candidates: impl IntoIterator<Item = PathBuf>) -> Spawn {
             .stderr(Stdio::null())
             .spawn()
         {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+            Ok(child) => {
+                super::reap_in_background(child);
                 return Spawn::Started(program);
             }
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {

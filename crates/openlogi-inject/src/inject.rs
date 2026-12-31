@@ -386,6 +386,15 @@ fn run_to_end(mut command: std::process::Command, kind: &'static str) {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reap_in_background(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        if let Err(error) = child.wait() {
+            tracing::warn!(%error, "could not reap child process");
+        }
+    });
+}
+
 /// No pipes: a child the command leaves running in the background then cannot
 /// keep a workflow waiting for an end of output, and output nobody reads cannot
 /// pile up in the agent.
