@@ -210,3 +210,49 @@ fn same_path_glow_refresh_repaints(cx: &mut gpui::TestAppContext) {
     visual.run_until_parked();
     assert!(matches!(snapshot(), Some((None, false))));
 }
+
+#[gpui::test]
+fn glow_cache_keeps_renders_while_a_view_draws_them(cx: &mut gpui::TestAppContext) {
+    let _glow = GLOBAL_GLOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let render = dir.path().join("front.png");
+    write_keyboard(&render, Some(20));
+    let state = state(cx, dir.path());
+    let (view, visual) = cx.add_window_view({
+        let render = render.clone();
+        move |_, _| Stage {
+            state,
+            record: super::record(DeviceKind::Keyboard, None),
+            glow: Some(render),
+            height: 300.,
+        }
+    });
+    visual.simulate_resize(size(px(720.), px(680.)));
+    for _ in 0..3 {
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+    }
+    let weak = crate::services::assets::glow_weak(&render).expect("measured glow");
+    crate::services::assets::trim_glow_cache_for_test(0);
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    let kept = crate::services::assets::glow_weak(&render).expect("live view keeps its glow");
+    assert!(std::sync::Weak::ptr_eq(&weak, &kept));
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.glow = None;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    crate::services::assets::trim_glow_cache_for_test(0);
+    visual.update(|_, cx| crate::services::assets::release_retired_glow(cx));
+    assert!(crate::services::assets::glow_snapshot(&render).is_none());
+    assert!(weak.upgrade().is_none(), "hidden view releases its glow");
+}

@@ -19,11 +19,16 @@ pub(crate) struct PreparedGlow {
 }
 
 impl PreparedGlow {
-    fn bytes(&self) -> u64 {
+    fn image_bytes(&self) -> u64 {
         self.image
             .as_ref()
             .and_then(|image| image.as_bytes(0))
             .map_or(0, |bytes| bytes.len() as u64)
+    }
+
+    fn bytes(&self) -> u64 {
+        self.image_bytes()
+            .saturating_add(super::cache::bytes::<GlowSpan>(self.spans.len()))
     }
 
     pub(crate) fn dimensions(&self) -> (f32, f32) {
@@ -79,7 +84,7 @@ impl ReadyGlows {
         self.0.push(Arc::new(prepared));
         while self.0.len() > 1
             && (self.0.len() > MAX_READY
-                || self.0.iter().map(|entry| entry.bytes()).sum::<u64>() > MAX_READY_BYTES)
+                || self.0.iter().map(|entry| entry.image_bytes()).sum::<u64>() > MAX_READY_BYTES)
         {
             let old = self.0.remove(0);
             retire([old]);
@@ -163,7 +168,36 @@ pub(crate) fn release_retired_glow(cx: &mut App) {
     }
 }
 
+fn has_retired() -> bool {
+    !lock(&RETIRED).is_empty()
+}
+
+/// Releases textures after the current window update, including that window.
+pub(super) fn release_retired_later(cx: &mut App) {
+    if has_retired() {
+        cx.defer(release_retired_glow);
+    }
+}
+
 impl PaintCache {
+    pub(super) fn bytes(&self) -> u64 {
+        match &self.state {
+            PaintState::Idle { ready } | PaintState::Building { ready, .. } => ready
+                .0
+                .iter()
+                .map(|entry| entry.bytes())
+                .fold(0, u64::saturating_add),
+            PaintState::Retired | PaintState::RetiredBuilding { .. } => 0,
+        }
+    }
+
+    pub(super) fn can_evict(&self) -> bool {
+        !matches!(
+            self.state,
+            PaintState::Building { .. } | PaintState::RetiredBuilding { .. }
+        )
+    }
+
     fn start(&mut self, key: SoftKey) -> PaintJob {
         self.last_serial += 1;
         PaintJob {
@@ -347,6 +381,7 @@ impl GlowGeometry {
                 unreachable!("a paint request only displays a glow or starts a worker")
             }
         };
+        self.sync_cache(true);
         if let Some(job) = start {
             let geometry = Arc::clone(self);
             cx.spawn(async move |cx| {
@@ -365,6 +400,7 @@ impl GlowGeometry {
                         }
                         cache.transition(PaintEvent::Completed { job, prepared })
                     };
+                    geometry.sync_cache(false);
                     let published = if let PaintEffect::Published(following) = completion {
                         next = following;
                         true
@@ -379,10 +415,64 @@ impl GlowGeometry {
                         }
                     });
                 }
+                let owner = geometry.owner.get().map(|owner| owner.0);
+                drop(geometry);
+                if let Some(owner) = owner {
+                    lock(owner).trim(None);
+                    cx.update(release_retired_glow);
+                }
             })
             .detach();
         }
         shown
+    }
+}
+
+#[cfg(test)]
+impl super::GlowGeometry {
+    pub(super) fn test_start_paint(&self, width: f32, height: f32) {
+        let key = Self::test_key(width, height);
+        assert!(matches!(
+            lock(&self.paint).transition(PaintEvent::Request(key)),
+            PaintEffect::Start { .. }
+        ));
+    }
+
+    pub(super) fn test_finish_paint(&self, width: f32, height: f32) {
+        let running = match &lock(&self.paint).state {
+            PaintState::Building { running, .. } => *running,
+            _ => panic!("no paint build is running"),
+        };
+        let prepared = self.build_prepared(Self::test_key(width, height));
+        assert!(matches!(
+            lock(&self.paint).transition(PaintEvent::Completed {
+                job: running,
+                prepared
+            }),
+            PaintEffect::Published(_)
+        ));
+    }
+
+    fn test_key(width: f32, height: f32) -> SoftKey {
+        SoftKey {
+            width: width.to_bits(),
+            height: height.to_bits(),
+            color: [255, 32, 32],
+            opacity: 0.84_f32.to_bits(),
+        }
+    }
+
+    pub(super) fn test_paint_retired(&self) -> bool {
+        matches!(lock(&self.paint).state, PaintState::Retired)
+    }
+
+    pub(super) fn test_image_bytes(&self) -> u64 {
+        match &lock(&self.paint).state {
+            PaintState::Idle { ready } | PaintState::Building { ready, .. } => {
+                ready.0.iter().map(|entry| entry.image_bytes()).sum()
+            }
+            PaintState::Retired | PaintState::RetiredBuilding { .. } => 0,
+        }
     }
 }
 
@@ -536,6 +626,8 @@ mod tests {
             path.to_path_buf(),
             super::super::GlowSlot::Ready {
                 geometry: Arc::clone(&old),
+                used: 0,
+                delivered: true,
             },
         );
         request(cx, &old, 800., 400., red);

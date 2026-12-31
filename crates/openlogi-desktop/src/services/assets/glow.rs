@@ -13,7 +13,9 @@
 //! a render that cannot be read. Measuring decodes and flood-fills a full image,
 //! so it runs in the background, once per file.
 
+mod cache;
 mod paint;
+pub(crate) use self::cache::retain_glow_for_view;
 pub(crate) use self::paint::release_retired_glow;
 
 use std::collections::HashMap;
@@ -152,6 +154,7 @@ pub(crate) struct GlowGeometry {
     /// Owned by the geometry it was built from, so no other render can hit it.
     coverage: Mutex<Option<Coverage>>,
     paint: Mutex<paint::PaintCache>,
+    owner: std::sync::OnceLock<cache::Owner>,
 }
 
 /// What reading one render's holes came to.
@@ -165,8 +168,15 @@ enum Measurement {
 
 /// Where one render's measurement stands.
 enum GlowSlot {
-    Building { ticket: u64 },
-    Ready { geometry: Arc<GlowGeometry> },
+    Building {
+        ticket: u64,
+    },
+    Ready {
+        geometry: Arc<GlowGeometry>,
+        used: u64,
+        /// Whether a view has taken this measurement.
+        delivered: bool,
+    },
     Unlit,
     Retryable,
 }
@@ -179,17 +189,33 @@ enum GlowRequest {
 
 /// Tickets are never reused, so a worker that outlives a [`Self::clear`] owns
 /// no slot.
-#[derive(Default)]
 struct GlowSlots {
     slots: HashMap<PathBuf, GlowSlot>,
     next_ticket: u64,
+    clock: u64,
+    budget: u64,
+    owner: Option<&'static GlowCache>,
 }
 
 impl GlowSlots {
     /// Answers from the slot, or hands the caller the ticket to measure under.
     fn request(&mut self, image_path: &Path) -> GlowRequest {
+        self.clock += 1;
+        if let Some(GlowSlot::Ready {
+            geometry,
+            used,
+            delivered,
+        }) = self.slots.get_mut(image_path)
+        {
+            *used = self.clock;
+            *delivered = true;
+            let geometry = Arc::clone(geometry);
+            self.trim(None);
+            return GlowRequest::Settled(Some(geometry));
+        }
+        self.trim(None);
         match self.slots.get(image_path) {
-            Some(GlowSlot::Ready { geometry }) => {
+            Some(GlowSlot::Ready { geometry, .. }) => {
                 return GlowRequest::Settled(Some(Arc::clone(geometry)));
             }
             Some(GlowSlot::Unlit) => return GlowRequest::Settled(None),
@@ -212,20 +238,30 @@ impl GlowSlots {
         if !matches!(slot, GlowSlot::Building { ticket: active } if *active == ticket) {
             return false;
         }
+        self.clock += 1;
         *slot = match measured {
-            Measurement::Lit(geometry) => GlowSlot::Ready {
-                geometry: Arc::from(geometry),
-            },
+            Measurement::Lit(geometry) => {
+                if let Some(owner) = self.owner {
+                    let _ = geometry.owner.set(cache::Owner(owner));
+                }
+                GlowSlot::Ready {
+                    geometry: Arc::from(geometry),
+                    used: self.clock,
+                    delivered: false,
+                }
+            }
             Measurement::Unlit => GlowSlot::Unlit,
             Measurement::Unreadable => GlowSlot::Retryable,
         };
-        matches!(slot, GlowSlot::Ready { .. })
+        let lit = matches!(slot, GlowSlot::Ready { .. });
+        self.trim(Some(image_path));
+        lit
     }
 
     /// Forgets every measurement and disowns the ones still running.
     fn clear(&mut self) {
         for slot in self.slots.values() {
-            if let GlowSlot::Ready { geometry } = slot {
+            if let GlowSlot::Ready { geometry, .. } = slot {
                 lock(&geometry.paint).invalidate();
             }
         }
@@ -259,7 +295,12 @@ fn request_from(
     image_path: &Path,
     cx: &mut App,
 ) -> Option<Arc<GlowGeometry>> {
-    let ticket = match lock(cache).request(image_path) {
+    let request = {
+        let mut slots = lock(cache);
+        slots.owner = Some(cache);
+        slots.request(image_path)
+    };
+    let ticket = match request {
         GlowRequest::Settled(geometry) => return geometry,
         GlowRequest::InFlight => return None,
         GlowRequest::Spawn { ticket } => ticket,
@@ -273,9 +314,12 @@ fn request_from(
                 lock(cache).finish(&image_path, ticket, measured)
             })
             .await;
-        if lit {
-            cx.update(App::refresh_windows);
-        }
+        cx.update(|cx| {
+            paint::release_retired_glow(cx);
+            if lit {
+                cx.refresh_windows();
+            }
+        });
     })
     .detach();
     None
@@ -285,7 +329,7 @@ fn request_from(
 #[cfg(test)]
 pub(crate) fn measured_aspect(image_path: &Path) -> Option<f32> {
     match lock(&GLOW_GEOMETRY_CACHE).slots.get(image_path) {
-        Some(GlowSlot::Ready { geometry }) => Some(geometry.aspect),
+        Some(GlowSlot::Ready { geometry, .. }) => Some(geometry.aspect),
         _ => None,
     }
 }
@@ -295,13 +339,31 @@ pub(crate) fn measured_aspect(image_path: &Path) -> Option<f32> {
 #[cfg(test)]
 pub(crate) fn glow_snapshot(image_path: &Path) -> Option<(Option<GlowSeg>, bool)> {
     match lock(&GLOW_GEOMETRY_CACHE).slots.get(image_path) {
-        Some(GlowSlot::Ready { geometry }) => Some((
+        Some(GlowSlot::Ready { geometry, .. }) => Some((
             geometry.segments.first().copied(),
             !lock(&geometry.paint).is_empty(),
         )),
         Some(GlowSlot::Unlit) => Some((None, false)),
         _ => None,
     }
+}
+
+/// A weak handle for checking whether a window retains a render.
+#[cfg(test)]
+pub(crate) fn glow_weak(image_path: &Path) -> Option<std::sync::Weak<GlowGeometry>> {
+    match lock(&GLOW_GEOMETRY_CACHE).slots.get(image_path) {
+        Some(GlowSlot::Ready { geometry, .. }) => Some(Arc::downgrade(geometry)),
+        _ => None,
+    }
+}
+
+/// Trims the process-wide cache as if its budget were the given size.
+#[cfg(test)]
+pub(crate) fn trim_glow_cache_for_test(budget: u64) {
+    let mut slots = lock(&GLOW_GEOMETRY_CACHE);
+    let previous = std::mem::replace(&mut slots.budget, budget);
+    slots.trim(None);
+    slots.budget = previous;
 }
 
 /// Prefers the depot's baked mask where it fits the render or the render cannot
@@ -633,6 +695,7 @@ impl GlowGeometry {
             legend_h: 0,
             coverage: Mutex::new(None),
             paint: Mutex::new(paint::PaintCache::default()),
+            owner: std::sync::OnceLock::new(),
         }
     }
 

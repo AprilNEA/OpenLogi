@@ -38,7 +38,7 @@ use super::widgets::{
 };
 use crate::features::lighting::visual as light_visual;
 use crate::services::assets::{
-    ResolvedAsset, ScaledImage, contain_fit_bounds, request_glow_geometry,
+    ResolvedAsset, ScaledImage, contain_fit_bounds, request_glow_geometry, retain_glow_for_view,
 };
 use crate::state::{AppState, DeviceRecord, ObservedConnection, RecordKey, SettingsKey};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
@@ -140,7 +140,11 @@ impl RenderOnce for KeyboardGlow {
             rgb,
         } = self;
         canvas(
-            move |_, _, cx| request_glow_geometry(&image_path, cx),
+            move |_, window, cx| {
+                let geometry = request_glow_geometry(&image_path, cx);
+                retain_glow_for_view(window, cx, &image_path, geometry.as_ref());
+                geometry
+            },
             move |bounds, geometry, window, cx| {
                 let Some(geometry) = geometry else {
                     return;
