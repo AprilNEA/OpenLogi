@@ -6,7 +6,7 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_core::hid::{
     BacklightControls, BacklightMode, BacklightState, BacklightStatus, DpiInfo, EasySwitchHosts,
-    EasySwitchSlot, ForceSensingInfo, HostConnection, PasskeyMethod, ScrollWheelMode,
+    EasySwitchSlot, ForceSensingInfo, HostConnection, HostSlot, PasskeyMethod, ScrollWheelMode,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -666,7 +666,7 @@ async fn capture_replaces_every_easy_switch_computer_name() {
     let directory = tempfile::tempdir().expect("tempdir");
     let output = directory.path().join("profile.json");
     let host = |index, name: Option<&str>, name_max_len| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -690,7 +690,7 @@ async fn capture_replaces_every_easy_switch_computer_name() {
             .find(|settings| matches!(settings.route, DeviceRoute::Bolt { slot: 1, .. }))
             .expect("mouse settings");
         settings.easy_switch = ProfileSetting::Supported(EasySwitchHosts {
-            current: Some(0),
+            current: HostSlot::new(0),
             slots: vec![
                 host(0, Some("Alice's MacBook Pro"), 24),
                 // Too short for "Computer 2": the synthetic name is cut.

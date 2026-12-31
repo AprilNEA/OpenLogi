@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::hid::HostSlot;
+
 use super::application_target::ApplicationTarget;
 use super::category::Category;
 use super::key_combo::KeyCombo;
@@ -451,11 +453,11 @@ for_each_unit_action!(derive_action_core);
 impl Action {
     /// The zero-based Easy-Switch channel this action moves its device to.
     #[must_use]
-    pub fn easy_switch_host(&self) -> Option<u8> {
+    pub fn easy_switch_host(&self) -> Option<HostSlot> {
         match self {
-            Self::EasySwitchChannel1 => Some(0),
-            Self::EasySwitchChannel2 => Some(1),
-            Self::EasySwitchChannel3 => Some(2),
+            Self::EasySwitchChannel1 => HostSlot::new(0),
+            Self::EasySwitchChannel2 => HostSlot::new(1),
+            Self::EasySwitchChannel3 => HostSlot::new(2),
             _ => None,
         }
     }

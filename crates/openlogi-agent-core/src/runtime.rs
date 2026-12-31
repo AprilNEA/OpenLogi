@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
 use openlogi_core::config::{ConfigKey, FunctionKey};
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::ModeMove;
 use tracing::{debug, info, warn};
 
@@ -120,7 +121,7 @@ pub enum ActionRequest {
         /// The pressing device.
         device_key: Option<ConfigKey>,
         /// Zero-based.
-        slot: u8,
+        slot: HostSlot,
     },
     /// The mouse broadcasts nothing for a host write, so the agent announces it
     /// and clients read the mouse's settings again instead of showing what they

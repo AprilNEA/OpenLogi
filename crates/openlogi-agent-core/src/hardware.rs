@@ -26,6 +26,7 @@ use std::time::Duration;
 use openlogi_core::color::Rgb;
 use openlogi_core::config::{ConfigKey, Lighting};
 use openlogi_core::device::{ReceiverUid, UnitId};
+use openlogi_core::hid::HostSlot;
 use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
@@ -824,7 +825,7 @@ pub fn toggle_smartshift_in_background(op: DeviceOp) {
 pub(crate) fn switch_host_in_background(
     op: DeviceOp,
     ticket: WriteTicket,
-    slot: u8,
+    slot: HostSlot,
     unit_id: UnitId,
 ) {
     let index = op.route.device_index();
@@ -840,9 +841,9 @@ pub(crate) fn switch_host_in_background(
         move |result| {
             log_outcome(index, "Easy-Switch host switch", result, |sent| {
                 if sent {
-                    info!(index, slot, "Easy-Switch host switch sent");
+                    info!(index, %slot, "Easy-Switch host switch sent");
                 } else {
-                    debug!(index, slot, "device already on the channel — nothing sent");
+                    debug!(index, %slot, "device already on the channel — nothing sent");
                 }
             });
         },

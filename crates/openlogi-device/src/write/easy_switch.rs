@@ -31,7 +31,9 @@ use hidpp::{
 use tracing::debug;
 
 use crate::SharedChannel;
-use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind};
+use openlogi_core::hid::{
+    EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, HostSlot,
+};
 
 use super::{HidppOperation, WriteError, classify_hidpp_error};
 
@@ -92,16 +94,18 @@ fn decode_name(bytes: &[u8]) -> Option<String> {
 /// earlier request, fails the read instead of joining this name.
 pub(crate) async fn read_name(
     feature: &HostsInfoFeature,
-    slot: u8,
+    slot: HostSlot,
     name_len: u8,
 ) -> Result<Option<String>, Hidpp20Error> {
     let mut bytes = Vec::with_capacity(usize::from(name_len));
     for offset in (0..name_len).step_by(HOST_NAME_CHUNK_LEN) {
         match feature
-            .get_host_friendly_name(HostIndex::Slot(slot), offset)
+            .get_host_friendly_name(HostIndex::Slot(slot.get()), offset)
             .await
         {
-            Ok(chunk) if chunk.host_index != HostIndex::Slot(slot) || chunk.offset != offset => {
+            Ok(chunk)
+                if chunk.host_index != HostIndex::Slot(slot.get()) || chunk.offset != offset =>
+            {
                 return Err(Hidpp20Error::UnsupportedResponse);
             }
             Ok(chunk) => bytes.extend_from_slice(&chunk.bytes),
@@ -113,9 +117,15 @@ pub(crate) async fn read_name(
     Ok(decode_name(&bytes))
 }
 
-async fn read_os(feature: &HostsInfoFeature, slot: u8) -> Result<Option<HostOsInfo>, Hidpp20Error> {
-    match feature.get_host_os_version(HostIndex::Slot(slot)).await {
-        Ok(version) if version.host_index != HostIndex::Slot(slot) => {
+async fn read_os(
+    feature: &HostsInfoFeature,
+    slot: HostSlot,
+) -> Result<Option<HostOsInfo>, Hidpp20Error> {
+    match feature
+        .get_host_os_version(HostIndex::Slot(slot.get()))
+        .await
+    {
+        Ok(version) if version.host_index != HostIndex::Slot(slot.get()) => {
             Err(Hidpp20Error::UnsupportedResponse)
         }
         Ok(version) => Ok(os_kind(version.os_type).map(|kind| HostOsInfo {
@@ -137,8 +147,10 @@ async fn read_hosts(
     let info = feature.get_feature_info().await.map_err(classify)?;
     let mut slots = Vec::with_capacity(usize::from(info.host_count));
     for index in 0..info.host_count {
+        let index =
+            HostSlot::new(index).ok_or_else(|| classify(Hidpp20Error::UnsupportedResponse))?;
         let host = feature
-            .get_host_info(HostIndex::Slot(index))
+            .get_host_info(HostIndex::Slot(index.get()))
             .await
             .map_err(classify)?;
         let paired = host_slot_is_paired(host);
@@ -163,7 +175,7 @@ async fn read_hosts(
     }
     Ok(EasySwitchHosts {
         current: match info.current_host {
-            HostIndex::Slot(index) if index < info.host_count => Some(index),
+            HostIndex::Slot(index) if index < info.host_count => HostSlot::new(index),
             _ => None,
         },
         slots,
@@ -173,7 +185,7 @@ async fn read_hosts(
 
 async fn write_name(
     feature: &HostsInfoFeature,
-    slot: u8,
+    slot: HostSlot,
     name_max_len: u8,
     name: &str,
 ) -> Result<(), Hidpp20Error> {
@@ -184,7 +196,7 @@ async fn write_name(
         let mut chunk = [0; HOST_NAME_CHUNK_LEN];
         chunk[..end - start].copy_from_slice(&name[start..end]);
         feature
-            .set_host_friendly_name(HostIndex::Slot(slot), offset, chunk)
+            .set_host_friendly_name(HostIndex::Slot(slot.get()), offset, chunk)
             .await?;
     }
     Ok(())
@@ -203,7 +215,7 @@ pub async fn get_easy_switch_hosts_on(
 /// [`WriteError::HostNameNotApplied`].
 pub async fn rename_easy_switch_host_on(
     shared: &SharedChannel,
-    slot: u8,
+    slot: HostSlot,
     name: &str,
 ) -> Result<EasySwitchHosts, WriteError> {
     let index = shared.device_index();
@@ -214,7 +226,7 @@ pub async fn rename_easy_switch_host_on(
         return Err(WriteError::HostSlotEmpty { slot });
     };
     if target.name.as_deref() == Some(name) {
-        debug!(index = index.get(), slot, "host name already set");
+        debug!(index = index.get(), %slot, "host name already set");
         return Ok(before);
     }
     write_name(&feature, slot, target.name_max_len, name)
@@ -228,7 +240,7 @@ pub async fn rename_easy_switch_host_on(
             actual,
         });
     }
-    debug!(index = index.get(), slot, "host name written");
+    debug!(index = index.get(), %slot, "host name written");
     Ok(after)
 }
 

@@ -143,8 +143,8 @@ fn host_tile(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let pal = theme::palette(cx);
-    let index = usize::from(slot.index);
-    let channel = slot.index + 1;
+    let index = usize::from(slot.index.get());
+    let channel = slot.index.display_number();
     let current = hosts.current == Some(slot.index);
     let renamable = hosts.can_rename && slot.paired;
     let (badge, badge_text) = if current {
@@ -260,7 +260,7 @@ fn connection_label(connection: HostConnection) -> Option<SharedString> {
 }
 
 fn refusal_text(refusal: &HostRenameRefusal) -> SharedString {
-    let channel = refusal.slot + 1;
+    let channel = refusal.slot.display_number();
     match refusal.error {
         WriteError::HostNameNotApplied { .. } => {
             tr!("device.host_rename_not_kept", channel => channel)
@@ -297,7 +297,7 @@ fn name_caption(check: NameCheck, max: usize, tried: bool) -> SharedString {
 }
 
 fn open_rename_dialog(window: &mut Window, cx: &mut App, key: ConfigKey, slot: &EasySwitchSlot) {
-    let channel = slot.index + 1;
+    let channel = slot.index.display_number();
     let index = slot.index;
     let max = usize::from(slot.name_max_len);
     let input = cx.new(|cx| {
@@ -368,7 +368,8 @@ mod tests {
     };
     use openlogi_core::config::Config;
     use openlogi_core::hid::{
-        EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, WriteError,
+        EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, HostSlot,
+        WriteError,
     };
 
     use super::{
@@ -392,7 +393,7 @@ mod tests {
 
     fn slot(index: u8, name: Option<&str>) -> EasySwitchSlot {
         EasySwitchSlot {
-            index,
+            index: HostSlot::new(index).unwrap(),
             paired: name.is_some(),
             connection: if name.is_some() {
                 HostConnection::Bluetooth
@@ -412,7 +413,7 @@ mod tests {
 
     fn hosts(can_rename: bool) -> EasySwitchHosts {
         EasySwitchHosts {
-            current: Some(0),
+            current: HostSlot::new(0),
             slots: vec![
                 slot(0, Some("A rather long workstation name")),
                 slot(1, Some("Studio")),
@@ -500,7 +501,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let refusal = HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::AgentUnavailable,
         };
         let cx = draw(cx, hosts(true), Some(refusal));
@@ -740,7 +741,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let not_kept = HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::HostNameNotApplied {
                 requested: "Studio".to_owned(),
                 actual: Some("Old".to_owned()),
@@ -751,7 +752,7 @@ mod tests {
             "The device didn't keep the new name for channel 2."
         );
         let failed = HostRenameRefusal {
-            slot: 0,
+            slot: HostSlot::new(0).unwrap(),
             error: WriteError::AgentUnavailable,
         };
         assert_eq!(

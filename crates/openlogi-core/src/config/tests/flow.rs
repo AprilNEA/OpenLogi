@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::device_order::PhysicalDeviceKey;
+use crate::hid::HostSlot;
 
 const KEY: &str = "ed25519:0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978";
 const OTHER_KEY: &str = "ed25519:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -207,7 +208,9 @@ fn value_constructors_reject_invalid_input() {
             Err(FlowConfigError::InvalidPublicKey(key.clone()))
         );
     }
-    assert_eq!(FlowHostSlot::new(2).map(FlowHostSlot::get), Ok(2));
+    let slot = FlowHostSlot::new(2).unwrap();
+    assert_eq!(slot.get(), 2);
+    assert_eq!(HostSlot::from(slot).get(), 2);
     for slot in [3, 255] {
         assert_eq!(
             FlowHostSlot::new(slot),

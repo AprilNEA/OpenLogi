@@ -18,6 +18,7 @@ use thiserror::Error;
 use super::default_true;
 use super::device::is_true;
 use crate::device_order::PhysicalDeviceKey;
+use crate::hid::HostSlot;
 
 /// Key in `peer_channels` that names this machine's own Easy-Switch slot.
 pub const SELF_CHANNEL: &str = "self";
@@ -214,7 +215,7 @@ impl fmt::Display for FlowPeerName {
 /// against the probed host count of the connected device before it switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
-pub struct FlowHostSlot(u8);
+pub struct FlowHostSlot(HostSlot);
 
 impl FlowHostSlot {
     /// Most host slots a Logitech Easy-Switch device exposes.
@@ -222,8 +223,10 @@ impl FlowHostSlot {
 
     /// Validates a 0-based slot.
     pub const fn new(slot: u8) -> Result<Self, FlowConfigError> {
-        if slot < Self::MAX_HOSTS {
-            Ok(Self(slot))
+        if let Some(host) = HostSlot::new(slot)
+            && slot < Self::MAX_HOSTS
+        {
+            Ok(Self(host))
         } else {
             Err(FlowConfigError::SlotOutOfRange(slot))
         }
@@ -232,7 +235,7 @@ impl FlowHostSlot {
     /// Returns the 0-based slot index.
     #[must_use]
     pub const fn get(self) -> u8 {
-        self.0
+        self.0.get()
     }
 }
 
@@ -245,6 +248,12 @@ impl TryFrom<u8> for FlowHostSlot {
 }
 
 impl From<FlowHostSlot> for u8 {
+    fn from(slot: FlowHostSlot) -> Self {
+        slot.get()
+    }
+}
+
+impl From<FlowHostSlot> for HostSlot {
     fn from(slot: FlowHostSlot) -> Self {
         slot.0
     }

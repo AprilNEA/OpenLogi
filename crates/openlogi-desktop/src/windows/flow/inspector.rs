@@ -11,6 +11,7 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::FlowPeerName;
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::HostSlot;
 
 use super::{
     EDGES, FlowModel, FlowView, PeerModel, caption, channel_segment, edge_label, link_dot,
@@ -175,7 +176,7 @@ fn device_row(device: &FlowDeviceRow, host: &FlowHost, pal: Palette, cx: &App) -
         _ if !device.switchable => Some(tr!("flow.device_cannot_switch")),
         (FlowHost::Peer(_), Some(config)) => Some(tr!(
             "flow.self_channel_note",
-            channel => (config.self_slot().get() + 1).to_string(),
+            channel => HostSlot::from(config.self_slot()).display_number().to_string(),
         )),
         _ => None,
     };

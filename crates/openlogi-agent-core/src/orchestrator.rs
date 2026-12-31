@@ -18,6 +18,7 @@ use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, ConfigKey, MouseProfileTarget, canonical_device_key};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
+use openlogi_core::hid::HostSlot;
 use openlogi_device_registry::UsbId;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::LockKeyChange;
@@ -214,9 +215,9 @@ impl Orchestrator {
     /// are the selected device's, so the selected device is the one that
     /// fired. A global function key reaches the hook too, but its binding
     /// never carries these actions (`Action::needs_firing_device`).
-    pub fn switch_host_for_action(&self, device_key: Option<&ConfigKey>, slot: u8) {
+    pub fn switch_host_for_action(&self, device_key: Option<&ConfigKey>, slot: HostSlot) {
         let Some(key) = device_key.or_else(|| self.current_key()) else {
-            debug!(slot, "Easy-Switch action without a device — ignored");
+            debug!(%slot, "Easy-Switch action without a device — ignored");
             return;
         };
         let Some((route, unit_id)) = self
@@ -227,15 +228,15 @@ impl Orchestrator {
         else {
             debug!(
                 %key,
-                slot, "Easy-Switch action for an offline device — ignored"
+                %slot, "Easy-Switch action for an offline device — ignored"
             );
             return;
         };
         if self.shared.linked_host_switch.request(&route, slot) {
-            info!(%key, slot, "Easy-Switch action → switching linked devices");
+            info!(%key, %slot, "Easy-Switch action → switching linked devices");
             return;
         }
-        debug!(%key, slot, "Easy-Switch action → switching host");
+        debug!(%key, %slot, "Easy-Switch action → switching host");
         let ticket = self.shared.write_orders.host_switch.request(&route);
         crate::hardware::switch_host_in_background(
             self.shared.device(&route),

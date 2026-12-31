@@ -570,7 +570,7 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
         .slots
         .iter()
         .zip(0u8..)
-        .all(|(slot, index)| slot.index == index)
+        .all(|(slot, index)| slot.index.get() == index)
     {
         return invalid("slots must be numbered 0, 1, 2, … in order".to_owned());
     }
@@ -584,7 +584,7 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
         if !slot.paired && (slot.name.is_some() || slot.os.is_some()) {
             return invalid(format!(
                 "slot {} has a name or OS but no computer",
-                slot.index
+                slot.index.get()
             ));
         }
         if let Some(name) = &slot.name
@@ -592,7 +592,8 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
         {
             return invalid(format!(
                 "slot {} name does not fit its {} bytes",
-                slot.index, slot.name_max_len
+                slot.index.get(),
+                slot.name_max_len
             ));
         }
     }
