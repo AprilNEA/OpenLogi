@@ -1,13 +1,14 @@
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, IntoElement, ParentElement,
-    Render, Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, px,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, IntoElement, ParentElement, Render,
+    Size, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, px,
 };
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_ipc::BacklightObservation;
 use openlogi_ui::color::{self, neutral};
 use tracing::debug;
 
+use crate::notice::{indicator_bounds, indicator_margin};
 use crate::platform::{self, IndicatorBackend};
 
 pub(crate) struct BacklightView {
@@ -73,7 +74,7 @@ fn relative_level(level: u8, max_level: u8) -> f32 {
 }
 
 pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
-    let bounds = Bounds::centered(None, Size::new(px(280.0), px(88.0)), cx);
+    let bounds = indicator_bounds(cx, Size::new(px(280.0), px(88.0)));
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -124,8 +125,11 @@ pub(crate) async fn present(cx: &mut AsyncApp, observation: &BacklightObservatio
         return;
     }
     if open.is_empty() {
-        let options = cx.update(window_options);
-        let opened = open_window(options, IndicatorBackend::current(), async |options| {
+        let (options, backend) = cx.update(|cx| {
+            let backend = IndicatorBackend::current(indicator_margin(cx));
+            (window_options(cx), backend)
+        });
+        let opened = open_window(options, backend, async |options| {
             let title = title.clone();
             let observation = observation.clone();
             cx.open_window(options, move |window, cx| {
@@ -157,10 +161,16 @@ mod tests {
     fn backlight_window_selection(cx: &mut gpui::TestAppContext) {
         let cases = [(IndicatorBackend::Plain, false, &["popup"][..])];
         #[cfg(target_os = "linux")]
+        let bottom_margin = px(136.0);
+        #[cfg(target_os = "linux")]
         let cases = cases.into_iter().chain([
-            (IndicatorBackend::WaylandLayerShell, false, &["layer"][..]),
             (
-                IndicatorBackend::WaylandLayerShell,
+                IndicatorBackend::WaylandLayerShell { bottom_margin },
+                false,
+                &["layer"][..],
+            ),
+            (
+                IndicatorBackend::WaylandLayerShell { bottom_margin },
                 true,
                 &["layer", "popup"][..],
             ),
@@ -188,7 +198,7 @@ mod tests {
                         assert_eq!(layer.keyboard_interactivity, KeyboardInteractivity::None);
                         assert_eq!(
                             layer.margin,
-                            Some((px(0.0), px(0.0), px(crate::notice::BOTTOM_MARGIN), px(0.0)))
+                            Some((px(0.0), px(0.0), bottom_margin, px(0.0)))
                         );
                         "layer"
                     }
