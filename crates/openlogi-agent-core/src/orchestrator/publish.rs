@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 #[cfg(test)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use openlogi_core::binding::{ButtonId, GamingButtons, GamingLayout};
@@ -23,11 +23,28 @@ use crate::flow::InventoryDevice;
 use crate::pointer_speed::SpeedMouse;
 use crate::runtime::PointerSelection;
 use crate::runtime::hook::HookMaps;
+use crate::watchers::host_switch::HostSwitchLink;
+use crate::watchers::key_display::KeyDisplaySpec;
+use crate::watchers::keyboard::KeyboardSpec;
+use crate::watchers::light::WatchedLight;
 
 use super::devices::{
     configured_dpi, host_switch_links, main_wheel_divert, saved_speed, stable_id, wheel_inverted,
 };
 use super::{AgentDevice, Orchestrator};
+
+/// Private producer halves keep the orchestrator's single-writer contract
+/// structural.
+#[derive(Default)]
+pub(super) struct Publications {
+    pub(super) capture_plans: watch::Sender<Arc<CapturePublication>>,
+    pub(super) keyboard_specs: watch::Sender<Arc<Vec<KeyboardSpec>>>,
+    pub(super) key_display_specs: watch::Sender<Arc<Vec<KeyDisplaySpec>>>,
+    pub(super) host_switch_links: watch::Sender<Arc<Vec<HostSwitchLink>>>,
+    pub(super) watched_lights: watch::Sender<Arc<Vec<WatchedLight>>>,
+    #[cfg(test)]
+    pub(super) scroll_inversion: AtomicBool,
+}
 
 impl Orchestrator {
     /// Without a pointer target, dispatch follows focus, unrevalidated.
@@ -180,7 +197,8 @@ impl Orchestrator {
         openlogi_hook::set_scroll_inversion(wanted);
         // Parallel unit tests each observe their own hook publication.
         #[cfg(test)]
-        self.published_scroll_inversion
+        self.publications
+            .scroll_inversion
             .store(wanted, Ordering::Relaxed);
     }
 
@@ -199,13 +217,16 @@ impl Orchestrator {
             "keyboard_bindings",
         );
         publish_arc_if_changed(
-            &self.host_switch_links_tx,
+            &self.publications.host_switch_links,
             host_switch_links(&self.config, &self.devices),
         );
-        publish_arc_if_changed(&self.keyboard_specs_tx, self.keyboard_specs_for());
-        publish_arc_if_changed(&self.watched_lights_tx, self.watched_lights());
+        publish_arc_if_changed(&self.publications.keyboard_specs, self.keyboard_specs_for());
+        publish_arc_if_changed(&self.publications.watched_lights, self.watched_lights());
         self.publish_lights();
-        publish_arc_if_changed(&self.key_display_specs_tx, self.key_display_specs_for());
+        publish_arc_if_changed(
+            &self.publications.key_display_specs,
+            self.key_display_specs_for(),
+        );
         self.publish_flow();
     }
 
@@ -236,7 +257,7 @@ impl Orchestrator {
     }
 
     pub(super) fn publish_capture_plans(&self) {
-        publish_arc_if_changed(&self.capture_plans_tx, self.capture_publication());
+        publish_arc_if_changed(&self.publications.capture_plans, self.capture_publication());
     }
 
     /// Preserves a device's live cycle index across rebuilds whose presets did not

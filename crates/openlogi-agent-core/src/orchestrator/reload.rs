@@ -82,7 +82,7 @@ impl Orchestrator {
                 && !enabled
                 && let Some(route) = &dev.route
             {
-                self.shared.disabled_keys_order.retire(route);
+                self.shared.write_orders.disabled_keys.retire(route);
             }
             if self.sync_disabled_keys_policy(dev)
                 && dev.online

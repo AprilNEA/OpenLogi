@@ -178,13 +178,15 @@ fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
             .expect("receiver route");
         drop(
             shared
-                .disabled_keys_order
+                .write_orders
+                .disabled_keys
                 .begin(&route, Some(DisableKeysMask::EMPTY)),
         );
         orchestrator.refresh_inventory(&previous, &[], false);
         assert_eq!(orchestrator.reapply.disabled_keys_recovery.len(), 1);
         let pending = shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .begin(&route, Some(DisableKeysMask::CAPS_LOCK));
         let ticket = pending.ticket();
         let next: Vec<_> = replacement.into_iter().collect();
@@ -227,7 +229,8 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         .clone()
         .expect("receiver route");
     let pending = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .begin(&route, Some(DisableKeysMask::EMPTY));
     let ticket = pending.ticket();
     inventory.paired[0]

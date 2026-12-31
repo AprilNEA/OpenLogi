@@ -4,6 +4,7 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use openlogi_core::config::Config;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -15,6 +16,7 @@ use tracing::warn;
 use crate::capture_plan::SharedCapturePlans;
 use crate::flow::FlowController;
 use crate::hardware::{DeviceAccess, DeviceOp, HardwareContext, WriteOrder, show_precision_led};
+use crate::observable::ObservableState;
 use crate::pointer_speed::{AppWrite, SavedSpeed};
 use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::SharedHookMaps;
@@ -26,7 +28,7 @@ use crate::watchers::keyboard::SharedKeyboardSpecs;
 use crate::watchers::light::WatchedLights;
 use crate::{DpiCycles, PointerSpeeds};
 
-use super::publish::write_value;
+use super::publish::{Publications, write_value};
 
 /// The orchestrator remains the sole producer for its watch-backed projections;
 /// consumers receive only read capabilities through this type.
@@ -74,7 +76,7 @@ pub struct SharedHandles {
     pub flow: FlowController,
     /// Shared by every device access built from these handles, so two slots of one
     /// receiver queue behind each other before either starts its response timeout.
-    pub(super) transport_turns: crate::hardware::TransportTurns,
+    transport_turns: crate::hardware::TransportTurns,
     /// Keyboard → pointing-device routes resolved from `config.toml`.
     pub host_switch_links: HostSwitchLinks,
     /// Moves a linked keyboard and its pointing devices together, for an
@@ -82,25 +84,81 @@ pub struct SharedHandles {
     pub linked_host_switch: LinkedHostSwitch,
     /// The online lights to watch for changes made on the light itself.
     pub watched_lights: WatchedLights,
-    pub(super) fn_lock_order: WriteOrder,
-    pub(super) report_rate_order: WriteOrder,
     pub(super) pointer_speeds: Arc<PointerSpeeds>,
-    pub(super) force_sensing_order: WriteOrder,
-    pub(super) sidetone_order: WriteOrder,
-    pub(super) backlight_order: WriteOrder,
-    pub(super) host_name_order: WriteOrder,
-    pub(super) host_switch_order: WriteOrder,
-    pub(super) follower_cookie_order: WriteOrder,
-    /// Saved policy and manual writes share intent identity, not retry order.
-    pub(super) disabled_keys_order: WriteOrder<Option<DisableKeysMask>>,
+    pub(super) write_orders: WriteOrders,
     /// `None` while no watcher runs.
-    pub(super) inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
+    inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
     /// The `0x0003` unit ID of the one device these handles reach; `None` for the
     /// agent's own handles, which reach whichever device is on a route.
-    pub(super) reaching: Option<[u8; 4]>,
+    reaching: Option<[u8; 4]>,
+}
+
+/// Each order numbers the writes of one setting per device, so a later request
+/// never lands before an earlier one.
+#[derive(Clone, Default)]
+pub(super) struct WriteOrders {
+    pub(super) fn_lock: WriteOrder,
+    pub(super) report_rate: WriteOrder,
+    force_sensing: WriteOrder,
+    sidetone: WriteOrder,
+    backlight: WriteOrder,
+    host_name: WriteOrder,
+    pub(super) host_switch: WriteOrder,
+    pub(super) follower_cookies: WriteOrder,
+    /// Saved policy and manual writes share intent identity, not retry order.
+    pub(super) disabled_keys: WriteOrder<Option<DisableKeysMask>>,
 }
 
 impl SharedHandles {
+    /// Every backend-dependent handle is derived from `hardware`.
+    pub(super) fn new(
+        config: &Config,
+        observable: &Arc<ObservableState>,
+        hardware: HardwareContext,
+        publications: &Publications,
+    ) -> Self {
+        let receiver_access = ReceiverAccess::default();
+        let channel_registry = ChannelRegistry::default();
+        let flow = FlowController::new(
+            &config.flow,
+            Arc::clone(observable),
+            channel_registry.clone(),
+            hardware.channel_pool(),
+            receiver_access.clone(),
+            hardware.device_io(),
+        );
+        let host_switch_links = publications.host_switch_links.subscribe();
+        Self {
+            device_io: hardware.device_io(),
+            channel_pool: hardware.channel_pool(),
+            hardware,
+            hook_maps: Arc::default(),
+            keyboard_bindings: Arc::new(RwLock::new(config.keyboard.bindings.clone())),
+            scroll_preferences: Arc::new(ScrollPreferences::new(
+                config.app_settings.smooth_scroll,
+                config.app_settings.vertical_scroll_sensitivity,
+            )),
+            dpi_cycle: Arc::default(),
+            capture_plans: publications.capture_plans.subscribe(),
+            capture_channel: Arc::default(),
+            channel_registry,
+            keyboard_specs: publications.keyboard_specs.subscribe(),
+            keyboard_channel: Arc::default(),
+            key_display_specs: publications.key_display_specs.subscribe(),
+            capture_rearm_generation: Arc::default(),
+            receiver_access,
+            flow,
+            transport_turns: crate::hardware::TransportTurns::default(),
+            linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
+            host_switch_links,
+            watched_lights: publications.watched_lights.subscribe(),
+            pointer_speeds: Arc::default(),
+            write_orders: WriteOrders::default(),
+            inventory_refresh: Arc::default(),
+            reaching: None,
+        }
+    }
+
     /// The hardware context these handles were built on.
     #[must_use]
     pub fn hardware(&self) -> HardwareContext {
@@ -223,7 +281,7 @@ impl SharedHandles {
         route: &DeviceRoute,
         fn_lock: bool,
     ) -> Result<FnLockState, WriteError> {
-        let ticket = self.fn_lock_order.request(route);
+        let ticket = self.write_orders.fn_lock.request(route);
         self.keyboard_device(route)
             .run_in_turn(
                 HidppOperation::WriteFnLock,
@@ -247,7 +305,7 @@ impl SharedHandles {
         route: &DeviceRoute,
         rate: ReportRate,
     ) -> Result<ReportRateInfo, WriteError> {
-        let ticket = self.report_rate_order.request(route);
+        let ticket = self.write_orders.report_rate.request(route);
         self.device(route)
             .run_in_turn(
                 HidppOperation::WriteReportRate,
@@ -304,7 +362,7 @@ impl SharedHandles {
         route: &DeviceRoute,
         force: u16,
     ) -> Result<ForceSensingInfo, WriteError> {
-        let ticket = self.force_sensing_order.request(route);
+        let ticket = self.write_orders.force_sensing.request(route);
         self.device(route)
             .run_in_turn(
                 HidppOperation::WriteForceSensing,
@@ -322,7 +380,7 @@ impl SharedHandles {
         route: &DeviceRoute,
         level: SidetoneLevel,
     ) -> Result<SidetoneLevel, WriteError> {
-        let ticket = self.sidetone_order.request(route);
+        let ticket = self.write_orders.sidetone.request(route);
         self.device(route)
             .run_in_turn(
                 HidppOperation::WriteSidetone,
@@ -405,7 +463,7 @@ impl SharedHandles {
         route: &DeviceRoute,
         change: BacklightChange,
     ) -> impl Future<Output = Result<BacklightState, WriteError>> + Send + 'static + use<> {
-        let ticket = self.backlight_order.request(route);
+        let ticket = self.write_orders.backlight.request(route);
         let device = self.device(route);
         async move {
             device
@@ -427,7 +485,7 @@ impl SharedHandles {
         slot: u8,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
-        let ticket = self.host_name_order.request(route);
+        let ticket = self.write_orders.host_name.request(route);
         self.device(route)
             .run_in_order(HidppOperation::RenameHost, ticket, move |c| async move {
                 openlogi_hid::rename_easy_switch_host_on(&c, slot, &name).await
@@ -445,7 +503,8 @@ impl SharedHandles {
     ) -> Result<openlogi_hid::DisableKeysState, WriteError> {
         let refresh = Arc::clone(&self.inventory_refresh);
         let pending = self
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .begin(route, Some(desired))
             .on_abandoned(move || {
                 let refresh = refresh.read().unwrap_or_else(PoisonError::into_inner);
@@ -465,7 +524,7 @@ impl SharedHandles {
         &self,
         route: &DeviceRoute,
     ) -> Result<openlogi_hid::DisableKeysState, WriteError> {
-        let reservation = self.disabled_keys_order.reserve(route);
+        let reservation = self.write_orders.disabled_keys.reserve(route);
         reservation.wait().await;
         self.keyboard_device(route)
             .run(HidppOperation::ReadDisableKeys, |channel| async move {
@@ -478,7 +537,7 @@ impl SharedHandles {
         &self,
         route: &DeviceRoute,
     ) -> Option<std::thread::JoinHandle<()>> {
-        let (desired, ticket) = self.disabled_keys_order.policy(route)?;
+        let (desired, ticket) = self.write_orders.disabled_keys.policy(route)?;
         crate::hardware::write_disabled_keys_in_background(
             self.keyboard_device(route),
             ticket,
@@ -506,7 +565,7 @@ impl SharedHandles {
     pub(super) fn write_fn_lock_in_background(&self, route: &DeviceRoute, fn_lock: bool) {
         crate::hardware::write_fn_lock_in_background(
             self.keyboard_device(route),
-            self.fn_lock_order.request(route),
+            self.write_orders.fn_lock.request(route),
             fn_lock,
         );
     }
@@ -514,7 +573,7 @@ impl SharedHandles {
     pub(super) fn write_force_sensing_in_background(&self, route: &DeviceRoute, force: u16) {
         crate::hardware::write_force_sensing_in_background(
             self.device(route),
-            self.force_sensing_order.request(route),
+            self.write_orders.force_sensing.request(route),
             force,
         );
     }

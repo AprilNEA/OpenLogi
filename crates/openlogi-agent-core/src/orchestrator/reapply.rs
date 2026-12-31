@@ -201,7 +201,10 @@ impl Orchestrator {
                     .contains_key(&stable_id(dev))
                 && let Some(route) = &dev.route
             {
-                self.shared.disabled_keys_order.finish_recovery(route);
+                self.shared
+                    .write_orders
+                    .disabled_keys
+                    .finish_recovery(route);
             }
         }
     }
@@ -330,7 +333,7 @@ impl Orchestrator {
             crate::hardware::reapply_mouse_volatile_in_background(
                 &self.shared.device(&route),
                 settings,
-                &self.shared.report_rate_order,
+                &self.shared.write_orders.report_rate,
                 &self.shared.capture_plans,
             );
         }
@@ -370,7 +373,10 @@ impl Orchestrator {
             let key = write.key;
             crate::hardware::write_follower_cookies_in_background(
                 self.shared.device(&write.follower),
-                self.shared.follower_cookie_order.request(&write.follower),
+                self.shared
+                    .write_orders
+                    .follower_cookies
+                    .request(&write.follower),
                 write.release,
                 write.link,
                 move |leads| {
@@ -449,7 +455,7 @@ impl Orchestrator {
         let Some(route) = &dev.route else {
             return false;
         };
-        self.shared.disabled_keys_order.sync_policy(
+        self.shared.write_orders.disabled_keys.sync_policy(
             route,
             dev.resolve_config_key(&self.config)
                 .and_then(|key| configured_disabled_keys(&self.config, key.as_str())),

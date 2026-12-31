@@ -171,7 +171,7 @@ impl Orchestrator {
             if let Some(route) = &old.route
                 && !devices.iter().any(|dev| same_device_lifecycle(old, dev))
             {
-                self.shared.disabled_keys_order.retire(route);
+                self.shared.write_orders.disabled_keys.retire(route);
             }
         }
         self.reapply
@@ -201,7 +201,11 @@ impl Orchestrator {
         for dev in &devices {
             if dev.online
                 && let Some(route) = &dev.route
-                && self.shared.disabled_keys_order.schedule_recovery(route)
+                && self
+                    .shared
+                    .write_orders
+                    .disabled_keys
+                    .schedule_recovery(route)
             {
                 self.reapply.start_disabled_keys_recovery(dev);
             }
