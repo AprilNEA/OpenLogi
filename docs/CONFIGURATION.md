@@ -632,9 +632,12 @@ The agent needs the desktop session's `XDG_RUNTIME_DIR` and
 `HYPRLAND_INSTANCE_SIGNATURE`. Set `OPENLOGI_OMARCHY_ACTIONS_RING=0` in the agent's
 environment to use the bundled renderer, or `OPENLOGI_OMARCHY_ACTIONS_RING=1` to
 try the Shell renderer explicitly. These overrides apply for that launch.
-Every invocation falls back to the bundled renderer when the plugin cannot
-show the ring. This includes displays smaller than the selected ring's
-330, 360, or 400 logical-pixel square.
+OpenLogi falls back to the bundled renderer when the plugin cannot show the
+ring. This includes displays smaller than the selected ring's 330, 360, or
+400 logical-pixel square. After a presentation timeout, OpenLogi uses the
+bundled renderer for two seconds before trying the Shell on the next opening.
+If the Shell connection drops while a ring is visible, the bundled renderer
+takes over the same session until its original deadline.
 
 ## Actions
 

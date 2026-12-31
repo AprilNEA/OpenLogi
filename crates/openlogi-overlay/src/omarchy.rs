@@ -29,6 +29,7 @@ const OPT_IN: &str = "OPENLOGI_OMARCHY_ACTIONS_RING";
 /// Bound startup selection and each presentation to a few display frames.
 /// Discovery or a slow Shell must leave the bundled renderer available.
 const PRESENT_TIMEOUT: Duration = Duration::from_millis(80);
+const SHELL_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_CURSOR_REPLY: u64 = 256;
 const MAX_PRESENTATION_BYTES: usize = 32 * 1024;
 const PROTOCOL_VERSION: u8 = 2;
@@ -98,6 +99,7 @@ impl Renderer {
         commands: mpsc::UnboundedSender<OverlayCommand>,
         mut pending: Option<PathBuf>,
     ) {
+        let mut retry_shell_at = Instant::now();
         let mut update = updates.recv().await;
         while let Some(current) = update {
             let Some(invocation) = current else {
@@ -107,47 +109,55 @@ impl Renderer {
                 update = updates.recv().await;
                 continue;
             };
-            // Retire a previous GPUI ring before asking the Shell to map one.
-            if native.send(None).is_err() {
-                return;
-            }
-            let deadline = Instant::now() + DISPLAY_LIFETIME;
-            let socket = tokio::select! {
-                biased;
-                newer = updates.recv() => {
-                    update = newer;
-                    continue;
-                }
-                result = time::timeout(PRESENT_TIMEOUT, self.present(&invocation)) => result,
-            };
-            let Ok(Ok(mut socket)) = socket else {
-                if native.send(Some(invocation)).is_err() {
-                    return;
-                }
-                update = updates.recv().await;
-                continue;
-            };
-            if let Some(path) = pending.take() {
-                // Presentation has already been acknowledged. The first
-                // action can proceed while the preference is written.
-                activation::remember_omarchy(path);
-            }
-            tokio::select! {
-                biased;
-                newer = updates.recv() => update = newer,
-                () = time::sleep_until(deadline) => {
-                    drop(socket);
-                    let _ = commands.send(OverlayCommand::Cancel { session_id: invocation.session_id });
-                    update = updates.recv().await;
-                }
-                finished = interact(&mut socket, &invocation, &commands) => {
-                    drop(socket);
-                    if finished.is_err() {
-                        let _ = commands.send(OverlayCommand::Cancel { session_id: invocation.session_id });
+            let session_id = invocation.session_id;
+            let started = Instant::now();
+            let show = async {
+                if started >= retry_shell_at {
+                    // Retire a previous GPUI ring before asking the Shell to map one.
+                    native.send(None).ok()?;
+                    match time::timeout(PRESENT_TIMEOUT, self.present(&invocation)).await {
+                        Ok(Ok(mut socket)) => {
+                            if let Some(path) = pending.take() {
+                                activation::remember_omarchy(path);
+                            }
+                            let result = interact(&mut socket, &invocation, &commands).await;
+                            drop(socket);
+                            if result.is_ok() {
+                                return Some(());
+                            }
+                            // A held trigger must not choose the Shell's last
+                            // slot while GPUI is opening with no highlight.
+                            commands
+                                .send(OverlayCommand::Hover {
+                                    session_id,
+                                    slot: None,
+                                })
+                                .ok()?;
+                        }
+                        // An immediate connection failure might be a plugin
+                        // that is still starting. Back off only on timeouts.
+                        Ok(Err(_)) => {}
+                        Err(_) => retry_shell_at = Instant::now() + SHELL_RETRY_DELAY,
                     }
-                    update = updates.recv().await;
                 }
-            }
+                native.send(Some(invocation)).ok()?;
+                // Keep the same display deadline after handing off to GPUI.
+                std::future::pending().await
+            };
+            update = tokio::select! {
+                biased;
+                newer = updates.recv() => newer,
+                () = time::sleep_until(started + DISPLAY_LIFETIME) => {
+                    let _ = commands.send(OverlayCommand::Cancel { session_id });
+                    Some(None)
+                }
+                finished = show => {
+                    if finished.is_none() {
+                        return;
+                    }
+                    updates.recv().await
+                }
+            };
         }
     }
 
@@ -329,6 +339,26 @@ mod tests {
         }
     }
 
+    async fn accept_presentation(hyprland: &UnixListener, shell: &UnixListener) -> UnixStream {
+        let (mut stream, _) = shell.accept().await.unwrap();
+        let (mut cursor, _) = hyprland.accept().await.unwrap();
+        let mut command = [0; 11];
+        cursor.read_exact(&mut command).await.unwrap();
+        assert_eq!(&command, b"j/cursorpos");
+        cursor.write_all(br#"{"x":0,"y":0}"#).await.unwrap();
+        drop(cursor);
+        let mut frame = Vec::new();
+        tokio::io::AsyncBufReadExt::read_until(
+            &mut tokio::io::BufReader::new(&mut stream),
+            b'\n',
+            &mut frame,
+        )
+        .await
+        .unwrap();
+        assert_eq!(frame.last(), Some(&b'\n'));
+        stream
+    }
+
     #[test]
     fn shell_uses_the_native_icons_and_hover_previews() {
         let mut sample = invocation(51);
@@ -391,37 +421,98 @@ mod tests {
         let shell = UnixListener::bind(&renderer.shell).unwrap();
         let (output, mut native) = mpsc::unbounded_channel();
         let (updates, input) = mpsc::unbounded_channel();
-        let (commands, _command_rx) = mpsc::unbounded_channel();
-        updates.send(Some(invocation(17))).unwrap();
-        let cursor_reply = async {
-            let (mut stream, _) = hyprland.accept().await.unwrap();
-            let mut command = [0; 11];
-            stream.read_exact(&mut command).await.unwrap();
-            stream.write_all(br#"{"x":0,"y":0}"#).await.unwrap();
-        };
-        let silent_peer = async {
-            let (mut stream, _) = shell.accept().await.unwrap();
-            let mut payload = Vec::new();
-            // The renderer writes a frame but receives no acknowledgement.
-            // EOF after the timeout tells the plugin to dismiss a late show.
-            stream.read_to_end(&mut payload).await.unwrap();
-            assert_eq!(payload.last(), Some(&b'\n'));
-        };
+        let (commands, mut received) = mpsc::unbounded_channel();
         let check = async {
+            updates.send(Some(invocation(17))).unwrap();
             assert_eq!(native.recv().await, Some(None));
+            let mut silent = accept_presentation(&hyprland, &shell).await;
+            // EOF tells the plugin to dismiss a late show.
+            assert_eq!(silent.read(&mut [0]).await.unwrap(), 0);
             assert_eq!(native.recv().await, Some(Some(invocation(17))));
+
+            updates.send(Some(invocation(18))).unwrap();
+            assert_eq!(native.recv().await, Some(Some(invocation(18))));
+            time::timeout(Duration::ZERO, shell.accept())
+                .await
+                .expect_err("the Shell must not receive a connection during the retry delay");
+
+            time::pause();
+            time::advance(SHELL_RETRY_DELAY).await;
+            time::resume();
+            updates.send(Some(invocation(19))).unwrap();
+            assert_eq!(native.recv().await, Some(None));
+            let mut recovered = accept_presentation(&hyprland, &shell).await;
+            recovered.write_all(b"rA").await.unwrap();
+            assert_eq!(
+                received.recv().await,
+                Some(OverlayCommand::Activate {
+                    session_id: 19,
+                    slot: ActionRingSlot::Top,
+                })
+            );
+            assert_eq!(native.try_recv(), Err(mpsc::error::TryRecvError::Empty));
             drop(updates);
         };
-        time::timeout(TEST_DEADLINE, async {
-            tokio::join!(
-                renderer.run(input, output, commands, None),
-                cursor_reply,
-                silent_peer,
-                check
-            );
+        time::timeout(TEST_DEADLINE + SHELL_RETRY_DELAY, async {
+            tokio::join!(renderer.run(input, output, commands, None), check);
         })
         .await
-        .expect("a silent renderer must not stall the native overlay");
+        .expect("a stalled Shell must yield to GPUI until it can be retried");
+    }
+
+    #[tokio::test]
+    async fn omarchy_ready_disconnect_hands_off_the_same_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let renderer = Renderer {
+            hyprland: directory.path().join("hyprland.sock"),
+            shell: directory.path().join("shell.sock"),
+        };
+        let hyprland = UnixListener::bind(&renderer.hyprland).unwrap();
+        let shell = UnixListener::bind(&renderer.shell).unwrap();
+        let (output, mut native) = mpsc::unbounded_channel();
+        let (updates, input) = mpsc::unbounded_channel();
+        let (commands, mut received) = mpsc::unbounded_channel();
+        let check = async {
+            updates.send(Some(invocation(21))).unwrap();
+            assert_eq!(native.recv().await, Some(None));
+            let mut peer = accept_presentation(&hyprland, &shell).await;
+            peer.write_all(b"r0").await.unwrap();
+            assert_eq!(
+                received.recv().await,
+                Some(OverlayCommand::Hover {
+                    session_id: 21,
+                    slot: Some(ActionRingSlot::Top),
+                })
+            );
+            time::pause();
+            time::advance(DISPLAY_LIFETIME / 2).await;
+            time::resume();
+            drop(peer);
+            assert_eq!(
+                received.recv().await,
+                Some(OverlayCommand::Hover {
+                    session_id: 21,
+                    slot: None,
+                })
+            );
+            assert_eq!(native.recv().await, Some(Some(invocation(21))));
+
+            time::pause();
+            time::advance(DISPLAY_LIFETIME / 2).await;
+            assert_eq!(
+                time::timeout(Duration::from_millis(50), received.recv())
+                    .await
+                    .unwrap(),
+                Some(OverlayCommand::Cancel { session_id: 21 })
+            );
+            assert_eq!(native.recv().await, Some(None));
+            drop(updates);
+        };
+        time::timeout(DISPLAY_LIFETIME + TEST_DEADLINE, async {
+            tokio::join!(renderer.run(input, output, commands, None), check);
+        })
+        .await
+        .expect("handoff must keep the original deadline and clear the old hover");
     }
 
     #[tokio::test]
