@@ -90,10 +90,6 @@ const MODEL_HORIZONTAL_RESERVE: f32 =
     crate::ui::theme::DETAIL_RAIL_W + super::inspector::INSPECTOR_W + 48.;
 const MODEL_MIN_CONTENT_W: f32 = 200.;
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent device capability flags, each read straight into the inspector"
-)]
 struct MouseWorkspaceData<'a> {
     asset: Option<&'a ResolvedAsset>,
     layout: Option<&'static GamingLayout>,
@@ -101,7 +97,8 @@ struct MouseWorkspaceData<'a> {
     bindings: &'a BTreeMap<ButtonId, Action>,
     gesture_maps: &'a BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     glow: Option<(Arc<GlowGeometry>, Hsla)>,
-    thumbwheel: bool,
+    /// `None` until capabilities are read; `Some(false)` means measured: no divertable wheel.
+    thumbwheel: Option<bool>,
     dpi_gestures: bool,
     virtual_thumbwheel: bool,
     drag_hold_capable: bool,
@@ -128,10 +125,11 @@ impl<'a> MouseWorkspaceData<'a> {
             glow: state
                 .current_record()
                 .and_then(|record| keyboard_glow(state, record)),
-            thumbwheel: state
-                .current_record()
-                .and_then(|record| record.capabilities)
-                .is_some_and(|capabilities| capabilities.thumbwheel),
+            thumbwheel: state.current_record().and_then(|record| {
+                record
+                    .capabilities
+                    .map(|capabilities| capabilities.thumbwheel)
+            }),
             dpi_gestures: state
                 .current_record()
                 .and_then(|record| record.capabilities)
@@ -180,7 +178,7 @@ impl<'a> MouseWorkspaceData<'a> {
             bindings: &NO_BINDINGS,
             gesture_maps: &NO_GESTURE_MAPS,
             glow: None,
-            thumbwheel: false,
+            thumbwheel: None,
             dpi_gestures: false,
             virtual_thumbwheel: false,
             drag_hold_capable: false,
@@ -410,7 +408,7 @@ impl MouseModelView {
         &self,
         asset: Option<&ResolvedAsset>,
         layout: Option<&GamingLayout>,
-        thumbwheel: bool,
+        thumbwheel: Option<bool>,
         value: impl Fn(MouseControlId) -> SharedString,
         window: &Window,
     ) -> ModelLayout {
@@ -726,7 +724,7 @@ fn model_layout(
     layout: Option<&GamingLayout>,
     room: Size<f32>,
     viewport_w: f32,
-    thumbwheel: bool,
+    thumbwheel: Option<bool>,
     values: ValueMetrics,
 ) -> ModelLayout {
     let target_h = room.height.clamp(MODEL_MIN_H, MOUSE_MODEL_SIZE.1);
@@ -834,17 +832,24 @@ fn model_size(asset: Option<&ResolvedAsset>, target_h: f32, max_w: f32) -> (f32,
     }
 }
 
+/// `thumbwheel` is the device's measured capability. Only a measured
+/// `Some(false)` removes the wheel's marker from a downloaded asset; unknown
+/// keeps it, and the fallback drawing adds it only when measured `Some(true)`.
 fn model_hotspots(
     asset: Option<&ResolvedAsset>,
     layout: Option<&GamingLayout>,
-    thumbwheel: bool,
+    thumbwheel: Option<bool>,
     (w, h): (f32, f32),
 ) -> Vec<Hotspot> {
     if let Some(a) = asset {
-        asset_hotspots_for_png(a, layout, w, h)
+        let mut hotspots = asset_hotspots_for_png(a, layout, w, h);
+        if thumbwheel == Some(false) {
+            hotspots.retain(|hotspot| hotspot.id != MouseControlId::ThumbwheelRotation);
+        }
+        hotspots
     } else {
         let scale = w / MOUSE_MODEL_SIZE.0;
-        fallback_hotspots(layout, thumbwheel)
+        fallback_hotspots(layout, thumbwheel == Some(true))
             .into_iter()
             .map(|hs| Hotspot {
                 x: hs.x * scale,

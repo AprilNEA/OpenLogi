@@ -855,8 +855,8 @@ fn active_thumbwheel_directions_highlight_the_paired_control() {
 
 #[test]
 fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
-    let without = model_hotspots(None, None, false, MOUSE_MODEL_SIZE);
-    let with = model_hotspots(None, None, true, MOUSE_MODEL_SIZE);
+    let without = model_hotspots(None, None, Some(false), MOUSE_MODEL_SIZE);
+    let with = model_hotspots(None, None, Some(true), MOUSE_MODEL_SIZE);
     assert_eq!(
         without
             .iter()
@@ -870,6 +870,50 @@ fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
             .count(),
         1
     );
+}
+
+/// A depot whose metadata marks the thumb wheel and the middle button.
+fn thumbwheel_asset() -> ResolvedAsset {
+    let metadata: openlogi_assets::Metadata = serde_json::from_str(
+        r#"{"images":[{"key":"device_buttons_image","origin":{"width":1000,"height":1000},"assignments":[
+          {"slotId":"mx_middle","slotName":"SLOT_NAME_MIDDLE_BUTTON","marker":{"x":50,"y":40}},
+          {"slotId":"mx_wheel","slotName":"SLOT_NAME_THUMBWHEEL","marker":{"x":10,"y":30}}]}]}"#,
+    )
+    .expect("metadata parses");
+    ResolvedAsset {
+        depot: "mx_test".into(),
+        display_name: "MX Test".into(),
+        kind: None,
+        image_path: "front.png".into(),
+        hero_image_path: None,
+        glow: None,
+        metadata,
+        png_width: 1000,
+        png_height: 1000,
+        side_view: None,
+    }
+}
+
+#[test]
+fn asset_drops_thumbwheel_marker_only_when_capability_is_measured_absent() {
+    let asset = thumbwheel_asset();
+    let ids = |thumbwheel| {
+        model_hotspots(Some(&asset), None, thumbwheel, MOUSE_MODEL_SIZE)
+            .into_iter()
+            .map(|hotspot| hotspot.id)
+            .collect::<Vec<_>>()
+    };
+    let middle = MouseControlId::Button(ButtonId::MiddleClick);
+    assert_eq!(
+        ids(Some(true)),
+        [middle, MouseControlId::ThumbwheelRotation]
+    );
+    assert_eq!(
+        ids(None),
+        [middle, MouseControlId::ThumbwheelRotation],
+        "unknown capabilities keep the asset's marker"
+    );
+    assert_eq!(ids(Some(false)), [middle]);
 }
 
 /// Callers hold `LOCALE_LOCK` in English: a locale change from another test
@@ -1296,7 +1340,7 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
     let g502 = GamingLayout::for_model_key("0407f");
     for widest in [80., 400.] {
-        let layout = model_layout(None, g502, room, 960., false, values(widest));
+        let layout = model_layout(None, g502, room, 960., Some(false), values(widest));
         assert_eq!(layout.labels.len(), 9);
         assert_eq!(layout.card.value_lines, 1);
         assert!(layout.mouse_h < 9. * LABEL_H, "model {}", layout.mouse_h);
@@ -1315,7 +1359,7 @@ fn a_shrunk_fallback_model_keeps_its_cards_apart() {
         None,
         size(MODEL_CONTENT_MAX_W, target_h),
         1200.,
-        false,
+        Some(false),
         values(80.),
     );
     assert!((layout.mouse_h - target_h).abs() < 0.01);
@@ -1339,7 +1383,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
         None,
         DEFAULT_ROOM,
         1256.,
-        true,
+        Some(true),
         values(WIDEST_ENGLISH_VALUE),
     );
     assert_eq!(layout.labels.len(), 6);
@@ -1367,7 +1411,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
 /// The value stands for "DPI-Voreinstellungen durchschalten" in German.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
-    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values(267.));
+    let layout = model_layout(None, None, DEFAULT_ROOM, 1256., Some(true), values(267.));
     let two_sided_w = (DEFAULT_ROOM.width - MODEL_MIN_IMAGE_W) / 2. - SIDE_GAP;
     assert!(
         (layout.card.w - two_sided_w).abs() < 0.01,
@@ -1409,7 +1453,7 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
-        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values);
+        let layout = model_layout(None, None, DEFAULT_ROOM, 1256., Some(true), values);
         let wrapped = window
             .text_system()
             .shape_text(

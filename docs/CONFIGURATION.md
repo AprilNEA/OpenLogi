@@ -239,8 +239,9 @@ Common device fields are:
   On mice without the `0x2150` thumb wheel feature, such as the MX Master and
   MX Master 2S, the wheel is HID++ `0x6501` gesture 46, and its bindings work
   only when the mouse's firmware lets software divert that gesture. When it
-  does not, the desktop shows no thumb wheel settings for the mouse and the
-  wheel keeps scrolling horizontally.
+  does not, the mouse view shows no thumb wheel control for it and the wheel
+  keeps scrolling horizontally. The SmartShift page still lists the thumb wheel
+  sensitivity slider for it.
   Keyboard keys are named by their HID++ `0x1b04` control: a catalog name such
   as `KeyScreenCapture`, `KeyCalculator` or `KeyLock`, or `control:0x<cid>` for
   any control `openlogi diag controls` reports as divertable. A bound key is
