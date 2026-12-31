@@ -333,6 +333,19 @@ pub enum BatteryLevel {
     Unknown,
 }
 
+impl BatteryLevel {
+    /// Catalog key for a coarse reading, or no label when firmware reports no level.
+    #[must_use]
+    pub const fn label_key(self) -> Option<&'static str> {
+        match self {
+            Self::Full => Some("device.full"),
+            Self::Good => Some("device.battery_good"),
+            Self::Low | Self::Critical => Some("device.low_battery"),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// Mirrors `hidpp 0.2`'s `BatteryStatus` plus `Unknown` for values added in
 /// future protocol versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -350,6 +363,14 @@ pub enum BatteryStatus {
     Error,
     /// A status value this build doesn't model (future protocol additions).
     Unknown,
+}
+
+impl BatteryStatus {
+    /// Whether the device is taking a charge, excluding a completed charge.
+    #[must_use]
+    pub const fn is_charging(self) -> bool {
+        matches!(self, Self::Charging | Self::ChargingSlow)
+    }
 }
 
 /// Battery snapshot for one paired device, as last polled over HID++.
