@@ -243,7 +243,8 @@ fn icon_editor(
         .child(
             h_flex().flex_wrap().gap_1().child(default).children(
                 ActionRingIcon::ALL
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .enumerate()
                     .map(move |(index, icon)| {
                         icon_button(
