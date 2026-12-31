@@ -9,11 +9,12 @@ use std::path::Path;
 
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    div, prelude::FluentBuilder as _, px,
+    PathPromptOptions, SharedString, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use openlogi_core::binding::GridSlot;
 use openlogi_core::config::{KeyFaceStyle, KeySymbol, is_local_picture_path};
@@ -48,7 +49,9 @@ pub(super) enum KeyPanelTab {
 /// it, not per keystroke: every save repaints the key.
 pub(super) struct FaceDraft {
     pub(super) slot: GridSlot,
-    lines: [Entity<InputState>; 2],
+    /// The saved face as these inputs last saw it.
+    saved: KeyFaceStyle,
+    pub(super) lines: [Entity<InputState>; 2],
     /// The Lucide search query; the grid follows it as it is typed.
     pub(super) search: Entity<InputState>,
     pub(super) emoji: Entity<InputState>,
@@ -57,6 +60,15 @@ pub(super) struct FaceDraft {
     /// Each colour chooser's custom hex input, in [`ColorField::ALL`] order.
     pub(super) hex: [Entity<InputState>; 5],
     _subscriptions: Vec<Subscription>,
+}
+
+impl FaceDraft {
+    /// Whether the face now saved as `style` was replaced from outside these
+    /// inputs, which then show what is gone: resetting the app profile being
+    /// edited removes its faces while the profile stays open.
+    fn is_outdated_by(&self, style: &KeyFaceStyle) -> bool {
+        style.label != self.saved.label || (style.is_default() && !self.saved.is_default())
+    }
 }
 
 /// The face's label as the two lines the editor shows; a third line or more
@@ -212,10 +224,10 @@ impl FacePick {
     }
 }
 
-/// Which events of a field beside a set of presets save its text: Enter
-/// always, leaving the field only when it was typed in since the last save.
-/// A preset picked meanwhile leaves the field's text as it was, so an
-/// untouched field must not save that older value over it.
+/// Which events of a field save its text: Enter always, leaving the field
+/// only when it was typed in since the last save. A preset picked or a profile
+/// reset meanwhile leaves the field's text as it was, so an untouched field
+/// must not save that older value over it.
 fn saves_typed_text() -> impl FnMut(&InputEvent) -> bool {
     let mut typed = false;
     move |event| match event {
@@ -242,17 +254,21 @@ fn selected_target(cx: &App) -> Option<FaceTarget> {
 
 impl FunctionRowView {
     /// Make sure the label inputs edit `slot`, seeding them from its saved
-    /// face when they were made for another key (or none).
+    /// face when they were made for another key (or none), or for a face that
+    /// is gone ([`FaceDraft::is_outdated_by`]).
     pub(super) fn ensure_face_draft(
         &mut self,
         slot: GridSlot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.appearance.draft_for(slot).is_some() {
+        let style = AppState::try_read(cx).map_or_default(|state| state.current_key_face(slot));
+        if let Some(draft) = self.appearance.draft_for_mut(slot)
+            && !draft.is_outdated_by(&style)
+        {
+            draft.saved = style;
             return;
         }
-        let style = AppState::try_read(cx).map_or_default(|state| state.current_key_face(slot));
         let [first, second] = label_lines(&style);
         let line = |seed: String,
                     placeholder: SharedString,
@@ -265,8 +281,9 @@ impl FunctionRowView {
                 }
                 input
             });
-            let subscription = cx.subscribe(&input, |view, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            let mut saves = saves_typed_text();
+            let subscription = cx.subscribe(&input, move |view, _, event: &InputEvent, cx| {
+                if saves(event) {
                     view.commit_face_label(cx);
                 }
             });
@@ -321,6 +338,7 @@ impl FunctionRowView {
             search,
             emoji,
             symbol_mode: SymbolMode::of(style.symbol.as_ref()),
+            saved: style,
             hex,
             _subscriptions: subscriptions,
         });
@@ -341,6 +359,10 @@ impl FunctionRowView {
             };
             state.commit_key_face(slot, style)
         });
+        let saved = AppState::try_read(cx).map_or_default(|state| state.current_key_face(slot));
+        if let Some(draft) = self.appearance.draft_for_mut(slot) {
+            draft.saved = saved;
+        }
     }
 
     /// Ask for a picture and put it on `slot`'s face; a file the agent
@@ -468,11 +490,15 @@ impl FunctionRowView {
                         }),
                 ),
             );
-        div()
-            .id("key-face-scroll")
-            .max_h(px(APPEARANCE_MAX_H))
-            .overflow_y_scroll()
-            .child(content)
+        // The cap sits on a wrapper that may shrink, as in
+        // `editor_scroll_list`: in a short window the panel's header keeps
+        // its room and the controls scroll in what is left.
+        v_flex().min_h_0().max_h(px(APPEARANCE_MAX_H)).child(
+            div()
+                .overflow_y_scrollbar()
+                .id("key-face-scroll")
+                .child(content),
+        )
     }
 }
 

@@ -2400,7 +2400,9 @@ impl FunctionRowView {
             && self.panel_tab == KeyPanelTab::Appearance
         {
             return compact_panel(pal)
+                .debug_selector(|| "key-face-panel".into())
                 .w(px(PANEL_W))
+                .max_h_full()
                 .child(title_header(&key_name, None, &pal))
                 .children(tabs)
                 .child(divider(pal))

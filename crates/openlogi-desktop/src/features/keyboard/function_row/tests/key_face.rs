@@ -9,7 +9,7 @@ use super::super::key_face::{
     AppearanceFeedback, FacePick, KeyPanelTab, is_key_face_image, joined_label, label_lines,
 };
 use super::*;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use openlogi_core::binding::{GridSlot, KeypadPage};
 use openlogi_core::config::KeyFaceStyle;
 
@@ -601,6 +601,148 @@ fn resetting_a_face_drops_its_input_feedback(cx: &mut gpui::TestAppContext) {
         cx.debug_bounds("key-face-color-invalid").is_none(),
         "the fresh draft shows no colour error"
     );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// The Appearance tab in the shortest window the app allows, at the largest
+/// interface scale: the panel ends inside the window, and scrolling brings
+/// Reset, its last control, into view.
+#[gpui::test]
+fn appearance_reset_is_reachable_in_a_short_window(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, size};
+    use openlogi_core::config::UiScale;
+
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    // The device page's share of the main window at its minimum size.
+    let window_h = px(520.);
+    cx.simulate_resize(size(px(1280.), window_h));
+    cx.update(|window, _| crate::ui::theme::apply_scale(window, UiScale::ExtraLarge));
+    view.update(cx, |view, cx| {
+        view.select_key(Some(0), cx);
+        view.set_panel_tab(KeyPanelTab::Appearance, cx);
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    draw(cx);
+
+    let panel = cx
+        .debug_bounds("key-face-panel")
+        .expect("the Appearance panel shows");
+    assert!(
+        panel.bottom() <= window_h,
+        "the panel ends inside the window: {panel:?}"
+    );
+    let viewport = cx
+        .debug_bounds("scrollbar-overlay")
+        .expect("the Appearance controls scroll");
+    assert!(
+        viewport.bottom() <= panel.bottom(),
+        "the controls end inside the panel: {viewport:?} in {panel:?}"
+    );
+    for _ in 0..3 {
+        cx.simulate_event(ScrollEvent {
+            position: viewport.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+    let reset = cx.debug_bounds("key-face-reset").expect("the reset button");
+    assert!(
+        reset.top() >= viewport.top() && reset.bottom() <= viewport.bottom(),
+        "scrolling reaches Reset: {reset:?} in {viewport:?}"
+    );
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Resetting the open app profile removes its faces and keeps the profile
+/// open. The label fields then show what the profile inherits, and focusing
+/// and leaving one saves nothing.
+#[gpui::test]
+fn profile_reset_does_not_restore_old_face_label(cx: &mut gpui::TestAppContext) {
+    use gpui::size;
+
+    const APP: &str = "com.adobe.Photoshop";
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let slot = GridSlot {
+        page: KeypadPage::FIRST,
+        key: GridKey::TopLeft,
+    };
+    let (mut state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    let _ = state.set_editing_app(Some(APP.into()));
+    let _ = state.commit_key_face(slot, labelled(Some("Export")));
+    let device = state
+        .current_record()
+        .map(DeviceRecord::device_key)
+        .expect("the keypad is selected");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        let state = cx.new(|_| state);
+        AppState::set_global(state, cx);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.simulate_resize(size(px(1400.), px(1000.)));
+    view.update(cx, |view, cx| {
+        view.select_key(Some(0), cx);
+        view.set_panel_tab(KeyPanelTab::Appearance, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let first_line = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.appearance.draft().expect("the face is edited").lines[0].clone()
+        })
+    };
+    let old = first_line(cx);
+    assert_eq!(old.read_with(cx, |input, _| input.value()), "Export");
+
+    let focus_and_leave = |input: &gpui::Entity<InputState>, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| input.update(cx, |input, cx| input.focus(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(gpui::Window::blur);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let saved_label = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            AppState::try_read(cx)
+                .expect("the state is set")
+                .current_key_face(slot)
+                .label
+        })
+    };
+
+    // The old input is left before the panel is drawn again without it.
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| state.reset_app_profile(&device, APP));
+        old.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+    });
+    assert_eq!(saved_label(cx), None, "leaving the old input saved it");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let fresh = first_line(cx);
+    assert_eq!(fresh.read_with(cx, |input, _| input.value()), "");
+    focus_and_leave(&fresh, cx);
+    assert_eq!(saved_label(cx), None);
 
     drop(view);
     cx.update(|window, _| window.remove_window());
