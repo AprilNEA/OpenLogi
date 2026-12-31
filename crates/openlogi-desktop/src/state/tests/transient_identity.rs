@@ -1,9 +1,10 @@
 use super::*;
+use openlogi_core::device::UnitId;
 
 #[test]
 fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     let resolver = AssetResolver::new();
-    let transient_inventory = direct_inventory([0; 4]);
+    let transient_inventory = direct_inventory(UnitId::UNKNOWN);
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[transient_inventory],
@@ -35,7 +36,7 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     );
 
     let stable_list = build_device_list(
-        &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         &[],
         &resolver,
         &state.config,
@@ -77,14 +78,14 @@ fn transient_probe_folds_into_its_known_card() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let stable_key = "unit:a393cae0";
     assert_eq!(state.devices()[0].config_key, stable_key);
 
     let transient_list = build_device_list(
-        &[direct_inventory([0; 4])],
+        &[direct_inventory(UnitId::UNKNOWN)],
         &[],
         &resolver,
         &state.config,
@@ -107,14 +108,14 @@ fn transient_record_beside_its_live_device_is_dropped() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let both = build_device_list(
         &[
-            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-            direct_inventory([0; 4]),
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+            direct_inventory(UnitId::UNKNOWN),
         ],
         &[],
         &resolver,
@@ -137,14 +138,17 @@ fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[
-            direct_inventory([1, 1, 1, 1]),
-            direct_inventory([2, 2, 2, 2]),
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory([2, 2, 2, 2].into()),
         ],
         ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let snapshot = build_device_list(
-        &[direct_inventory([1, 1, 1, 1]), direct_inventory([0; 4])],
+        &[
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory(UnitId::UNKNOWN),
+        ],
         &[],
         &resolver,
         &state.config,
@@ -170,15 +174,15 @@ fn ambiguous_transient_probe_is_not_adopted() {
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[
-            direct_inventory([1, 1, 1, 1]),
-            direct_inventory([2, 2, 2, 2]),
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory([2, 2, 2, 2].into()),
         ],
         ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     assert_eq!(state.devices().len(), 2);
 
     let transient_list = build_device_list(
-        &[direct_inventory([0; 4])],
+        &[direct_inventory(UnitId::UNKNOWN)],
         &[],
         &resolver,
         &state.config,
@@ -204,8 +208,8 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
 
     let _ = state.refresh_inventories(
         &[
-            direct_inventory([1, 1, 1, 1]),
-            direct_inventory([2, 2, 2, 2]),
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory([2, 2, 2, 2].into()),
         ],
         &[],
         &resolver,
@@ -236,7 +240,7 @@ fn historical_transient_lighting_is_not_exposed_for_a_transient_record() {
     assert!(config.lighting(transient_key).is_some());
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0; 4])],
+        inventories: &[direct_inventory(UnitId::UNKNOWN)],
         ..Sources::in_memory(config, &AssetResolver::new(), commands)
     });
 

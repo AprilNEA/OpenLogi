@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
 use hidpp::channel::HidppChannel;
+use openlogi_core::device::UnitId;
 
 use hidpp::feature::change_host::HostChangeRequest;
 use tokio::sync::{mpsc, oneshot};
@@ -216,11 +217,11 @@ fn wrote_set_current_host(handle: &ReplayChannelHandle, host: u8) -> bool {
     })
 }
 
-const UNIT: [u8; 4] = [0, 1, 0xe2, 0x40];
-const REPLACEMENT_UNIT: [u8; 4] = [0, 9, 0x00, 0x01];
+const UNIT: UnitId = UnitId::new([0, 1, 0xe2, 0x40]);
+const REPLACEMENT_UNIT: UnitId = UnitId::new([0, 9, 0x00, 0x01]);
 const DEVICE_INFORMATION_INDEX: u8 = 0x09;
 
-fn keyboard_reporting(request: &[u8], unit: [u8; 4]) -> Option<Vec<u8>> {
+fn keyboard_reporting(request: &[u8], unit: UnitId) -> Option<Vec<u8>> {
     if request.len() >= 7 && matches!(request[0], 0x10 | 0x11) {
         match (request[2], request[3] >> 4) {
             (0x00, 0x00) if request[4..6] == [0x00, 0x03] => {
@@ -238,7 +239,7 @@ fn keyboard_reporting(request: &[u8], unit: [u8; 4]) -> Option<Vec<u8>> {
                 let mut response = vec![0u8; 20];
                 response[0] = 0x11;
                 response[1..4].copy_from_slice(&request[1..4]);
-                response[5..9].copy_from_slice(&unit);
+                response[5..9].copy_from_slice(unit.as_bytes());
                 return Some(response);
             }
             _ => {}
@@ -288,7 +289,7 @@ async fn a_replacement_device_on_the_route_is_not_switched() {
 async fn an_unknown_unit_id_skips_the_comparison() {
     let (shared, handle) = shared_device(keyboard_replaced_by_another_unit).await;
 
-    switch_host_on_unit(&shared, 1, [0; 4])
+    switch_host_on_unit(&shared, 1, UnitId::UNKNOWN)
         .await
         .expect("a zero unit ID names nothing to compare against");
 

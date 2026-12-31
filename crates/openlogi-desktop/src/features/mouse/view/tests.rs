@@ -390,10 +390,10 @@ fn recording_forward(
         cx.on_action(move |_: &CloseProbe, _| counter.set(counter.get() + 1));
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut other = crate::state::tests::direct_inventory([0x11, 0x22, 0x33, 0x44]);
+        let mut other = crate::state::tests::direct_inventory([0x11, 0x22, 0x33, 0x44].into());
         other.receiver.product_id = 0xb037;
         let mice = [
-            crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
             other,
         ];
         let state = cx.new(|_| {
@@ -897,7 +897,7 @@ fn held_mode_view(
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        let mut inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
         let capabilities = inventory.paired[0]
             .capabilities
             .as_mut()
@@ -1517,7 +1517,7 @@ fn thumbwheel_view(
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        let inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
         let state = cx.new(|_| {
             AppState::new(Sources {
                 inventories: &[inventory],

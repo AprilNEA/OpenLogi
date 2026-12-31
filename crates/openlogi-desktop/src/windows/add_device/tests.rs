@@ -341,6 +341,10 @@ fn empty_receiver_hotplug_updates_the_picker(cx: &mut TestAppContext) {
         cx.debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
             .is_none()
     );
+    assert!(
+        cx.debug_bounds("pairing-bluetooth-help").is_some(),
+        "without a receiver, the picker must say where Bluetooth devices pair"
+    );
     cx.update(|_, cx| {
         AppState::update(cx, |state, cx| {
             let snapshot = snapshot(vec![bolt.clone()]);
@@ -360,6 +364,7 @@ fn empty_receiver_hotplug_updates_the_picker(cx: &mut TestAppContext) {
         cx.debug_bounds("pairing-receiver-c548-00000000AAAABBBB")
             .is_some()
     );
+    assert!(cx.debug_bounds("pairing-bluetooth-help").is_none());
     assert!(
         commands.try_recv().is_err(),
         "hotplug must not begin pairing without a choice"

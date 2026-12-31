@@ -22,6 +22,9 @@
 //! the file-backed one every native build uses.
 
 use std::collections::HashMap;
+
+use openlogi_core::device::UnitId;
+
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -92,7 +95,7 @@ struct PersistedEntry {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 enum PersistedKey {
-    Bolt { unit_id: [u8; 4] },
+    Bolt { unit_id: UnitId },
 }
 
 fn persistable(key: &CacheKey) -> Option<PersistedKey> {
@@ -207,7 +210,7 @@ mod tests {
         let model = DeviceModelInfo {
             entity_count: 1,
             serial_number: Some("TESTSERIAL01".into()),
-            unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+            unit_id: [0xaa, 0xbb, 0xcc, 0xdd].into(),
             transports: DeviceTransports::default(),
             model_ids: [0xb042, 0, 0],
             extended_model_id: 0,
@@ -231,7 +234,7 @@ mod tests {
         let mut cache = HashMap::new();
         cache.insert(
             CacheKey::Bolt {
-                unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+                unit_id: [0xaa, 0xbb, 0xcc, 0xdd].into(),
             },
             Cached {
                 probe: ProbedFeatures {
@@ -272,7 +275,7 @@ mod tests {
 
         let bolt = restored
             .get(&CacheKey::Bolt {
-                unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+                unit_id: [0xaa, 0xbb, 0xcc, 0xdd].into(),
             })
             .expect("a Bolt entry survives");
         assert_eq!(bolt.probe.model_info.as_ref(), Some(&model));

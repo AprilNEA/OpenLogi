@@ -25,6 +25,7 @@ use hidpp::{
         change_host::{ANNOUNCEMENT_MIN_VERSION, ChangeHostFeature},
     },
 };
+use openlogi_core::device::UnitId;
 
 use super::{HostSwitchError, timed_hidpp};
 use crate::SharedChannel;
@@ -43,11 +44,8 @@ impl LeadCookie {
     /// `None` for a zero unit ID, which names no keyboard, and for a unit ID
     /// whose hash is 0: Options+ reads a zero cookie as "not linked".
     #[must_use]
-    pub fn for_unit_id(unit_id: [u8; 4]) -> Option<Self> {
-        let serial = u32::from_be_bytes(unit_id);
-        if serial == 0 {
-            return None;
-        }
+    pub fn for_unit_id(unit_id: UnitId) -> Option<Self> {
+        let serial = u32::from_be_bytes(unit_id.known()?.into_inner());
         let hash = serial
             .to_string()
             .bytes()
@@ -221,6 +219,7 @@ fn slots_holding(cookies: &[u8], value: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{LeadCookie, LinkPlan, link_slots, release_slots};
+    use openlogi_core::device::UnitId;
 
     fn lead(byte: u8) -> LeadCookie {
         LeadCookie(std::num::NonZeroU8::new(byte).expect("test cookies are non-zero"))
@@ -237,7 +236,7 @@ mod tests {
             ([0x8a, 0x3f, 0x10, 0x02], 80),
         ] {
             assert_eq!(
-                LeadCookie::for_unit_id(unit_id).map(LeadCookie::get),
+                LeadCookie::for_unit_id(unit_id.into()).map(LeadCookie::get),
                 Some(byte),
                 "{unit_id:02x?}"
             );
@@ -246,9 +245,17 @@ mod tests {
 
     #[test]
     fn a_unit_id_that_cannot_be_told_from_unlinked_has_no_cookie() {
-        assert_eq!(LeadCookie::for_unit_id([0; 4]), None, "zero unit ID");
+        assert_eq!(
+            LeadCookie::for_unit_id(UnitId::UNKNOWN),
+            None,
+            "zero unit ID"
+        );
         // 275 hashes to 0, which Options+ reads as "not linked".
-        assert_eq!(LeadCookie::for_unit_id([0, 0, 1, 19]), None, "zero hash");
+        assert_eq!(
+            LeadCookie::for_unit_id([0, 0, 1, 19].into()),
+            None,
+            "zero hash"
+        );
     }
 
     #[test]

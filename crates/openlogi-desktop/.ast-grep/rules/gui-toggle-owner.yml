@@ -1,0 +1,10 @@
+id: gui-toggle-owner
+language: rust
+severity: error
+message: Use ui::components::Toggle; it owns switch sizing, theme color, and accessible labeling.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/ui/components.rs
+rule:
+  pattern: Switch::new($$$)

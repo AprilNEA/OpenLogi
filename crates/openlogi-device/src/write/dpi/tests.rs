@@ -1,6 +1,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use hidpp::feature::extended_dpi::{Lod, SensorCapabilities};
+use openlogi_core::device::UnitId;
 
 use super::*;
 use crate::channel::scripted::{
@@ -596,13 +597,13 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
     const SLOT: u8 = 1;
 
     struct SlotMouse {
-        unit_id: [u8; 4],
+        unit_id: UnitId,
         supported: [u16; 2],
         current: u16,
     }
 
     let mouse = Arc::new(Mutex::new(SlotMouse {
-        unit_id: [0x11, 0x22, 0x33, 0x44],
+        unit_id: [0x11, 0x22, 0x33, 0x44].into(),
         supported: [800, 1600],
         current: 800,
     }));
@@ -624,7 +625,7 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
             },
             (INFO_INDEX, 0x00) => {
                 payload[0] = 1;
-                payload[1..5].copy_from_slice(&mouse.unit_id);
+                payload[1..5].copy_from_slice(mouse.unit_id.as_bytes());
             }
             (ADJUSTABLE_INDEX, GET_SENSOR_COUNT) => payload[0] = 1,
             (ADJUSTABLE_INDEX, GET_DPI_LIST) => {
@@ -667,7 +668,7 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
     // feature index, but with a new unit ID and different supported DPI values.
     {
         let mut slot = mouse.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.unit_id = [0xAA, 0xBB, 0xCC, 0xDD];
+        slot.unit_id = [0xAA, 0xBB, 0xCC, 0xDD].into();
         slot.supported = [1000, 2000];
         slot.current = 1000;
     }
@@ -686,7 +687,7 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
     set_dpi_on(&shared, Dpi::new(2000)).await?;
     {
         let mut slot = mouse.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.unit_id = [0x11, 0x22, 0x33, 0x44];
+        slot.unit_id = [0x11, 0x22, 0x33, 0x44].into();
         slot.supported = [800, 1600];
         slot.current = 800;
     }

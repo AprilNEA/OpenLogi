@@ -1,6 +1,8 @@
 //! Scripted HID regressions for the real shared writer and policy lifecycle.
 
 use super::*;
+use openlogi_core::device::UnitId;
+
 use crate::orchestrator::SharedHandles;
 use crate::receiver_access::ExclusiveAccessReason;
 use openlogi_core::hid::{DisableKeysMask, HidppOperation, WriteError};
@@ -129,7 +131,7 @@ async fn finish(worker: Option<std::thread::JoinHandle<()>>) {
 /// Starts after the boot ladder has drained.
 async fn keyboard_after_boot(config: Config) -> (Orchestrator, Keyboard, DeviceInventory) {
     let mut orchestrator = orchestrator(config);
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xb35b;
     inventory.paired[0].kind = DeviceKind::Keyboard;
     orchestrator.refresh_inventory(
@@ -162,7 +164,7 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     use std::time::Duration;
 
     let mut orchestrator = orchestrator(Config::default());
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xb35b;
     inventory.paired[0].kind = DeviceKind::Keyboard;
     orchestrator.refresh_inventory(
@@ -541,7 +543,7 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
             .unwrap();
         match retirement {
             "replacement" => {
-                inventory.paired[0].model_info.as_mut().unwrap().unit_id = [5, 6, 7, 8];
+                inventory.paired[0].model_info.as_mut().unwrap().unit_id = [5, 6, 7, 8].into();
                 orchestrator.refresh_inventory(
                     InventorySnapshot {
                         inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -585,7 +587,7 @@ async fn a_manual_write_for_another_keyboard_writes_nothing() {
         let keyboard = Keyboard::publish(&shared).await;
 
         let error = shared
-            .reaching([0x87, 0x65, 0x43, 0x21])
+            .reaching([0x87, 0x65, 0x43, 0x21].into())
             .set_disable_keys(&keyboard.route, DisableKeysMask::EMPTY)
             .await
             .expect_err("another keyboard answers on the route");
@@ -859,7 +861,7 @@ async fn offline_reload_invalidates_queued_policy_without_replacement() {
         let mut orchestrator = orchestrator(config.clone());
         let shared = orchestrator.shared();
         let keyboard = Keyboard::publish(&shared).await;
-        let mut inventory = direct_inventory(None, [0; 4]);
+        let mut inventory = direct_inventory(None, UnitId::UNKNOWN);
         inventory.receiver.product_id = 0xb35b;
         inventory.paired[0].kind = DeviceKind::Keyboard;
         inventory.paired[0].online = false;
@@ -897,7 +899,7 @@ async fn retiring_an_unmanaged_route_or_opting_out_invalidates_a_queued_manual_w
         let mut orchestrator = orchestrator(Config::default());
         let shared = orchestrator.shared();
         let keyboard = Keyboard::publish(&shared).await;
-        let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+        let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
         inventory.receiver.product_id = 0xb35b;
         inventory.paired[0].kind = DeviceKind::Keyboard;
         orchestrator.refresh_inventory(
@@ -988,7 +990,7 @@ async fn replacing_the_physical_keyboard_at_the_same_route_retires_old_requests(
     let mut orchestrator = orchestrator(Config::default());
     let shared = orchestrator.shared();
     let keyboard = Keyboard::publish(&shared).await;
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xb35b;
     inventory.paired[0].kind = DeviceKind::Keyboard;
     orchestrator.refresh_inventory(
@@ -1010,7 +1012,7 @@ async fn replacing_the_physical_keyboard_at_the_same_route_retires_old_requests(
         .model_info
         .as_mut()
         .expect("model")
-        .unit_id = [5, 6, 7, 8];
+        .unit_id = [5, 6, 7, 8].into();
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: vec![inventory],
@@ -1037,7 +1039,7 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
     let mut config = Config::default();
     let legacy = "receiver:aa00:slot:1";
     config.set_disabled_keys(legacy, BTreeSet::from([DisableKey::CapsLock]));
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
     inventory.paired[0].slot = 1;

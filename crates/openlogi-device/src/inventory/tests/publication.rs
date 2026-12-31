@@ -1,6 +1,7 @@
 //! What a settled tick publishes: exact routes, retired channels, ledger replay and tick health.
 
 use super::*;
+use openlogi_core::device::UnitId;
 
 #[test]
 fn offline_slots_remain_in_inventory_without_a_live_route() {
@@ -324,7 +325,7 @@ async fn a_non_hidpp_node_leaves_the_tick_healthy() {
 #[tokio::test]
 async fn an_in_flight_scan_cannot_undo_a_confirmed_bolt_departure() {
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
-    let unit = [0x11, 0x22, 0x33, 0x44];
+    let unit = UnitId::new([0x11, 0x22, 0x33, 0x44]);
     let mut original = crate::channel::scripted::bolt_inventory(unit, true);
     let route = DeviceRoute::for_slot(&original, 1).unwrap();
     let (raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -358,7 +359,7 @@ async fn an_in_flight_scan_cannot_undo_a_confirmed_bolt_departure() {
     );
     assert!(!stale.paired[0].online);
     let mut replacement = original.clone();
-    replacement.paired[0].model_info.as_mut().unwrap().unit_id = [8; 4];
+    replacement.paired[0].model_info.as_mut().unwrap().unit_id = [8; 4].into();
     assert!(
         registry
             .reconcile_links(std::slice::from_mut(&mut replacement))

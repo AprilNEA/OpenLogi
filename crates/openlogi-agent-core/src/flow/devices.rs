@@ -11,7 +11,7 @@
 mod presence;
 
 use openlogi_core::config::{FlowConfig, FlowDevice, FlowHostSlot, FlowPeerName};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{DeviceKind, UnitId};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::identity::{CanonicalDeviceIdentifier, same_device};
@@ -26,7 +26,7 @@ pub(crate) struct InventoryDevice {
     pub(crate) route: Option<DeviceRoute>,
     pub(crate) serial: Option<String>,
     /// All zeros when unknown.
-    pub(crate) unit_id: [u8; 4],
+    pub(crate) unit_id: UnitId,
     pub(crate) kind: DeviceKind,
     pub(crate) online: bool,
 }
@@ -78,7 +78,7 @@ impl LocalDevice {
         self.online && matches!(self.holder, Holder::Unclaimed)
     }
 
-    pub(crate) fn arrival_target(&self) -> Option<(&DeviceRoute, [u8; 4])> {
+    pub(crate) fn arrival_target(&self) -> Option<(&DeviceRoute, UnitId)> {
         let route = self.route.as_ref()?;
         let unit = self.identity.ids.iter().find_map(|id| {
             match CanonicalDeviceIdentifier::try_from(id).ok()? {
@@ -86,7 +86,7 @@ impl LocalDevice {
                 _ => None,
             }
         })?;
-        Some((route, unit))
+        Some((route, unit.into()))
     }
 
     /// A pointing device's arrival places the cursor.
@@ -206,8 +206,8 @@ impl LocalDevices {
         let mut ids = Vec::with_capacity(identity.ids.len());
         for id in &identity.ids {
             ids.push(match CanonicalDeviceIdentifier::try_from(id).ok()? {
-                CanonicalDeviceIdentifier::Serial(serial) => (Some(serial), [0; 4]),
-                CanonicalDeviceIdentifier::UnitId(unit) => (None, unit.to_be_bytes()),
+                CanonicalDeviceIdentifier::Serial(serial) => (Some(serial), UnitId::UNKNOWN),
+                CanonicalDeviceIdentifier::UnitId(unit) => (None, unit.to_be_bytes().into()),
                 CanonicalDeviceIdentifier::BluetoothAddress(_) => continue,
             });
         }
@@ -260,8 +260,11 @@ fn identity(key: &PhysicalDeviceKey, record: &InventoryDevice) -> Option<proto::
     if let Some(serial) = record.serial.as_deref().filter(|serial| !serial.is_empty()) {
         ids.push(CanonicalDeviceIdentifier::serial(serial).into());
     }
-    if record.unit_id != [0; 4] {
-        ids.push(CanonicalDeviceIdentifier::unit_id(u32::from_be_bytes(record.unit_id)).into());
+    if record.unit_id.is_known() {
+        ids.push(
+            CanonicalDeviceIdentifier::unit_id(u32::from_be_bytes(record.unit_id.into_inner()))
+                .into(),
+        );
     }
     (!ids.is_empty()).then(|| proto::DeviceIdentity {
         ids,

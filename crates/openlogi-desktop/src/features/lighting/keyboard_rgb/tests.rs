@@ -1,4 +1,5 @@
 use gpui::{Hsla, rgb};
+
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 
@@ -203,6 +204,7 @@ mod picker {
     use gpui_kit::component::slider::{SliderEvent, SliderState};
     use openlogi_core::color::Rgb;
     use openlogi_core::config::{Config, UiScale};
+    use openlogi_core::device::UnitId;
     use openlogi_core::device::{Capabilities, DeviceKind};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -244,13 +246,13 @@ mod picker {
     }
 
     fn install_keyboard(cx: &mut TestAppContext) -> UnboundedReceiver<Command> {
-        install_keyboards(cx, &[[1, 2, 3, 4]])
+        install_keyboards(cx, &[[1, 2, 3, 4].into()])
     }
 
     /// The first is selected.
     fn install_keyboards(
         cx: &mut TestAppContext,
-        unit_ids: &[[u8; 4]],
+        unit_ids: &[UnitId],
     ) -> UnboundedReceiver<Command> {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
@@ -616,7 +618,7 @@ mod picker {
         finish: impl FnOnce(&Entity<Page>, &mut VisualTestContext),
     ) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
-        let mut receiver = install_keyboards(cx, &[[1, 2, 3, 4], [5, 6, 7, 8]]);
+        let mut receiver = install_keyboards(cx, &[[1, 2, 3, 4].into(), [5, 6, 7, 8].into()]);
         let (page, cx) = cx.add_window_view(|window, cx| Page {
             panel: cx.new(|cx| LightingPanel::new(window, cx)),
             shown: true,

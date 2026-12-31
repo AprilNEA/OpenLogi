@@ -1,6 +1,9 @@
 //! Per-device settings the orchestrator derives: wheel mode, host-switch links and the DPI cycle.
 
 use std::collections::BTreeSet;
+
+use openlogi_core::device::UnitId;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openlogi_core::hid::{HidppOperation, WriteError};
@@ -661,12 +664,12 @@ fn bolt(slot: u8) -> DeviceRoute {
 fn keyboard_with_unit(key: &str, slot: u8, unit: u8, online: bool) -> AgentDevice {
     let mut keyboard = dev(key, slot, online);
     keyboard.kind = openlogi_core::device::DeviceKind::Keyboard;
-    keyboard.unit_id = [0, 0, 0, unit];
+    keyboard.unit_id = [0, 0, 0, unit].into();
     keyboard
 }
 
 fn lead(unit: u8) -> openlogi_hid::LeadCookie {
-    openlogi_hid::LeadCookie::for_unit_id([0, 0, 0, unit])
+    openlogi_hid::LeadCookie::for_unit_id([0, 0, 0, unit].into())
         .expect("the test unit IDs hash to a non-zero byte")
 }
 
@@ -947,7 +950,7 @@ fn a_reconnect_links_each_pair_that_the_device_is_part_of() {
 #[test]
 fn host_switch_target_prefers_online_bolt_pairing() {
     let config = linking(&[("keyboard", &["mouse"])]);
-    let unit = [0, 0, 0, 42];
+    let unit = UnitId::new([0, 0, 0, 42]);
     let mut stale = dev("mouse", 2, false);
     stale.unit_id = unit;
     let mut live = dev("mouse", 4, true);
@@ -1792,7 +1795,7 @@ fn key_display_specs_need_a_present_enabled_display_keypad() {
 /// inventory refreshes.
 fn keypad_inventory(online: bool) -> DeviceInventory {
     let keypad = &openlogi_device_registry::keypad::KEYPADS[0];
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.name = "MX Creative Keypad".to_owned();
     inventory.receiver.product_id = keypad.product_id;
     let device = &mut inventory.paired[0];
@@ -1876,7 +1879,7 @@ fn every_keypad_reconnect_moves_its_panel_generation() {
 #[test]
 fn another_device_reconnecting_leaves_the_keypad_painted() {
     let mut orch = orchestrator(Config::default());
-    let mut mouse = direct_inventory(Some("mouse"), [9, 9, 9, 9]);
+    let mut mouse = direct_inventory(Some("mouse"), [9, 9, 9, 9].into());
     mouse.paired[0].online = false;
     orch.refresh_inventory(
         InventorySnapshot {
@@ -2051,8 +2054,8 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
 
 /// A Bolt receiver inventory with an online mouse per `(slot, unit id)`,
 /// each with the `0x2121` invert bit.
-fn receiver_mice(mice: &[(u8, [u8; 4])]) -> DeviceInventory {
-    let mut inventory = direct_inventory(None, [0; 4]);
+fn receiver_mice(mice: &[(u8, UnitId)]) -> DeviceInventory {
+    let mut inventory = direct_inventory(None, UnitId::UNKNOWN);
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
     let template = inventory.paired.remove(0);
@@ -2097,7 +2100,7 @@ fn inventory_vote_change_updates_existing_wheel_bits() {
         return;
     }
     let receiver = (0x046d, 0xc548);
-    let (a, b, c) = ((1, [1; 4]), (2, [2; 4]), (3, [3; 4]));
+    let (a, b, c) = ((1, [1; 4].into()), (2, [2; 4].into()), (3, [3; 4].into()));
     let key_of = |slot: u8| {
         let mut probe = orchestrator(Config::default());
         probe.refresh_inventory(

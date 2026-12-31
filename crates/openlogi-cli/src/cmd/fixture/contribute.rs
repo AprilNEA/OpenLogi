@@ -1,4 +1,5 @@
 use std::ffi::OsStr;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -367,14 +368,17 @@ fn selected_model<'a>(
 }
 
 fn add_model_identities(plan: &mut HidCassetteIdentityPlan, model: &DeviceModelInfo) -> Result<()> {
-    if model.unit_id == [0; 4] && model.serial_number.is_none() {
+    if !model.unit_id.is_known() && model.serial_number.is_none() {
         bail!(
             "the selected device has no stable synthetic identity for cassette relationships; \
              rerun with --profile-only"
         );
     }
-    if model.unit_id != [0; 4] {
-        plan.insert(SanitizedIdentityKind::DeviceUnitId, model.unit_id.to_vec())?;
+    if model.unit_id.is_known() {
+        plan.insert(
+            SanitizedIdentityKind::DeviceUnitId,
+            model.unit_id.as_bytes().to_vec(),
+        )?;
     }
     if let Some(serial) = model.serial_number.as_deref() {
         plan.insert(
@@ -499,6 +503,7 @@ fn reject_symlink(path: &Path, asset: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use openlogi_core::device::UnitId;
     use openlogi_fixture::CANONICAL_DEVICE_PROFILE_JSON;
 
     use super::*;
@@ -580,7 +585,7 @@ mod tests {
             .model_info
             .as_mut()
             .expect("canonical direct device has model info");
-        model.unit_id = [0; 4];
+        model.unit_id = UnitId::UNKNOWN;
         model.serial_number = None;
 
         let error = identity_plan(&profile, &route)

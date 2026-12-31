@@ -1,4 +1,7 @@
 use std::collections::BTreeSet;
+
+use openlogi_core::device::UnitId;
+
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -340,9 +343,11 @@ async fn receiver_capture_uses_agent_reads_and_writes_validated_profile_only() {
     .expect("captured receiver follows the shared fixture policy");
     for device in &profile.inventories[0].paired {
         let model = device.model_info.as_ref().expect("captured model info");
-        let unit_ordinal =
-            classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, &model.unit_id)
-                .expect("captured unit ID follows the shared fixture policy");
+        let unit_ordinal = classify_synthetic_identity_bytes(
+            SyntheticIdentityKind::DeviceUnitId,
+            model.unit_id.as_bytes(),
+        )
+        .expect("captured unit ID follows the shared fixture policy");
         let serial_ordinal = classify_synthetic_profile_identity(
             SyntheticIdentityKind::DeviceSerialNumber,
             model
@@ -387,7 +392,7 @@ async fn standalone_capture_retains_only_the_selected_semantic_device() {
     .expect("captured raw-HID identity follows the shared fixture policy");
     let unit_ordinal = classify_synthetic_identity_bytes(
         SyntheticIdentityKind::DeviceUnitId,
-        &profile.standalone[0].unit_id,
+        profile.standalone[0].unit_id.as_bytes(),
     )
     .expect("captured standalone unit ID follows the shared fixture policy");
     let serial_ordinal = classify_synthetic_profile_identity(
@@ -799,7 +804,7 @@ async fn receiver_capture_drops_a_sibling_device_with_no_identity() {
             .find(|device| device.slot == 3)
             .expect("synthetic RGB keyboard");
         let model = keyboard.model_info.as_mut().expect("keyboard model info");
-        model.unit_id = [0; 4];
+        model.unit_id = UnitId::UNKNOWN;
         model.serial_number = None;
     });
 

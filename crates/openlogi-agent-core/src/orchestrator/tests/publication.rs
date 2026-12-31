@@ -53,7 +53,7 @@ fn every_inventory_mutator_republishes_what_the_ipc_server_answers() {
 
     orch.refresh_inventory(
         InventorySnapshot {
-            inventories: vec![direct_inventory(Some("serial-1"), [1, 2, 3, 4])],
+            inventories: vec![direct_inventory(Some("serial-1"), [1, 2, 3, 4].into())],
             standalone: Vec::new(),
             hid_open_failures: false,
         },
@@ -80,7 +80,7 @@ fn every_inventory_mutator_republishes_what_the_ipc_server_answers() {
 fn settings_changes_only_publish_for_online_inventory_routes() {
     let observable = Arc::new(ObservableState::new("test".to_string()));
     let mut orch = Orchestrator::new(Config::default(), observable.clone());
-    let mut inventory = direct_inventory(Some("synthetic-keyboard"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("synthetic-keyboard"), [1, 2, 3, 4].into());
     let route = DeviceRoute::for_slot(&inventory, 0xff).unwrap();
     let mut observation = observable.subscribe();
 

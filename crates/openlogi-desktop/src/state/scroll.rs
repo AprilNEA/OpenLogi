@@ -258,7 +258,7 @@ pub(crate) fn set_scroll_resolution_if_supported(
 #[cfg(test)]
 mod tests {
     use openlogi_core::config::{Config, DeviceConfig, LinkConfig, LinkOverrides};
-    use openlogi_core::device::{Capabilities, DeviceKind};
+    use openlogi_core::device::{Capabilities, DeviceKind, UnitId};
 
     use crate::services::assets::AssetResolver;
     use crate::state::Sources;
@@ -283,7 +283,7 @@ mod tests {
                 codename: None,
                 wpid: None,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 driver_id: None,
                 registry_model_id: None,
                 route: None,

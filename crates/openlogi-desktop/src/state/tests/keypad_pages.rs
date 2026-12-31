@@ -32,7 +32,7 @@ fn numpad_state(
             model_info: Some(DeviceModelInfo {
                 entity_count: 4,
                 serial_number: Some("KEYPAD-0001".to_string()),
-                unit_id: [0x4f, 0x4c, 0x44, 0x03],
+                unit_id: [0x4f, 0x4c, 0x44, 0x03].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xc354, 0, 0],
                 extended_model_id: 0,

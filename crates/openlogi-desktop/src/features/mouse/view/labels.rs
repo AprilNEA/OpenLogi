@@ -164,9 +164,7 @@ pub(super) fn label_control(
 
 pub(super) struct BindingLabel {
     pub(super) text: SharedString,
-    /// Every constructor currently supplies one; the `Option` is the seam for
-    /// icon-less bindings.
-    icon: Option<&'static str>,
+    icon: &'static str,
 }
 
 impl BindingLabel {
@@ -180,15 +178,13 @@ impl BindingLabel {
         h_flex()
             .items_center()
             .gap(rems(VALUE_GAP))
-            .when_some(self.icon, |row, path| {
-                row.child(
-                    svg()
-                        .path(path)
-                        .size(rems(VALUE_ICON))
-                        .flex_none()
-                        .text_color(color),
-                )
-            })
+            .child(
+                svg()
+                    .path(self.icon)
+                    .size(rems(VALUE_ICON))
+                    .flex_none()
+                    .text_color(color),
+            )
             .child(
                 // Shrink so a value too long for the card keeps the chevron
                 // inside it.
@@ -297,7 +293,7 @@ impl RenderOnce for LabelTrigger {
 fn drag_hold_label(drag: HeldDrag) -> BindingLabel {
     BindingLabel {
         text: drag_hold_text(drag),
-        icon: Some(drag_hold_icon(drag)),
+        icon: drag_hold_icon(drag),
     }
 }
 
@@ -360,7 +356,7 @@ pub(super) fn binding_label_for_control(
     {
         return BindingLabel {
             text: tr!("actions.five_directions"),
-            icon: Some(GESTURE_BUTTON_ICON),
+            icon: GESTURE_BUTTON_ICON,
         };
     }
     // A drag-hold button reads as its swipe, as a gesture button reads as
@@ -377,7 +373,7 @@ pub(super) fn binding_label_for_control(
                 .unwrap_or_else(|| default_binding(button));
             BindingLabel {
                 text: localized_action_label(&action),
-                icon: Some(action_icon_path(&action)),
+                icon: action_icon_path(&action),
             }
         }
         MouseControlId::ThumbwheelRotation => {
@@ -392,12 +388,12 @@ pub(super) fn binding_label_for_control(
             if let Some(preset) = ThumbwheelPreset::recognize(&backward, &forward) {
                 BindingLabel {
                     text: tr!(preset.translation_key()),
-                    icon: Some(preset.icon()),
+                    icon: preset.icon(),
                 }
             } else {
                 BindingLabel {
                     text: custom_pair_label(&backward, &forward),
-                    icon: Some("action-icons/chevrons-right.svg"),
+                    icon: "action-icons/chevrons-right.svg",
                 }
             }
         }

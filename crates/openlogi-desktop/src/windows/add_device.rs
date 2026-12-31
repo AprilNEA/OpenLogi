@@ -344,7 +344,11 @@ impl AddDeviceView {
             .collect();
         let mut col = v_flex().w_full().gap_3();
         if receivers.is_empty() {
-            return col.child(hint(tr!("pairing.connect_receiver"), pal));
+            return col.child(hint(tr!("pairing.connect_receiver"), pal)).child(
+                div()
+                    .debug_selector(|| "pairing-bluetooth-help".into())
+                    .child(hint(tr!("device.device_connection_help"), pal)),
+            );
         }
         for (child, receiver) in receivers.into_iter().enumerate() {
             let Some(selector) = receiver_selector(&receiver) else {

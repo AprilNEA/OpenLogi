@@ -95,9 +95,9 @@ fn blank_ring_commands_show_an_error_and_valid_commands_clear_it(cx: &mut TestAp
         let state = cx.new(|_| {
             crate::state::tests::state_with_inventory(
                 Config::default(),
-                &[crate::state::tests::direct_inventory([
-                    0xa3, 0x93, 0xca, 0xe0,
-                ])],
+                &[crate::state::tests::direct_inventory(
+                    [0xa3, 0x93, 0xca, 0xe0].into(),
+                )],
             )
             .0
         });

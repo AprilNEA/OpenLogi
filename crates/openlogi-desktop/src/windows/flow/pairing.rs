@@ -30,7 +30,7 @@ use openlogi_ipc::{
     FlowPlatform,
 };
 
-use super::FlowView;
+use super::{FlowView, caption};
 use crate::state::{AppState, FlowHost, FlowPairingRefusal};
 use crate::ui::components::{control_input, localize_placeholder};
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
@@ -644,10 +644,6 @@ fn busy_line(text: SharedString, pal: Palette) -> impl IntoElement {
         .text_color(pal.text_muted)
         .child(Spinner::new().small().color(pal.text_muted))
         .child(text)
-}
-
-fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
-    div().text_caption().text_color(pal.text_muted).child(text)
 }
 
 fn problem(text: SharedString, cx: &App) -> impl IntoElement {

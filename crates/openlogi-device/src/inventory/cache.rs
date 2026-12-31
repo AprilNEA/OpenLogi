@@ -1,8 +1,9 @@
 use std::sync::Arc;
+
 use std::time::{Duration, Instant};
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel};
+use openlogi_core::device::{BatteryInfo, BatteryLevel, UnitId};
 
 use super::events::EventFeatureIndices;
 use super::features::{
@@ -52,7 +53,7 @@ pub(super) const REFRESH_WALK_BUDGET: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum CacheKey {
     /// From the pairing register (cheap, read every tick).
-    Bolt { unit_id: [u8; 4] },
+    Bolt { unit_id: UnitId },
     /// Using the complete receiver serial (not just a prefix) avoids collisions
     /// between two receivers whose serials share a common prefix (e.g.
     /// "DA2699E1" and "DA2604F2" share "DA2").

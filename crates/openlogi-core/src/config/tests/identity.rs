@@ -1,4 +1,5 @@
 use super::*;
+use crate::device::UnitId;
 
 #[test]
 fn device_identity_roundtrips_and_is_iterable() {
@@ -88,7 +89,7 @@ fn persisted_identity_strips_per_unit_identifiers() {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: Some("private-serial".into()),
-                unit_id: [1, 2, 3, 4],
+                unit_id: [1, 2, 3, 4].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -106,5 +107,5 @@ fn persisted_identity_strips_per_unit_identifiers() {
         .and_then(|identity| identity.model_info.as_ref())
         .expect("model info");
     assert_eq!(model.serial_number, None);
-    assert_eq!(model.unit_id, [0; 4]);
+    assert_eq!(model.unit_id, UnitId::UNKNOWN);
 }

@@ -3,7 +3,7 @@ use super::*;
 use crate::services::ipc::Command;
 
 fn mouse_state(hires_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()

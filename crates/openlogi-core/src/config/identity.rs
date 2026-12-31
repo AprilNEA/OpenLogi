@@ -10,7 +10,7 @@ use crate::binding::{Action, ButtonId};
 use crate::config::{Config, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
-use crate::device::Capabilities;
+use crate::device::{Capabilities, UnitId};
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
 use crate::hid::Dpi;
@@ -27,9 +27,10 @@ impl PhysicalDeviceKey {
     /// A device that reports both is named by both, so a hand-edited `unit:` key
     /// still finds a device the inventory keys by its serial.
     #[must_use]
-    pub fn names_identity(&self, serial: Option<&str>, unit_id: [u8; 4]) -> bool {
-        let serial =
-            serial.and_then(|serial| DeviceIdentity::from_parts(Some(serial), [0; 4]).config_key());
+    pub fn names_identity(&self, serial: Option<&str>, unit_id: UnitId) -> bool {
+        let serial = serial.and_then(|serial| {
+            DeviceIdentity::from_parts(Some(serial), UnitId::UNKNOWN).config_key()
+        });
         let unit = DeviceIdentity::from_parts(None, unit_id).config_key();
         [serial, unit]
             .into_iter()
@@ -426,7 +427,7 @@ mod tests {
         DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
-            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]),
+            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into()),
         }
     }
 
@@ -440,7 +441,7 @@ mod tests {
     #[test]
     fn a_known_unit_keys_the_entry_directly() {
         let config = Config::default();
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&cabled(), Some(&unit))
             .expect("a non-zero unit is a physical identity");
@@ -450,7 +451,7 @@ mod tests {
     #[test]
     fn the_same_unit_resolves_alike_on_either_route() {
         let config = Config::default();
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         assert_eq!(
             config.resolve_device_key(&cabled(), Some(&unit)),
             config.resolve_device_key(&on_receiver(), Some(&unit)),
@@ -483,7 +484,7 @@ mod tests {
             },
         );
 
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&on_receiver(), Some(&unit))
             .expect("resolves");
@@ -536,7 +537,7 @@ mod tests {
         );
         config.devices.insert("unit:6be9d300".to_string(), bare);
 
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&on_receiver(), Some(&unit))
             .expect("resolves");
@@ -562,7 +563,7 @@ mod tests {
             },
         );
 
-        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]);
+        let unit = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());
         let key = config
             .resolve_device_key(&on_receiver(), Some(&unit))
             .expect("resolves");
@@ -586,7 +587,7 @@ mod tests {
         }
         let unknown = DeviceStableId::Unknown {
             slot: 2,
-            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00]),
+            identity: DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into()),
         };
         assert_eq!(
             unknown.route_key(),
@@ -666,7 +667,7 @@ mod tests {
         // Such a device simply never correlates across transports rather than colliding
         // on `unit:00000000`.
         let config = Config::default();
-        let zero = DeviceIdentity::Unit([0; 4]);
+        let zero = DeviceIdentity::Unit(UnitId::UNKNOWN);
         let key = config
             .resolve_device_key(&on_receiver(), Some(&zero))
             .expect("falls back rather than failing");
@@ -679,7 +680,7 @@ mod tests {
         let anonymous = DeviceStableId::Direct {
             vendor_id: 0x046d,
             product_id: 0xc08d,
-            identity: DeviceIdentity::Unit([0; 4]),
+            identity: DeviceIdentity::Unit(UnitId::UNKNOWN),
         };
         assert_eq!(config.resolve_device_key(&anonymous, None), None);
     }

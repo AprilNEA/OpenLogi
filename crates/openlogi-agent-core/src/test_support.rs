@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use openlogi_core::device::UnitId;
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 
 /// `future`, or a failure that names the step that never finished.
@@ -9,7 +10,7 @@ pub(crate) async fn bounded<T>(step: &str, future: impl Future<Output = T>) -> T
         .unwrap_or_else(|_| panic!("timed out: {step}"))
 }
 
-pub(crate) const UNIT: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+pub(crate) const UNIT: UnitId = UnitId::new([0x12, 0x34, 0x56, 0x78]);
 
 /// Isolated handles for tests; struct updates retain each scenario's shared handles.
 pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
@@ -24,7 +25,7 @@ pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
 
 /// Answers `0x0003` at a feature index no scripted device here uses.
 pub(crate) fn reporting_unit(
-    unit: Arc<Mutex<[u8; 4]>>,
+    unit: Arc<Mutex<UnitId>>,
     responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
     const DEVICE_INFORMATION: u8 = 0x0e;
@@ -43,7 +44,7 @@ pub(crate) fn reporting_unit(
             response[..4].copy_from_slice(&request[..4]);
             response[0] = 0x11;
             response[4] = 1;
-            response[5..9].copy_from_slice(&*unit.lock().unwrap());
+            response[5..9].copy_from_slice(unit.lock().unwrap().as_bytes());
             return Some(response);
         }
         responder(request)
@@ -127,7 +128,7 @@ pub(crate) async fn publish_dpi_mouse(
     registry: &ChannelRegistry,
     route: DeviceRoute,
     accept: impl Fn() -> bool + Send + Sync + 'static,
-) -> Arc<Mutex<[u8; 4]>> {
+) -> Arc<Mutex<UnitId>> {
     const DPI: u8 = 4;
     const INVALID_ARGUMENT: u8 = 2;
     let unit = Arc::new(Mutex::new(UNIT));

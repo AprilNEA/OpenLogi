@@ -1269,7 +1269,7 @@ mod tests {
         cx.update(|cx| {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-            let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+            let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
             inventory.paired[0]
                 .capabilities
                 .as_mut()

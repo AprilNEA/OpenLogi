@@ -2,6 +2,8 @@
 //! receiver slot in turn, or two units of one model on a direct route.
 
 use hidpp::device::Device;
+use openlogi_core::device::UnitId;
+
 use hidpp::feature::CreatableFeature;
 use hidpp::feature::device_information::DeviceInformationFeature;
 
@@ -11,7 +13,7 @@ use crate::SharedChannel;
 pub(crate) async fn unit_id(
     device: &mut Device,
     operation: HidppOperation,
-) -> Result<Option<[u8; 4]>, WriteError> {
+) -> Result<Option<UnitId>, WriteError> {
     let Some(feature) = find_feature::<DeviceInformationFeature>(device).await? else {
         return Ok(None);
     };
@@ -19,7 +21,7 @@ pub(crate) async fn unit_id(
         .get_device_info()
         .await
         .map_err(|error| classify_hidpp_error(error, operation, DeviceInformationFeature::ID))?;
-    Ok(Some(info.unit_id))
+    Ok(Some(info.unit_id.into()))
 }
 
 /// `None` when the device has no `DeviceInformation` feature. A write bound to
@@ -29,7 +31,7 @@ pub(crate) async fn unit_id(
 pub async fn get_unit_id_on(
     shared: &SharedChannel,
     operation: HidppOperation,
-) -> Result<Option<[u8; 4]>, WriteError> {
+) -> Result<Option<UnitId>, WriteError> {
     let mut device = shared.open().await?;
     unit_id(&mut device, operation).await
 }

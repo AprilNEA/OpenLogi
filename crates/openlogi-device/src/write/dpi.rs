@@ -1,4 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
+
+use openlogi_core::device::UnitId;
+
 use std::time::Duration;
 
 use hidpp::{
@@ -69,7 +72,7 @@ enum CachedDpiIdentity {
     /// reusing the cached feature index or supported-DPI table.
     ReceiverUnit {
         info_feature_index: u8,
-        unit_id: [u8; 4],
+        unit_id: UnitId,
     },
 }
 
@@ -457,7 +460,7 @@ async fn verify_cached_dpi(
             match tokio::time::timeout(CACHE_IDENTITY_PROBE_TIMEOUT, feature.get_device_info())
                 .await
             {
-                Ok(Ok(info)) if info.unit_id == unit_id => Ok(Some((kind, supported))),
+                Ok(Ok(info)) if info.unit_id == unit_id.into_inner() => Ok(Some((kind, supported))),
                 Ok(Ok(_)) => {
                     evict_cached_dpi(shared);
                     Ok(None)
@@ -508,7 +511,7 @@ async fn probe_cache_identity(
         let dev_info = feature.get_device_info().await.ok()?;
         Some(CachedDpiIdentity::ReceiverUnit {
             info_feature_index: info.index,
-            unit_id: dev_info.unit_id,
+            unit_id: dev_info.unit_id.into(),
         })
     })
     .await

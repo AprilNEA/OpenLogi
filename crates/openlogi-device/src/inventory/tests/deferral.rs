@@ -45,8 +45,12 @@ fn deferred_ticks_hold_the_nodes_cache_entries_out_of_miss_aging() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let deferred_node = NodeId::from("deferred-receiver".to_string());
     let checked_node = NodeId::from("checked-receiver".to_string());
-    let held = CacheKey::Bolt { unit_id: [1; 4] };
-    let aged = CacheKey::Bolt { unit_id: [2; 4] };
+    let held = CacheKey::Bolt {
+        unit_id: [1; 4].into(),
+    };
+    let aged = CacheKey::Bolt {
+        unit_id: [2; 4].into(),
+    };
     let answered = |outcomes| NodeProbe {
         result: ProbeResult::Healthy(None),
         outcomes,
@@ -116,8 +120,12 @@ fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let receiver = NodeId::from("warm-receiver".to_string());
     let checked_node = NodeId::from("checked-receiver".to_string());
-    let persisted = CacheKey::Bolt { unit_id: [1; 4] };
-    let claimed = CacheKey::Bolt { unit_id: [2; 4] };
+    let persisted = CacheKey::Bolt {
+        unit_id: [1; 4].into(),
+    };
+    let claimed = CacheKey::Bolt {
+        unit_id: [2; 4].into(),
+    };
     e.cache.insert(persisted.clone(), cache_entry());
     let mut frozen = HashSet::new();
     let claim = NodeProbe {
@@ -177,7 +185,9 @@ fn a_node_deferred_before_its_first_probe_holds_every_unattributed_entry() {
 fn failed_first_probe_then_deferrals_preserve_warm_cache() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let receiver = NodeId::from("warm-failed-receiver".to_string());
-    let persisted = CacheKey::Bolt { unit_id: [7; 4] };
+    let persisted = CacheKey::Bolt {
+        unit_id: [7; 4].into(),
+    };
     e.cache.insert(persisted.clone(), cache_entry());
 
     let pass = |e: &mut Enumerator, probe: NodeProbe| {
@@ -218,10 +228,10 @@ fn partial_first_probe_does_not_abandon_unread_slots_during_deferral() {
     let mut e = Enumerator::with_backend(ScriptedBackend::new(Vec::new()));
     let receiver = NodeId::from("warm-partial-receiver".to_string());
     let readable = CacheKey::Bolt {
-        unit_id: [0, 0, 0, 1],
+        unit_id: [0, 0, 0, 1].into(),
     };
     let unread = CacheKey::Bolt {
-        unit_id: [0, 0, 0, 2],
+        unit_id: [0, 0, 0, 2].into(),
     };
     e.cache.insert(readable.clone(), cache_entry());
     e.cache.insert(unread.clone(), cache_entry());
