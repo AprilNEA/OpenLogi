@@ -10,6 +10,9 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 | `Leaders/Mouse` | The leader lines on one side of the mouse never cross, and every control gets a card | Every control is on the model, and no two cards share a height |
 | `Leaders/Keyboard` | The leader lines of a keyboard never cross, and every key gets a card | Every key is on the image, and the measurements satisfy `Board.Valid` |
 | `Leaders/Above` | A leader line passes a row of keys at least `KEY_CLEARANCE` to the side of each of them, or half of the narrowest gap between them where that is less | Always |
+| `ReplyMatching` | A HID++ reply that comes late never answers another request | The device answers a request at most once, within `STALE_REPLY_GRACE` after its requester gave up |
+| `WriteOrder` | A setting write gets its turn once every earlier one is gone, and the device ends with the newest choice unless that write failed | A write that ended changes the device no more |
+| `PairingCode` | An attacker between two pairing computers gets the same code on both with a chance of at most 1.00001 in a million | Commitments hide and bind, and the hash spreads evenly over the nonces |
 | `GlideCurve` | A momentum glide covers `startSpeed * length`, for every shape and frame rate | Always, up to rounding |
 | `CursorEntry` | A cursor that arrives through Flow lands on a display, away from every exposed edge | Displays do not overlap and are more than 3 units wide and high; every exposed edge on the entry side is longer than 2 units |
 
@@ -28,8 +31,7 @@ proofs/
   OpenLogi/
     DeviceLocks/          Model.lean, then one file per theorem
     Leaders/              Model.lean, Uncross.lean and Above.lean for one edge of cards, then one file per device
-    GlideCurve.lean       model and theorems in one file
-    CursorEntry.lean      model and theorems in one file
+    *.lean                model and theorems of one topic in one file
 ```
 
 A topic starts as one file. Give it a directory when the model needs review against Rust separately from the proofs: reviewers compare `Model.lean` with the Rust source and read the theorem statements, and Lean checks the rest.
