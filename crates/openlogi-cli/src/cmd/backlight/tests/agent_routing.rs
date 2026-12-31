@@ -2,7 +2,9 @@ use std::collections::VecDeque;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
 
-use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{
+    Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
+};
 use openlogi_core::hid::WriteError;
 use openlogi_ipc::client::ProtocolSkew;
 use openlogi_ipc::testing::{Answer, in_memory_agent};
@@ -294,6 +296,25 @@ async fn selection_refusals_never_issue_device_rpcs() {
         let (result, out) = run(snapshot, Some(BacklightAction::Off), query, vec![]).await;
         failure(result, &out, message);
     }
+}
+
+#[tokio::test]
+async fn an_exact_name_wins_over_a_longer_backlight_name() {
+    let mut inventory = snapshot();
+    inventory.inventory[0].paired[0].codename = Some("MX Keys S".into());
+    let mut other = inventory.inventory[0].paired[0].clone();
+    other.codename = Some("MX Keys S for Mac".into());
+    other.slot = 2;
+    inventory.inventory[0].paired.push(other);
+    let (result, out) = run(
+        inventory,
+        None,
+        Some("MX Keys S"),
+        vec![read(route(), state())],
+    )
+    .await;
+    result.unwrap();
+    assert!(out.contains("device: MX Keys S ("));
 }
 
 #[tokio::test]

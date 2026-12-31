@@ -85,7 +85,9 @@ openlogi backlight --device "MX Keys" battery-saving on
 ```
 
 `--device NAME` is a case-insensitive name substring, not the automation API's
-opaque route ID. It must match exactly one online HID++ device. Without it,
+opaque route ID. A unique exact name wins over longer substring matches, so
+`MX Keys S` selects that keyboard beside `MX Keys S for Mac`. Otherwise the
+name must match exactly one online HID++ device. Without it,
 automatic selection requires exactly one online device with measured backlight
 support. Unknown capabilities require an explicit name and an agent read;
 known unsupported devices are refused. An incomplete inventory, missing route,

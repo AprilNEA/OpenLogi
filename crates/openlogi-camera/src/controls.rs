@@ -1,3 +1,5 @@
+use std::str::FromStr;
+
 use thiserror::Error;
 
 /// One adjustable camera control, mapped to a UVC selector by each backend.
@@ -87,6 +89,17 @@ impl CameraControl {
     }
 }
 
+impl FromStr for CameraControl {
+    type Err = ControlError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|control| control.name().eq_ignore_ascii_case(name))
+            .ok_or(ControlError::Unsupported)
+    }
+}
+
 /// An auto-mode toggle paired with a manual control (focus / exposure / white
 /// balance).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +121,17 @@ impl AutoToggle {
             Self::Exposure => "exposure_auto",
             Self::WhiteBalance => "white_balance_auto",
         }
+    }
+}
+
+impl FromStr for AutoToggle {
+    type Err = ControlError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|toggle| toggle.name().eq_ignore_ascii_case(name))
+            .ok_or(ControlError::Unsupported)
     }
 }
 

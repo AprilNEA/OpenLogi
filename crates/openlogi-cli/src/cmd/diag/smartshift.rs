@@ -29,7 +29,7 @@ pub struct SmartshiftArgs {
     /// Only supported on devices with tunable torque (e.g. MX Anywhere 3 / 3S).
     /// `0` is rejected.
     #[arg(long, value_name = "PERCENT")]
-    pub torque: Option<NonZeroU8>,
+    pub torque: Option<TunableTorque>,
 
     /// Run against the device whose name contains this string
     /// (case-insensitive) instead of auto-selecting. Useful when several
@@ -48,7 +48,7 @@ pub async fn run(args: SmartshiftArgs) -> Result<()> {
     }
 
     if let Some(n) = args.torque {
-        return run_set_torque(&route, &name, n.get()).await;
+        return run_set_torque(&route, &name, n).await;
     }
 
     let before = openlogi_hid::get_smartshift_status(&route)
@@ -149,11 +149,9 @@ async fn run_set_sensitivity(
 async fn run_set_torque(
     route: &openlogi_hid::DeviceRoute,
     name: &str,
-    percentage: u8,
+    requested: TunableTorque,
 ) -> Result<()> {
-    let requested = TunableTorque::try_new(percentage).map_err(|_| {
-        anyhow::anyhow!("SmartShift torque must be between 1 and 100% (got {percentage})")
-    })?;
+    let percentage = requested.into_inner();
     let before = openlogi_hid::get_smartshift_status(route)
         .await
         .context("read SmartShift status")?;

@@ -50,7 +50,7 @@ pub struct RecordCaseArgs {
     #[arg(
         long,
         default_value_t = DEFAULT_RECORDING_CAPACITY,
-        value_parser = parse_capacity
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=MAX_RECORDING_CAPACITY as u64)
     )]
     pub capacity: usize,
     /// Replace an existing output after every safety gate passes.
@@ -369,18 +369,6 @@ async fn capture(
         .context("could not finalize bounded HID recording")?;
     observation.ensure_replayable()?;
     Ok((recording, observation))
-}
-
-fn parse_capacity(value: &str) -> Result<usize, String> {
-    let capacity = value
-        .parse::<usize>()
-        .map_err(|_| "capacity must be a positive integer".to_string())?;
-    if !(1..=MAX_RECORDING_CAPACITY).contains(&capacity) {
-        return Err(format!(
-            "capacity must be between 1 and {MAX_RECORDING_CAPACITY} events"
-        ));
-    }
-    Ok(capacity)
 }
 
 fn uppercase_hex(bytes: &[u8]) -> String {
