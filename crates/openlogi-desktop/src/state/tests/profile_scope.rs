@@ -462,3 +462,110 @@ fn a_host_with_no_readable_foreground_app_reports_the_default_profile() {
     assert!(state.set_foreground(ForegroundApps::default()).is_empty());
     assert_eq!(state.active_profile_name(), None);
 }
+
+#[test]
+fn resetting_all_buttons_clears_only_the_open_scope() {
+    let mut state = state_with_a_known_mouse();
+    let safari = "com.apple.Safari";
+    let _ = state.commit_binding(ButtonId::Back, Action::Copy);
+    let _ = state.commit_binding(ButtonId::Forward, Action::Paste);
+    let _ = state.set_editing_app(Some(safari.into()));
+    let _ = state.commit_binding(ButtonId::Back, Action::Undo);
+
+    let scope = state.binding_scope().expect("a device is open");
+    let _ = state.reset_all_bindings(&scope);
+    assert_eq!(state.editing_app(), Some(safari));
+    assert!(state.editing_app_overrides().is_none());
+    assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Copy);
+
+    let _ = state.set_editing_app(None);
+    let scope = state.binding_scope().expect("a device is open");
+    let _ = state.reset_all_bindings(&scope);
+    assert!(state.config.devices[KNOWN_MOUSE_KEY].bindings.is_empty());
+    assert_ne!(
+        state.button_bindings().get(&ButtonId::Back),
+        Some(&Action::Copy)
+    );
+    assert_ne!(
+        state.button_bindings().get(&ButtonId::Forward),
+        Some(&Action::Paste)
+    );
+}
+
+/// The confirmation dialog takes the scope when it opens; answering it after
+/// the selection moved must not clear the profile now on screen.
+#[test]
+fn reset_confirmation_cannot_clear_a_different_scope() {
+    let mut state = state_with_a_known_mouse();
+    let safari = "com.apple.Safari";
+    let _ = state.commit_binding(ButtonId::Back, Action::Copy);
+    let _ = state.set_editing_app(Some(safari.into()));
+    let _ = state.commit_binding(ButtonId::Back, Action::Undo);
+
+    let asked_for_safari = state.binding_scope().expect("a device is open");
+    let _ = state.set_editing_app(None);
+    let _ = state.reset_all_bindings(&asked_for_safari);
+    assert_eq!(
+        state.config.devices[KNOWN_MOUSE_KEY].bindings[&ButtonId::Back],
+        Action::Copy.into(),
+        "Default was not the scope confirmed"
+    );
+
+    let asked_for_default = state.binding_scope().expect("a device is open");
+    let _ = state.set_editing_app(Some(safari.into()));
+    let _ = state.reset_all_bindings(&asked_for_default);
+    assert_eq!(
+        state.config.devices[KNOWN_MOUSE_KEY].bindings[&ButtonId::Back],
+        Action::Copy.into(),
+        "the Default profile confirmed is no longer the one on screen"
+    );
+    assert!(
+        state.editing_app_overrides().is_some(),
+        "nor is Safari the profile confirmed"
+    );
+
+    let _ = state.reset_all_bindings(&asked_for_safari);
+    assert!(state.editing_app_overrides().is_none());
+}
+
+/// Gesture directions parked while a button used a single action are part of
+/// what the reset removes: turning gestures back on afterwards must not bring
+/// the old directions back.
+#[test]
+fn reset_all_buttons_discards_disabled_gestures() {
+    let mut state = state_with_a_known_mouse();
+    let button = ButtonId::DpiToggle;
+    state
+        .config
+        .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, button, true));
+    let _ = state.commit_gesture_binding(button, GestureDirection::Up, Action::Copy);
+    state
+        .config
+        .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, button, false));
+    assert!(
+        state.config.devices[KNOWN_MOUSE_KEY]
+            .disabled_gestures
+            .contains_key(&button),
+        "turning gestures off parks the directions"
+    );
+
+    let scope = state.binding_scope().expect("a device is open");
+    let _ = state.reset_all_bindings(&scope);
+    assert!(
+        state.config.devices[KNOWN_MOUSE_KEY]
+            .disabled_gestures
+            .is_empty()
+    );
+
+    state
+        .config
+        .edit(|config| config.set_gesture_mode(KNOWN_MOUSE_KEY, button, true));
+    assert_ne!(
+        state
+            .current_gesture_maps()
+            .get(&button)
+            .and_then(|map| map.get(&GestureDirection::Up)),
+        Some(&Action::Copy),
+        "the reset directions stay gone"
+    );
+}

@@ -18,6 +18,13 @@ use crate::state::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::{AppState, DeviceKey, StateEvent};
 
+/// A device and the profile open on it: `None` is the Default profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BindingScope {
+    device: DeviceKey,
+    app: Option<String>,
+}
+
 /// The per-app profile or G-Shift layer being edited, tied to the device it
 /// was opened for so it never carries over to another mouse.
 struct EditingScope {
@@ -432,8 +439,42 @@ impl AppState {
         if self.editing_app().is_some() {
             return self.clear_app_binding(button);
         }
+        self.clear_default_bindings(Some(button))
+    }
+
+    /// The device and profile [`Self::reset_all_bindings`] would clear right
+    /// now, for a caller that asks first and resets later.
+    pub fn binding_scope(&self) -> Option<BindingScope> {
+        Some(BindingScope {
+            device: self.current_record()?.device_key(),
+            app: self.editing_app().map(str::to_string),
+        })
+    }
+
+    /// Clear every binding of `scope`: an app profile inherits Default again,
+    /// Default returns to the stock buttons. Refused when `scope` is no longer
+    /// the open one, so a confirmation answered after the selection moved
+    /// cannot clear another device or profile.
+    pub fn reset_all_bindings(&mut self, scope: &BindingScope) -> StateEvents {
+        if self.binding_scope().as_ref() != Some(scope) {
+            debug!(?scope, "binding reset refused: the open scope changed");
+            return StateEvents::default();
+        }
+        match &scope.app {
+            Some(app) => self.reset_app_profile(&scope.device, app),
+            None => self.clear_default_bindings(None),
+        }
+    }
+
+    /// Drop `only`'s assignment in the default scope, or every assignment
+    /// and the G-Shift layer when `only` is `None`.
+    fn clear_default_bindings(&mut self, only: Option<ButtonId>) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
-        self.bindings.button_bindings.remove(&button);
+        if let Some(button) = only {
+            self.bindings.button_bindings.remove(&button);
+        } else {
+            self.bindings.button_bindings.clear();
+        }
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
@@ -443,7 +484,16 @@ impl AppState {
         };
         self.config.edit(|config| {
             if let Some(device) = config.devices.get_mut(&key) {
-                device.bindings.remove(&button);
+                if let Some(button) = only {
+                    device.bindings.remove(&button);
+                } else {
+                    device.bindings.clear();
+                    device.gshift_bindings.clear();
+                    // Gesture directions parked while a button used a single
+                    // action would come back the next time gestures are turned
+                    // on, undoing the reset.
+                    device.disabled_gestures.clear();
+                }
             }
         });
         self.refresh_binding_projections();
