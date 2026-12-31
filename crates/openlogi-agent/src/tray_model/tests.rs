@@ -453,7 +453,12 @@ fn the_app_row_counts_the_buttons_its_profile_overrides() {
         ("unit:01020304", ButtonId::Forward),
         ("unit:05060708", ButtonId::Back),
     ] {
-        config.set_per_app_binding(device, "com.apple.Safari", button, Some(Action::Undo));
+        config.set_per_app_binding(
+            device,
+            &"com.apple.Safari".into(),
+            button,
+            Some(Action::Undo),
+        );
     }
     let row = TrayMenu::new(&snapshot, &config)
         .app

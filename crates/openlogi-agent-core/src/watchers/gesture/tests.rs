@@ -790,7 +790,7 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
     let mut session = live_session_from_plan(8, base.clone());
     config.set_per_app_binding(
         "mouse-a",
-        "com.example.Editor",
+        &"com.example.Editor".into(),
         ButtonId::DpiToggle,
         Some(Action::Paste),
     );
@@ -802,7 +802,7 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
             route: route(),
             layout: None,
         },
-        Some("com.example.Editor"),
+        Some(&"com.example.Editor".into()),
         0,
         true,
     );

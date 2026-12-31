@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::Config;
-use crate::app::{overlay_for, profile_key_for};
+use crate::app::{AppContext, AppId, AppProfileKey, overlay_for, profile_key_for};
 use crate::binding::{Action, Binding, ButtonId};
 
 impl Config {
@@ -11,13 +11,13 @@ impl Config {
     pub fn effective_bindings(
         &self,
         device_key: &str,
-        bundle_id: Option<&str>,
+        app: Option<AppContext<'_>>,
     ) -> BTreeMap<ButtonId, Binding> {
         let Some(device) = self.devices.get(device_key) else {
             return BTreeMap::new();
         };
         let mut out = device.bindings.clone();
-        if let Some(bid) = bundle_id
+        if let Some(bid) = app
             && let Some(overlay) = overlay_for(&device.per_app_bindings, &self.apps, bid)
         {
             for (k, v) in overlay {
@@ -31,14 +31,14 @@ impl Config {
     pub fn set_per_app_binding(
         &mut self,
         device_key: &str,
-        bundle_id: &str,
+        profile: &AppProfileKey,
         button: ButtonId,
         action: Option<Action>,
     ) {
         let entry = self
             .device_mut(device_key)
             .per_app_bindings
-            .entry(bundle_id.to_string())
+            .entry(profile.clone())
             .or_default();
         match action {
             Some(a) => {
@@ -62,7 +62,7 @@ impl Config {
     pub fn per_app_overrides(
         &self,
         device_key: &str,
-        app: &str,
+        app: &AppProfileKey,
     ) -> Option<&BTreeMap<ButtonId, Action>> {
         self.devices
             .get(device_key)?
@@ -72,15 +72,15 @@ impl Config {
     }
 
     /// Every application key `device_key` has a profile for, in key order.
-    pub fn app_profiles(&self, device_key: &str) -> impl Iterator<Item = &str> {
+    pub fn app_profiles(&self, device_key: &str) -> impl Iterator<Item = &AppProfileKey> {
         self.devices
             .get(device_key)
             .into_iter()
-            .flat_map(|device| device.per_app_bindings.keys().map(String::as_str))
+            .flat_map(|device| device.per_app_bindings.keys())
     }
 
     /// Drop `device_key`'s whole profile for `app`.
-    pub fn remove_app_profile(&mut self, device_key: &str, app: &str) {
+    pub fn remove_app_profile(&mut self, device_key: &str, app: &AppProfileKey) {
         if let Some(device) = self.devices.get_mut(device_key) {
             device.per_app_bindings.remove(app);
         }
@@ -88,9 +88,9 @@ impl Config {
 
     /// Whether `device_key` has a non-empty overlay for the foreground app `app`.
     #[must_use]
-    pub fn has_app_override(&self, device_key: &str, app: &str) -> bool {
+    pub fn has_app_override(&self, device_key: &str, app: &AppId) -> bool {
         self.devices.get(device_key).is_some_and(|d| {
-            overlay_for(&d.per_app_bindings, &self.apps, app)
+            overlay_for(&d.per_app_bindings, &self.apps, AppContext::Foreground(app))
                 .is_some_and(|overlay| !overlay.is_empty())
         })
     }
@@ -98,7 +98,7 @@ impl Config {
     /// Matched as [`Self::effective_bindings`] matches it; `None` when the global
     /// bindings apply.
     #[must_use]
-    pub fn app_profile_for(&self, device_key: &str, app: &str) -> Option<&str> {
+    pub fn app_profile_for(&self, device_key: &str, app: &AppId) -> Option<&AppProfileKey> {
         profile_key_for(
             &self.devices.get(device_key)?.per_app_bindings,
             &self.apps,

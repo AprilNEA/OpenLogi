@@ -174,7 +174,7 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         // Actions Ring has none for it yet.
         config.set_per_app_binding(
             MOUSE,
-            "exe:photoshop.exe",
+            &"exe:photoshop.exe".into(),
             ButtonId::Back,
             Some(Action::Undo),
         );
@@ -192,9 +192,9 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         deliver(&snapshot_candidate(&profile()), &mut links, cx);
         assert_eq!(page(cx), (device_page(MOUSE), DetailTab::Buttons));
         let state = AppState::try_read(cx).unwrap();
-        assert_eq!(state.editing_app(), Some("exe:photoshop.exe"));
+        assert_eq!(state.editing_app(), Some(&"exe:photoshop.exe".into()));
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
-        assert_eq!(state.editing_action_ring_app(), Some(PHOTOSHOP));
+        assert_eq!(state.editing_action_ring_app(), Some(&PHOTOSHOP.into()));
 
         links.dispatch(device_link(KEYBOARD), cx);
         let keyboard_page = page(cx);
@@ -293,7 +293,7 @@ fn a_profile_link_follows_the_device_link_before_it_while_the_main_window_opens(
             let mut config = Config::default();
             config.set_per_app_binding(
                 MOUSE,
-                "exe:photoshop.exe",
+                &"exe:photoshop.exe".into(),
                 ButtonId::Back,
                 Some(Action::Undo),
             );
@@ -310,7 +310,13 @@ fn a_profile_link_follows_the_device_link_before_it_while_the_main_window_opens(
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(page(cx), expected_page);
-            assert_eq!(AppState::try_read(cx).unwrap().editing_app(), expected_app);
+            assert_eq!(
+                AppState::try_read(cx)
+                    .unwrap()
+                    .editing_app()
+                    .map(openlogi_core::app::AppProfileKey::as_str),
+                expected_app
+            );
         });
     }
 }

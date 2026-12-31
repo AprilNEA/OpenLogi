@@ -61,10 +61,9 @@ pub(super) fn add_app_popover(
                 window,
                 cx,
             );
-            let choices =
-                model
-                    .coverage
-                    .choices(model.editing_app.as_deref(), catalog.read(cx), cx);
+            let choices = model
+                .coverage
+                .choices(model.editing_app.as_ref(), catalog.read(cx), cx);
             add_app_content(id_base, &choices, &catalog, &icons, &actions, pal, cx)
         })
 }
@@ -301,7 +300,7 @@ fn application_row(
                                     .truncate()
                                     .text_caption()
                                     .text_color(pal.text_muted)
-                                    .child(choice.app),
+                                    .child(choice.app.to_string()),
                             ),
                     ),
             )

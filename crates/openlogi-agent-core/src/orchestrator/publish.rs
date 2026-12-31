@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use openlogi_core::app::{AppContext, AppId};
 use openlogi_core::binding::{ButtonId, GamingButtons, GamingLayout};
 use openlogi_core::bindings::{button_bindings_for, oshook_gestures_for};
 use openlogi_core::config::MouseProfileTarget;
@@ -60,17 +61,17 @@ impl Orchestrator {
     /// identified target, whose profile they were not resolved against. With
     /// no focused application there is no such profile and the global bindings
     /// apply, as focused mode applies them in the same state.
-    pub(super) fn mouse_context(&self) -> (Option<&str>, Option<openlogi_hook::PointerTarget>) {
+    pub(super) fn mouse_context(&self) -> (Option<&AppId>, Option<openlogi_hook::PointerTarget>) {
         let target = self.pointer_context.target;
         if self.config.app_settings.mouse_profile_target == MouseProfileTarget::Focused
             || target == openlogi_hook::PointerTarget::Unsupported
         {
-            return (self.current_app.as_deref(), None);
+            return (self.current_app.as_ref(), None);
         }
         let app = if target == openlogi_hook::PointerTarget::Unavailable {
-            self.current_app.as_deref()
+            self.current_app.as_ref()
         } else {
-            self.pointer_context.app.as_ref().map(|app| app.id.as_str())
+            self.pointer_context.app.as_ref().map(|app| &app.id)
         };
         (app, Some(target))
     }
@@ -80,12 +81,12 @@ impl Orchestrator {
     fn pointer_selection(
         &self,
         key: Option<&str>,
-        app: Option<&str>,
+        app: Option<&AppId>,
         target: Option<openlogi_hook::PointerTarget>,
     ) -> Option<PointerSelection> {
         target.map(|target| {
             let unlike_focus =
-                buttons_unlike_focus(&self.config, key, app, self.current_app.as_deref());
+                buttons_unlike_focus(&self.config, key, app, self.current_app.as_ref());
             PointerSelection::new(target, unlike_focus)
         })
     }
@@ -106,8 +107,9 @@ impl Orchestrator {
         let pointer = self.pointer_selection(key, app, pointer_target);
         // The OS hook only sees standard HID buttons, whose defaults no
         // G-series layout changes, so this map needs no layout.
-        let mut bindings = button_bindings_for(&self.config, key, app, None);
-        let mut gestures = oshook_gestures_for(&self.config, key, app);
+        let mut bindings =
+            button_bindings_for(&self.config, key, app.map(AppContext::Foreground), None);
+        let mut gestures = oshook_gestures_for(&self.config, key, app.map(AppContext::Foreground));
         if cfg!(target_os = "macos")
             && let Some(key) = key
             && !self.is_spy_only(key)
@@ -358,7 +360,7 @@ impl Orchestrator {
             }
             let rearm_generation = self.reapply.capture_generation(&route);
             let (app, pointer_target) = if dev.kind.is_keyboard_family() {
-                (self.current_app.as_deref(), None)
+                (self.current_app.as_ref(), None)
             } else {
                 self.mouse_context()
             };

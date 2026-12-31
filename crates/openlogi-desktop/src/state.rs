@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{App, Context, Entity, Global};
-use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
+use openlogi_core::app::{AppAliases, AppId, AppProfileKey, ForegroundApp, profile_applies_to};
 use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
@@ -189,7 +189,7 @@ pub struct AppState {
     devices: DeviceStore,
     receivers: Vec<ReceiverSlots>,
     bindings: BindingState,
-    action_ring_editing_apps: BTreeMap<String, String>,
+    action_ring_editing_apps: BTreeMap<String, AppProfileKey>,
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
     next_disable_keys_request_id: u64,
@@ -527,7 +527,7 @@ impl AppState {
     }
 
     /// `(identifier, override count)` in identifier order.
-    pub fn app_profiles(&self) -> impl Iterator<Item = (&str, usize)> {
+    pub fn app_profiles(&self) -> impl Iterator<Item = (&AppProfileKey, usize)> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .into_iter()
@@ -544,17 +544,17 @@ impl AppState {
 
     /// `(identifier, display name)`, newest first. The only identifiers a picker
     /// may offer — see [`openlogi_ipc::ForegroundApps`].
-    pub fn recent_apps(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn recent_apps(&self) -> impl Iterator<Item = (&AppId, &str)> {
         self.foreground()
             .recent
             .iter()
-            .map(|app| (app.id.as_str(), app.display_name.as_str()))
+            .map(|app| (&app.id, app.display_name.as_str()))
     }
 
     /// `None` when the agent has seen no such application this session: a
     /// hand-written profile, or one carried in from another machine.
     #[must_use]
-    pub fn recent_app_name(&self, key: &str) -> Option<&str> {
+    pub fn recent_app_name(&self, key: &AppProfileKey) -> Option<&str> {
         self.foreground()
             .recent
             .iter()

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use openlogi_core::app::AppContext;
 use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::config::{Config, GKeyOwner, GamingKeyMode};
@@ -113,7 +114,7 @@ impl Orchestrator {
         button_bindings_for(
             &self.config,
             Some(config_key),
-            self.current_app.as_deref(),
+            self.current_app.as_ref().map(AppContext::Foreground),
             None,
         )
     }

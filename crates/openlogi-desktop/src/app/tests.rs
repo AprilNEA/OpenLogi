@@ -518,7 +518,7 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     for index in 0..30 {
         config.set_per_app_binding(
             KNOWN_MOUSE_KEY,
-            &format!("com.example.Application{index:02}"),
+            &format!("com.example.Application{index:02}").into(),
             ButtonId::Back,
             Some(Action::Undo),
         );

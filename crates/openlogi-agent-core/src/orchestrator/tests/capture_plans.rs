@@ -265,7 +265,7 @@ fn app_switch_republishes_capture_plans() {
     config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
     config.set_per_app_binding(
         "a",
-        "com.example.editor",
+        &"com.example.editor".into(),
         ButtonId::Back,
         Some(Action::Undo),
     );
@@ -284,7 +284,7 @@ fn app_switch_republishes_capture_plans() {
 #[test]
 fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     let mut config = Config::default();
-    config.set_per_app_binding("a", "editor", ButtonId::Back, Some(Action::Undo));
+    config.set_per_app_binding("a", &"editor".into(), ButtonId::Back, Some(Action::Undo));
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.rebuild();
@@ -306,8 +306,18 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
         ButtonId::Back,
         Binding::Single(Action::PreviousDesktop),
     );
-    config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
-    config.set_per_app_binding("keyboard", "browser", ButtonId::Back, Some(Action::Copy));
+    config.set_per_app_binding(
+        "a",
+        &"browser".into(),
+        ButtonId::Back,
+        Some(Action::BrowserBack),
+    );
+    config.set_per_app_binding(
+        "keyboard",
+        &"browser".into(),
+        ButtonId::Back,
+        Some(Action::Copy),
+    );
     let mut orch = orchestrator(config.clone());
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
@@ -370,9 +380,19 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     // keystrokes only when the focused app binds the button the same way.
     let mut config = Config::default();
     config.set_binding("a", ButtonId::Back, Binding::Single(Action::Copy));
-    config.set_per_app_binding("a", "editor", ButtonId::Forward, Some(Action::Undo));
-    config.set_per_app_binding("a", "browser", ButtonId::Forward, Some(Action::Undo));
-    config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+    config.set_per_app_binding("a", &"editor".into(), ButtonId::Forward, Some(Action::Undo));
+    config.set_per_app_binding(
+        "a",
+        &"browser".into(),
+        ButtonId::Forward,
+        Some(Action::Undo),
+    );
+    config.set_per_app_binding(
+        "a",
+        &"browser".into(),
+        ButtonId::Back,
+        Some(Action::BrowserBack),
+    );
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     let unlike_focus = |orch: &Orchestrator| {
@@ -427,7 +447,12 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
         ButtonId::Back,
         Binding::Single(Action::PreviousDesktop),
     );
-    config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+    config.set_per_app_binding(
+        "a",
+        &"browser".into(),
+        ButtonId::Back,
+        Some(Action::BrowserBack),
+    );
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
@@ -497,7 +522,12 @@ fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings()
             ButtonId::Back,
             Binding::Single(Action::PreviousDesktop),
         );
-        config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+        config.set_per_app_binding(
+            "a",
+            &"browser".into(),
+            ButtonId::Back,
+            Some(Action::BrowserBack),
+        );
     };
     let mut config = Config::default();
     bindings(&mut config);
@@ -839,7 +869,12 @@ fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
 fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     const KEY: u16 = 0x00e7;
     let mut config = Config::default();
-    config.set_per_app_binding("kbd", "editor", ButtonId::control(KEY), Some(Action::Copy));
+    config.set_per_app_binding(
+        "kbd",
+        &"editor".into(),
+        ButtonId::control(KEY),
+        Some(Action::Copy),
+    );
     let mut orch = orchestrator(config);
     let mut keyboard = dev("kbd", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
@@ -861,7 +896,7 @@ fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     let mut config = Config::default();
     config.set_per_app_binding(
         "editor-only",
-        "editor",
+        &"editor".into(),
         ButtonId::control(0x00e7),
         Some(Action::Copy),
     );
@@ -1022,7 +1057,7 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
 fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
     let key = ButtonId::Control(openlogi_core::binding::Cid::RIGHT_PAGING);
     let mut config = Config::default();
-    config.set_per_app_binding("keyboard", "editor", key, Some(Action::Undo));
+    config.set_per_app_binding("keyboard", &"editor".into(), key, Some(Action::Undo));
     let mut orch = orchestrator(config);
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;

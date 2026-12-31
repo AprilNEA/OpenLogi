@@ -1,3 +1,4 @@
+use openlogi_core::app::AppProfileKey;
 use openlogi_core::binding::{
     ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
 };
@@ -18,15 +19,15 @@ impl AppState {
     /// Application profile open in the Actions Ring editor, or `None` for the
     /// default layout.
     #[must_use]
-    pub fn editing_action_ring_app(&self) -> Option<&str> {
+    pub fn editing_action_ring_app(&self) -> Option<&AppProfileKey> {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
-        self.action_ring_editing_apps.get(key).map(String::as_str)
+        self.action_ring_editing_apps.get(key)
     }
 
     /// This window-local choice is not persisted.
-    pub fn set_editing_action_ring_app(&mut self, app: Option<String>) -> StateEvents {
+    pub fn set_editing_action_ring_app(&mut self, app: Option<AppProfileKey>) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self
             .current_record()
@@ -87,7 +88,7 @@ impl AppState {
         else {
             return events;
         };
-        let app = self.editing_action_ring_app().map(str::to_string);
+        let app = self.editing_action_ring_app().cloned();
         self.config.edit(|config| {
             let ring = &mut config.devices.entry(key).or_default().action_ring;
             let layout = match app {
@@ -105,13 +106,21 @@ impl AppState {
 
     /// Restores live default inheritance while keeping the application's editor
     /// open.
-    pub fn reset_action_ring_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+    pub fn reset_action_ring_profile(
+        &mut self,
+        key: &DeviceKey,
+        app: &AppProfileKey,
+    ) -> StateEvents {
         self.clear_action_ring_profile(key.as_str(), app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
     /// Failed saves preserve the open editor.
-    pub fn remove_action_ring_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
+    pub fn remove_action_ring_profile(
+        &mut self,
+        key: &DeviceKey,
+        app: &AppProfileKey,
+    ) -> StateEvents {
         if self.clear_action_ring_profile(key.as_str(), app)
             && self
                 .action_ring_editing_apps
@@ -123,7 +132,7 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    fn clear_action_ring_profile(&mut self, key: &str, app: &str) -> bool {
+    fn clear_action_ring_profile(&mut self, key: &str, app: &AppProfileKey) -> bool {
         if !self
             .config
             .devices
