@@ -1,0 +1,28 @@
+id: hidpp-receiver-connection-owner
+language: rust
+severity: error
+message: Use hidpp::receiver's shared Event, DeviceConnection, and notification decoder.
+files:
+  - crates/openlogi-hidpp/src/receiver/**/*.rs
+rule:
+  all:
+    - any:
+        - kind: struct_item
+          has:
+            field: name
+            regex: '^DeviceConnection$'
+        - kind: enum_item
+          has:
+            field: name
+            regex: '^Event$'
+        - kind: struct_expression
+          has:
+            field: name
+            regex: '(^|::)DeviceConnection$'
+    - not:
+        inside:
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'
+          stopBy: end
