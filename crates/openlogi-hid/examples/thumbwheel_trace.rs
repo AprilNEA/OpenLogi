@@ -15,7 +15,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use openlogi_hid::thumbwheel::{self, Thumbwheel, WheelDirection};
+use hidpp::feature::CreatableFeature as _;
+use hidpp::feature::thumbwheel::{
+    self, ThumbwheelEvent, ThumbwheelFeature, ThumbwheelReportingMode,
+};
+use openlogi_hid::thumbwheel::status_to_restore;
 use openlogi_hid::{ChannelPool, DeviceRoute, host};
 
 const WATCH: Duration = Duration::from_secs(30);
@@ -38,19 +42,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("device did not answer HID++: {e:?}"))?;
     let Some(feature) = device
         .root()
-        .get_feature(thumbwheel::FEATURE_ID)
+        .get_feature(ThumbwheelFeature::ID)
         .await
         .map_err(|e| format!("{e:?}"))?
     else {
         return Err("this device exposes no 0x2150 thumb wheel".into());
     };
 
-    let tw = Thumbwheel::new(Arc::clone(&chan), slot, feature.index);
-    match tw.get_info().await {
+    let tw = ThumbwheelFeature::new(Arc::clone(&chan), slot, feature.index);
+    match tw.get_thumbwheel_info().await {
         Ok(info) => println!("getThumbwheelInfo: {info:?}"),
         Err(e) => println!("getThumbwheelInfo failed: {e:?}"),
     }
-    let original = match tw.get_status().await {
+    let original = match tw.get_thumbwheel_status().await {
         Ok(status) => {
             println!("getThumbwheelStatus: {status:?}");
             Some(status)
@@ -91,11 +95,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             p[5] & 0x08 != 0,
             p[5] & 0x02 != 0,
             p[5] & 0x04 != 0,
-            decoded.map(|e| e.rotation_status),
+            decoded.and_then(|event| match event {
+                ThumbwheelEvent::StatusUpdate(event) => Some(event.rotation_status),
+                _ => None,
+            }),
         );
     });
 
-    tw.divert(WheelDirection::Default)
+    tw.set_thumbwheel_reporting(ThumbwheelReportingMode::Diverted, false)
         .await
         .map_err(|e| format!("could not divert the wheel: {e:?}"))?;
     println!("\n>>> diverted — roll the wheel, then lift your thumb off it ({WATCH:?})\n");
@@ -107,8 +114,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     drop(listener);
-    let restore = thumbwheel::status_to_restore(original);
-    if let Err(e) = tw.restore(restore).await {
+    let restore = status_to_restore(original);
+    if let Err(e) = tw
+        .set_thumbwheel_reporting(restore.mode, restore.invert_direction)
+        .await
+    {
         println!("could not restore reporting: {e:?}");
     }
     println!("\n<<< reporting restored: {restore:?}");

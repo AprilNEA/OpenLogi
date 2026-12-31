@@ -42,6 +42,9 @@ the reporting-change subscription policy to the protocol feature.
 and `CaptureRole`. Arming applies capability fallbacks and orders firmware
 writes by role; implicit DPI/ModeShift aliases share one press lifecycle.
 
+Thumbwheel capture uses `hidpp::feature::thumbwheel` for protocol calls and events.
+The device layer owns scroll scaling and restores the reporting mode and sign found before capture.
+
 For scripted or non-native backends, call `openlogi_device::write` with an
 explicit backend. The CLI uses that layer directly for `get_backlight` and
 `dump_reprog_controls`.

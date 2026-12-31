@@ -5,7 +5,7 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{
     feature::{DecodeEvent, EventSource, FeatureEndpoint},
-    protocol::v20::Hidpp20Error,
+    protocol::v20::{self, Hidpp20Error},
 };
 
 /// Implements the `Thumbwheel` / `0x2150` feature.
@@ -33,6 +33,24 @@ impl DecodeEvent for ThumbwheelEvent {
             single_tap: payload[5] & (1 << 3) != 0,
         }))
     }
+}
+
+/// Decode an unsolicited thumbwheel event for a listener that reads reports directly.
+/// Function replies and reports from another device or feature are ignored.
+#[must_use]
+pub fn decode_event(
+    msg: &v20::Message,
+    device_index: u8,
+    feature_index: u8,
+) -> Option<ThumbwheelEvent> {
+    let header = msg.header();
+    if header.device_index != device_index
+        || header.feature_index != feature_index
+        || header.software_id.to_lo() != 0
+    {
+        return None;
+    }
+    ThumbwheelEvent::decode_message(msg)
 }
 
 impl ThumbwheelFeature {
@@ -227,4 +245,137 @@ pub enum ThumbwheelRotationStatus {
     /// A status this crate does not model; carries the raw byte.
     #[num_enum(catch_all)]
     Other(u8),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::mock::feature_call;
+    use crate::nibble::U4;
+
+    fn event(device: u8, feature: u8, function: u8, software: u8, p: [u8; 16]) -> v20::Message {
+        v20::Message::Long(
+            v20::MessageHeader {
+                device_index: device,
+                feature_index: feature,
+                function_id: U4::from_lo(function),
+                software_id: U4::from_lo(software),
+            },
+            p,
+        )
+    }
+
+    #[test]
+    fn decodes_rotation_and_sensor_flags_without_losing_unknown_status() {
+        use ThumbwheelRotationStatus::{Active, Inactive, Other, Start, Stop};
+        for (status, expected) in [
+            (0, Inactive),
+            (1, Start),
+            (2, Active),
+            (3, Stop),
+            (4, Other(4)),
+            (0xff, Other(0xff)),
+        ] {
+            let mut p = [0; 16];
+            p[..2].copy_from_slice(&(-7i16).to_be_bytes());
+            p[2..4].copy_from_slice(&513u16.to_be_bytes());
+            p[4] = status;
+            p[5] = 0x0a;
+            let Some(ThumbwheelEvent::StatusUpdate(decoded)) =
+                decode_event(&event(2, 6, 0, 0, p), 2, 6)
+            else {
+                panic!("a thumbwheel event is decoded");
+            };
+            assert_eq!(decoded.rotation, -7);
+            assert_eq!(decoded.time_elapsed, 513);
+            assert_eq!(decoded.rotation_status, expected);
+            assert!(decoded.single_tap);
+            assert!(decoded.touch);
+            assert!(!decoded.proxy);
+        }
+    }
+
+    #[test]
+    fn ignores_replies_and_foreign_events() {
+        for (device, feature, function, software) in
+            [(3, 6, 0, 0), (2, 9, 0, 0), (2, 6, 1, 0), (2, 6, 0, 5)]
+        {
+            assert_eq!(
+                decode_event(&event(device, feature, function, software, [0; 16]), 2, 6),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn reads_distinct_resolutions_and_both_default_directions() {
+        for (direction, expected) in [
+            (0x80, ThumbwheelDirection::PositiveWhenLeftOrBack),
+            (0x81, ThumbwheelDirection::PositiveWhenRightOrFront),
+        ] {
+            let (info, _) = feature_call::<_, ThumbwheelFeature, _>(
+                6,
+                0,
+                |feature| async move { feature.get_thumbwheel_info().await },
+                |header| {
+                    let mut p = [0; 16];
+                    p[..8].copy_from_slice(&[0, 20, 0, 120, direction, 0x08, 1, 2]);
+                    v20::Message::Long(header, p)
+                },
+            );
+            let info = info.unwrap();
+            assert_eq!(
+                (
+                    info.native_resolution,
+                    info.diverted_resolution,
+                    info.time_unit
+                ),
+                (20, 120, 258)
+            );
+            assert_eq!(info.default_direction, expected);
+            assert_eq!(info.capabilities, ThumbwheelCapabilities::SINGLE_TAP);
+        }
+    }
+
+    #[test]
+    fn reporting_status_rejects_unknown_modes_and_keeps_independent_flags() {
+        for (mode, flags, expected) in [
+            (
+                0,
+                0x01,
+                Some((ThumbwheelReportingMode::Native, true, false, false)),
+            ),
+            (
+                1,
+                0x06,
+                Some((ThumbwheelReportingMode::Diverted, false, true, true)),
+            ),
+            (2, 0, None),
+        ] {
+            let (status, _) = feature_call::<_, ThumbwheelFeature, _>(
+                6,
+                1,
+                |feature| async move { feature.get_thumbwheel_status().await },
+                |header| {
+                    let mut p = [0; 16];
+                    p[..2].copy_from_slice(&[mode, flags]);
+                    v20::Message::Long(header, p)
+                },
+            );
+            if let Some(expected) = expected {
+                let status = status.unwrap();
+                assert_eq!(
+                    (
+                        status.reporting_mode,
+                        status.direction_inverted,
+                        status.touch,
+                        status.proxy
+                    ),
+                    expected
+                );
+            } else {
+                assert!(matches!(status, Err(Hidpp20Error::UnsupportedResponse)));
+            }
+        }
+    }
 }

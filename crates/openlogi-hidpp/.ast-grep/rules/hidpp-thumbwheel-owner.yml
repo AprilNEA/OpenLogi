@@ -1,0 +1,24 @@
+id: hidpp-thumbwheel-owner
+language: Rust
+severity: error
+message: Use hidpp::feature::thumbwheel for 0x2150 calls, wire types, and event decoding; keep capture policy in openlogi-device.
+files:
+  - crates/openlogi-device/src/**/*.rs
+  - crates/openlogi-hid/src/**/*.rs
+rule:
+  any:
+    - all:
+        - kind: const_item
+        - has:
+            field: value
+            regex: ^0x2150$
+    - all:
+        - kind: enum_item
+        - has:
+            field: name
+            regex: ^(RotationStatus|ThumbwheelRotationStatus|ThumbwheelReportingMode)$
+    - all:
+        - kind: struct_item
+        - has:
+            field: name
+            regex: ^Thumbwheel(Info|Status|StatusUpdate|Event|Feature)?$

@@ -13,6 +13,7 @@ use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
 use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
 use hidpp::feature::root::RootFeature;
+use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
 use hidpp::protocol::v20::Hidpp20Error;
 use thiserror::Error;
 
@@ -23,7 +24,7 @@ use super::restore::{PendingRestore, RestoreOutcome, RestorePlan, SessionFailure
 use crate::backend::BackendError;
 use crate::channel::registry::PublicationState;
 use crate::reprog_controls::{self, ReprogControlsV4};
-use crate::thumbwheel::{self, Thumbwheel, ThumbwheelStatus};
+use crate::thumbwheel::{self, ThumbwheelReporting};
 use crate::{ChannelRegistry, DeviceRoute, IoSuspended, SharedChannel};
 
 /// Why a capture manager is stopping an active session.
@@ -304,7 +305,7 @@ impl DivertedControls {
 pub(crate) enum ThumbwheelRestore {
     Thumbwheel {
         feature_index: u8,
-        status: ThumbwheelStatus,
+        status: ThumbwheelReporting,
     },
     /// Teardown selects native reporting, like the main wheel. A diversion bit
     /// found set at arming belongs to a session that never tore down, so
@@ -439,8 +440,8 @@ impl RestorePlan for CaptureRestorePlan {
                     feature_index,
                     status,
                 } => {
-                    Thumbwheel::new(channel.clone(), device_index, feature_index)
-                        .restore(status)
+                    ThumbwheelFeature::new(channel.clone(), device_index, feature_index)
+                        .set_thumbwheel_reporting(status.mode, status.invert_direction)
                         .await
                 }
                 ThumbwheelRestore::Gesture46 => {

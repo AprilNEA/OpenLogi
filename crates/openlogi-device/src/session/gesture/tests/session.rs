@@ -7,6 +7,7 @@ use crate::channel::scripted::{
     scripted_mouse as control_mouse,
 };
 use hidpp::channel::HidppChannel;
+use hidpp::feature::CreatableFeature as _;
 use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
 
@@ -1029,7 +1030,9 @@ fn thumbwheel_responder(
         match (request[2], request[3] >> 4) {
             (0, 1) => response[4] = 4,
             (0, 0) => {
-                if u16::from_be_bytes([request[4], request[5]]) == crate::thumbwheel::FEATURE_ID {
+                if u16::from_be_bytes([request[4], request[5]])
+                    == hidpp::feature::thumbwheel::ThumbwheelFeature::ID
+                {
                     response[4] = 3;
                 }
             }
@@ -1125,6 +1128,11 @@ async fn thumbwheel_restore_keeps_the_native_inversion_found_before_capture() {
     assert_eq!(
         arm_then_restore_thumbwheel([0x00, 0x00]).await,
         vec![[0x01, 0x00], [0x00, 0x00]]
+    );
+    assert_eq!(
+        arm_then_restore_thumbwheel([0x02, 0x01]).await,
+        vec![[0x01, 0x00], [0x00, 0x00]],
+        "an unreadable mode restores native reporting with the default sign"
     );
 }
 
