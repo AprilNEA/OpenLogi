@@ -73,7 +73,7 @@ fn relative_level(level: u8, max_level: u8) -> f32 {
     }
 }
 
-pub(crate) fn window_options(cx: &App) -> WindowOptions {
+pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     let bounds = indicator_bounds(cx, Size::new(px(280.0), px(88.0)));
     WindowOptions {
         titlebar: None,
@@ -177,7 +177,7 @@ mod tests {
         ]);
 
         for (backend, reject_layer, expected) in cases {
-            let options = cx.update(|cx| window_options(cx));
+            let options = cx.update(window_options);
             let bounds = options.window_bounds;
             let mut attempted = Vec::new();
             let opened = block_on(open_window(options, backend, async |options| {

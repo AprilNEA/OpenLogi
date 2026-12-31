@@ -153,8 +153,9 @@ optional physical device key.
   not announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown. The keyboard
   backlight indicator opens in the same place. While a low-battery notice is
-  showing, both open above it. On Wayland the compositor picks the display, and
-  one without layer-shell support picks the position too.
+  showing on that display, both open above it, and a notice that appears later
+  closes them. On Wayland the compositor picks the display, and one without
+  layer-shell support picks the position too.
 - `microphone_mute_indicator` (default `false`, macOS only): show a badge while
   the default input's Core Audio master mute property reports muted.
   `microphone_indicator_show_text` (default `true`) includes the label; set it

@@ -120,7 +120,7 @@ pub(crate) async fn present(cx: &mut AsyncApp, shown: Option<LockKeyChange>) {
     }
 }
 
-pub(crate) fn window_options(cx: &App) -> WindowOptions {
+pub(crate) fn window_options(cx: &mut App) -> WindowOptions {
     let bounds = indicator_bounds(cx, Size::new(px(WIDTH), px(HEIGHT)));
     WindowOptions {
         titlebar: None,
