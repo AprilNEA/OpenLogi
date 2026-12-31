@@ -72,7 +72,7 @@ use crate::services::device_reads::{DeviceReads, DeviceSetting};
 pub(crate) use crate::services::disable_keys_reads::ConfigReconciliation;
 use crate::services::disable_keys_reads::DisableKeysReads;
 use crate::state::config::ConfigState;
-use crate::state::devices::{build_device_list, pick_initial_device};
+use crate::state::devices::build_device_list;
 
 mod action_ring;
 mod agent;
@@ -283,7 +283,8 @@ impl AppState {
     /// Build the state from a loaded config + enumerated inventories.
     ///
     /// The initial selection prefers [`Config::selected_device`] if it still
-    /// matches one of the paired devices; otherwise it falls back to index 0.
+    /// matches one of the paired devices; otherwise it falls back to index 0
+    /// until the saved device is listed ([`DeviceStore::refresh`]).
     #[must_use]
     pub fn new(sources: Sources<'_>) -> Self {
         let Sources {
@@ -312,18 +313,18 @@ impl AppState {
         // Record any device probed at launch so it survives the next cold start.
         let identities_changed =
             config.edit(|config| inventory::persist_identities(config, &device_list));
-        let current_device = pick_initial_device(&device_list, config.selected_device());
-        let current_record = device_list.get(current_device);
+        let devices = DeviceStore::new(device_list, config.selected_device());
+        let current_record = devices.current();
         let bindings = BindingState::new(
             &config,
             current_record.and_then(DeviceRecord::persistent_config_key),
             current_record.and_then(|record| GamingLayout::for_model_key(&record.model_key)),
         );
-        let receivers = receivers::build_receivers(inventories, &device_list);
+        let receivers = receivers::build_receivers(inventories, &devices.records);
         let mut state = Self {
             config,
             agent: AgentSession::default(),
-            devices: DeviceStore::new(device_list, current_device),
+            devices,
             receivers,
             bindings,
             action_ring_editing_apps: BTreeMap::new(),

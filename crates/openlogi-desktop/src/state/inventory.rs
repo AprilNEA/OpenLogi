@@ -156,11 +156,6 @@ impl AppState {
             return StateEvents::none();
         }
 
-        let previous_key = self.current_record().map(DeviceRecord::inventory_key);
-        let new_index = previous_key
-            .as_deref()
-            .and_then(|k| merged_list.iter().position(|r| r.inventory_key() == k))
-            .unwrap_or(0);
         log_refreshed(&merged_list);
 
         // A device that came back on a different route must re-run its device
@@ -188,7 +183,8 @@ impl AppState {
             .map(DeviceRecord::device_key)
             .collect();
 
-        self.devices.replace(merged_list, new_index);
+        self.devices
+            .refresh(merged_list, self.config.selected_device());
         for key in &rerouted {
             self.pointer.reads.remove(key);
             if let Some(entry) = self.devices.sessions.get_mut(key) {
@@ -225,7 +221,7 @@ impl AppState {
             .retain_present(|key| present.contains(key));
         self.disable_keys_reads
             .retain_present(|key| present.contains(key));
-        // The active device may have changed (selection fell back to index 0 when the
+        // The active device may have changed (the saved one was listed, or the
         // previous one vanished).
         self.pointer.dpi = self.dpi_for_current();
         self.refresh_binding_projections();
