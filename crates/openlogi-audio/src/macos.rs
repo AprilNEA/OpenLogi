@@ -579,12 +579,18 @@ mod tests {
 
     #[test]
     fn a_recognized_microphone_without_a_uid_fails_the_scan() {
-        for (uid, status) in [(Ok(None), -1), (Err(NO_SUCH_PROPERTY), NO_SUCH_PROPERTY)] {
-            let mut host = HostDevices::with_a_yeti();
-            host.strings
-                .insert((YETI_OUTPUT, kAudioDevicePropertyDeviceUID), uid);
+        for device in [YETI_INPUT, YETI_OUTPUT] {
+            for (uid, status) in [
+                (Ok(None), -1),
+                (Ok(Some("")), -1),
+                (Err(NO_SUCH_PROPERTY), NO_SUCH_PROPERTY),
+            ] {
+                let mut host = HostDevices::with_a_yeti();
+                host.strings
+                    .insert((device, kAudioDevicePropertyDeviceUID), uid);
 
-            assert_eq!(host.scan(), Err(status));
+                assert_eq!(host.scan(), Err(status), "{uid:?} of {device}");
+            }
         }
     }
 
