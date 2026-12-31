@@ -10,7 +10,6 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use clap::ValueEnum;
 use strum::VariantArray as _;
 use xshell::{Shell, cmd};
 
@@ -27,31 +26,6 @@ pub(super) use embed::{EmbeddedHelper, HELPERS, agent_service_label, write_agent
 pub(super) use provisioning::{AGENT_PROFILE_ENV, AgentProfile};
 pub(super) use signing::SIGN_IDENTITY_ENV;
 
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum DistributionTarget {
-    #[value(name = "aarch64-apple-darwin")]
-    Aarch64,
-    #[value(name = "x86_64-apple-darwin")]
-    X8664,
-}
-
-impl DistributionTarget {
-    fn triple(self) -> &'static str {
-        match self {
-            Self::Aarch64 => "aarch64-apple-darwin",
-            Self::X8664 => "x86_64-apple-darwin",
-        }
-    }
-
-    pub(crate) fn arch(target: Option<Self>) -> Result<MacArch> {
-        match target {
-            Some(Self::Aarch64) => Ok(MacArch::Arm64),
-            Some(Self::X8664) => Ok(MacArch::X86_64),
-            None => MacArch::host().context("no macOS release architecture for this host"),
-        }
-    }
-}
-
 pub(crate) fn run(channel: Channel) -> Result<()> {
     build_bundle(
         channel,
@@ -61,16 +35,17 @@ pub(crate) fn run(channel: Channel) -> Result<()> {
         None,
         &BundleVersions::of_build(None),
     )
+    .map(|_| ())
 }
 
 /// The caller checks that a signing identity comes with `agent_profile`.
 pub(crate) fn run_for_distribution(
     sign_identity: Option<&str>,
     agent_profile: Option<&AgentProfile>,
-    target: Option<DistributionTarget>,
+    target: Option<MacArch>,
     feed: Option<&sparkle::Feed>,
     build_version: Option<&BuildVersion>,
-) -> Result<()> {
+) -> Result<PathBuf> {
     build_bundle(
         Channel::Production,
         sign_identity,
@@ -85,15 +60,15 @@ fn build_bundle(
     channel: Channel,
     sign_identity: Option<&str>,
     agent_profile: Option<&AgentProfile>,
-    target: Option<DistributionTarget>,
+    target: Option<MacArch>,
     feed: Option<&sparkle::Feed>,
     versions: &BundleVersions,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let root = repo_root()?;
     let sh = Shell::new()?;
     let _repo = sh.push_dir(&root);
     let xcode_env = xcode::env()?;
-    let target_triple = target.map(DistributionTarget::triple);
+    let target_triple = target.map(MacArch::triple);
     let release_dir = release_dir(&root, target_triple);
 
     println!("==> app icon");
@@ -185,7 +160,7 @@ fn build_bundle(
     }
     println!();
     println!("Bundle ready: {}", app.display());
-    Ok(())
+    Ok(app)
 }
 
 fn release_dir(root: &Path, target: Option<&str>) -> PathBuf {

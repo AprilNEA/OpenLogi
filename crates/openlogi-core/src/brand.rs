@@ -229,12 +229,6 @@ fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
             .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
-/// The release page for a specific version tag (e.g. the running build).
-#[must_use]
-pub fn release_tag_url(version: &str) -> String {
-    format!("{REPO_URL}/releases/tag/v{version}")
-}
-
 /// macOS delivers the URL to the running GUI via an Apple Event. Building and
 /// parsing both go through this one type, so the command names and the argument
 /// encoding cannot drift apart.

@@ -4,7 +4,7 @@ pub(crate) mod dmg;
 
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
 
 use crate::icon::IconPipeline as _;
@@ -41,10 +41,10 @@ pub(crate) struct BundleArgs {
 #[derive(Parser)]
 pub(crate) struct PackageArgs {
     #[command(flatten)]
-    dmg: dmg::Args,
+    dmg: dmg::Options,
     /// Rust target to package. Omit it for the host architecture.
     #[arg(long, value_enum)]
-    target: Option<bundle::DistributionTarget>,
+    target: Option<update_feed::MacArch>,
     /// Sparkle's EdDSA public key (`SUPublicEDKey`, as `generate_keys`
     /// prints it). Given one, the bundle embeds Sparkle.framework and updates
     /// through it; without one it updates through the built-in engine.
@@ -117,8 +117,11 @@ impl PackageArgs {
                 update_feed::BASE_URL_ENV
             );
         };
-        let arch = bundle::DistributionTarget::arch(self.target)?;
-        bundle::sparkle::Feed::new(public_key, base_url, arch).map(Some)
+        let arch = self
+            .target
+            .or_else(update_feed::MacArch::host)
+            .context("no macOS release architecture for this host")?;
+        bundle::sparkle::Feed::new(public_key, &base_url.into(), arch).map(Some)
     }
 }
 
@@ -132,14 +135,42 @@ pub(crate) fn run(command: Command) -> Result<()> {
             let feed = args.sparkle_feed()?;
             let agent_profile = args.agent_profile()?;
             let build_version = args.build_version()?;
-            bundle::run_for_distribution(
+            let app = bundle::run_for_distribution(
                 args.dmg.sign_identity.as_deref(),
                 agent_profile.as_ref(),
                 args.target,
                 feed.as_ref(),
                 build_version.as_ref(),
             )?;
-            dmg::run(&args.dmg)
+            dmg::run(&dmg::Args {
+                app,
+                options: args.dmg,
+            })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_existing_bundle_dmg_accepts_an_app_path() {
+        let error = PackageArgs::try_parse_from(["package", "--app", "other.app"])
+            .err()
+            .expect("package must build its own app");
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        let dmg = dmg::Args::try_parse_from(["dmg", "--app", "other.app"]).unwrap();
+        assert_eq!(dmg.app, PathBuf::from("other.app"));
+        PackageArgs::try_parse_from([
+            "package",
+            "--target",
+            "x86_64-apple-darwin",
+            "--sign-identity",
+            "Developer ID",
+            "--agent-provisioning-profile",
+            "agent.provisionprofile",
+        ])
+        .unwrap();
     }
 }
