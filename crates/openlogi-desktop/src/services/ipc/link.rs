@@ -355,6 +355,7 @@ mod tests {
     use openlogi_ipc::{AgentRequest, AgentResponse};
     use tokio::sync::oneshot;
 
+    use super::super::request::tests::logged;
     use super::super::request::{LinkLost, SetFnLock, SetLight, SetMicrophone};
     use super::super::tests::snapshot;
     use super::*;
@@ -767,6 +768,32 @@ mod tests {
         owner.lose(Instant::now(), &update_tx).await;
         assert_eq!(delivered(&mut updates), settled);
         answered.elapsed()
+    }
+
+    /// The window is gone, so neither the state nor the answer behind it can
+    /// arrive. The log says so, and nothing is answered a second time.
+    #[tokio::test(start_paused = true)]
+    async fn a_state_nobody_receives_is_logged_and_settles_its_answers_once() {
+        let (update_tx, updates) = mpsc::unbounded_channel();
+        let (client, _reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+        let write = answer_microphone_write(&mut owner, &update_tx).await;
+        drop(updates);
+
+        let log = logged(|| owner.publish_state(Box::new(snapshot(false)), &update_tx));
+        let (reopened_tx, mut reopened) = mpsc::unbounded_channel();
+        owner.lose(Instant::now(), &reopened_tx).await;
+
+        let lines: Vec<_> = log.lines().collect();
+        assert!(
+            matches!(lines[..], [state, answer]
+                if state.contains("nobody received the agent's state")
+                    && state.contains("waiting_answers=1")
+                    && answer.contains(&format!("write={write:?}"))),
+            "{log}"
+        );
+        assert!(delivered(&mut reopened).is_empty(), "it was settled before");
     }
 
     /// An agent that applies every microphone write at once, and answers a read

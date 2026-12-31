@@ -1360,14 +1360,14 @@ commands! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::{Read as _, Seek as _};
     use std::sync::Arc;
 
     use super::*;
 
     /// Everything `run` logs on this thread.
-    fn logged(run: impl FnOnce()) -> String {
+    pub(in crate::services::ipc) fn logged(run: impl FnOnce()) -> String {
         let log = Arc::new(tempfile::tempfile().expect("a temporary log"));
         let subscriber = tracing_subscriber::fmt()
             .with_writer(Arc::clone(&log))
