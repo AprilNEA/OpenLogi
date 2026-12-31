@@ -1659,6 +1659,7 @@ mod tests {
 
     use super::*;
     use crate::capture_plan::CapturePublication;
+    use openlogi_device::test_support::in_time;
     use openlogi_hid::device_io_channel;
 
     fn device_op(
@@ -1959,6 +1960,94 @@ mod tests {
             .expect("the waiting write runs after the earlier one")
             .expect("the waiting write did not panic");
         assert_eq!(ran, Some("written"));
+    }
+
+    #[tokio::test]
+    async fn a_dpi_restore_waits_for_its_turn_without_a_lease() {
+        assert_waits_for_its_turn_without_a_lease(restore_to_800).await;
+    }
+
+    #[tokio::test]
+    async fn a_dpi_step_waits_for_its_turn_without_a_lease() {
+        assert_waits_for_its_turn_without_a_lease(step_to_800).await;
+    }
+
+    /// An earlier write can hold its turn while pairing keeps it from the
+    /// receiver. A write that waited for that turn with a lease of its own
+    /// would keep pairing waiting too, and none of the three would end.
+    async fn assert_waits_for_its_turn_without_a_lease(
+        write: fn(DeviceOp, WriteTicket, tokio::sync::oneshot::Sender<()>),
+    ) {
+        let route = unresolvable_route();
+        let registry = ChannelRegistry::default();
+        crate::test_support::publish_dpi_mouse(&registry, route.clone(), || true).await;
+        let receiver_access = ReceiverAccess::default();
+        let (_device_io_signal, device_io) = device_io_channel();
+        let capture = CaptureChannelSlot::default();
+        let op = device_op(&capture, &registry, &receiver_access, &device_io, &route);
+        let speeds = WriteOrder::default();
+        let earlier = speeds.request(&route);
+        let turn = earlier.turn().await.expect("nothing newer was requested");
+        let (landed, mut has_landed) = tokio::sync::oneshot::channel();
+
+        write(op, speeds.request(&route), landed);
+        background_writes_started().await;
+        let pairing = in_time(
+            "pairing behind a DPI write that waits for its turn",
+            receiver_access
+                .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+        )
+        .await;
+        drop(turn);
+        background_writes_started().await;
+        assert!(
+            has_landed.try_recv().is_err(),
+            "pairing has the receiver to itself"
+        );
+        drop(pairing);
+
+        in_time("the DPI write after pairing", has_landed)
+            .await
+            .expect("the DPI write lands once its turn comes");
+    }
+
+    fn restore_to_800(op: DeviceOp, ticket: WriteTicket, landed: tokio::sync::oneshot::Sender<()>) {
+        restore_dpi_in_background(
+            op,
+            ticket,
+            DpiBeforeShift::default(),
+            None,
+            || Some(Dpi::new(800)),
+            move || {
+                let _ = landed.send(());
+            },
+            || {},
+        );
+    }
+
+    fn step_to_800(op: DeviceOp, ticket: WriteTicket, landed: tokio::sync::oneshot::Sender<()>) {
+        step_dpi_in_background(
+            op,
+            ticket,
+            None,
+            |_reading| Some(Dpi::new(800)),
+            move || {
+                let _ = landed.send(());
+            },
+            |_picked| {},
+        );
+    }
+
+    /// The worker polls its writes in the order they were submitted, so each
+    /// earlier one has run up to its first wait.
+    async fn background_writes_started() {
+        let (reached, is_reached) = tokio::sync::oneshot::channel();
+        submit_background_write("test barrier", move || {
+            tokio::task::spawn_local(async move { reached.send(()) });
+        });
+        in_time("the background worker", is_reached)
+            .await
+            .expect("the worker runs the barrier");
     }
 
     #[tokio::test]

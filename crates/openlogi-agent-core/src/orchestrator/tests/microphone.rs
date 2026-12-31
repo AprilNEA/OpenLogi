@@ -93,6 +93,47 @@ async fn a_superseded_microphone_write_answers_superseded_without_writing() {
     );
 }
 
+/// A write that waits for an earlier one must not hold the receiver
+/// meanwhile, or pairing waits for both of them.
+#[tokio::test]
+async fn pairing_goes_before_a_microphone_write_that_waits_for_an_earlier_one() {
+    let (orch, route) = yeti_x();
+    let published = publish_yeti_x(&orch.shared.channel_registry, route.clone());
+    let writes = in_time("the Yeti X's channel", published).await;
+    let shared = &orch.shared;
+    let mut first = Box::pin(shared.set_mic_gain(&route, MicGain::try_new(40).unwrap()));
+    assert!(futures_lite::future::poll_once(&mut first).await.is_none());
+    let mut second = Box::pin(shared.set_mic_gain(&route, MicGain::try_new(70).unwrap()));
+    assert!(futures_lite::future::poll_once(&mut second).await.is_none());
+    let mut pairing = Box::pin(
+        shared
+            .receiver_access
+            .acquire_exclusive(ExclusiveAccessReason::Pairing),
+    );
+    assert!(
+        futures_lite::future::poll_once(&mut pairing)
+            .await
+            .is_none(),
+        "the running write keeps the receiver until it ends"
+    );
+
+    let confirmed = in_time("the running write's answer", first).await;
+    let lease = in_time("pairing behind a waiting write", pairing).await;
+    let during_pairing = futures_lite::future::poll_once(&mut second).await;
+    let written_by_then = writes.lock().unwrap().clone();
+    drop(lease);
+    let after_pairing = in_time("the waiting write's answer", second).await;
+
+    assert_eq!(confirmed, Ok(MicGain::try_new(40).unwrap()));
+    assert_eq!(during_pairing, None, "pairing has the receiver to itself");
+    assert_eq!(written_by_then, [(0x8370, [0, 2, 40])]);
+    assert_eq!(after_pairing, Ok(MicGain::try_new(70).unwrap()));
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [(0x8370, [0, 2, 40]), (0x8370, [0, 2, 70])]
+    );
+}
+
 /// `0x8350` reads and writes with one function, so a read must not leave the
 /// blend changed.
 #[tokio::test]
