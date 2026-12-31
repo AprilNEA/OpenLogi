@@ -66,12 +66,11 @@ v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
 sync on.
 v12 also adds the microphone indicator settings. A v11 file without them loads
 with the indicator off.
-v12 also adds drag-hold bindings on `Back` and `Forward`. v11 files load
-unchanged.
+v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
 
 ## Shape
 
-`schema_version` is required and currently `12`. `selected_device` is an
+`schema_version` is required and currently `13`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
