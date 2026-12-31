@@ -1081,11 +1081,8 @@ mod tests {
             dpi_cycle: Arc::default(),
             pointer_speeds,
             access: DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         }
@@ -1219,11 +1216,8 @@ mod tests {
             dpi_cycle: Arc::default(),
             pointer_speeds: Arc::default(),
             access: DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         };
@@ -1255,11 +1249,8 @@ mod tests {
             Arc::default(),
             Arc::default(),
             DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         )
@@ -1298,11 +1289,8 @@ mod tests {
             dpi_cycle: Arc::default(),
             pointer_speeds: Arc::default(),
             access: DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         };

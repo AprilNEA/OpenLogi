@@ -182,7 +182,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             registry,
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let mut actions = crate::runtime::ActionRuntime::new(
             Arc::default(),
@@ -912,11 +912,8 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let key = physical_key();
     let recovering = |route: DeviceRoute| {
@@ -975,11 +972,8 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let mut actions =
         crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
@@ -1088,11 +1082,8 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let registry = &access.registry;
     let mouse = |request: &[u8]| Some(middle_button_mouse(request));

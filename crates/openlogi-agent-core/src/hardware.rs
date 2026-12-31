@@ -1612,7 +1612,7 @@ mod tests {
             registry: registry.clone(),
             receiver_access: receiver_access.clone(),
             device_io: device_io.clone(),
-            transport_turns: TransportTurns::default(),
+            ..crate::test_support::device_access()
         }
         .op(route)
     }
@@ -2056,11 +2056,10 @@ mod tests {
         let published = publish_direct_mouse().await;
         let turns = TransportTurns::default();
         let access = DeviceAccess {
-            channel: std::sync::Arc::new(RwLock::new(None)),
             registry: published.registry.clone(),
-            receiver_access: ReceiverAccess::default(),
             device_io: published.device_io.clone(),
             transport_turns: turns.clone(),
+            ..crate::test_support::device_access()
         };
         let turn = turns.turn_for(&published.route);
         let held = turn.lock().await;
@@ -2118,11 +2117,11 @@ mod tests {
         let turns = TransportTurns::default();
         let receiver_access = ReceiverAccess::default();
         let access = DeviceAccess {
-            channel: std::sync::Arc::new(RwLock::new(None)),
             registry: published.registry.clone(),
             receiver_access: receiver_access.clone(),
             device_io: published.device_io.clone(),
             transport_turns: turns.clone(),
+            ..crate::test_support::device_access()
         };
         let turn = turns.turn_for(&published.route);
         let held = turn.lock().await;
@@ -2188,11 +2187,11 @@ mod tests {
         let turns = TransportTurns::default();
         let receiver_access = ReceiverAccess::default();
         let access = DeviceAccess {
-            channel: std::sync::Arc::new(RwLock::new(None)),
             registry: published.registry.clone(),
             receiver_access: receiver_access.clone(),
             device_io: published.device_io.clone(),
             transport_turns: turns.clone(),
+            ..crate::test_support::device_access()
         };
         let (publish, plans) =
             tokio::sync::watch::channel(wheel_publication(&published.route, false));
@@ -2265,11 +2264,11 @@ mod tests {
         let turns = TransportTurns::default();
         let receiver_access = ReceiverAccess::default();
         let access = DeviceAccess {
-            channel: std::sync::Arc::new(RwLock::new(None)),
             registry: published.registry.clone(),
             receiver_access: receiver_access.clone(),
             device_io: published.device_io.clone(),
             transport_turns: turns.clone(),
+            ..crate::test_support::device_access()
         };
         let plans = no_capture_plans();
         let wheel_order = WriteOrder::default();
@@ -2356,11 +2355,9 @@ mod tests {
         .await;
         let (_io, gate) = openlogi_hid::device_io_channel();
         let access = DeviceAccess {
-            channel: Arc::new(RwLock::new(None)),
             registry,
-            receiver_access: ReceiverAccess::default(),
             device_io: gate,
-            transport_turns: TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let result = tokio::time::timeout(
             WRITE_TIMEOUT,

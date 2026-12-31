@@ -46,13 +46,7 @@ fn test_dispatcher() -> (
         executor: super::super::ActionExecutor {
             dpi_cycle: Arc::new(RwLock::new(crate::DpiCycles::default())),
             pointer_speeds: Arc::default(),
-            access: crate::hardware::DeviceAccess {
-                channel: Arc::new(RwLock::new(None)),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
-                device_io: openlogi_hid::device_io_channel().1,
-                transport_turns: crate::hardware::TransportTurns::default(),
-            },
+            access: crate::test_support::device_access(),
             requests: action_ring,
         },
         buttons: owner.input(),
