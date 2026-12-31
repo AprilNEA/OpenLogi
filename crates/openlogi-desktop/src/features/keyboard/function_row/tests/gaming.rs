@@ -274,9 +274,10 @@ fn the_profile_picker_wins_over_a_selected_m_key_card(cx: &mut gpui::TestAppCont
     let gaming = Some(run_by_openlogi(GamingKeyMode::Profiles));
     let layouts = || key_surface(Some(&asset), None, gaming).slots();
     let m2_card = layouts()
-        .iter()
-        .position(|slot| slot.target == KeyTarget::ModeKey(ModeKey::M2))
-        .expect("M2 shows");
+        .into_iter()
+        .find(|slot| slot.target == KeyTarget::ModeKey(ModeKey::M2))
+        .expect("M2 shows")
+        .target;
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
@@ -297,7 +298,7 @@ fn the_profile_picker_wins_over_a_selected_m_key_card(cx: &mut gpui::TestAppCont
             view.set_g_profile(GKeyProfile::M3, cx);
             view.edited_slots(layouts(), None, gaming);
             assert_eq!(view.g_profile, GKeyProfile::M3, "the picker's choice stays");
-            assert_eq!(view.selected_key, None, "the M2 card is deselected");
+            assert_eq!(view.highlight.selected, None, "the M2 card is deselected");
         });
     });
 }
@@ -365,40 +366,35 @@ fn a_named_profile_labels_its_m_key_card_and_a_blank_name_clears_it() {
 
 #[gpui::test]
 fn a_mode_change_drops_the_selection_and_its_draft(cx: &mut gpui::TestAppContext) {
-    use crate::services::assets::AssetResolver;
-    use crate::state::Sources;
-
     let asset = g913_asset("g913", "G913");
     let profiles = Some(run_by_openlogi(GamingKeyMode::Profiles));
     let nine = Some(run_by_openlogi(GamingKeyMode::NineButtons));
     let g1 = key_surface(Some(&asset), None, profiles)
         .slots()
-        .iter()
-        .position(|slot| matches!(slot.target, KeyTarget::GKey(_)))
-        .expect("G1 shows");
+        .into_iter()
+        .find(|slot| matches!(slot.target, KeyTarget::GKey(_)))
+        .expect("G1 shows")
+        .target;
+    let (state, _commands) =
+        crate::state::tests::state_with_inventory(openlogi_core::config::Config::ephemeral(), &[]);
     cx.update(|cx| {
-        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let resolver = AssetResolver::new();
-        let state = cx.new(|_| {
-            AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
-                &resolver,
-                commands,
-            ))
-        });
+        gpui_kit::init(cx);
+        let state = cx.new(|_| state);
         AppState::set_global(state, cx);
-        let view = cx.new(FunctionRowView::new);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.edited_slots(
                 key_surface(Some(&asset), None, profiles).slots(),
                 None,
                 profiles,
             );
-            view.select_key(Some(g1), cx);
-            view.open_editor(PowerUserKind::TypeText, cx);
+            view.select_key(Some(g1.clone()), cx);
+            view.open_editor_for_target(PowerUserKind::TypeText, g1, window, cx);
 
             view.edited_slots(key_surface(Some(&asset), None, nine).slots(), None, nine);
-            assert_eq!(view.selected_key, None, "the index no longer names G1");
+            assert_eq!(view.highlight.selected, None, "the mode changed");
             assert_eq!(
                 view.active_editor_kind(),
                 None,
