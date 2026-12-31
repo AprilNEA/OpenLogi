@@ -1,5 +1,3 @@
-//! macOS permission reads and the System-Settings deep links.
-//!
 //! Every query is the *non-prompting* variant of its API pair
 //! (`IOHIDCheckAccess`, not `IOHIDRequestAccess`); whoever owns the resource
 //! raises the prompt.
@@ -59,8 +57,6 @@ pub fn camera() -> PermissionStatus {
     }
 }
 
-/// Open the System Settings privacy pane for `permission`.
-///
 /// For Accessibility the pane is all this offers — the agent owns the
 /// CGEventTap, so the prompt must run there. When the row is missing from the
 /// list entirely, see the TCC rules in

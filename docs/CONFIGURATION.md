@@ -388,6 +388,15 @@ own node passes its keys through unbound. The modifiers a trigger
 needs are read from the same node, so a Ctrl held on another keyboard does not
 count.
 
+Which keys the desktop app's Keys tab lists depends on the keyboard. When the
+keyboard's image pack marks its special keys by HID++ control, as for the MX
+Keys S, K400 Plus, K600 and K830, the tab lists those keys and stores each
+binding in that device's `bindings`. For other keyboards it lists Esc and the
+F-row and stores the bindings in `[keyboard.bindings]`, for every keyboard. A
+global binding still applies on a keyboard whose tab does not list the key. To
+change it, edit this file or use the Keys tab of a keyboard that lists the
+F-row.
+
 ### Disabled keys
 
 The Device tab shows a **Disabled keys** card only when the device advertises
@@ -583,6 +592,22 @@ Update OpenLogi on every computer that shares devices through Flow. A computer
 on 0.9.0 still connects, but it refuses a handoff while its own device list
 wrongly shows the device as connected, so updating only the other one does not
 help.
+
+A keyboard that is asleep when you move the pointer to another computer cannot
+be switched. It wakes on the computer it was on, and Flow then sends it on while
+the mouse is still at the other computer. The first keys you type still go to
+the computer it wakes on.
+
+- A keyboard that you switch over yourself with its Easy-Switch button stays
+  where you put it. So does one that wakes after the two computers lost their
+  connection.
+- A second mouse or a trackball does not follow. Move its pointer off the edge.
+- After the background agent restarts or a `[flow]` setting changes, a sleeping
+  keyboard has to connect to that computer once before it can follow.
+
+Over Bluetooth a mouse can take several seconds to connect to the other
+computer. The pointer then moves to the edge you entered through when the mouse
+connects, up to 15 seconds after the switch.
 
 After a Flow handoff to Windows, the first wheel notch can scroll in the opposite
 direction if you scroll before the mouse accepts its saved scroll direction.

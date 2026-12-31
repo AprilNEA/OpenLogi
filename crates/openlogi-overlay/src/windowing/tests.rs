@@ -23,7 +23,7 @@ fn close(cx: &mut TestAppContext, window: WindowHandle<Blank>) {
     cx.run_until_parked();
 }
 
-/// Whether a release has been scheduled since the last check cleared it.
+/// Each check clears the pending release.
 fn release_scheduled(cx: &mut TestAppContext) -> bool {
     cx.update(|cx| cx.global_mut::<IdleRelease>().pending.take().is_some())
 }

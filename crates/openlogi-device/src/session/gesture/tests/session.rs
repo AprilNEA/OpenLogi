@@ -53,8 +53,6 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
                 arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
                     .await
                     .unwrap();
-                // Gesture mode diverts with raw XY where the control offers
-                // it, and plainly (click only) where it does not.
                 let expected = cid != 0x00d7 && flags & 0x0020 != 0;
                 let raw_xy = gestures && flags & 0x0100 != 0;
                 let writes: Vec<_> = handle
@@ -161,10 +159,7 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
 
 /// The M720 Triathlon's thumb button reports
 /// [`reprog_controls::MULTIPLATFORM_GESTURE_BUTTON_CID`] rather than the MX
-/// gesture CID, so arming must find it in the device's own control table:
-/// raw-XY diversion in gesture mode, plain diversion for a single binding, and
-/// plain diversion as a click-only gesture source when a gesture was asked of
-/// a control without raw XY.
+/// gesture CID, so arming must find it in the device's own control table.
 #[tokio::test]
 async fn m720_gesture_button_arms_from_its_reported_control_table() {
     let cid = reprog_controls::MULTIPLATFORM_GESTURE_BUTTON_CID;
@@ -243,8 +238,7 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
 /// The first-generation MX Master's gesture button is divertable but reports
 /// no raw XY (`mse, reprogrammable, divertable`). Left native in gesture
 /// mode, its firmware ran its own action in place of the configured click
-/// (#1311, #2167). Arming diverts it plainly as a gesture source, so a press
-/// and release reach the map's `Click`, with the button edges around it.
+/// (#1311, #2167).
 #[tokio::test]
 async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     let cid = reprog_controls::GESTURE_BUTTON_CID;
@@ -322,9 +316,8 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     assert!(rx.try_recv().is_err(), "one press is one click");
 }
 
-/// The buttons a session reports as diverted are the ones arming wrote, not
-/// the ones the plan asked for: a Forward the device cannot divert still
-/// reaches the OS, so the OS hook must keep handling it (#2158).
+/// A Forward the device cannot divert still reaches the OS, so the OS hook must
+/// keep handling it (#2158).
 #[tokio::test]
 async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
     const BACK_CID: u16 = 0x0053;
@@ -938,11 +931,9 @@ async fn channel_change_takes_teardown_precedence_over_ready_shutdown() {
     ));
 }
 
-/// A mouse with only `0x2150` (index 3) whose `getThumbwheelStatus` reports
-/// `status`; `setThumbwheelReporting` writes are echoed.
-/// A liveness restart reports its channel before it stops. Inventory retires
-/// a reported channel on its next pass, so the restore waits for the
-/// replacement instead of timing out against the silent channel (#2020).
+/// Inventory retires a reported channel on its next pass, so the restore waits
+/// for the replacement instead of timing out against the silent channel
+/// (#2020).
 #[tokio::test]
 async fn a_dead_channel_stop_reports_the_channel_and_restores_on_the_replacement() {
     let route = DeviceRoute::Direct {
@@ -984,8 +975,7 @@ async fn a_dead_channel_stop_reports_the_channel_and_restores_on_the_replacement
     assert_eq!(replacement_handle.written_reports().len(), 1);
 }
 
-/// A receiver's channel carries every paired slot, so its report is ignored
-/// and the stop restores through the receiver as any other stop does.
+/// A receiver's channel carries every paired slot, so its report is ignored.
 #[tokio::test]
 async fn a_dead_receiver_slot_stop_restores_through_the_receiver() {
     let route = DeviceRoute::Bolt {
@@ -1016,8 +1006,6 @@ pub(super) fn thumbwheel_device(
     ScriptedRawHidChannel::with_dynamic_responder(thumbwheel_responder(status, true))
 }
 
-/// [`thumbwheel_device`]'s responder. Without `answers_info`, the wheel
-/// refuses `getThumbwheelInfo` with `InvalidArgument`.
 fn thumbwheel_responder(
     status: [u8; 2],
     answers_info: bool,
@@ -1044,7 +1032,6 @@ fn thumbwheel_responder(
     }
 }
 
-/// Every `setThumbwheelReporting` payload `handle` saw, in order.
 fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<[u8; 2]> {
     handle
         .written_reports()
@@ -1086,8 +1073,6 @@ async fn a_failed_thumbwheel_wake_write_ends_capture() {
     .expect("timed out checking capture after a refused thumb wheel wake write");
 }
 
-/// Arm the thumb wheel, then hand it back through the capture restore path,
-/// returning every `setThumbwheelReporting` payload in order.
 async fn arm_then_restore_thumbwheel(status: [u8; 2]) -> Vec<[u8; 2]> {
     let route = DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -1145,9 +1130,8 @@ async fn thumbwheel_found_diverted_is_handed_back_diverted() {
     );
 }
 
-/// Without `getThumbwheelInfo` the wheel's diverted reports have no known
-/// sign or scale, so a wheel that refuses the info read stays native: arming
-/// goes on without it, owes it nothing, and never writes its reporting.
+/// Without `getThumbwheelInfo` the wheel's diverted reports have no known sign
+/// or scale.
 #[tokio::test]
 async fn a_thumbwheel_refusing_its_info_read_is_left_native() {
     let (raw, handle) =
@@ -1162,13 +1146,11 @@ async fn a_thumbwheel_refusing_its_info_read_is_left_native() {
     assert_eq!(reporting_writes(&handle), Vec::<[u8; 2]>::new());
 }
 
-/// Whether `report` is a `getThumbwheelInfo` request.
 fn is_thumbwheel_info_read(report: &[u8]) -> bool {
     report[2] == 3 && report[3] >> 4 == 0
 }
 
-/// A transport failure on the info read fails arming before any divert, so
-/// the session retries instead of diverting the wheel blind.
+/// The session retries instead of diverting the wheel blind.
 #[tokio::test]
 async fn a_transport_failure_reading_thumbwheel_info_fails_arming_before_any_divert() {
     let (raw, handle) = ScriptedRawHidChannel::with_failing_writes(
@@ -1185,8 +1167,8 @@ async fn a_transport_failure_reading_thumbwheel_info_fails_arming_before_any_div
     assert_eq!(reporting_writes(&handle), Vec::<[u8; 2]>::new());
 }
 
-/// A wake that mutes the captured buttons but cannot start the spy leaves
-/// them dead, so the session has to end and restore the mouse.
+/// A wake that mutes the captured buttons but cannot start the spy leaves them
+/// dead.
 #[tokio::test]
 async fn host_rearm_reports_a_spy_that_did_not_start() {
     const ONBOARD: u8 = 9;
@@ -1239,8 +1221,8 @@ async fn host_rearm_reports_a_spy_that_did_not_start() {
     assert!(!armed.rearm().await);
 }
 
-/// A session that puts the mouse in host mode says so, so the agent writes
-/// the saved DPI that leaving onboard mode may have replaced.
+/// The agent then writes the saved DPI that leaving onboard mode may have
+/// replaced.
 #[tokio::test]
 async fn a_host_mode_session_reports_entering_host_mode() {
     const ONBOARD: u8 = 9;
@@ -1308,8 +1290,7 @@ async fn a_host_mode_session_reports_entering_host_mode() {
     assert!(matches!(outcome, Ok(CaptureSessionOutcome::Restored)));
 }
 
-/// One request a host-mode transition sends, as `(feature index, function,
-/// first payload bytes)`.
+/// `(feature index, function, first payload bytes)`.
 type SeenRequest = (u8, u8, Vec<u8>);
 
 const ONBOARD: u8 = 9;
@@ -1321,7 +1302,6 @@ const SET_MAPPING_SEEN: (u8, u8) = (SPY, 4);
 const SET_MODE_SEEN: (u8, u8) = (ONBOARD, 1);
 const SET_PROFILE_SEEN: (u8, u8) = (ONBOARD, 3);
 
-/// What a scripted mouse answers with a HID++ 2.0 error.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     None,
@@ -1331,9 +1311,8 @@ enum Fault {
     GetMode,
 }
 
-/// A mouse with `0x8100` at 9 and `0x8110` at 10. Like the G502 X, it keeps
-/// its mapping across mode changes and refuses a mapping write outside host
-/// mode. `seen` records mapping reads and writes to either feature.
+/// Like the G502 X, it keeps its mapping across mode changes and refuses a
+/// mapping write outside host mode.
 struct ScriptedMouse {
     mode: u8,
     mapping: Vec<u8>,
@@ -1453,8 +1432,6 @@ const FOUND: [u8; 5] = [1, 2, 3, 0, 0];
 /// the tests where `FOUND` could be mistaken for one.
 const SPARSE: [u8; 5] = [1, 0, 3, 0, 5];
 
-/// The way in reads the mouse's mapping while it is onboard. The way out
-/// writes that mapping back, while still in host mode, then the mode.
 #[tokio::test]
 async fn leaving_host_mode_writes_back_the_mapping_it_found() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
@@ -1482,9 +1459,9 @@ async fn leaving_host_mode_writes_back_the_mapping_it_found() {
     assert_eq!(mouse.mapping, FOUND);
 }
 
-/// A mouse already in host mode holds our leftovers or another program's
-/// table, which is not its mapping: nothing is read and nothing is invented.
-/// The restore still completes, or it would stay owed forever.
+/// A mouse already in host mode holds our leftovers or another program's table,
+/// which is not its mapping. The restore still completes, or it would stay owed
+/// forever.
 #[tokio::test]
 async fn arming_from_host_mode_reads_no_mapping_and_exit_writes_none() {
     let (channel, mouse) = scripted_mouse(MODE_HOST, &[1, 0, 0, 0, 5], Fault::None).await;
@@ -1507,8 +1484,7 @@ async fn arming_from_host_mode_reads_no_mapping_and_exit_writes_none() {
     );
 }
 
-/// A wake that left host mode on finds this session's own table, so the
-/// baseline taken on the way in stands.
+/// A wake that left host mode on finds this session's own table.
 #[tokio::test]
 async fn rearm_in_host_mode_keeps_the_original_baseline() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1582,7 +1558,6 @@ async fn first_arm_finding_our_own_table_onboard_holds_no_baseline() {
     );
 }
 
-/// A power-cycled mouse whose table cannot be read keeps the last one known.
 #[tokio::test]
 async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1601,9 +1576,7 @@ async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
-/// A mouse leaving a host session for a profile: the mapping, then the mode,
-/// then the profile, which finds it onboard. The order of the two sessions
-/// themselves belongs to the agent's manager.
+/// The order of the two sessions themselves belongs to the agent's manager.
 #[tokio::test]
 async fn a_profile_after_a_restored_host_session_finds_the_mouse_onboard() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1661,9 +1634,8 @@ async fn a_failed_host_mapping_write_keeps_the_baseline_for_rollback() {
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
-/// A mapping write that fails must not strand the mouse in host mode, and the
-/// failure is reported. The retry finds the mouse onboard and writes nothing,
-/// so that mapping stays stale until a power cycle.
+/// The retry finds the mouse onboard and writes nothing, so that mapping stays
+/// stale until a power cycle.
 #[tokio::test]
 async fn a_failed_mapping_restore_still_leaves_host_mode() {
     let (channel, _) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1685,8 +1657,7 @@ async fn a_failed_mapping_restore_still_leaves_host_mode() {
 }
 
 /// A session's own restore finishes before its successor arms, so a profile
-/// target that finds host mode has no mapping to put back. It leaves host mode
-/// and selects the profile.
+/// target that finds host mode has no mapping to put back.
 #[tokio::test]
 async fn a_profile_target_finding_host_mode_writes_no_mapping() {
     let (channel, mouse) = scripted_mouse(MODE_HOST, &[1, 0, 0], Fault::None).await;
@@ -1714,9 +1685,7 @@ async fn restoring_an_onboard_mouse_writes_no_mapping_and_succeeds() {
     assert!(mouse.lock().unwrap().take_seen().is_empty());
 }
 
-/// A mode read that fails says nothing about the mode, so the restore must
-/// still try the mapping and the mode writes, in that order, rather than stay
-/// owed.
+/// A mode read that fails says nothing about the mode.
 #[tokio::test]
 async fn a_failed_mode_read_still_restores_the_mapping_and_the_mode() {
     let (channel, _) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1758,7 +1727,7 @@ async fn zero_slots_write_no_mapping() {
 }
 
 /// A mouse whose layout nobody has dumped still enters host mode, so the host
-/// can set its DPI. Nothing is captured, so the spy is never touched.
+/// can set its DPI.
 #[tokio::test]
 async fn host_mode_without_a_layout_skips_the_spy() {
     const ONBOARD: u8 = 9;

@@ -1,5 +1,3 @@
-//! Semantic profile and raw HID cassette schemas.
-
 use std::collections::HashSet;
 
 use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
@@ -46,8 +44,6 @@ impl FixtureError {
     }
 }
 
-/// A semantic, host-independent snapshot of one synthetic specimen.
-///
 /// Raw reports and mutable topology do not belong here. The profile is the
 /// independently reviewable expectation consumed by semantic mocks and tests.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -140,8 +136,8 @@ pub enum ProfileSetting<T> {
 }
 
 impl<T> ProfileSetting<T> {
-    /// The absent-feature behavior; the serde default for settings appended
-    /// after schema v1 so older profiles keep loading.
+    /// The serde default for settings appended after schema v1, so older
+    /// profiles keep loading.
     #[must_use]
     pub const fn unsupported() -> Self {
         Self::Unsupported
@@ -186,31 +182,25 @@ pub struct ProfileDeviceSettings {
     pub wheel: ProfileSetting<ScrollWheelMode>,
     /// Keyboard-backlight read state.
     pub backlight: ProfileSetting<BacklightState>,
-    /// Keyboard Fn-lock read state. Defaults to unsupported so profiles
-    /// recorded before it existed keep loading.
+    /// Keyboard Fn-lock read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub fn_lock: ProfileSetting<FnLockState>,
-    /// Report-rate read state. Defaults to unsupported so profiles recorded
-    /// before it existed keep loading.
+    /// Report-rate read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub report_rate: ProfileSetting<ReportRateInfo>,
-    /// Easy-Switch host-slot read state. Defaults to unsupported so profiles
-    /// recorded before it existed keep loading.
+    /// Easy-Switch host-slot read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub easy_switch: ProfileSetting<EasySwitchHosts>,
-    /// Pointer-speed (`0x2205`) read state. Defaults to unsupported so
-    /// profiles recorded before it existed keep loading.
+    /// Pointer-speed (`0x2205`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub pointer_speed: ProfileSetting<PointerSpeed>,
-    /// Force-sensing button (`0x19c0`) press-force read state. Defaults to
-    /// unsupported so profiles recorded before it existed keep loading.
+    /// Force-sensing button (`0x19c0`) press-force read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub force_sensing: ProfileSetting<ForceSensingInfo>,
     /// Fixed lock/system-key disabling read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub disable_keys: ProfileSetting<DisableKeysState>,
-    /// Headset sidetone (`0x8300`) read state. Defaults to unsupported so
-    /// profiles recorded before it existed keep loading.
+    /// Headset sidetone (`0x8300`) read state.
     #[serde(default = "ProfileSetting::unsupported")]
     pub sidetone: ProfileSetting<SidetoneLevel>,
     /// RGB keyboard-lighting write support.
@@ -848,8 +838,8 @@ pub enum ReportValidationError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestMatch {
-    /// Match every request byte exactly. HID++ 1.0 exchanges use this mode so
-    /// register address and correlation fields remain protocol-specific.
+    /// HID++ 1.0 exchanges use this mode so register address and correlation
+    /// fields remain protocol-specific.
     Exact,
     /// Match a HID++ 2.0 report after clearing only byte 3's software-ID low
     /// nibble. No arbitrary masks are part of the schema.
@@ -1006,9 +996,8 @@ fn normalize_hidpp20(request: &[u8]) -> Vec<u8> {
     normalized
 }
 
-/// A report as a cassette spells it: lowercase hex, two digits per byte, no
-/// separators. Replay diagnostics quote reports the same way, so a mismatch
-/// message can be pasted back against the cassette.
+/// Replay diagnostics quote reports the way a cassette spells them, so a
+/// mismatch message can be pasted back against the cassette.
 #[must_use]
 pub fn format_hex(report: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -1148,7 +1137,6 @@ mod tests {
         );
     }
 
-    /// A supported backlight on the canonical keyboard, with every offer on.
     fn supported_backlight() -> BacklightState {
         BacklightState {
             enabled: true,
@@ -1165,8 +1153,6 @@ mod tests {
         }
     }
 
-    /// Find which paired device the feature-bearing settings entry belongs to
-    /// (the canonical keyboard), indexed next to its settings entry.
     fn keyboard_settings_index(profile: &DeviceProfile) -> (usize, usize) {
         let settings_index = profile
             .settings
@@ -1186,9 +1172,8 @@ mod tests {
         (settings_index, paired_index)
     }
 
-    /// The canonical keyboard is an RGB device, and a profile may not expose
-    /// RGB lighting next to a backlight; backlight is the fixture under test,
-    /// so the lighting support moves aside.
+    /// A profile may not expose RGB lighting next to a backlight; backlight is
+    /// the fixture under test, so the lighting support moves aside.
     fn dedicate_keyboard_to_backlight(profile: &mut DeviceProfile) -> (usize, usize) {
         let (settings_index, paired_index) = keyboard_settings_index(profile);
         profile.inventories[paired_index]

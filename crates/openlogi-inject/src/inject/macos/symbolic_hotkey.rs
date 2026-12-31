@@ -4,7 +4,7 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
 use super::super::space_switch::Direction;
-use super::{HeldKey, HeldModifiers, KeyPhase, app_services_symbol};
+use super::{HeldKey, HeldModifiers, KeyPhase, app_services_symbol, post_event};
 
 /// "Save picture of screen as a file", ⌘⇧3 by default.
 const SCREENSHOT_TO_FILE: u32 = 28;
@@ -29,7 +29,7 @@ const MODIFIER_KEYS: [(CGEventFlags, HeldKey); 4] = [
 const ARROW_KEYS: std::ops::RangeInclusive<u16> = 0x7b..=0x7e;
 
 /// The macOS Space shortcuts ⌃←/⌃→ need arrow flags the virtual HID keyboard
-/// cannot encode. Other arrow chords retain their usual virtual-HID path.
+/// cannot encode.
 pub(super) fn needs_arrow_flags(virtual_key: u16, flags: CGEventFlags) -> bool {
     matches!(virtual_key, 0x7b | 0x7c)
         && flags.contains(CGEventFlags::CGEventFlagControl)
@@ -40,25 +40,19 @@ pub(super) fn needs_arrow_flags(virtual_key: u16, flags: CGEventFlags) -> bool {
         )
 }
 
-/// Save a picture of the screen to the screenshot folder.
 pub(super) fn screenshot() {
     post_symbolic_hotkey(SCREENSHOT_TO_FILE);
 }
 
-/// Copy a picture of an area the user selects to the clipboard.
 pub(super) fn capture_region() {
     post_symbolic_hotkey(SELECTED_AREA_TO_CLIPBOARD);
 }
 
-/// The user's own "Move left/right a space" shortcut.
 pub(super) struct SpaceShortcut {
     virtual_key: u16,
     flags: CGEventFlags,
 }
 
-/// The user's own "Move left/right a space" shortcut, or `None` when it is
-/// disabled or cannot be read.
-///
 /// Read-only: unlike the screenshot hotkeys, a disabled Space shortcut is
 /// never enabled — the caller slides through DockSwipe events instead.
 /// Typing the shortcut lets the Dock play the same slide it plays for the
@@ -82,18 +76,13 @@ pub(super) fn space_shortcut(direction: Direction) -> Option<SpaceShortcut> {
 }
 
 impl SpaceShortcut {
-    /// Type the shortcut around whatever modifiers held chords keep down.
-    ///
     /// The events are built and posted under the held-chord lock, so a
     /// modifier another binding holds is lifted only for the keystroke and
     /// restored before the lock is released, and every event is built before
     /// the first is posted.
     ///
-    /// ⌃←/⌃→ use CGEvents so their Fn and numeric-pad flags reach
-    /// WindowServer. Other shortcuts use the virtual HID keyboard when available.
-    ///
-    /// Returns `false`, posting nothing, when a held chord keeps the
-    /// shortcut's own key down: its key-up would end that hold early.
+    /// Returns `false`, posting nothing, when a held chord keeps the shortcut's own
+    /// key down: its key-up would end that hold early.
     pub(super) fn post(&self) -> bool {
         super::super::with_held_modifiers(|held| {
             if super::held_key_down(self.virtual_key) {
@@ -106,8 +95,6 @@ impl SpaceShortcut {
             };
             let needs_flags = needs_arrow_flags(self.virtual_key, self.flags);
             for edge in edges {
-                // A virtual keyboard report cannot carry the arrow's Fn and
-                // numeric-pad flags that WindowServer matches for ⌃←/⌃→.
                 if needs_flags || !super::virtual_keyboard::edge(edge.virtual_key, edge.phase) {
                     super::post_synthetic_keyboard_cg_event(&edge.event);
                 }
@@ -117,10 +104,6 @@ impl SpaceShortcut {
     }
 }
 
-/// Type `virtual_key` under `flags` as `CGEvent`s, around whatever modifiers
-/// held chords keep down, in the shape a physical keyboard sends (see
-/// [`keystroke`]).
-///
 /// This is the fallback for a key press the virtual HID keyboard declined.
 /// A key event that only carries the modifier flags can leave those
 /// modifiers down: Command stays held, and an App Switcher that Command-Tab
@@ -141,8 +124,6 @@ pub(super) fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
     });
 }
 
-/// One key edge of a keystroke, with the `CGEvent` that posts it when the
-/// virtual HID keyboard does not carry it.
 struct KeyEdge {
     virtual_key: u16,
     phase: KeyPhase,
@@ -159,11 +140,8 @@ impl KeyEdge {
     }
 }
 
-/// The edges a physical keyboard sends for `virtual_key` under `flags` while
-/// `held` modifiers are already down: each held modifier the shortcut does
-/// not use up, each missing one down, the key down and up, then both sets
-/// restored in reverse. A held modifier the shortcut uses stays down
-/// throughout; one it does not use would turn it into a different shortcut.
+/// A held modifier the shortcut uses stays down throughout; one it does not use
+/// would turn it into a different shortcut.
 ///
 /// WindowServer matches a synthesized symbolic hotkey only in this shape: a
 /// key event that merely carries the modifier flags is ignored, as is an
@@ -218,7 +196,6 @@ fn keystroke(virtual_key: u16, flags: CGEventFlags, held: HeldModifiers) -> Opti
     Some(edges)
 }
 
-/// The physical key and modifier mask `hotkey` is bound to.
 fn hotkey_value(cgs: CgsHotkeyApi, hotkey: u32) -> Option<(u16, u32)> {
     let mut key_equivalent = 0_u16;
     let mut virtual_key = 0_u16;
@@ -285,14 +262,14 @@ fn post_key(vk: u16, modifiers: u32) {
     };
     let flags = CGEventFlags::from_bits_truncate(u64::from(modifiers));
     down.set_flags(flags);
-    down.post(CGEventTapLocation::Session);
+    post_event(&down, CGEventTapLocation::Session);
 
     let Ok(up) = CGEvent::new_keyboard_event(src, vk, false) else {
         tracing::warn!(vk, "CGEvent::new_keyboard_event(up) failed");
         return;
     };
     up.set_flags(flags);
-    up.post(CGEventTapLocation::Session);
+    post_event(&up, CGEventTapLocation::Session);
 }
 
 #[derive(Clone, Copy)]
@@ -422,9 +399,8 @@ mod tests {
         assert!(!needs_arrow_flags(0x14, CONTROL));
     }
 
-    /// How an event reads back: a modifier key's edges become
-    /// `FlagsChanged`, as a physical keyboard's do, so only the flags tell
-    /// its press from its release.
+    /// A modifier key's edges become `FlagsChanged`, as a physical keyboard's do,
+    /// so only the flags tell its press from its release.
     #[derive(Debug, PartialEq, Eq)]
     enum Edge {
         Down,
@@ -446,7 +422,6 @@ mod tests {
                 let down = match event.get_type() {
                     CGEventType::KeyDown => true,
                     CGEventType::KeyUp => false,
-                    // A modifier's own flag tells its press from its release.
                     CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
                         0x37 => COMMAND,
                         0x38 => SHIFT,
@@ -502,8 +477,6 @@ mod tests {
         );
     }
 
-    /// A customized shortcut on a non-arrow key gets no numeric-pad flag, and
-    /// its modifiers are released in the reverse of their press order.
     #[test]
     fn keystroke_nests_several_modifiers_and_flags_only_arrows_as_numeric_pad() {
         assert!(!needs_arrow_flags(0x14, COMMAND | SHIFT));
@@ -522,9 +495,8 @@ mod tests {
         );
     }
 
-    /// The `CGEvent` fallback for a shortcut press releases each modifier it
-    /// presses as a key of its own: a Tab that only carries Command's flag
-    /// left Command down and the App Switcher open (#2178).
+    /// A Tab that only carries Command's flag left Command down and the App
+    /// Switcher open (#2178).
     #[test]
     fn a_shortcut_releases_every_modifier_it_presses() {
         let events = keystroke(0x30, COMMAND, HeldModifiers::default()).expect("keyboard events");
@@ -552,8 +524,6 @@ mod tests {
         );
     }
 
-    /// A modifier a held chord already owns that the shortcut uses is neither
-    /// pressed again nor released.
     #[test]
     fn keystroke_leaves_shared_held_modifiers_down() {
         let mut held = HeldModifiers::default();
@@ -569,7 +539,7 @@ mod tests {
     }
 
     /// A held modifier the shortcut does not use would make it a different
-    /// shortcut, so it is lifted around the keystroke and pressed again after.
+    /// shortcut.
     #[test]
     fn keystroke_lifts_held_modifiers_the_shortcut_does_not_use() {
         let mut held = HeldModifiers::default();

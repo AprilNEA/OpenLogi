@@ -1,9 +1,6 @@
-//! Display helpers for the shared action vocabulary.
-
 use gpui::SharedString;
 use openlogi_core::binding::Action;
 
-/// Localized label for an action, including its dynamic payload.
 #[expect(
     clippy::expect_used,
     reason = "the preceding match arms handle every action without a static key"

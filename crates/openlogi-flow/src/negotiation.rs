@@ -55,8 +55,6 @@ impl HelloRejection {
     }
 }
 
-/// Negotiates a local and peer `Hello` after TLS authentication.
-///
 /// Unknown capability numbers are deliberately ignored: protobuf evolution
 /// requires accepting them, but this implementation cannot enable semantics
 /// it does not understand.
@@ -112,13 +110,9 @@ impl SendGate {
         self.negotiated.capabilities.contains(&capability)
     }
 
-    /// Returns whether a frame kind may be sent.
-    ///
-    /// All current kinds are version 1. Link and pairing kinds are always
-    /// legal at v1. Clipboard announce/fetch/data use `CLIPBOARD_TEXT`;
-    /// `FileFetch` uses `CLIPBOARD_FILES`. `Chunk` and `ChunkEnd` are legal
-    /// when either clipboard capability is enabled because they carry both
-    /// text and file-fetch response bodies.
+    /// All current kinds are version 1. `Chunk` and `ChunkEnd` are legal when
+    /// either clipboard capability is enabled because they carry both text and
+    /// file-fetch response bodies.
     #[must_use]
     pub fn may_send_kind(&self, kind: FrameKind) -> bool {
         if self.negotiated.version < 1 || !kind.is_supported() {

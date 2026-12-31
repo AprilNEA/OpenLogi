@@ -283,7 +283,6 @@ fn os_layout_command(set: Switch) -> ApiCommand {
     }
 }
 
-/// [`identified_snapshot`] with measured capabilities.
 fn measured_snapshot(os_layout: bool) -> AgentSnapshot {
     let mut snapshot = identified_snapshot();
     snapshot.inventory[0].paired[0].capabilities = Some(openlogi_core::device::Capabilities {

@@ -48,68 +48,61 @@ use actor::{Actor, ActorInputs, ActorPeer};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
-/// Events from the peer tasks waiting for the actor.
 const EVENT_QUEUE: usize = 64;
-/// Transfer frames waiting for one peer's writer.
 const FRAME_QUEUE: usize = 16;
-/// Edge crossings waiting for the actor. A crossing that does not fit is
-/// stale by the time the actor could act on it.
+/// A crossing that does not fit is stale by the time the actor could act on
+/// it.
 const CROSSING_QUEUE: usize = 1;
 
-/// What the actor hears from the peer tasks.
 enum Event {
-    /// A peer's link state, sent once at start and on every change.
-    Link { peer: PublicKey, state: LinkState },
-    /// A new connection with a peer, sent before anything it carries. A
-    /// connection can replace another without the link ever being lost.
-    Connection { peer: PublicKey },
-    /// A request the peer opened; the actor owns the response.
-    Request { peer: PublicKey, rpc: IncomingRpc },
-    /// A notification the peer sent.
-    Notification { peer: PublicKey, envelope: Envelope },
-    /// An outgoing transfer ended.
+    /// Sent once at start and on every change.
+    Link {
+        peer: PublicKey,
+        state: LinkState,
+    },
+    /// Sent before anything the connection carries. A connection can replace
+    /// another without the link ever being lost.
+    Connection {
+        peer: PublicKey,
+    },
+    /// The actor owns the response.
+    Request {
+        peer: PublicKey,
+        rpc: IncomingRpc,
+    },
+    Notification {
+        peer: PublicKey,
+        envelope: Envelope,
+    },
     Sent {
         transfer_id: u64,
         report: SendReport,
     },
 }
 
-/// What a generation needs from the agent.
 pub(crate) struct FlowStart {
-    /// The configuration this generation runs.
     pub(crate) config: Arc<FlowConfig>,
-    /// This host's devices, republished on every change.
     pub(crate) inventory: watch::Receiver<Arc<[InventoryDevice]>>,
-    /// Where the generation publishes its peer status.
     pub(crate) observable: Arc<ObservableState>,
-    /// The device access outgoing transfers use.
     pub(crate) hardware: FlowHardware,
 }
 
-/// Why a generation could not start.
 #[derive(Debug, Error)]
 pub(crate) enum FlowRuntimeError {
-    /// The machine identity is unavailable.
     #[error("the Flow identity is unavailable")]
     Identity(#[from] IdentityLoadError),
-    /// The identity task panicked.
     #[error("the Flow identity task failed")]
     IdentityTask,
-    /// The endpoint could not bind.
     #[error("the Flow endpoint could not start")]
     Transport(#[from] TransportError),
-    /// The mDNS record could not be built.
     #[error("the Flow mDNS record is invalid")]
     Discovery(#[from] DiscoveryError),
-    /// The peer sessions could not start.
     #[error("the Flow peer sessions could not start")]
     Session(#[from] SessionManagerError),
-    /// The pointer thread could not start.
     #[error("the Flow pointer thread could not start")]
     Pointer(#[source] std::io::Error),
 }
 
-/// The state the session layer sends a peer the moment it becomes trusted.
 struct WholeState(watch::Receiver<TrustedInitialState>);
 
 impl TrustedStateProvider for WholeState {
@@ -118,8 +111,8 @@ impl TrustedStateProvider for WholeState {
     }
 }
 
-/// A running generation. Call [`Self::stop`] to end it; dropping it aborts
-/// the tasks without closing the endpoint cleanly.
+/// Dropping it instead of calling [`Self::stop`] aborts the tasks without
+/// closing the endpoint cleanly.
 pub(crate) struct FlowRuntime {
     stop: watch::Sender<bool>,
     actor: JoinHandle<()>,
@@ -134,8 +127,6 @@ pub(crate) struct FlowRuntime {
     published_state: watch::Receiver<TrustedInitialState>,
 }
 
-/// Start the three tasks of each configured peer: link-state forwarding,
-/// stream reading, and frame writing.
 fn spawn_links(
     sessions: &SessionManager,
     writers: Vec<(PublicKey, mpsc::Receiver<Envelope>)>,
@@ -168,19 +159,17 @@ fn spawn_links(
     tasks
 }
 
-/// Where and as whom a generation listens.
 struct Binding {
     identity: MachineIdentity,
     address: SocketAddr,
-    /// Advertise and browse with mDNS. Tests use manual addresses only.
+    /// Tests use manual addresses only.
     mdns: bool,
-    /// Open the session's pointer probe. Without it, as on Wayland or with
-    /// no display, the generation still receives handoffs.
+    /// Without the pointer probe, as on Wayland or with no display, the
+    /// generation still receives handoffs.
     probe: bool,
 }
 
 impl FlowRuntime {
-    /// Start a generation for `start.config`.
     pub(crate) async fn start(start: FlowStart) -> Result<Self, FlowRuntimeError> {
         let identity = tokio::task::spawn_blocking(identity::load)
             .await
@@ -297,7 +286,6 @@ impl FlowRuntime {
         })
     }
 
-    /// The address the endpoint listens on.
     #[cfg(test)]
     fn local_addr(&self) -> SocketAddr {
         self.endpoint
@@ -305,13 +293,10 @@ impl FlowRuntime {
             .expect("a bound endpoint has an address")
     }
 
-    /// The waker the OS hook callback calls on pointer motion.
     pub(crate) fn pointer_waker(&self) -> PointerWaker {
         self.waker.clone()
     }
 
-    /// End the generation: stop the actor and the pointer thread, close the
-    /// sessions, then the endpoint.
     pub(crate) async fn stop(self) {
         let _ = self.stop.send(true);
         for task in &self.tasks {
@@ -332,7 +317,7 @@ impl FlowRuntime {
     }
 }
 
-/// Milliseconds since the Unix epoch, or zero before it.
+/// Zero before the epoch.
 fn unix_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -341,8 +326,7 @@ fn unix_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Where the session looks for `peer`: mDNS when available, then its manual
-/// addresses. Addresses are hints; the pinned key decides trust.
+/// Addresses are hints; the pinned key decides trust.
 fn peer_config(
     peer: &FlowPeer,
     key: PublicKey,
@@ -363,9 +347,9 @@ fn peer_config(
     }
 }
 
-/// Bind `address`. The IPv6 wildcard binds dual-stack, so a peer reachable
-/// only over IPv6 connects too; on a host without IPv6 it falls back to the
-/// IPv4 wildcard on the same port.
+/// The IPv6 wildcard binds dual-stack, so a peer reachable only over IPv6
+/// connects too; on a host without IPv6 it falls back to the IPv4 wildcard on
+/// the same port.
 pub(super) fn bind(
     address: SocketAddr,
     identity: MachineIdentity,
@@ -423,8 +407,7 @@ fn browse() -> Option<Arc<dyn CandidateSource>> {
     }
 }
 
-/// The name peers show for this machine: its host name, without the
-/// `.local` suffix macOS gives it. Presentation only.
+/// macOS gives the host name a `.local` suffix. Presentation only.
 pub(super) fn machine_name() -> String {
     let host = gethostname::gethostname().to_string_lossy().into_owned();
     let name = host.strip_suffix(".local").unwrap_or(&host).trim();

@@ -104,7 +104,6 @@ impl ConnectedPair {
         })
     }
 
-    /// Opens another connection between the same two endpoints.
     async fn reconnect(&self) -> TestResult<(FlowConnection, FlowConnection)> {
         dial(&self.first_endpoint, &self.second_endpoint).await
     }
@@ -463,7 +462,6 @@ async fn pairing_slot_is_claimed_only_by_completed_handshakes() -> TestResult {
     let (first_side, accepted) = dial(&first, &acceptor).await?;
     assert_eq!(pairing_trust.pairing_candidate(), Some(first.public_key()));
 
-    // A second unknown peer is refused while the first one holds the slot.
     let second = candidate((1, 1))?;
     let refused = {
         let acceptor = Arc::clone(&acceptor);
@@ -637,7 +635,6 @@ async fn select_loop_over_stream_accepts_loses_no_request() -> TestResult {
     Ok(())
 }
 
-/// Runs a whole ceremony on two connections' state machines without I/O.
 fn pair_in_memory(
     first: &FlowConnection,
     second: &FlowConnection,

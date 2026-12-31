@@ -6,23 +6,17 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 
-/// The `0x1815` feature index on the scripted keyboard.
 const HOSTS_INDEX: u8 = 0x0c;
-/// HID++ 2.0 `InvalidFunctionId`.
 const INVALID_FUNCTION: u8 = 0x07;
-/// HID++ 2.0 `Busy`.
 const BUSY: u8 = 0x08;
 
-/// One host slot as the scripted keyboard stores it.
 #[derive(Clone)]
 struct Slot {
     /// `getHostInfo` status: 0 empty, 1 paired.
     status: u8,
-    /// `getHostInfo` bus type.
     bus: u8,
-    /// The stored name buffer, `max` bytes long.
+    /// `max` bytes long.
     name: Vec<u8>,
-    /// The name length `getHostInfo` reports.
     name_len: u8,
     /// The longest name the slot stores.
     max: u8,
@@ -56,7 +50,6 @@ impl Slot {
     }
 }
 
-/// A three-slot Easy-Switch keyboard.
 struct Keyboard {
     /// `getFeatureInfos` byte 0.
     capabilities: u8,
@@ -67,23 +60,19 @@ struct Keyboard {
     declines: Vec<u8>,
     /// A function answered with `Busy`.
     busy: Option<u8>,
-    /// Whether a name write changes the stored name.
     takes_writes: bool,
     /// A function, 3 or 7, whose replies name the next slot.
     echoes_next_slot: Option<u8>,
-    /// Whether name replies name the next chunk's offset.
     echoes_next_offset: bool,
-    /// Every name read, as `(slot, offset)`.
+    /// `(slot, offset)`.
     name_reads: Vec<(u8, u8)>,
-    /// Every OS read, by slot.
     os_reads: Vec<u8>,
-    /// Every name write, as `(slot, offset, bytes)`.
+    /// `(slot, offset, bytes)`.
     writes: Vec<(u8, u8, Vec<u8>)>,
 }
 
 /// macOS 15.2.3.
 const MACOS_15_2: [u8; 6] = [6, 15, 0, 2, 0, 3];
-/// Windows 10.0.
 const WINDOWS_10: [u8; 6] = [1, 10, 0, 0, 0, 0];
 
 impl Keyboard {
@@ -492,8 +481,6 @@ async fn a_current_slot_outside_the_slots_is_no_current_slot() {
     assert_eq!(hosts.slots.len(), 3);
 }
 
-/// Reads whose replies answer another request: the name of the next slot,
-/// the next chunk of the name, and the OS of the next slot.
 #[tokio::test]
 async fn a_reply_for_another_slot_or_offset_fails_the_read() {
     let keyboards = [

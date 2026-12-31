@@ -1,7 +1,3 @@
-//! Agent tracing setup: stderr for foreground runs, a rotating file under the
-//! XDG state directory for launchd runs (which discard stderr), and a panic
-//! hook so crashes land in the same file.
-
 use std::io;
 use std::path::Path;
 
@@ -10,16 +6,10 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
-/// Rotated log files kept before the oldest is deleted.
 const MAX_LOG_FILES: usize = 7;
 
-/// Install the agent's tracing subscriber and panic hook.
-///
-/// Always logs to stderr (visible in a foreground run), and additionally to a
-/// daily-rotated `agent.<date>.log` under [`openlogi_core::paths::state_dir`]
-/// — launchd gives the agent's stderr no destination, so without the file a
-/// launchd-run agent cannot be diagnosed at all (#336). If the file cannot be
-/// opened the agent falls back to stderr only and says so.
+/// launchd gives the agent's stderr no destination, so without the file a
+/// launchd-run agent cannot be diagnosed at all (#336).
 pub(crate) fn init() {
     let filter = openlogi_core::logging::env_filter();
     let (file_layer, file_error) = match file_appender() {
@@ -44,8 +34,6 @@ pub(crate) fn init() {
     route_panics_to_tracing();
 }
 
-/// A daily-rotated appender in the app state directory, capped at
-/// [`MAX_LOG_FILES`] files.
 fn file_appender() -> io::Result<RollingFileAppender> {
     let dir = openlogi_core::paths::state_dir().map_err(io::Error::other)?;
     std::fs::create_dir_all(&dir)?;

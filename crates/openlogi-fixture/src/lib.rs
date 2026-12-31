@@ -21,17 +21,13 @@ mod protocol_identity;
 mod schema;
 mod verify;
 
-/// Canonical privacy-safe profile shared by the mock agent and projection tests.
-///
 /// The JSON stays embedded by this owning crate so packaged consumers do not
 /// depend on a workspace-relative source path.
 pub const CANONICAL_DEVICE_PROFILE_JSON: &str =
     include_str!("../fixtures/devices/openlogi-canonical-synthetic-001/profile.json");
 
-/// Canonical profile-only manifest and identity ledger.
-///
-/// It declares no cassette cases because the repository does not yet contain
-/// canonical captured traffic or hardware provenance.
+/// It declares no cassette cases because the profile is synthetic: no captured
+/// traffic stands behind it.
 pub const CANONICAL_FIXTURE_MANIFEST_JSON: &str =
     include_str!("../fixtures/devices/openlogi-canonical-synthetic-001/manifest.json");
 

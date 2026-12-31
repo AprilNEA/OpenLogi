@@ -1,15 +1,11 @@
-//! The root half's file handling on scratch directories, and how the user
-//! half reads pkexec's answer — no root, polkit, or udev involved.
-
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
 use super::{GrantError, RULES, RULES_FILE, STAGING_FILE, grant_outcome, is_install_request};
 
-/// A symlink at the destination is replaced, not followed: the root half must
-/// never write through a link into some other file. A staging file left by a
-/// killed run does not block the next one.
+/// The root half must never write through a link into some other file. A
+/// staging file left by a killed run does not block the next one.
 #[test]
 fn writing_replaces_a_symlink_instead_of_following_it() {
     let dir = tempfile::tempdir().expect("scratch dir");
@@ -32,8 +28,7 @@ fn writing_replaces_a_symlink_instead_of_following_it() {
     );
 }
 
-/// An identical file — what every package installs — is left as it is, while
-/// a different one is replaced.
+/// An identical file is what every package installs.
 #[test]
 fn writing_leaves_an_identical_file_in_place() {
     let dir = tempfile::tempdir().expect("scratch dir");
@@ -49,9 +44,6 @@ fn writing_leaves_an_identical_file_in_place() {
     assert_eq!(fs::read_to_string(&destination).expect("rules"), RULES);
 }
 
-/// pkexec reserves 126 for a dismissed dialog and 127 for refusing; every
-/// other status is the root half's. A failure carries the first stderr line,
-/// without the prefix pkexec or `main` leads it with.
 #[test]
 fn pkexec_exit_status_maps_to_the_grant_outcome() {
     let failed = |reason: &str| Err(GrantError::Failed(reason.to_owned()));
@@ -84,8 +76,6 @@ fn pkexec_exit_status_maps_to_the_grant_outcome() {
     }
 }
 
-/// Only the exact root-half command line starts the root half; a deep link or
-/// any extra argument is an ordinary launch.
 #[test]
 fn only_the_bare_install_argument_is_an_install_request() {
     let cases: [(&[&str], bool); 5] = [

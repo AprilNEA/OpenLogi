@@ -2,13 +2,10 @@
 //!
 //! Every fact in [`AgentSnapshot`] already has an event source inside the
 //! agent — the inventory watcher, the camera watcher, the accessibility
-//! watcher, a config reload, the hook being installed or dropped. Those edges
-//! used to stop at the process boundary: the IPC server recomposed its answer
-//! from five orchestrator accessors plus a fresh `AXIsProcessTrusted()` call on
-//! every request, so a reader could only learn *whether* anything had changed
-//! by asking again. Holding the composed value here keeps the edges as well:
-//! a write that changes nothing notifies nobody, so a reader can be told
-//! *when* to look instead of resampling on a timer.
+//! watcher, a config reload, the hook being installed or dropped. Holding the
+//! composed value here carries those edges across the process boundary: a write
+//! that changes nothing notifies nobody, so a reader can be told *when* to look
+//! instead of resampling on a timer.
 //!
 //! The cell has more than one writer — [`Orchestrator`](crate::orchestrator::Orchestrator)
 //! for the device and config facts, the agent binary for the hook ones — so it
@@ -39,20 +36,17 @@ use crate::notices::NoticeBoard;
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
-    /// What [`FlowStatus::edge_off`] is decided from besides the hook state
-    /// in the snapshot. Each writer holds it across its write, so the
-    /// published value always matches every fact it was decided from.
+    /// Each writer holds it across its write, so the published
+    /// [`FlowStatus::edge_off`] always matches every fact it was decided from.
     flow_edge: Mutex<FlowEdge>,
     notices: NoticeBoard,
     lock_keys: LockKeyIndicator,
 }
 
-/// The facts besides the hook state that decide [`FlowStatus::edge_off`].
 struct FlowEdge {
-    /// The last Flow generation found no pointer in this session. Only a
-    /// generation's own probe changes it, so one starting on Wayland does
-    /// not show Ready before its probe fails again, and one whose X11
-    /// display came back clears it.
+    /// Only a Flow generation's own probe changes this, so one starting on Wayland
+    /// does not show Ready before its probe fails again, and one whose X11 display
+    /// came back clears it.
     no_pointer: bool,
     /// `app_settings.capture_mouse_events` as the agent started with it.
     mouse_capture: bool,
@@ -75,14 +69,11 @@ impl FlowEdge {
 }
 
 impl ObservableState {
-    /// Seed the cell for a starting agent: nothing enumerated yet, no hook, and
-    /// the Accessibility trust this process currently holds.
-    ///
-    /// `agent_version` comes from the binary because only the binary knows
-    /// which version is serving. `launch_at_login` starts `false` and is
-    /// republished by [`Orchestrator::new`](crate::orchestrator::Orchestrator::new)
-    /// from the loaded config, which runs before the IPC socket is bound — no
-    /// reader can observe the placeholder.
+    /// `agent_version` comes from the binary because only the binary knows which
+    /// version is serving. `launch_at_login` starts `false` and is republished by
+    /// [`Orchestrator::new`](crate::orchestrator::Orchestrator::new) from the
+    /// loaded config, which runs before the IPC socket is bound — no reader can
+    /// observe the placeholder.
     #[must_use]
     pub fn new(agent_version: String) -> Self {
         let flow_edge = FlowEdge {
@@ -150,25 +141,20 @@ impl ObservableState {
         self.tx.borrow().snapshot.clone()
     }
 
-    /// Read part of the current state without cloning the rest. The closure
-    /// runs under the cell's read lock, so it must not block or await.
+    /// The closure runs under the cell's read lock, so it must not block or await.
     pub fn read<R>(&self, read: impl FnOnce(&AgentSnapshot) -> R) -> R {
         let state = self.tx.borrow();
         read(&state.snapshot)
     }
 
-    /// Observe changes. The receiver starts out seeing the current value as
-    /// already delivered, and is notified only when a write actually changes
-    /// something.
+    /// The receiver starts out seeing the current value as already delivered.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Observation> {
         self.tx.subscribe()
     }
 
-    /// Serve one [`Agent::observe`](openlogi_ipc::Agent::observe): wait until
-    /// the state differs from `since`, then answer with all of it. With nothing
-    /// to report the hold elapses and the caller gets the unchanged state, which
-    /// is how it learns the agent is still alive.
+    /// With nothing to report the hold elapses and the caller gets the unchanged
+    /// state, which is how it learns the agent is still alive.
     pub async fn observe(&self, since: Generation) -> Observation {
         let mut rx = self.tx.subscribe();
         let changed = rx.wait_for(|state| state.generation != since);
@@ -180,9 +166,6 @@ impl ObservableState {
         }
     }
 
-    /// Apply `change`, and stamp the next generation if it reported a real
-    /// difference. A change that reports `false` notifies nobody — that is what
-    /// lets a reader block on this cell instead of resampling it.
     fn update(&self, change: impl FnOnce(&mut AgentSnapshot) -> bool) {
         self.tx.send_if_modified(|state| {
             if !change(&mut state.snapshot) {
@@ -193,12 +176,7 @@ impl ObservableState {
         });
     }
 
-    /// Publish where enumeration stands together with the device set it
-    /// produced — and whether that pass failed to open HID++ nodes — so none
-    /// of the three can be read from different generations.
-    ///
-    /// Reconciliations often carry the same devices as the last one; those
-    /// notify nobody.
+    /// One call for all of them, so none can be read from different generations.
     pub fn set_inventory(
         &self,
         health: InventoryHealth,
@@ -259,7 +237,7 @@ impl ObservableState {
         });
     }
 
-    /// Publish where Flow pairing stands, or `None` while it is closed.
+    /// `None` while pairing is closed.
     pub fn set_flow_pairing(&self, pairing: Option<FlowPairingPhase>) {
         self.update(|snapshot| {
             if snapshot.flow.pairing == pairing {
@@ -293,14 +271,9 @@ impl ObservableState {
         });
     }
 
-    /// Publish an Accessibility trust change (as observed by
-    /// [`watchers::accessibility`](crate::watchers::accessibility)) together
-    /// with the hook state it produced. One generation on purpose: published
-    /// separately, a revoke would briefly serve a state claiming the hook is
-    /// installed without the permission it requires.
-    ///
-    /// Whether Flow can switch at a screen edge follows the hook in the same
-    /// generation.
+    /// One generation on purpose: published separately, a revoke would briefly
+    /// serve a state claiming the hook is installed without the permission it
+    /// requires.
     pub fn set_accessibility_and_hook(&self, granted: bool, hook_installed: bool) {
         let edge = self.flow_edge();
         self.update(|snapshot| {
@@ -318,17 +291,15 @@ impl ObservableState {
         });
     }
 
-    /// Record `app_settings.capture_mouse_events` as the agent started with
-    /// it, which tells a hook switched off apart from one that is missing.
+    /// Tells a hook switched off apart from one that is missing.
     pub fn set_mouse_capture(&self, capture: bool) {
         let mut edge = self.flow_edge();
         edge.mouse_capture = capture;
         self.publish_flow_edge(&edge);
     }
 
-    /// Record whether a Flow generation's pointer thread opened this
-    /// session's pointer. Without one, moving the pointer off an edge cannot
-    /// switch from this computer.
+    /// Without this session's pointer, moving it off an edge cannot switch from
+    /// this computer.
     pub fn set_flow_pointer(&self, found: bool) {
         let mut edge = self.flow_edge();
         edge.no_pointer = !found;
@@ -387,8 +358,6 @@ impl ObservableState {
         });
     }
 
-    /// Publish where the pairing session stands, or `None` for no session.
-    ///
     /// The value is a projection, not state of its own: the agent's pairing
     /// session owner publishes it after every transition, under its own lock,
     /// and decides how long a terminal result stays.
@@ -402,9 +371,6 @@ impl ObservableState {
         });
     }
 
-    /// Publish which application is frontmost, as observed by
-    /// [`watchers::foreground_app`](crate::watchers::foreground_app).
-    ///
     /// `current` mirrors the matcher exactly, OpenLogi's own processes
     /// included; the recent list filters them out, because a per-app profile
     /// for OpenLogi is never what a user means. The list grows only here, so a
@@ -444,7 +410,6 @@ mod tests {
         ObservableState::new("test".to_string())
     }
 
-    /// One directly attached mouse, `online` being the only thing a caller varies.
     fn inventory(online: bool) -> DeviceInventory {
         DeviceInventory {
             receiver: ReceiverInfo {
@@ -468,12 +433,10 @@ mod tests {
         }
     }
 
-    /// Drive the watcher's edge for one application id.
     fn front(state: &ObservableState, id: &str) {
         state.set_foreground(Some(ForegroundApp::unnamed(id.to_string())));
     }
 
-    /// Identifiers of the recent list, newest first.
     fn recent(state: &ObservableState) -> Vec<String> {
         state
             .snapshot()
@@ -553,7 +516,7 @@ mod tests {
         assert!(rx.has_changed().unwrap(), "the first enumeration is news");
         rx.mark_unchanged();
 
-        // What the inventory watcher does every couple of seconds on a steady desk.
+        // What each recovery scan of the inventory watcher does on a steady desk.
         state.set_inventory(InventoryHealth::Ready, &[inventory(true)], &[], false);
         assert!(
             !rx.has_changed().unwrap(),
@@ -617,7 +580,6 @@ mod tests {
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoPointer));
         state.set_accessibility_and_hook(false, false);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoPointer));
-        // A later generation whose display came back clears the reason.
         state.set_accessibility_and_hook(true, true);
         state.set_flow_pointer(true);
         assert_eq!(edge_off(), None);
@@ -694,8 +656,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn nothing_to_report_answers_with_the_unchanged_state() {
         let state = state();
-        // Up to date and nobody writes: the hold elapses and the caller learns
-        // the agent is alive without learning anything new.
         let observed = state.observe(1).await;
         assert_eq!(observed.generation, 1);
     }

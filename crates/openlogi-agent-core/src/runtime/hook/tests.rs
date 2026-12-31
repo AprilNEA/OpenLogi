@@ -60,23 +60,19 @@ fn test_dispatcher() -> (
     (dispatcher, owner, received)
 }
 
-/// A hold of `press` begun now.
 fn held(press: PressToken) -> PressPhase {
     PressPhase::HeldAsGesture {
         hold: GestureHold::new(press, Instant::now()),
     }
 }
 
-/// A hold of `press` already past the swipe gate, so its next long-enough
-/// motion commits.
+/// Already past the swipe gate, so its next long-enough motion commits.
 fn held_for_swipe(press: PressToken) -> PressPhase {
     let mut hold = GestureHold::new(press, Instant::now());
     hold.swipe.backdate_hold_for_test();
     PressPhase::HeldAsGesture { hold }
 }
 
-/// The token of a released hold and whether it was a click; `None` for any
-/// other release.
 fn ended_hold(released: Option<PressPhase>) -> Option<(PressToken, bool)> {
     match released? {
         PressPhase::HeldAsGesture { hold } => Some(hold.end()),
@@ -84,9 +80,6 @@ fn ended_hold(released: Option<PressPhase>) -> Option<(PressToken, bool)> {
     }
 }
 
-/// Every recorded phase against every event: a press enters its own phase
-/// whatever was recorded, a release ends the press, and an interrupt ends only
-/// a hold.
 #[test]
 fn press_transition_truth_table() {
     use EventDisposition::{PassThrough, Suppress};
@@ -142,8 +135,7 @@ fn press_transition_truth_table() {
 }
 
 // The mid-swipe gate itself is unit-tested on `SwipeAccumulator` in
-// `openlogi-core`; these cover only what a hold adds on top — tagging a
-// commit with the exact press and held button, and matching the release.
+// `openlogi-core`; these cover only what a hold adds on top.
 
 #[test]
 fn accumulate_tags_a_committed_swipe_with_the_held_press() {
@@ -276,9 +268,7 @@ fn end_matches_the_held_button_and_returns_its_token() {
     );
 }
 
-/// The OS may drop a hold's release with the interrupt. The hold ends with
-/// it, so the next stray pointer move cannot commit a phantom swipe, while
-/// other presses keep their release's disposition.
+/// The OS may drop a hold's release with the interrupt.
 #[test]
 fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     let mut presses = ButtonPresses::default();
@@ -302,8 +292,6 @@ fn an_interrupt_ends_the_hold_before_it_commits_a_phantom_swipe() {
     ));
 }
 
-/// A repeated down replaces the suppressed phase, and losing the attribution
-/// returns that replacement's token rather than an earlier press.
 #[test]
 fn invalidating_a_suppressed_press_returns_its_token() {
     let mut presses = ButtonPresses::default();
@@ -855,7 +843,6 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
 
-    // A button with no shifted binding keeps its gestures under G-Shift.
     maps.gestures.insert(ButtonId::Forward, BTreeMap::new());
     assert!(maps.press_binding(ButtonId::Forward).1);
 }
@@ -1025,9 +1012,7 @@ fn an_echo_of_a_hidpp_diverted_press_is_dropped_on_both_edges() {
     assert!(owner.shutdown());
 }
 
-/// A release follows its press: an echo whose session ends mid-press still
-/// has its release dropped, rather than a stray native Back release reaching
-/// the desktop.
+/// Otherwise a stray native Back release would reach the desktop.
 #[test]
 fn an_echoed_press_keeps_its_release_after_the_session_ends() {
     let (dispatcher, mut owner, events) = test_dispatcher();
@@ -1075,7 +1060,7 @@ fn an_echoed_press_keeps_its_release_after_the_session_ends() {
     assert!(owner.shutdown());
 }
 
-/// A Bolt receiver slot, the route of a mouse whose OS input names no device.
+/// The route of a mouse whose OS input names no device.
 fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
     openlogi_hid::DeviceRoute::Bolt {
         receiver_uid: "C0FFEE".into(),
@@ -1083,8 +1068,6 @@ fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
     }
 }
 
-/// Hook maps for an MX Master 3S on Bolt slot 2 whose Middle opens the Actions
-/// Ring, with its capture session having diverted Middle.
 fn mx_master_3s_diverting_middle() -> HookMaps {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
@@ -1144,8 +1127,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
 }
 
 /// Without a diversion on the selected device the unattributed press may be
-/// its own, so the binding still applies — through a release that arrives
-/// after a session diverted the control mid-press.
+/// its own, so the binding still applies.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_diverted_it() {
@@ -1193,7 +1175,6 @@ fn an_unattributed_press_keeps_the_selected_binding_while_that_device_has_not_di
     assert!(owner.shutdown());
 }
 
-/// Wait for the runtime to end `hold`'s lifecycle as a stale hold.
 fn assert_stale_hold_ended(
     events: &mpsc::Receiver<super::super::button::ButtonRuntimeEvent>,
     hold: &super::super::button::ActivePress,
@@ -1208,10 +1189,8 @@ fn assert_stale_hold_ended(
     ));
 }
 
-/// A press the runtime refused as a gesture went native, so its release must
-/// too, even though an earlier press of the button was suppressed and lost its
-/// release. Suppressing this release would leave the button stuck down on the
-/// desktop.
+/// The refused press went native, so suppressing its release would leave the
+/// button stuck down on the desktop.
 #[test]
 fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     let (dispatcher, mut owner, _events) = test_dispatcher();
@@ -1244,10 +1223,8 @@ fn a_refused_gesture_press_after_a_lost_release_passes_both_edges() {
     assert_eq!(back(false), EventDisposition::PassThrough);
 }
 
-/// The same for a gesture hold that lost its release: it must not claim the
-/// release of the button's next press, which went native once the button
-/// stopped being a gesture button. The hold's lifecycle, which may hold a
-/// shortcut down, ends at that press instead.
+/// The hold's lifecycle may hold a shortcut down, so it ends at the native
+/// press.
 #[test]
 fn a_native_press_after_a_lost_hold_passes_both_edges() {
     use super::super::button::ButtonRuntimeEvent;
@@ -1282,10 +1259,8 @@ fn a_native_press_after_a_lost_hold_passes_both_edges() {
     assert!(owner.shutdown());
 }
 
-/// A gesture hold that lost its release ends at the button's next press, even
-/// one that is no gesture: here an echo of a HID++ diversion recorded since.
-/// Left behind, the hold would turn that press's motion into a phantom swipe
-/// and dispatch it on the still-live lifecycle, which ends at the press instead.
+/// Left behind, the hold would turn the next press's motion into a phantom
+/// swipe and dispatch it on the still-live lifecycle.
 #[test]
 fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     use super::super::button::ButtonRuntimeEvent;

@@ -29,6 +29,7 @@ use tracing::{debug, warn};
 use super::link::NOTIFY_TIMEOUT;
 use super::unix_millis;
 use crate::flow::devices::OutgoingDevice;
+use crate::flow::follow_up::Validity;
 use crate::flow::handoff::{
     AfterSwitch, NETWORK_SLACK, SwitchOutcome, SwitchSchedule, after_switch,
 };
@@ -37,20 +38,14 @@ use crate::receiver_access::{ExclusiveAccessReason, ExclusiveReceiverLease, Rece
 #[cfg(test)]
 mod tests;
 
-/// Longest wait for the exclusive receiver lease.
 const LEASE_BUDGET: Duration = Duration::from_secs(2);
-/// Longest preparation of one device's switch.
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(1);
-/// Longest wait for the peer's answer to a request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longest wait for one switch write.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The agent's device access a sender needs.
 #[derive(Clone)]
 pub(crate) struct FlowHardware {
     pub(crate) registry: ChannelRegistry,
-    /// Opens the device channels.
     pub(crate) channel_pool: ChannelPool,
     /// Orders device I/O with the other receiver users.
     pub(crate) receiver_access: ReceiverAccess,
@@ -58,25 +53,19 @@ pub(crate) struct FlowHardware {
     pub(crate) device_io: DeviceIoGate,
 }
 
-/// How an outgoing transfer ended.
 #[derive(Debug, PartialEq)]
 pub(super) enum SendReport {
-    /// Nothing reached the peer or a device.
     NotStarted(&'static str),
-    /// The peer refused the transfer.
     Rejected(proto::HandoffRejectReason),
     /// No write started; the peer was told to disarm.
     Cancelled(proto::HandoffCancelReason),
-    /// The peer reported the outcome.
     Finished(proto::HandoffResult),
     /// A write started, and no result arrived before the deadline or the
     /// runtime stopped.
     NoResult,
 }
 
-/// One prepared write. Implemented by [`PreparedHostSwitch`]; tests script it.
 pub(super) trait Switch: Send {
-    /// Issue the write.
     fn apply(self) -> impl Future<Output = Result<bool, HostSwitchError>> + Send;
 }
 
@@ -86,22 +75,21 @@ impl Switch for PreparedHostSwitch {
     }
 }
 
-/// The parts of one transfer the negotiation phase needs.
 pub(super) struct Negotiation<S> {
     pub(super) connection: Arc<FlowConnection>,
     pub(super) transfer_id: u64,
     pub(super) entry: proto::EntryPoint,
-    /// The devices in request order, each with its prepared write.
+    /// In request order.
     pub(super) switches: Vec<(proto::DeviceIdentity, S)>,
-    /// Fed by the actor when the peer's result arrives.
     pub(super) result: oneshot::Receiver<proto::HandoffResult>,
+    /// Set when the devices only follow an earlier crossing. No write starts
+    /// once that plan no longer stands.
+    pub(super) follows: Option<Validity>,
     pub(super) stop: watch::Receiver<bool>,
-    /// Closed while the agent suspends device I/O.
     pub(super) device_io: DeviceIoGate,
 }
 
-/// Take the lease and prepare the switches. The lease is held until the
-/// writes are done.
+/// The lease is held until the writes are done.
 pub(super) async fn acquire_and_prepare(
     hardware: &FlowHardware,
     devices: &[OutgoingDevice],
@@ -147,8 +135,7 @@ pub(super) async fn acquire_and_prepare(
     Ok((lease, switches))
 }
 
-/// Prepare every device's switch, or none. `prepare` answers `None` for a
-/// device already on the peer's slot.
+/// `prepare` answers `None` for a device already on the peer's slot.
 ///
 /// A device that cannot switch keeps the whole transfer here: the request
 /// would list only the others, so the peer would report a complete transfer
@@ -198,8 +185,7 @@ async fn acquire(
     .ok()
 }
 
-/// Request the transfer, write the switches, and settle it. `lease` is
-/// released as soon as the writes end.
+/// `lease` is released as soon as the writes end.
 pub(super) async fn negotiate<S: Switch>(
     negotiation: Negotiation<S>,
     lease: impl Send,
@@ -210,9 +196,14 @@ pub(super) async fn negotiate<S: Switch>(
         entry,
         switches,
         result,
+        follows,
         mut stop,
         device_io,
     } = negotiation;
+    let withdrawn = || follows.as_ref().is_some_and(|plan| !plan.stands());
+    if withdrawn() {
+        return SendReport::NotStarted("the devices no longer follow");
+    }
     let mut request = proto::HandoffRequest {
         transfer_id,
         devices: switches
@@ -248,13 +239,20 @@ pub(super) async fn negotiate<S: Switch>(
     );
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
-    let mut stopping = false;
+    let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
     for (_, switch) in switches {
-        stopping = stopping || *stop.borrow_and_update();
+        if *stop.borrow_and_update() {
+            unwritten = proto::HandoffCancelReason::Shutdown;
+        } else if withdrawn() {
+            unwritten = proto::HandoffCancelReason::Superseded;
+        }
         // The request's round trip can outlast an open gate. The transport
         // would refuse the write, but a refused write counts as started and
         // leaves the peer waiting out its window instead of disarming.
-        if stopping || !device_io.allows_io() || !schedule.may_write(Instant::now()) {
+        if unwritten != proto::HandoffCancelReason::SwitchFailed
+            || !device_io.allows_io()
+            || !schedule.may_write(Instant::now())
+        {
             outcomes.push(SwitchOutcome::NotWritten);
             continue;
         }
@@ -278,13 +276,15 @@ pub(super) async fn negotiate<S: Switch>(
     );
     drop(lease);
 
-    match after_switch(&outcomes, stopping) {
+    match after_switch(&outcomes, unwritten) {
         AfterSwitch::Cancel(reason) => {
             cancel(&connection, transfer_id, reason).await;
             SendReport::Cancelled(reason)
         }
         // Shutting down: nobody is left to act on the result.
-        AfterSwitch::AwaitResult if stopping => SendReport::NoResult,
+        AfterSwitch::AwaitResult if unwritten == proto::HandoffCancelReason::Shutdown => {
+            SendReport::NoResult
+        }
         AfterSwitch::AwaitResult => await_result(result, schedule.give_up(), stop).await,
     }
 }
@@ -354,8 +354,8 @@ async fn await_result(
     }
 }
 
-/// A fresh transfer id. Ids must be unique, not secret: `RandomState` keys
-/// are random per process, and each id hashes a counter and the clock.
+/// Ids must be unique, not secret: `RandomState` keys are random per process,
+/// and each id hashes a counter and the clock.
 pub(super) fn new_transfer_id() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     loop {

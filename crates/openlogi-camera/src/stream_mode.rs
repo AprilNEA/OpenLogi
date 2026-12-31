@@ -16,11 +16,10 @@
 use std::cmp::Reverse;
 use std::fmt;
 
-/// The size a stream opens at when nothing else is asked for: sharp in the
-/// preview box at a fraction of a 4K frame's decode, copy and upload cost.
+/// Sharp in the preview box at a fraction of a 4K frame's decode, copy and
+/// upload cost.
 pub(crate) const DEFAULT_RESOLUTION: (u32, u32) = (1280, 720);
 
-/// The rate a stream opens at when nothing else is asked for.
 pub(crate) const DEFAULT_FPS: u32 = 30;
 
 /// One frame size and rate a camera can stream.
@@ -30,8 +29,8 @@ pub struct StreamMode {
     pub width: u32,
     /// Frame height in pixels.
     pub height: u32,
-    /// Whole frames per second. Drivers report a frame *interval*; it is
-    /// rounded to the nearest whole rate, so an NTSC `29.97` reads as `30`.
+    /// Drivers report a frame *interval*; it is rounded to the nearest whole rate,
+    /// so an NTSC `29.97` reads as `30`.
     pub fps: u32,
 }
 
@@ -49,12 +48,11 @@ impl fmt::Display for StreamMode {
     }
 }
 
-/// Whole frames per second for a rate of `numerator / denominator` fps: the
-/// nearest whole number, not a truncation, because the rates cameras report are
-/// rounded the way their firmware rounds them — a UVC camera's `30` is often
-/// `10000000 / 333333`, and `7.5` reads as `8`. `None` for a zero denominator,
-/// or a rate too slow to round to one frame per second (a driver reporting a
-/// zero interval would otherwise divide by zero).
+/// The nearest whole number, not a truncation, because the rates cameras report
+/// are rounded the way their firmware rounds them — a UVC camera's `30` is
+/// often `10000000 / 333333`, and `7.5` reads as `8`. `None` for a zero
+/// denominator, or a rate too slow to round to one frame per second (a driver
+/// reporting a zero interval would otherwise divide by zero).
 ///
 /// The one place that decides this for every backend that reports a ratio:
 /// Linux reads the reciprocal (V4L2 intervals are seconds per frame), Windows
@@ -72,24 +70,21 @@ pub(crate) fn whole_fps(numerator: u32, denominator: u32) -> Option<u32> {
         .filter(|fps| *fps > 0)
 }
 
-/// Pixel count of a frame size, for ordering and for finding the nearest one.
 const fn area((width, height): (u32, u32)) -> u64 {
     // `as` is a lossless widening here; `From` is not usable in a `const fn`.
     width as u64 * height as u64
 }
 
-/// Every [`StreamMode`] a camera offers for the pixel format its backend
-/// streams, largest frame first and fastest rate first within a frame size.
-///
-/// The ordering is part of the contract: a UI lists resolutions and rates in
-/// the order they come out of here.
+/// Every mode is for the pixel format the backend streams, largest frame first
+/// and fastest rate first within a frame size. The ordering is part of the
+/// contract: a UI lists resolutions and rates in the order they come out of
+/// here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StreamModes(Vec<StreamMode>);
 
 impl StreamModes {
-    /// Collect `modes`, dropping empty sizes and rates (a driver reporting a
-    /// zero interval would otherwise divide by zero further on), duplicates,
-    /// and ordering what is left.
+    /// Drops empty sizes and rates: a driver reporting a zero interval would
+    /// otherwise divide by zero further on.
     #[must_use]
     pub fn new(modes: impl IntoIterator<Item = StreamMode>) -> Self {
         let mut modes: Vec<StreamMode> = modes
@@ -109,8 +104,8 @@ impl StreamModes {
         Self(modes)
     }
 
-    /// Whether the camera offers no selectable mode at all — because its
-    /// backend cannot list them, or its driver reports only stepwise ranges.
+    /// True when the backend cannot list modes, or its driver reports only stepwise
+    /// ranges.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -149,9 +144,7 @@ impl StreamModes {
             .collect()
     }
 
-    /// The mode a stream opens at when nothing was asked for: the frame size
-    /// nearest 1280×720 by pixel count (the larger one on a tie), at the rate
-    /// nearest 30 fps (the slower one on a tie). `None` for an empty list.
+    /// A tie goes to the larger frame size and to the slower rate.
     #[must_use]
     pub fn default_mode(&self) -> Option<StreamMode> {
         let wanted = area(DEFAULT_RESOLUTION);
@@ -162,13 +155,10 @@ impl StreamModes {
         self.nearest_rate(resolution, DEFAULT_FPS)
     }
 
-    /// The mode a stream should actually open at for `requested`: that very
-    /// mode when the camera offers it, else [`Self::default_mode`].
-    ///
-    /// A saved choice can outlive what the camera offers — another unit of the
-    /// same model, a firmware change — so a request is never trusted blindly.
-    /// Backends open the stream at this, and a UI shows this as the selection,
-    /// so the two cannot disagree. `None` only for an empty list.
+    /// A saved choice can outlive what the camera offers — another unit of the same
+    /// model, a firmware change — so a request is never trusted blindly. Backends
+    /// open the stream at this, and a UI shows this as the selection, so the two
+    /// cannot disagree.
     #[must_use]
     pub fn resolve(&self, requested: Option<StreamMode>) -> Option<StreamMode> {
         requested
@@ -189,8 +179,6 @@ impl StreamModes {
         self.nearest_rate(resolution, current.fps)
     }
 
-    /// The mode at `resolution` whose rate is closest to `fps`, the slower one
-    /// on a tie.
     fn nearest_rate(&self, resolution: (u32, u32), fps: u32) -> Option<StreamMode> {
         self.iter()
             .filter(|mode| mode.resolution() == resolution)
@@ -288,7 +276,6 @@ mod tests {
         ]);
         assert_eq!(modes.default_mode(), Some(mode(1024, 768, 30)));
 
-        // A camera with only one size has only one answer.
         let only = StreamModes::new([mode(3840, 2160, 30)]);
         assert_eq!(only.default_mode(), Some(mode(3840, 2160, 30)));
     }
@@ -313,7 +300,6 @@ mod tests {
     #[test]
     fn a_request_the_camera_does_not_offer_falls_back_to_the_default() {
         let modes = streamcam();
-        // The size is offered, this rate at it is not.
         assert_eq!(
             modes.resolve(Some(mode(1920, 1080, 24))),
             modes.default_mode()

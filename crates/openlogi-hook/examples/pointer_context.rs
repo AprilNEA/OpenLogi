@@ -1,6 +1,3 @@
-//! Smoke-test for `pointer_context()`: prints the target under the pointer
-//! once per second.
-//!
 //! ```text
 //! cargo run --example pointer_context -p openlogi-hook
 //! ```

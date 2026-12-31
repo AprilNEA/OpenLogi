@@ -27,17 +27,15 @@ use crate::services::ipc;
 use crate::state::{self, AppState, ConfigPersistence, Sources};
 use crate::{app, windows};
 
-/// How often the UI re-enumerates USB cameras. They are UVC devices the agent
-/// never opens, so nothing tells the GUI when one is plugged in — this is the
-/// one thing here that still has to be asked on a timer.
+/// USB cameras are UVC devices the agent never opens, so nothing tells the GUI
+/// when one is plugged in — this is the one thing here that still has to be
+/// asked on a timer.
 const CAMERA_SCAN_PERIOD: Duration = Duration::from_secs(2);
 
-/// How often the main window's frame is written back. A second is short enough
-/// that a move-then-quit loses nothing visible and long enough to stay out of
-/// the render path.
+/// Short enough that a move-then-quit loses nothing visible and long enough to
+/// stay out of the render path.
 const WINDOW_STATE_PERIOD: Duration = Duration::from_secs(1);
 
-/// Deliver a saved-reload verdict only to the transaction that requested it.
 fn apply_saved_config_reload(
     context: ipc::ConfigReloadContext,
     result: Result<openlogi_ipc::SavedConfigVerdict, openlogi_ipc::ConfigReloadError>,
@@ -54,22 +52,16 @@ fn apply_saved_config_reload(
     });
 }
 
-/// Deliver a plain config-load result to the general configuration state.
 fn apply_config_load(result: Result<(), openlogi_ipc::ConfigReloadError>, cx: &mut gpui::App) {
     AppState::apply(cx, |state| state.apply_config_reload_result(result));
 }
 
-/// What process startup hands the event loop.
 pub(crate) struct Startup {
     pub(crate) config: Config,
     pub(crate) persistence: ConfigPersistence,
-    /// Device commands the UI sends the agent.
     pub(crate) ipc_commands: UnboundedSender<ipc::Command>,
-    /// Agent state, pushed by the IPC client thread.
     pub(crate) updates: UnboundedReceiver<ipc::GuiUpdate>,
-    /// Manual asset actions from Settings → Assets.
     pub(crate) asset_commands: UnboundedReceiver<AssetCommand>,
-    /// `openlogi://` URLs, from the tray or another app.
     pub(crate) deeplinks: UnboundedReceiver<DeeplinkCommand>,
 }
 
@@ -113,8 +105,8 @@ fn initialize_window_and_state(
         });
     }
     windows::main_window::open(cx);
-    // First launch only: offer to opt in to the update check, since it
-    // defaults to off. Marked seen either way so it shows just once.
+    // The update check defaults to off, so offer to opt in. Marked seen either way
+    // so it shows just once.
     if AppState::try_global(cx)
         .is_some_and(|state| !state.read(cx).app_settings().update_prompt_seen)
     {
@@ -123,8 +115,7 @@ fn initialize_window_and_state(
     swr
 }
 
-/// Start the event loop. Returns once it is spawned; the task runs for the life
-/// of the process.
+/// The task runs for the life of the process.
 pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         let Startup {
@@ -136,18 +127,14 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
             mut deeplinks,
         } = startup;
 
-        // Open the main window immediately without waiting for AVFoundation /
-        // V4L2 camera enumeration or disk-backed `AssetResolver` index parsing.
-        // Both run concurrently on the background executor right after first
-        // paint and fold into `Runtime` as soon as they finish.
+        // Open the main window immediately without waiting for AVFoundation / V4L2
+        // camera enumeration or disk-backed `AssetResolver` index parsing.
         let initial_resolver = assets::AssetResolver::empty();
         let swr = cx.update(|cx| {
             initialize_window_and_state(config, persistence, ipc_commands, &initial_resolver, cx)
         });
 
-        // One-time sweep of the legacy pre-rendered glow PNGs the old overlay
-        // baked into the user cache; the glow is painted live now, so they're
-        // dead bytes. Off-thread so it never delays the first paint.
+        // Off-thread so it never delays the first paint.
         std::thread::spawn(assets::cleanup_legacy_glow_pngs);
 
         #[cfg(target_os = "macos")]
@@ -155,8 +142,6 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
 
         let (sync_tx, mut sync_done) = tokio::sync::mpsc::unbounded_channel::<()>();
         let mut rt = Runtime::new(Vec::new(), sync_tx, swr, initial_resolver);
-        // Kick off both initial camera discovery and disk asset-index loading
-        // off the UI thread so neither delays window creation or blocks IPC.
         let mut camera_probe: Option<Task<Vec<Camera>>> = Some(
             cx.background_executor()
                 .spawn(async { openlogi_camera::enumerate_cameras() }),
@@ -197,15 +182,11 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                     camera_probe = None;
                     rt.on_cameras_scanned(scanned, cx);
                 }
-                // GPUI drives this task on its own executor, never inside a
-                // Tokio runtime, so a `tokio::time::interval` panics the moment
-                // it is built ("there is no reactor running"). The background
-                // executor's timer is what the rest of the app schedules on. It
-                // is armed once and re-armed only after it fires, so a busy IPC
-                // arm cannot keep starving the scan the way a per-iteration
-                // timer would, and a late tick simply runs late instead of
-                // catching up — the same behaviour `MissedTickBehavior::Delay`
-                // asked for.
+                // GPUI drives this task on its own executor, never inside a Tokio runtime, so a
+                // `tokio::time::interval` panics the moment it is built ("there is no reactor
+                // running"). The timer is armed once and re-armed only after it fires, so a
+                // busy IPC arm cannot keep starving the scan the way a per-iteration timer
+                // would, and a late tick simply runs late instead of catching up.
                 () = &mut camera_scan => {
                     camera_scan.set(cx.background_executor().timer(CAMERA_SCAN_PERIOD));
                     // Nothing to show it to while idling in the menu bar with
@@ -230,9 +211,7 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
                     }
                 }
                 // Unguarded: we hold a live `sync_tx`, so this arm simply pends
-                // between downloads. The old guard existed to let `else => break`
-                // fire, which the always-armed camera timer above already makes
-                // unreachable. Manual commands no longer queue behind a sync —
+                // between downloads. A manual command need not wait for one:
                 // per-key in-flight state makes the exclusion the cache's job.
                 Some(()) = sync_done.recv() => {
                     assets::refresh_scaled_image_cache();
@@ -251,15 +230,12 @@ pub(crate) fn spawn(startup: Startup, cx: &mut gpui::App) {
     .detach();
 }
 
-/// Ensure the agent's launchd service is registered, at startup: a fresh
-/// install registers on first GUI launch, an app update triggers the
-/// re-registration Apple requires for a changed executable. The spawn
-/// cascade in `services::ipc` also registers on demand — whichever runs
-/// first wins; this one still covers the update re-register while the agent
-/// is alive. Preference-independent (see `platform::registration`), so there
-/// is no stale input to stage around. On the background executor (XPC must
-/// not delay first paint); skipped for dev profiles, whose registration
-/// stays an explicit toggle.
+/// An app update triggers the re-registration Apple requires for a changed
+/// executable. The spawn cascade in `services::ipc` also registers on demand —
+/// whichever runs first wins; this one still covers the update re-register
+/// while the agent is alive. On the background executor (XPC must not delay
+/// first paint); skipped for dev profiles, whose registration stays an explicit
+/// toggle.
 #[cfg(target_os = "macos")]
 fn ensure_registration_at_startup(cx: &mut gpui::AsyncApp) {
     if openlogi_core::paths::is_dev_profile() {
@@ -274,47 +250,35 @@ fn ensure_registration_at_startup(cx: &mut gpui::AsyncApp) {
         .detach();
 }
 
-/// State the event loop carries between events.
 struct Runtime {
-    /// The camera set last merged into the UI.
     cams: Vec<Camera>,
-    /// Consecutive empty camera scans while cameras were showing — see the
-    /// grace in [`Runtime::on_cameras_scanned`].
     camera_misses: u8,
-    /// The agent's last reported state, so a camera hotplug can re-run the
-    /// merge without waiting for the agent to change something of its own.
+    /// Kept so a camera hotplug can re-run the merge without waiting for the agent
+    /// to change something of its own.
     snapshot: Option<AgentSnapshot>,
-    /// The asset resolver stats the cache roots and parses the (possibly
-    /// hundreds-of-KB) index.json, and remembers every asset it has read from
-    /// disk, so it is built once and reused across snapshots: each one
-    /// rebuilds the device list, and a keyboard render alone costs
-    /// milliseconds to read. Replacing it is the only way its answers change,
-    /// so every path that changes the files on disk reloads it off the UI
-    /// thread and installs it through [`Self::on_resolver_loaded`].
+    /// The resolver stats the cache roots and parses the (possibly hundreds-of-KB)
+    /// index.json, and remembers every asset it has read from disk, so it is built
+    /// once and reused across snapshots: each one rebuilds the device list, and a
+    /// keyboard render alone costs milliseconds to read. Replacing it is the only
+    /// way its answers change, so every path that changes the files on disk reloads
+    /// it off the UI thread and installs it through [`Self::on_resolver_loaded`].
     resolver: assets::AssetResolver,
-    /// The process-wide swr cache, shared with `AppState`'s device reads. This
-    /// runtime owns the asset mirror probe and depot-download subscriptions —
-    /// see [`assets::queries`].
+    /// Process-wide, shared with `AppState`'s device reads.
     swr: SwrClient,
-    /// Whether the *automatic* download path runs in this build at all: a
-    /// release bundle already ships the art. Manual actions ignore it.
+    /// A release bundle already ships the art, so the *automatic* download path
+    /// does not run there. Manual actions ignore it.
     auto_sync: bool,
-    /// One live cache subscription per [`AssetWatch`], keyed by [`watch_key`].
-    /// Holding the task is what holds the subscription; dropping it
-    /// unsubscribes.
+    /// Holding the task is what holds the subscription; dropping it unsubscribes.
     asset_subs: Subscriptions<Task<()>>,
     sync_tx: UnboundedSender<()>,
-    /// Most recent completed enumeration, kept so a manual Refresh / Clear can
-    /// sync the current devices without waiting for the next snapshot.
+    /// Kept so a manual Refresh / Clear can sync the current devices without
+    /// waiting for the next snapshot.
     inventories: Vec<DeviceInventory>,
     standalone: Vec<StandaloneDevice>,
-    /// `openlogi://` commands, including a link waiting for the device list
-    /// each snapshot refreshes.
+    /// Includes a link waiting for the device list each snapshot refreshes.
     deeplinks: app::deeplink::Deeplinks,
 }
 
-/// Whether a manual asset command changed on-disk files in a way that needs a
-/// fresh background [`assets::AssetResolver`] load.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResolverReload {
     Keep,
@@ -345,7 +309,6 @@ impl Runtime {
         }
     }
 
-    /// One update from the agent.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per agent update, each handing it to its AppState owner"
@@ -481,18 +444,13 @@ impl Runtime {
         }
     }
 
-    /// Merge one agent snapshot plus the locally enumerated camera set into the
-    /// UI state, then offer the result to the background asset sync.
-    ///
-    /// Called from two places on purpose. The agent tells us when *its* half of
-    /// the device list changed; cameras are UVC rather than HID++, so they
-    /// never come over IPC and the UI scans for them itself — but they feed the
-    /// same merge, so a camera hotplug has to be able to drive it with the last
-    /// known snapshot.
+    /// Called from two places on purpose. The agent tells us when *its* half of the
+    /// device list changed; cameras are UVC rather than HID++, so they never come
+    /// over IPC and the UI scans for them itself — but they feed the same merge, so
+    /// a camera hotplug has to be able to drive it with the last known snapshot.
     fn apply_snapshot(&mut self, snapshot: &AgentSnapshot, cx: &AsyncApp) {
-        // Keep the latest completed enumeration for the manual Refresh / Clear
-        // arm — a not-yet-ready agent's empty pre-enumeration list must not
-        // shrink it.
+        // A not-yet-ready agent's empty pre-enumeration list must not shrink the one
+        // kept for the manual Refresh / Clear arm.
         let inventory_ready = snapshot.status.inventory == openlogi_ipc::InventoryHealth::Ready;
         if inventory_ready {
             self.inventories.clone_from(&snapshot.inventory);
@@ -542,7 +500,6 @@ impl Runtime {
         }
     }
 
-    /// Fold a finished background camera enumeration into the UI state.
     fn on_cameras_scanned(&mut self, scanned: Vec<Camera>, cx: &AsyncApp) {
         // An empty scan gets a two-tick grace before it evicts anything: a USB
         // control seize (e.g. another process's CLI) blinks the camera out of
@@ -567,8 +524,6 @@ impl Runtime {
         }
     }
 
-    /// Install a freshly built [`assets::AssetResolver`] loaded off the UI
-    /// thread (initial launch, settled download, or post-clear reload).
     fn on_resolver_loaded(&mut self, resolver: assets::AssetResolver, cx: &AsyncApp) {
         self.auto_sync = sync::should_run(resolver.has_bundle_root());
         self.resolver = resolver;
@@ -594,16 +549,13 @@ impl Runtime {
         }
     }
 
-    /// A manual Refresh / Clear from Settings → Assets. Both bypass the
-    /// auto-download setting and the release-bundle gate, and both mark the
-    /// tier stale so the refetch is real rather than a cache hit. Clear wipes
-    /// the per-user cache first.
+    /// Both commands bypass the auto-download setting and the release-bundle gate,
+    /// and both mark the tier stale so the refetch is real rather than a cache hit.
     ///
-    /// Clear does not wait for in-flight downloads to finish. A racing write
-    /// lands a registry-hashed file through the same atomic replace it always
-    /// used, and Clear's own semantics are "wipe, then fetch again" — so the
-    /// worst case is the wipe missing a file that was about to be re-fetched
-    /// anyway.
+    /// Clear does not wait for in-flight downloads to finish. A racing write lands
+    /// a registry-hashed file through the same atomic replace it always used, and
+    /// Clear's own semantics are "wipe, then fetch again" — so the worst case is
+    /// the wipe missing a file that was about to be re-fetched anyway.
     fn on_asset_command(&mut self, cmd: AssetCommand, cx: &AsyncApp) -> ResolverReload {
         let (models, asset_source) = cx.update(|cx| {
             let state = AppState::global(cx);
@@ -632,7 +584,6 @@ impl Runtime {
         reload
     }
 
-    /// Rebuild the UI's device records against the current resolver.
     fn refresh_devices(&self, cx: &AsyncApp) {
         cx.update(|cx| {
             let changed = AppState::update(cx, |state, cx| {
@@ -653,18 +604,15 @@ impl Runtime {
         });
     }
 
-    /// Keep exactly one cache subscription per thing we want fetched: the
-    /// shared registry, plus every device model we want art for.
-    ///
-    /// One subscription per model rather than one batch: each key carries its
-    /// own in-flight state, so a slow depot no longer holds up the rest and a
-    /// failure retries on its own schedule instead of stalling every model
-    /// behind one shared backoff. The fetchers run on the background executor —
-    /// the HTTP layer blocks, and must never do so on the UI thread.
+    /// One subscription per model rather than one batch: each key carries its own
+    /// in-flight state, so a slow depot does not hold up the rest and a failure
+    /// retries on its own schedule instead of stalling every model behind one
+    /// shared backoff. The fetchers run on the background executor — the HTTP layer
+    /// blocks, and must never do so on the UI thread.
     ///
     /// The registry rides the same reconciliation rather than being held apart:
-    /// keeping it separate meant it also had to grow its own answer to the
-    /// source changing, and it has none of its own.
+    /// keeping it separate meant it also had to grow its own answer to the source
+    /// changing, and it has none of its own.
     fn ensure_assets(
         &mut self,
         source: AssetSourcePreference,
@@ -685,20 +633,15 @@ impl Runtime {
     }
 }
 
-/// What one asset subscription covers.
 enum AssetWatch {
-    /// The shared registry every model fetch reads.
     Index,
-    /// One device model's download.
     Model(AssetTarget),
 }
 
-/// Identity of one subscription, and the reason the source is part of it: a
-/// fetcher captures the source it was built with, so a subscription kept across
-/// a source change would keep fetching from the old mirror — the Settings
-/// dropdown would appear to do nothing until the process restarted. Naming the
-/// source here makes a change re-key every entry, which reconciliation already
-/// knows how to act on.
+/// The source is part of the key because a fetcher captures the source it was
+/// built with, so a subscription kept across a source change would keep
+/// fetching from the old mirror — the Settings dropdown would appear to do
+/// nothing until the process restarted.
 fn watch_key(source: AssetSourcePreference, watch: &AssetWatch) -> String {
     let source = sync::source_segment(source);
     match watch {
@@ -707,9 +650,6 @@ fn watch_key(source: AssetSourcePreference, watch: &AssetWatch) -> String {
     }
 }
 
-/// Live cache subscriptions, one per key, opened on demand and dropped once
-/// their key stops being wanted.
-///
 /// Generic over the handle so the reconciliation can be tested without a GPUI
 /// context or a real fetch: what matters is that a repeated key keeps its one
 /// subscription and a vanished key has its handle *dropped*, since dropping is
@@ -725,8 +665,6 @@ impl<H> Subscriptions<H> {
         }
     }
 
-    /// Make the live set match `wanted`: open what is missing, keep what is
-    /// already there, and drop the rest.
     fn reconcile<T>(
         &mut self,
         wanted: impl Iterator<Item = (String, T)>,
@@ -746,8 +684,7 @@ impl<H> Subscriptions<H> {
 
 /// Cameras are enumerated on the UI side (UVC, not HID++), so
 /// `AppState::asset_models` — built from the HID++ device list — can't see
-/// them. Synthesize their targets so a webcam's product art downloads like any
-/// other device's.
+/// them.
 fn camera_targets(cams: &[Camera]) -> impl Iterator<Item = AssetTarget> + '_ {
     cams.iter().map(|c| AssetTarget::Hidpp {
         model: state::camera_model_info(c),
@@ -755,9 +692,8 @@ fn camera_targets(cams: &[Camera]) -> impl Iterator<Item = AssetTarget> + '_ {
     })
 }
 
-/// Update [`AppState`]'s agent link, refreshing the windows only when it
-/// actually changed (the IPC client may repeat a notice across reconnect
-/// episodes).
+/// The IPC client may repeat a notice across reconnect episodes, so the windows
+/// refresh only when the link actually changed.
 fn set_agent_link(link: state::AgentLink, cx: &mut gpui::App) {
     AppState::apply(cx, |state| state.set_agent_link(link));
 }
@@ -774,8 +710,8 @@ mod tests {
     use super::{AssetWatch, Subscriptions, camera_targets, watch_key};
     use crate::services::assets::sync::model_key;
 
-    /// Stands in for a live subscription. Dropping a real one unsubscribes, so
-    /// the tests below assert on drops rather than on any handle contents.
+    /// Dropping a real subscription unsubscribes, so the tests below assert on
+    /// drops rather than on any handle contents.
     struct DropSpy {
         key: String,
         dropped: Rc<RefCell<Vec<String>>>,
@@ -787,7 +723,6 @@ mod tests {
         }
     }
 
-    /// Reconcile `keys`, recording every key a subscription was opened for.
     fn reconcile(
         subs: &mut Subscriptions<DropSpy>,
         keys: &[&str],
@@ -859,11 +794,6 @@ mod tests {
 
     #[test]
     fn a_source_change_rekeys_every_subscription() {
-        // A fetcher captures the source it was built with, and reconciliation
-        // leaves an already-live key alone — so a subscription kept across a
-        // source change would go on fetching from the old mirror, and the
-        // Settings dropdown would appear to do nothing until a restart.
-        // Re-keying is what turns a source change into drop-and-reopen.
         let target = camera_targets(&[camera(0x0944, "0x2031")])
             .next()
             .expect("one camera yields one target");

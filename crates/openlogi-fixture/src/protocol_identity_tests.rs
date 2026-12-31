@@ -1,5 +1,3 @@
-//! Protocol identity extraction tests.
-
 use super::protocol_identity::ProtocolRequestTarget;
 use super::*;
 

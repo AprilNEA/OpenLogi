@@ -71,9 +71,8 @@ impl NativeHidWriter {
     }
 }
 
-/// The input and output report lengths, in bytes and report id included, that
-/// one HID collection declares. A zero length means the collection declares no
-/// report of that kind.
+/// In bytes, report id included. Zero means the collection declares no report
+/// of that kind.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReportLengths {
     pub(crate) input: u16,
@@ -81,8 +80,7 @@ pub(crate) struct ReportLengths {
 }
 
 impl ReportLengths {
-    /// Read the lengths `info`'s collection declares, over a handle opened
-    /// without read or write access, as enumeration opens it.
+    /// The handle is opened without read or write access, as enumeration opens it.
     pub(crate) fn query(info: &DeviceInfo) -> Result<Self, NativeHidError> {
         let path = nul_terminated_path(info).ok_or(NativeHidError::NotAPath)?;
         let handle =
@@ -95,8 +93,6 @@ impl ReportLengths {
     }
 }
 
-/// `info`'s device path as the NUL-terminated UTF-16 string `CreateFileW`
-/// takes, or `None` for an id that is not a path.
 fn nul_terminated_path(info: &DeviceInfo) -> Option<Vec<u16>> {
     let DeviceId::UncPath(path) = &info.id else {
         return None;

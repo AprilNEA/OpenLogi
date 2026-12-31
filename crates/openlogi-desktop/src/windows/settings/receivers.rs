@@ -1,7 +1,3 @@
-//! Receivers settings page: every pairing slot of each connected receiver —
-//! which device sits in it, whether it is connected, and which slots are
-//! empty or hold a leftover pairing that can be removed on its own.
-
 use gpui::App;
 use openlogi_core::hid::ReceiverBrand;
 
@@ -13,7 +9,6 @@ use super::{
 use crate::state::{ReceiverSlot, ReceiverSlots, RemovalOrigin, SlotOccupant};
 use crate::ui::theme::{Palette, Typography as _};
 
-/// The Receivers page for the receivers `AppState` currently lists.
 pub(super) fn receivers_page(receivers: &[ReceiverSlots]) -> SettingPage {
     let page = SettingPage::new(tr!("receivers.receivers"))
         .icon(Icon::empty().path("action-icons/bolt.svg"))
@@ -57,8 +52,6 @@ fn receiver_group(index: usize, receiver: &ReceiverSlots) -> SettingGroup {
         )
 }
 
-/// The receiver's family name, or what the agent called it when the family
-/// has no name of its own here.
 fn receiver_title(receiver: &ReceiverSlots) -> SharedString {
     match receiver.brand {
         Some(ReceiverBrand::Bolt) => tr!("device.bolt_receiver"),
@@ -204,8 +197,6 @@ mod tests {
         }
     }
 
-    /// The Unpair control on the Receivers page sends one slot's route to the
-    /// agent when clicked.
     #[gpui::test]
     fn receiver_slot_unpair_from_settings(cx: &mut TestAppContext) {
         let _locale = LOCALE_LOCK.lock().unwrap();

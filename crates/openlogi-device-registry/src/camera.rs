@@ -6,15 +6,14 @@
 //! **Names.** A camera's name normally comes from the product string in its USB
 //! device descriptor. Some older models ship without one (`iProduct = 0`), so
 //! each OS invents a placeholder from the raw IDs instead — `USB Camera
-//! VID:1133 PID:2077` on macOS, `UVC Camera (046d:081d)` on Linux.
-//! [`UNNAMED_CAMERAS`] names those models. List a camera there only when its
-//! descriptor carries no product string. A camera that names itself is already
-//! reported correctly by the OS.
+//! VID:1133 PID:2077` on macOS, `UVC Camera (046d:081d)` on Linux. List a
+//! camera in [`UNNAMED_CAMERAS`] only when its descriptor carries no product
+//! string. A camera that names itself is already reported correctly by the OS.
 //!
 //! **How pan and tilt move the picture.** UVC reports the pan, tilt and zoom
 //! controls the same way whether a motor turns the lens or the firmware moves a
 //! crop window over a fixed sensor. Only the crop has nothing to move at
-//! minimum zoom, where the window already fills the sensor. See [`PanTilt`].
+//! minimum zoom, where the window already fills the sensor.
 
 use crate::LOGITECH_VENDOR_ID;
 
@@ -71,8 +70,6 @@ pub enum PanTilt {
     Unconfirmed,
 }
 
-/// Cameras whose pan and tilt are confirmed to move a crop window.
-///
 /// List a model only after watching it on real hardware: at minimum zoom a
 /// pan change must leave the picture still. Guessing a motorised camera into
 /// this list would lock pan and tilt it can use, so a model nobody has checked
@@ -148,7 +145,6 @@ mod tests {
 
     #[test]
     fn lookup_requires_the_complete_identity() {
-        // A camera that names itself (the StreamCam) is not in the table.
         assert!(find_unnamed_camera(LOGITECH_VENDOR_ID, 0x0893).is_none());
         // Product IDs are only unique within a vendor.
         assert!(find_unnamed_camera(0x1234, 0x081d).is_none());

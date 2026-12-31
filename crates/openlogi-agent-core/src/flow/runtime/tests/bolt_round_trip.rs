@@ -1,6 +1,10 @@
+//! Two running generations hand a mouse and a keyboard to each other over a
+//! simulated radio.
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use openlogi_core::config::{FlowConfig, FlowDevice, FlowEdge, FlowLayout, FlowPublicKey};
 use openlogi_core::device::DeviceKind;
@@ -12,28 +16,50 @@ use openlogi_ipc::FlowLinkState;
 use tokio::sync::{mpsc, watch};
 
 use super::{Binding, FlowRuntime, FlowStart, Host, WAIT, loopback, wait_for_link};
+use crate::flow::devices::InventoryDevice;
 use crate::flow::edge::{EdgeCrossing, EdgeSide, Velocity};
 use crate::flow::handoff::ARM_TIMEOUT;
 use crate::flow::test_support::{
-    MOUSE, config_with_key, key, no_hardware, peer, record, slot, unit_identity,
+    KEYBOARD, MOUSE, config_with_key, key, no_hardware, peer, record, slot, unit_identity,
 };
 use crate::observable::ObservableState;
 
-const UNIT: u8 = 0x0a;
+const MOUSE_UNIT: u8 = 0x0a;
+const KEYBOARD_UNIT: u8 = 0x0b;
+const LEFT: u8 = 0;
+const RIGHT: u8 = 1;
+/// Where a device is that answers neither host: asleep, or on its way.
+const NOWHERE: u8 = u8::MAX;
 const CHANGE_HOST: u8 = 4;
 const DEVICE_INFORMATION: u8 = 5;
 
-/// Both receivers can address the same pairing. The simulated radio answers
-/// only on the host selected by the most recent ChangeHost write.
+/// The device's unit, the host that wrote it, and the host it names.
+type SwitchWrite = (u8, u8, u8);
+
+/// Both receivers can address the same pairings. A simulated device answers
+/// only on the host it is on.
 #[derive(Clone)]
 struct Radio {
-    current_host: Arc<AtomicU8>,
-    switches: mpsc::UnboundedSender<(u8, u8)>,
+    mouse: Arc<AtomicU8>,
+    keyboard: Arc<AtomicU8>,
+    switches: mpsc::UnboundedSender<SwitchWrite>,
 }
 
 impl Radio {
-    fn respond(&self, here: u8, request: &[u8]) -> Option<Vec<u8>> {
-        if request[1] != UNIT || self.current_host.load(Ordering::SeqCst) != here {
+    fn host_of(&self, unit: u8) -> &AtomicU8 {
+        match unit {
+            MOUSE_UNIT => &self.mouse,
+            KEYBOARD_UNIT => &self.keyboard,
+            _ => panic!("no device with unit {unit:#04x}"),
+        }
+    }
+
+    fn place(&self, unit: u8, host: u8) {
+        self.host_of(unit).store(host, Ordering::SeqCst);
+    }
+
+    fn respond(&self, here: u8, unit: u8, request: &[u8]) -> Option<Vec<u8>> {
+        if request[1] != unit || self.host_of(unit).load(Ordering::SeqCst) != here {
             return None;
         }
         let mut response = vec![0; 20];
@@ -53,14 +79,21 @@ impl Radio {
             }
             (CHANGE_HOST, 0) => response[4..6].copy_from_slice(&[2, here]),
             (CHANGE_HOST, 1) => {
-                self.switches.send((here, request[4])).unwrap();
+                self.switches.send((unit, here, request[4])).unwrap();
                 return None;
             }
-            (DEVICE_INFORMATION, 0) => response[5..9].copy_from_slice(&[0, 0, 0, UNIT]),
+            (DEVICE_INFORMATION, 0) => response[5..9].copy_from_slice(&[0, 0, 0, unit]),
             _ => return None,
         }
         Some(response)
     }
+}
+
+fn listed(keyboard: bool) -> Arc<[InventoryDevice]> {
+    Arc::from([
+        record(MOUSE, DeviceKind::Mouse, MOUSE_UNIT, true),
+        record(KEYBOARD, DeviceKind::Keyboard, KEYBOARD_UNIT, keyboard),
+    ])
 }
 
 async fn bolt_host(
@@ -68,30 +101,39 @@ async fn bolt_host(
     peer_key: PublicKey,
     peer_address: Option<SocketAddr>,
     here: u8,
+    keyboard: bool,
     radio: Radio,
 ) -> Host {
-    let mouse = FlowDevice::new(key(MOUSE), slot(here), [(peer(), slot(1 - here))].into())
-        .expect("different Easy-Switch slots");
+    let devices = [MOUSE, KEYBOARD]
+        .map(|name| {
+            FlowDevice::new(key(name), slot(here), [(peer(), slot(1 - here))].into())
+                .expect("different Easy-Switch slots")
+        })
+        .to_vec();
     let mut parts =
-        config_with_key(FlowPublicKey::from_bytes(*peer_key.as_bytes()), vec![mouse]).into_parts();
+        config_with_key(FlowPublicKey::from_bytes(*peer_key.as_bytes()), devices).into_parts();
     parts.peers[0].addresses = peer_address.iter().map(ToString::to_string).collect();
     parts.layout = vec![FlowLayout {
         edge: FlowEdge::Right,
         peer: peer(),
     }];
 
-    let listed = record(MOUSE, DeviceKind::Mouse, UNIT, true);
-    let route = listed.route.clone().unwrap();
-    let (inventory, snapshot) = watch::channel(Arc::from([listed]));
+    let listed = listed(keyboard);
     let (device_io, hardware) = no_hardware();
-    publish_scripted_channel(
-        &hardware.registry,
-        "round-trip-bolt",
-        route,
-        move |report| radio.respond(here, report),
-    )
-    .await;
+    for device in listed.iter() {
+        let radio = radio.clone();
+        let unit = device.unit_id[3];
+        publish_scripted_channel(
+            &hardware.registry,
+            device.key.as_str(),
+            device.route.clone().unwrap(),
+            move |report| radio.respond(here, unit, report),
+        )
+        .await;
+    }
 
+    let receiver_access = hardware.receiver_access.clone();
+    let (inventory, snapshot) = watch::channel(listed);
     let observable = Arc::new(ObservableState::new("test".to_owned()));
     let runtime = FlowRuntime::start_on(
         FlowStart {
@@ -112,11 +154,89 @@ async fn bolt_host(
         runtime,
         inventory,
         observable,
+        receiver_access,
         _device_io: device_io,
     }
 }
 
-async fn wait_for_local_hold(host: &Host, held: bool) {
+/// The mouse starts on the left host although both inventories list it online.
+struct Pair {
+    left: Host,
+    left_key: PublicKey,
+    right: Host,
+    right_id: MachineIdentity,
+    radio: Radio,
+    switches: mpsc::UnboundedReceiver<SwitchWrite>,
+}
+
+impl Pair {
+    async fn start() -> Self {
+        let (writes, switches) = mpsc::unbounded_channel();
+        let radio = Radio {
+            mouse: Arc::new(AtomicU8::new(LEFT)),
+            keyboard: Arc::new(AtomicU8::new(LEFT)),
+            switches: writes,
+        };
+        let left_id = MachineIdentity::generate().unwrap();
+        let right_id = MachineIdentity::generate().unwrap();
+        let (left_key, right_key) = (left_id.public_key(), right_id.public_key());
+        let right = bolt_host(
+            right_id.clone(),
+            left_key,
+            None,
+            RIGHT,
+            false,
+            radio.clone(),
+        )
+        .await;
+        let address = Some(right.runtime.local_addr());
+        let left = bolt_host(left_id, right_key, address, LEFT, true, radio.clone()).await;
+        for host in [&left, &right] {
+            wait_for_link(&host.observable, FlowLinkState::Connected).await;
+            wait_for_local_hold(host, MOUSE_UNIT, true).await;
+        }
+        wait_for_local_hold(&left, KEYBOARD_UNIT, true).await;
+        Self {
+            left,
+            left_key,
+            right,
+            right_id,
+            radio,
+            switches,
+        }
+    }
+
+    async fn next_switch(&mut self) -> SwitchWrite {
+        tokio::time::timeout(WAIT, self.switches.recv())
+            .await
+            .expect("a device is switched in time")
+            .expect("the scripted receivers are still listening")
+    }
+
+    async fn assert_no_switch(&mut self) {
+        let extra = tokio::time::timeout(Duration::from_millis(300), self.switches.recv()).await;
+        assert!(extra.is_err(), "no other device moves: {extra:?}");
+    }
+
+    async fn stop(self) {
+        self.left.stop().await;
+        self.right.stop().await;
+    }
+}
+
+async fn cross(host: &Host) {
+    let crossing = EdgeCrossing {
+        side: EdgeSide::Right,
+        t: 0.5,
+        velocity: Velocity { x: 300.0, y: 0.0 },
+    };
+    tokio::time::timeout(WAIT, host.runtime.crossings.send(crossing))
+        .await
+        .expect("the actor takes the crossing in time")
+        .expect("the actor is running");
+}
+
+async fn wait_for_local_hold(host: &Host, unit: u8, held: bool) {
     let mut state = host.runtime.published_state.clone();
     tokio::time::timeout(
         ARM_TIMEOUT,
@@ -125,7 +245,7 @@ async fn wait_for_local_hold(host: &Host, held: bool) {
                 .peer_state
                 .held
                 .iter()
-                .any(|id| same_device(id, &unit_identity(UNIT)).unwrap())
+                .any(|id| same_device(id, &unit_identity(unit)).unwrap())
                 == held
         }),
     )
@@ -136,44 +256,18 @@ async fn wait_for_local_hold(host: &Host, held: bool) {
 
 #[tokio::test]
 async fn bolt_round_trip_with_both_inventories_still_online() {
-    let (writes, mut switches) = mpsc::unbounded_channel();
-    let radio = Radio {
-        current_host: Arc::new(AtomicU8::new(0)),
-        switches: writes,
-    };
-    let left_id = MachineIdentity::generate().unwrap();
-    let right_id = MachineIdentity::generate().unwrap();
-    let right_key = right_id.public_key();
-    let right = bolt_host(right_id, left_id.public_key(), None, 1, radio.clone()).await;
-    let left = bolt_host(
-        left_id,
-        right_key,
-        Some(right.runtime.local_addr()),
-        0,
-        radio.clone(),
-    )
-    .await;
-    for host in [&left, &right] {
-        wait_for_link(&host.observable, FlowLinkState::Connected).await;
-        wait_for_local_hold(host, true).await;
-    }
+    let mut pair = Pair::start().await;
+    // The keyboard is out of the way: only the mouse moves here.
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
 
-    for (from, to, sender, receiver) in [(0, 1, &left, &right), (1, 0, &right, &left)] {
-        sender
-            .runtime
-            .crossings
-            .send(EdgeCrossing {
-                side: EdgeSide::Right,
-                t: 0.5,
-                velocity: Velocity { x: 300.0, y: 0.0 },
-            })
-            .await
-            .unwrap();
-        let write = tokio::time::timeout(WAIT, switches.recv())
-            .await
-            .expect("the first crossing must issue a switch")
-            .expect("the scripted receiver is still listening");
-        assert_eq!(write, (from, to));
+    for (from, to) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
+        let hosts = [&pair.left, &pair.right];
+        cross(hosts[usize::from(from)]).await;
+        assert_eq!(pair.next_switch().await, (MOUSE_UNIT, from, to));
+        let hosts = [&pair.left, &pair.right];
+        let (sender, receiver) = (hosts[usize::from(from)], hosts[usize::from(to)]);
         assert!(
             receiver
                 .runtime
@@ -184,17 +278,143 @@ async fn bolt_round_trip_with_both_inventories_still_online() {
                 .is_empty(),
             "the stale online row must not advertise arrival before the radio moves"
         );
-        radio.current_host.store(to, Ordering::SeqCst);
-        wait_for_local_hold(receiver, true).await;
-        wait_for_local_hold(sender, false).await;
+        pair.radio.place(MOUSE_UNIT, to);
+        wait_for_local_hold(receiver, MOUSE_UNIT, true).await;
+        wait_for_local_hold(sender, MOUSE_UNIT, false).await;
     }
 
     // Flow had no offline-to-online inventory transition on either host.
-    assert!(left.inventory.borrow()[0].online && right.inventory.borrow()[0].online);
-    assert!(
-        switches.try_recv().is_err(),
-        "one hardware write per crossing"
-    );
-    left.stop().await;
-    right.stop().await;
+    assert!(pair.left.inventory.borrow()[0].online && pair.right.inventory.borrow()[0].online);
+    pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// A keyboard that sleeps while the mouse crosses cannot be switched, and it
+/// wakes on the computer it was on. It follows the mouse then, once.
+#[tokio::test]
+async fn a_keyboard_that_slept_through_a_crossing_follows_when_it_wakes() {
+    let mut pair = Pair::start().await;
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
+
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    pair.assert_no_switch().await;
+
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(listed(true));
+    assert_eq!(pair.next_switch().await, (KEYBOARD_UNIT, LEFT, RIGHT));
+    pair.radio.place(KEYBOARD_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, KEYBOARD_UNIT, true).await;
+    pair.left.inventory.send_replace(listed(false));
+
+    // The user brings the keyboard back with its Easy-Switch key.
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(listed(true));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, true).await;
+    pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// The other computer goes away with the mouse, and the user types on here. The
+/// keyboard must not leave in the middle of that when the computer comes back.
+#[tokio::test]
+async fn a_keyboard_in_use_stays_when_the_peer_comes_back() {
+    let mut pair = Pair::start().await;
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+
+    pair.right.stop().await;
+    wait_for_link(&pair.left.observable, FlowLinkState::Lost).await;
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(listed(true));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, true).await;
+
+    pair.right = bolt_host(
+        pair.right_id.clone(),
+        pair.left_key,
+        Some(pair.left.runtime.local_addr()),
+        RIGHT,
+        false,
+        pair.radio.clone(),
+    )
+    .await;
+    wait_for_link(&pair.left.observable, FlowLinkState::Connected).await;
+    pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// A waking keyboard cannot follow yet because its settings are being written,
+/// and the mouse comes back in the meantime. The keyboard stays with it.
+#[tokio::test]
+async fn a_keyboard_about_to_follow_stays_when_the_mouse_comes_back() {
+    let mut pair = Pair::start().await;
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+
+    let awake = listed(true);
+    let route = awake[1].route.clone().unwrap();
+    let write = tokio::time::timeout(WAIT, pair.left.receiver_access.acquire_for_io(&route))
+        .await
+        .expect("nothing else uses the keyboard");
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(awake);
+    tokio::time::timeout(WAIT, pair.left.receiver_access.requested_for(&route))
+        .await
+        .expect("the keyboard is about to follow");
+
+    cross(&pair.right).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, RIGHT, LEFT));
+    drop(write);
+    pair.radio.place(MOUSE_UNIT, LEFT);
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, true).await;
+    pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// The mouse arrives and goes straight back while the keyboard is still on its
+/// way. The crossing does not wait for the keyboard, which follows once it
+/// arrived.
+#[tokio::test]
+async fn a_quick_return_does_not_wait_for_the_keyboard_and_does_not_lose_it() {
+    let mut pair = Pair::start().await;
+
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    assert_eq!(pair.next_switch().await, (KEYBOARD_UNIT, LEFT, RIGHT));
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+
+    let returned = tokio::time::Instant::now();
+    cross(&pair.right).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, RIGHT, LEFT));
+    assert!(returned.elapsed() < ARM_TIMEOUT / 2);
+    pair.radio.place(MOUSE_UNIT, LEFT);
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, true).await;
+
+    pair.radio.place(KEYBOARD_UNIT, RIGHT);
+    pair.right.inventory.send_replace(listed(true));
+    assert_eq!(pair.next_switch().await, (KEYBOARD_UNIT, RIGHT, LEFT));
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(listed(true));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, true).await;
+    pair.assert_no_switch().await;
+    pair.stop().await;
 }
