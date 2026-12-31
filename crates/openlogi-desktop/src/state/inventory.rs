@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use openlogi_core::config::{Config, DeviceIdentity};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_core::hid::DeviceRoute;
+use openlogi_core::hid::{DeviceRoute, DpiInfo, SmartShiftStatus};
 use tracing::debug;
 
 use crate::services::assets::AssetResolver;
@@ -371,11 +371,14 @@ impl AppState {
         // A device left in `Failed` (transient read errors exhausted its retry
         // budget) gets one fresh attempt each time it is re-selected.
         if let Some(key) = self.current_record().map(DeviceRecord::device_key) {
-            if matches!(self.pointer.reads.dpi_load(&key), Some(Load::Failed(_))) {
-                self.pointer.reads.retry_dpi(&key);
+            if matches!(
+                self.pointer.reads.load::<DpiInfo>(&key),
+                Some(Load::Failed(_))
+            ) {
+                self.pointer.reads.retry::<DpiInfo>(&key);
             }
             if matches!(
-                self.pointer.reads.smartshift_load(&key),
+                self.pointer.reads.load::<SmartShiftStatus>(&key),
                 Some(Load::Failed(_))
             ) {
                 self.retry_smartshift(&key);

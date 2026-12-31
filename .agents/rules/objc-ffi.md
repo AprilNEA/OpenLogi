@@ -42,7 +42,8 @@ files; **keep this table in sync when you add or move one**:
 | `openlogi-hook/src/macos/secure_input.rs` | the Secure Event Input read: `IsSecureEventInputEnabled` (hand-declared, see below) and the `kCGSSessionSecureInputPID` entry of `CGSessionCopyCurrentDictionary`, named through `foreground.rs`'s `NSRunningApplication` conversion |
 | `openlogi-hook/src/macos/sender.rs` | the HID sender-id lookup and the IOKit registry walk that resolves it to a device |
 | `openlogi-hook/src/macos/hid_watch.rs` | the `IOHIDManager` watcher of every mouse — device arrival/removal, wheel input values, and button element reads — on its own thread and run loop, never the tap's; the sender-less button and wheel attribution in `senderless_button.rs` / `translate.rs` above it is safe code |
-| `openlogi-inject/src/inject/macos.rs` | CGEvent key and click synthesis, media-key `NSEvent`s |
+| `openlogi-inject/src/inject/macos.rs` | media-key `NSEvent`s |
+| `openlogi-inject/src/inject/macos/event.rs` | `SyntheticEvent`: the creation, synthetic tag, and posting of every key, click, and scroll `CGEvent` |
 | `openlogi-inject/src/inject/macos/scroll.rs` | CGEvent scroll synthesis, including the continuous-scroll phase fields, and the zoom retyping of wheel events while Accessibility Zoom's scroll modifiers are held (`+[NSEvent modifierFlags]` and the `com.apple.universalaccess` defaults) |
 | `openlogi-inject/src/inject/macos/ax.rs` | the shared `AXUIElement` attribute reads (`CFRetained` adoption of the Copy-rule out-pointer) and `AXChildren` iteration |
 | `openlogi-inject/src/inject/macos/browser.rs` | Safari's toolbar-button navigation over `ax.rs`, and the off-thread `NSWorkspace` Safari validation |
@@ -352,6 +353,8 @@ temporaries. The call sites that keep an explicit
   internal autoreleased temporaries are drained as well. The Secure Event
   Input app read names its app through the same conversion, on the
   secure-input watcher thread, under its own pool.
+- `openlogi-inject`'s `SyntheticEvent` posting — the scroll and action workers, where
+  `CGEventPost` autoreleases a copy of the event's data on every call (#2893).
 - `openlogi-inject`'s `post_media_key` — the hook/gesture dispatch threads, where
   both the `NSEvent` creation and the `CGEvent` getter autorelease temporaries.
 - `openlogi-inject`'s `ax_browser_navigate` — the action worker, where `to_str`

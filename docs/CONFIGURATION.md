@@ -73,7 +73,13 @@ optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
 
-- startup, update, menu-bar / tray, input-capture, and asset-download toggles
+- startup, update, input-capture, and asset-download toggles
+- `show_in_menu_bar` controls the macOS menu-bar icon and the Windows tray icon.
+  On macOS, if the icon stays enabled but has no host window, OpenLogi can offer
+  to recreate it once. Click **Open Menu Bar Settings…** to check the OpenLogi
+  switch without dismissing the alert. Return to the alert and click **Try again**.
+  OpenLogi never changes the system setting. To retry later,
+  turn **Show in menu bar** off and back on in OpenLogi.
 - `asset_source`: `automatic`, `openlogi`, `cloudflare`, or `fastly`
 - `language`, `appearance`, `device_view_mode` (`grid`, `list`, or `carousel`),
   optional theme names, and optional UI radius
@@ -706,8 +712,9 @@ the computer it wakes on.
   where you put it. So does one that wakes after the two computers lost their
   connection.
 - A second mouse or a trackball does not follow. Move its pointer off the edge.
-- After the background agent restarts or a `[flow]` setting changes, a sleeping
-  keyboard has to connect to that computer once before it can follow.
+- After the background agent restarts, or after you turn Flow off and on, change
+  a computer in `[[flow.peers]]`, or add the keyboard to `[[flow.devices]]`, a
+  sleeping keyboard has to connect to that computer once before it can follow.
 
 Over Bluetooth a mouse can take several seconds to connect to the other
 computer. The pointer then moves to the edge you entered through when the mouse

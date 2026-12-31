@@ -1099,6 +1099,9 @@ device_offline_sidetone_is_unavailable = "ヘッドセットがオフライン�
 sidetone_unsupported = "このヘッドセットはサイドトーン調整への対応を報告していません。"
 
 [tray]
+icon_missing = "メニューバーに OpenLogi のアイコンが表示されていません"
+check_menu_bar = "「システム設定」→「メニューバー」で OpenLogi のアイコンの表示が許可されていることを確認してから、もう一度お試しください。"
+open_menu_bar_settings = "メニューバー設定を開く…"
 accessibility_needed = "「アクセシビリティ」の許可が必要です"
 input_monitoring_needed = "「入力監視」の許可が必要です"
 devices_unavailable = "開けないデバイスがあります"

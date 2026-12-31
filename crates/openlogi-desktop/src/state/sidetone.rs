@@ -39,7 +39,7 @@ impl AppState {
     #[must_use]
     pub fn current_sidetone_load(&self) -> SidetoneLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.sidetone_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -56,7 +56,7 @@ impl AppState {
         else {
             return events;
         };
-        self.pointer.reads.set_sidetone_ready(&key, level);
+        self.pointer.reads.set_ready(&key, level);
         self.send_ipc(crate::services::ipc::SetSidetone { route, level, key });
         events
     }
@@ -71,23 +71,23 @@ impl AppState {
         result: Result<SidetoneLevel, WriteError>,
     ) -> StateEvents {
         match result {
-            Ok(level) => self.pointer.reads.set_sidetone_ready(key, level),
+            Ok(level) => self.pointer.reads.set_ready(key, level),
             Err(error) => {
                 warn!(%error, key = %key, "sidetone write did not land — re-reading the headset");
-                self.pointer.reads.refresh_sidetone(key);
+                self.pointer.reads.refresh::<SidetoneLevel>(key);
             }
         }
         StateEvent::SidetoneChanged(key.clone()).into()
     }
 
     pub(crate) fn retry_sidetone_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_sidetone(key);
+        self.pointer.reads.retry::<SidetoneLevel>(key);
         StateEvent::SidetoneChanged(key.clone()).into()
     }
 
     /// Read again in case another host changed its level.
     pub(super) fn sidetone_reconnected(&mut self, key: &DeviceKey) {
-        self.pointer.reads.refresh_sidetone(key);
+        self.pointer.reads.refresh::<SidetoneLevel>(key);
     }
 
     pub(super) fn load_current_sidetone(&mut self, cx: &mut gpui::Context<Self>) {
@@ -101,7 +101,7 @@ impl AppState {
         debug!(key = %key, "reading the headset's sidetone");
         self.pointer
             .reads
-            .ensure_sidetone(key, route, self.ipc_sender(), cx);
+            .ensure::<SidetoneLevel>(key, route, self.ipc_sender(), cx);
     }
 }
 

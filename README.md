@@ -215,6 +215,8 @@ brew install --cask openlogi
 
 Open OpenLogi and grant **Accessibility** and **Input Monitoring** when macOS asks. OpenLogi then updates itself through Sparkle.
 
+If OpenLogi reports a missing menu-bar icon, click **Open Menu Bar Settings…** in the alert. Make sure macOS allows OpenLogi to show its icon, then return to the alert and click **Try again**. You don't need to restart the app.
+
 ### Linux
 
 <p>

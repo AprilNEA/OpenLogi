@@ -58,7 +58,7 @@ impl AppState {
     #[must_use]
     pub fn current_key_brightness_load(&self) -> KeyBrightnessLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.key_brightness_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -108,9 +108,7 @@ impl AppState {
             debug!(%brightness, "no keypad with display-key brightness — ignoring the release");
             return events;
         };
-        self.pointer
-            .reads
-            .set_key_brightness_ready(&key, brightness);
+        self.pointer.reads.set_ready(&key, brightness);
         let write = self.pointer.key_brightness_writes.begin(&key);
         self.send_ipc(crate::services::ipc::SetKeyBrightness {
             route,
@@ -155,7 +153,7 @@ impl AppState {
         }
         match result {
             Ok(read) => {
-                self.pointer.reads.set_key_brightness_ready(key, read);
+                self.pointer.reads.set_ready(key, read);
                 if read == brightness {
                     self.save_key_brightness(key, brightness);
                 } else {
@@ -164,11 +162,11 @@ impl AppState {
             }
             Err(WriteError::WriteSuperseded { .. }) => {
                 debug!(key = %key, %brightness, "a newer brightness write superseded this one — re-reading the keypad");
-                self.pointer.reads.refresh_key_brightness(key);
+                self.pointer.reads.refresh::<KeyDisplayBrightness>(key);
             }
             Err(error) => {
                 warn!(%error, key = %key, "display-key brightness write did not land — re-reading the keypad");
-                self.pointer.reads.refresh_key_brightness(key);
+                self.pointer.reads.refresh::<KeyDisplayBrightness>(key);
             }
         }
         StateEvent::KeyBrightnessChanged(key.clone()).into()
@@ -179,7 +177,7 @@ impl AppState {
     /// stands, and the keypad is read again so the slider follows it.
     pub(super) fn key_brightness_reconnected(&mut self, key: &DeviceKey) {
         self.pointer.key_brightness_writes.reconnected(key);
-        self.pointer.reads.refresh_key_brightness(key);
+        self.pointer.reads.refresh::<KeyDisplayBrightness>(key);
     }
 
     pub(super) fn load_current_key_brightness(&mut self, cx: &mut gpui::Context<Self>) {
@@ -193,7 +191,7 @@ impl AppState {
         debug!(key = %key, "reading the keypad's display-key brightness");
         self.pointer
             .reads
-            .ensure_key_brightness(key, route, self.ipc_sender(), cx);
+            .ensure::<KeyDisplayBrightness>(key, route, self.ipc_sender(), cx);
     }
 
     /// Save `brightness` as `key`'s display-key brightness when the device

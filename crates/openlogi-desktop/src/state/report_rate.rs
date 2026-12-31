@@ -27,7 +27,7 @@ impl AppState {
     #[must_use]
     pub fn current_report_rate_load(&self) -> ReportRateLoad {
         self.current_record()
-            .and_then(|record| self.pointer.reads.report_rate_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
             .cloned()
             .unwrap_or_default()
     }
@@ -118,7 +118,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_report_rate_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_report_rate(key);
+        self.pointer.reads.retry::<ReportRateInfo>(key);
         StateEvent::ReportRateChanged(key.clone()).into()
     }
 
@@ -136,7 +136,7 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_report_rate(key, route, self.ipc_sender(), cx);
+            .ensure::<ReportRateInfo>(key, route, self.ipc_sender(), cx);
     }
 }
 

@@ -1099,6 +1099,9 @@ device_offline_sidetone_is_unavailable = "L'effetto locale non è disponibile me
 sidetone_unsupported = "Le cuffie non segnalano il supporto dell'effetto locale regolabile."
 
 [tray]
+icon_missing = "L’icona di OpenLogi non appare nella barra dei menu"
+check_menu_bar = "In Impostazioni di Sistema → Barra dei menu, verifica che OpenLogi possa mostrare la sua icona, poi riprova."
+open_menu_bar_settings = "Apri impostazioni della barra dei menu…"
 accessibility_needed = "Serve il permesso Accessibilità"
 input_monitoring_needed = "Serve il permesso Monitoraggio input"
 devices_unavailable = "Alcuni dispositivi non si possono aprire"

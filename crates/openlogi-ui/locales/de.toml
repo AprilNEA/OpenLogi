@@ -1099,6 +1099,9 @@ device_offline_sidetone_is_unavailable = "Der Mithörton ist nicht verfügbar, s
 sidetone_unsupported = "Dieses Headset meldet keinen einstellbaren Mithörton."
 
 [tray]
+icon_missing = "Das OpenLogi-Symbol fehlt in der Menüleiste"
+check_menu_bar = "Prüfe unter „Systemeinstellungen“ → „Menüleiste“, ob OpenLogi sein Symbol anzeigen darf. Versuche es dann erneut."
+open_menu_bar_settings = "Menüleisteneinstellungen öffnen…"
 accessibility_needed = "Bedienungshilfen-Berechtigung erforderlich"
 input_monitoring_needed = "Berechtigung für Eingabeüberwachung erforderlich"
 devices_unavailable = "Einige Geräte lassen sich nicht öffnen"

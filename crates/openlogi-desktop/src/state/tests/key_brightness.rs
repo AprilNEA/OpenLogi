@@ -6,7 +6,7 @@ use super::fn_lock::drain;
 use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadKeyBrightness, SetKeyBrightness};
-use crate::state::KeyBrightnessLoad;
+use crate::state::Load;
 use openlogi_core::config::KeyDisplayBrightness;
 
 fn level(percent: u8) -> KeyDisplayBrightness {
@@ -156,7 +156,7 @@ fn key_brightness_failure_reaches_settings(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         with_state(cx, |state| state.current_key_brightness_load()),
-        KeyBrightnessLoad::Ready(Arc::new(level(100))),
+        Load::Ready(Arc::new(level(100))),
         "the slider returns to the keypad's own level"
     );
 

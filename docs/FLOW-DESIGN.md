@@ -452,7 +452,9 @@ agent's shared handles. The orchestrator pushes the `[flow]` section and the
 device inventory to it after every configuration or inventory change; equal
 values wake nobody. Once the agent arms, a supervisor runs at most one
 generation: it starts one when Flow is enabled and has a peer, and replaces
-it when the `[flow]` section changes. A generation that cannot start, for
+it when Flow is turned off or on or when a peer changes. It hands every other
+`[flow]` change to the running generation, which applies it to the next
+crossing and keeps its connections. A generation that cannot start, for
 example because its port is taken, is retried after 30 s or on the next
 change. Agent shutdown stops Flow before the HID++ watchers.
 
