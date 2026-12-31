@@ -685,6 +685,44 @@ fn forgetting_a_receiver_device_unpairs_it_before_dropping_the_card() {
     assert!(!state.config.devices.contains_key(config_key.as_str()));
 }
 
+/// A HID++ 2.0 receiver cannot be told to drop a pairing, so its card returns
+/// with every inventory. Dropping the settings first would lose them for good.
+#[test]
+fn forgetting_a_hidpp20_receiver_device_keeps_its_card_and_settings() {
+    use crate::services::ipc::{Command, UnpairDevice, UnpairFailure};
+    use openlogi_ipc::PairingFailure;
+
+    let mut inventory = receiver_inventory();
+    inventory.receiver.product_id = 0xc54f;
+    inventory.paired[0].online = false;
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: std::slice::from_ref(&inventory),
+        ..Sources::in_memory(Config::default(), &AssetResolver::new(), commands)
+    });
+    let (record_key, config_key) = forget_target(&mut state);
+    let name = state.devices()[0].display_name.clone();
+    while sent.try_recv().is_ok() {}
+
+    assert!(state.forget_device(&record_key).is_empty());
+    assert_eq!(state.devices().len(), 1, "the card waits for the agent");
+    let Ok(Command::UnpairDevice(UnpairDevice { route, .. })) = sent.try_recv() else {
+        panic!("forgetting a receiver device must ask the agent to unpair it");
+    };
+    assert!(matches!(route, DeviceRoute::Hidpp20Receiver { .. }));
+
+    let failure = UnpairFailure::Refused(PairingFailure::from(
+        openlogi_core::hid::PairingError::UnsupportedCommand,
+    ));
+    assert_eq!(
+        state.apply_device_unpaired(&record_key, &route, Some(&config_key), Err(failure.clone())),
+        [StateEvent::DeviceRemovalFailed { name, failure }]
+    );
+    let _ = state.refresh_inventories(&[inventory], &[], &AssetResolver::new(), &[]);
+    assert_eq!(state.devices().len(), 1);
+    assert!(state.config.devices.contains_key(config_key.as_str()));
+}
+
 #[test]
 fn a_refused_unpair_keeps_the_device_and_says_why() {
     use crate::services::ipc::UnpairFailure;

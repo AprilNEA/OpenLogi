@@ -418,6 +418,9 @@ impl super::AppState {
     /// through. The card's leftover slots ([`DeviceRecord::stale_pairings`]) are
     /// unpaired first, one at a time, so none of them returns as a card without its
     /// settings.
+    ///
+    /// A HID++ 2.0 receiver cannot unpair, so the agent refuses and the card keeps
+    /// its settings.
     pub(crate) fn forget_device(&mut self, record_key: &super::RecordKey) -> StateEvents {
         let Some(record) = self
             .devices
@@ -431,8 +434,11 @@ impl super::AppState {
             return StateEvents::none();
         }
         let config_key = record.settings_key();
-        let Some(route @ (DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. })) =
-            record.route.clone()
+        let Some(
+            route @ (DeviceRoute::Bolt { .. }
+            | DeviceRoute::Unifying { .. }
+            | DeviceRoute::Hidpp20Receiver { .. }),
+        ) = record.route.clone()
         else {
             return self.drop_device(record_key, config_key.as_ref());
         };
