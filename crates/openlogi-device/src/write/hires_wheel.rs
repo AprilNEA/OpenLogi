@@ -14,6 +14,79 @@ use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 
+/// The wheel fields a write replaces; omitted fields keep the current value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelModeChange {
+    /// Set resolution and preserve inversion.
+    Resolution(ScrollResolution),
+    /// Set inversion and preserve resolution.
+    Inversion(bool),
+    /// Set resolution and inversion together.
+    ResolutionAndInversion {
+        /// Requested resolution.
+        resolution: ScrollResolution,
+        /// Requested inversion.
+        inverted: bool,
+    },
+}
+
+impl WheelModeChange {
+    /// `None` leaves an unconfigured wheel unmanaged.
+    #[must_use]
+    pub fn new(resolution: Option<ScrollResolution>, inverted: Option<bool>) -> Option<Self> {
+        match (resolution, inverted) {
+            (Some(resolution), Some(inverted)) => Some(Self::ResolutionAndInversion {
+                resolution,
+                inverted,
+            }),
+            (Some(resolution), None) => Some(Self::Resolution(resolution)),
+            (None, Some(inverted)) => Some(Self::Inversion(inverted)),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether applying this change requires native inversion support.
+    #[must_use]
+    pub const fn sets_inversion(self) -> bool {
+        !matches!(self, Self::Resolution(_))
+    }
+
+    /// Resolution and enabled inversion select native HID reporting. Clearing
+    /// inversion alone preserves a diverted target owned by another consumer.
+    #[must_use]
+    pub fn apply_to(self, current: ScrollWheelMode) -> ScrollWheelMode {
+        match self {
+            Self::Resolution(resolution) => ScrollWheelMode {
+                resolution,
+                target: ScrollReportingTarget::Native,
+                ..current
+            },
+            Self::Inversion(inverted) => ScrollWheelMode {
+                inverted,
+                target: if inverted {
+                    ScrollReportingTarget::Native
+                } else {
+                    current.target
+                },
+                ..current
+            },
+            Self::ResolutionAndInversion {
+                resolution,
+                inverted,
+            } => ScrollWheelMode {
+                resolution,
+                inverted,
+                target: ScrollReportingTarget::Native,
+            },
+        }
+    }
+
+    /// Apply and verify this change through an existing connection.
+    pub async fn apply_on(self, shared: &SharedChannel) -> Result<(), WriteError> {
+        set_wheel_mode_on(shared, self).await.map(drop)
+    }
+}
+
 /// Read the current vertical wheel reporting mode.
 pub async fn get_scroll_wheel_mode(
     backend: &dyn HidBackend,
@@ -40,54 +113,33 @@ pub async fn set_scroll_resolution(
     route: &DeviceRoute,
     resolution: ScrollResolution,
 ) -> Result<ScrollWheelMode, WriteError> {
-    with_route(backend, route, move |channel| async move {
-        set_scroll_resolution_on(&channel, resolution).await
+    set_wheel_mode(backend, route, WheelModeChange::Resolution(resolution)).await
+}
+
+/// Apply a wheel change to the device addressed by `route`.
+pub async fn set_wheel_mode(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+    change: WheelModeChange,
+) -> Result<ScrollWheelMode, WriteError> {
+    with_route(backend, route, move |shared| async move {
+        set_wheel_mode_on(&shared, change).await
     })
     .await
 }
 
-/// Set only the wheel resolution on an already-open [`SharedChannel`].
-pub async fn set_scroll_resolution_on(
-    shared: &SharedChannel,
-    resolution: ScrollResolution,
-) -> Result<ScrollWheelMode, WriteError> {
-    change_wheel_mode_on(shared, Some(resolution), None).await
-}
-
-/// Set wheel resolution and inversion on an already-open [`SharedChannel`].
-/// Reading once and writing the complete mode avoids briefly exposing a mixed
-/// resolution/inversion state after reconnect.
-pub async fn set_scroll_wheel_mode_on(
-    shared: &SharedChannel,
-    resolution: ScrollResolution,
-    inverted: bool,
-) -> Result<ScrollWheelMode, WriteError> {
-    change_wheel_mode_on(shared, Some(resolution), Some(inverted)).await
-}
-
-/// Preserves the current resolution. Enabling inversion selects native HID
-/// reporting; disabling it preserves the current reporting target so an unrelated
-/// host-side consumer does not lose diverted wheel events.
+/// Read once and apply the requested wheel fields together. Preserve the
+/// firmware-owned mode fields and verify both the write echo and readback.
 ///
 /// Returns [`WriteError::FeatureUnsupported`] when the device lacks `0x2121` or
-/// reports that native inversion is not supported.
-pub async fn set_scroll_inversion_on(
+/// an inversion change targets a wheel without native inversion support.
+pub async fn set_wheel_mode_on(
     shared: &SharedChannel,
-    inverted: bool,
-) -> Result<(), WriteError> {
-    change_wheel_mode_on(shared, None, Some(inverted))
-        .await
-        .map(|_| ())
-}
-
-async fn change_wheel_mode_on(
-    shared: &SharedChannel,
-    resolution: Option<ScrollResolution>,
-    inverted: Option<bool>,
+    change: WheelModeChange,
 ) -> Result<ScrollWheelMode, WriteError> {
     let index = shared.device_index();
     let feature = shared.open_feature::<HiResWheelFeature>().await?;
-    if inverted.is_some() {
+    if change.sets_inversion() {
         let capabilities = feature.get_wheel_capabilities().await.map_err(|error| {
             classify_hidpp_error(error, HidppOperation::ReadWheelMode, HiResWheelFeature::ID)
         })?;
@@ -100,7 +152,7 @@ async fn change_wheel_mode_on(
 
     let device_mode = read_device_mode(&feature).await?;
     let current = mode_from_hidpp(device_mode)?;
-    let desired = desired_mode(current, resolution, inverted);
+    let desired = change.apply_to(current);
     if current == desired {
         debug!(index, ?desired, "wheel mode already set; skipping");
         return Ok(current);
@@ -133,26 +185,6 @@ async fn read_device_mode(feature: &HiResWheelFeature) -> Result<HidppWheelMode,
     })
 }
 
-fn desired_mode(
-    current: ScrollWheelMode,
-    resolution: Option<ScrollResolution>,
-    inverted: Option<bool>,
-) -> ScrollWheelMode {
-    ScrollWheelMode {
-        resolution: resolution.unwrap_or(current.resolution),
-        inverted: inverted.unwrap_or(current.inverted),
-        // Native inversion has no effect on diverted reports. Enabling it or
-        // explicitly selecting a native resolution therefore takes ownership
-        // of the route; clearing inversion must not steal a route another
-        // host-side consumer is already handling.
-        target: if resolution.is_some() || inverted == Some(true) {
-            ScrollReportingTarget::Native
-        } else {
-            current.target
-        },
-    }
-}
-
 fn validate_applied(actual: ScrollWheelMode, desired: ScrollWheelMode) -> Result<(), WriteError> {
     if actual == desired {
         Ok(())
@@ -172,7 +204,7 @@ fn resolution_from_hidpp(resolution: HidppWheelResolution) -> Result<ScrollResol
     })
 }
 
-fn resolution_to_hidpp(resolution: ScrollResolution) -> HidppWheelResolution {
+pub(crate) fn resolution_to_hidpp(resolution: ScrollResolution) -> HidppWheelResolution {
     match resolution {
         ScrollResolution::Low => HidppWheelResolution::Low,
         ScrollResolution::High => HidppWheelResolution::High,
@@ -275,7 +307,8 @@ mod tests {
             },
         );
 
-        let applied = set_scroll_resolution_on(&shared, ScrollResolution::High).await?;
+        let applied =
+            set_wheel_mode_on(&shared, WheelModeChange::Resolution(ScrollResolution::High)).await?;
 
         assert_eq!(applied, native(ScrollResolution::High, false));
         assert_eq!(mode_writes(&handle), vec![[0b1010, 0x05, 0x07]]);
@@ -293,7 +326,7 @@ mod tests {
             },
         );
 
-        set_scroll_inversion_on(&shared, true).await?;
+        set_wheel_mode_on(&shared, WheelModeChange::Inversion(true)).await?;
 
         assert_eq!(mode_writes(&handle), vec![[0b1110, 0x02, 0x09]]);
         Ok(())
@@ -344,7 +377,7 @@ mod tests {
             target: ScrollReportingTarget::Diverted,
         };
         assert_eq!(
-            desired_mode(current, Some(ScrollResolution::Low), None),
+            WheelModeChange::Resolution(ScrollResolution::Low).apply_to(current),
             native(ScrollResolution::Low, true)
         );
     }
@@ -357,7 +390,7 @@ mod tests {
             target: ScrollReportingTarget::Diverted,
         };
         assert_eq!(
-            desired_mode(current, None, Some(true)),
+            WheelModeChange::Inversion(true).apply_to(current),
             native(ScrollResolution::Low, true)
         );
     }
@@ -369,7 +402,7 @@ mod tests {
             inverted: false,
             target: ScrollReportingTarget::Diverted,
         };
-        assert_eq!(desired_mode(current, None, Some(false)), current);
+        assert_eq!(WheelModeChange::Inversion(false).apply_to(current), current);
     }
 
     #[test]

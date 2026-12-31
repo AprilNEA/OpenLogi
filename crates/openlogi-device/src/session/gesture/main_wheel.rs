@@ -67,7 +67,7 @@ impl ArmedMainWheel {
         };
         let restore_resolution = if divert.high_resolution {
             let native = match divert.resolution {
-                Some(resolution) => hidpp_resolution(resolution),
+                Some(resolution) => crate::write::resolution_to_hidpp(resolution),
                 None => native_resolution(feature.get_wheel_mode().await?),
             };
             Some(native)
@@ -139,19 +139,12 @@ fn diverted_mode(current: WheelMode, divert: MainWheelDivert) -> WheelMode {
     if divert.high_resolution {
         mode.resolution = WheelResolution::High;
     } else if let Some(resolution) = divert.resolution {
-        mode.resolution = hidpp_resolution(resolution);
+        mode.resolution = crate::write::resolution_to_hidpp(resolution);
     }
     if let Some(inverted) = divert.inverted {
         mode.inverted = inverted;
     }
     mode
-}
-
-fn hidpp_resolution(resolution: ScrollResolution) -> WheelResolution {
-    match resolution {
-        ScrollResolution::Low => WheelResolution::Low,
-        ScrollResolution::High => WheelResolution::High,
-    }
 }
 
 /// A mode write took effect only if the echo matches the request in the

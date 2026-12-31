@@ -1,0 +1,10 @@
+id: device-wheel-resolution-owner
+language: rust
+severity: error
+message: Convert ScrollResolution through write::resolution_to_hidpp in write/hires_wheel.rs.
+files:
+  - crates/openlogi-device/src/**/*.rs
+ignores:
+  - crates/openlogi-device/src/write/hires_wheel.rs
+rule:
+  pattern: 'match $VALUE { ScrollResolution::Low => $TYPE::Low, ScrollResolution::High => $TYPE::High, }'

@@ -85,10 +85,11 @@ pub use haptic::{
 };
 pub use hidpp::feature::haptic_feedback::HapticWaveform;
 pub use hidpp::feature::multi_platform::OsMask;
+pub(crate) use hires_wheel::resolution_to_hidpp;
 pub use hires_wheel::{
-    ScrollReportingTarget, ScrollResolution, ScrollWheelMode, get_scroll_wheel_mode,
-    get_scroll_wheel_mode_on, set_scroll_inversion_on, set_scroll_resolution,
-    set_scroll_resolution_on, set_scroll_wheel_mode_on,
+    ScrollReportingTarget, ScrollResolution, ScrollWheelMode, WheelModeChange,
+    get_scroll_wheel_mode, get_scroll_wheel_mode_on, set_scroll_resolution, set_wheel_mode,
+    set_wheel_mode_on,
 };
 pub use key_display::{KeyDisplay, KeyImageJpeg, key_display_for, write_key_image_on};
 pub use lighting::{
