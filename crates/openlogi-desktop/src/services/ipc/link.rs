@@ -1,7 +1,7 @@
 //! The agent connection as the loop sees it: one typestate, each phase owning
 //! the facts that are true only in that phase.
 //!
-//! While up, [`LiveConnection`] owns the [`Observer`], its monotonic connection
+//! While up, [`LiveConnection`] owns the [`StateRead`], its monotonic connection
 //! generation, and the `JoinSet` of in-flight RPCs started on that connection —
 //! so dropping it cancels the observer and aborts every orphaned job, and
 //! [`ConnectionOwner::accept_reply`] discards any reply whose generation is no
@@ -42,12 +42,23 @@ pub(super) enum ReplyVerdict {
 
 pub(super) struct LiveConnection {
     generation: u64,
-    observer: Observer<Observation>,
+    state_read: StateRead,
     in_flight: tokio::task::JoinSet<(u64, PendingDelivery)>,
-    /// Answers that wait for a read of the state begun after them, oldest first.
-    awaiting_state: Vec<PendingDelivery>,
-    /// How many of them the read in flight was begun after.
-    covered: usize,
+}
+
+/// The read of the agent's state in flight, and the answers that wait for one
+/// begun after them. An [`Observer`] sends its first read, of the whole state,
+/// only when it is polled.
+enum StateRead {
+    /// No answer waits, so the agent answers when something changes.
+    Observing(Observer<Observation>),
+    Refreshing {
+        observer: Observer<Observation>,
+        /// Answers that `observer` was begun after, oldest first.
+        covered: Vec<PendingDelivery>,
+        /// Answers that came since, oldest first. They need one more read.
+        later: Vec<PendingDelivery>,
+    },
 }
 
 pub(super) enum ConnectionState {
@@ -174,8 +185,7 @@ impl ConnectionOwner {
                 ConnectionState::Down(Down::new(Outage::Lost, now)),
             );
             if let ConnectionState::Up(mut live) = previous {
-                drop(live.observer);
-                for delivery in live.awaiting_state {
+                for delivery in live.state_read.retire() {
                     delivery.settle_retired(updates);
                 }
                 live.in_flight.abort_all();
@@ -204,29 +214,24 @@ impl ConnectionOwner {
     /// completion or newly started flow.
     pub(super) fn refresh_state(&mut self) {
         if let ConnectionState::Up(live) = &mut self.state {
-            live.observer = Observer::state(live.observer.client().clone());
-            live.covered = live.awaiting_state.len();
+            live.state_read.restart();
         }
     }
 
     /// Hand the GUI what the observer read, then the answers that waited for it.
-    /// One more read serves all the answers that came while it was in flight.
     pub(super) fn publish_state(&mut self, snapshot: Box<AgentSnapshot>, updates: &UpdateSender) {
         let ConnectionState::Up(live) = &mut self.state else {
             return;
         };
+        let settled = live.state_read.finish();
         if updates.send(GuiUpdate::Snapshot(snapshot)).is_err() {
             warn!(
-                waiting_answers = live.covered,
+                waiting_answers = settled.len(),
                 "nobody received the agent's state"
             );
         }
-        for delivery in live.awaiting_state.drain(..live.covered) {
+        for delivery in settled {
             delivery.deliver(updates);
-        }
-        live.covered = 0;
-        if !live.awaiting_state.is_empty() {
-            self.refresh_state();
         }
     }
 
@@ -239,7 +244,7 @@ impl ConnectionOwner {
 
     pub(super) fn client(&self) -> Option<&AgentClient> {
         match &self.state {
-            ConnectionState::Up(live) => Some(live.observer.client()),
+            ConnectionState::Up(live) => Some(live.state_read.observer().client()),
             ConnectionState::Down(_) => None,
         }
     }
@@ -249,10 +254,8 @@ impl ConnectionOwner {
         self.next_generation = self.next_generation.wrapping_add(1);
         self.state = ConnectionState::Up(LiveConnection {
             generation,
-            observer: Observer::state(client),
+            state_read: StateRead::Observing(Observer::state(client)),
             in_flight: tokio::task::JoinSet::new(),
-            awaiting_state: Vec::new(),
-            covered: 0,
         });
     }
 
@@ -291,7 +294,7 @@ impl ConnectionOwner {
             return Err(cmd);
         };
         let generation = live.generation;
-        let client = live.observer.client().clone();
+        let client = live.state_read.observer().client().clone();
         // Build the request future eagerly so its cancellation guard is live
         // even if `lose` aborts this task before Tokio polls it once.
         let future = cmd.execute(client, updates.clone());
@@ -313,13 +316,7 @@ impl ConnectionOwner {
         if delivery.follows_state()
             && let ConnectionState::Up(live) = &mut self.state
         {
-            live.awaiting_state.push(delivery);
-            // The observation in flight can predate the answer. One that an earlier
-            // answer waits for runs on, so answers faster than reads cannot keep
-            // cancelling it or extend its deadline.
-            if live.covered == 0 {
-                self.refresh_state();
-            }
+            live.state_read.hold(delivery);
             return ReplyVerdict::AwaitsState;
         }
         let lost = delivery.transport().is_err();
@@ -339,7 +336,7 @@ impl ConnectionOwner {
             return std::future::pending().await;
         };
         tokio::select! {
-            observed = live.observer.next() => {
+            observed = live.state_read.observer_mut().next() => {
                 ConnectionEvent::Observed(
                     observed.map(|item| item.map(|observed| Box::new(observed.snapshot))),
                 )
@@ -348,6 +345,84 @@ impl ConnectionOwner {
                 ConnectionEvent::CommandFinished(finished)
             }
         }
+    }
+}
+
+impl StateRead {
+    /// Keep `answer` for a read begun after it. A read that an earlier answer
+    /// waits for runs on, so answers faster than reads cannot keep cancelling it
+    /// or extend its deadline.
+    fn hold(&mut self, answer: PendingDelivery) {
+        match self {
+            // This read can predate the answer.
+            Self::Observing(observer) => {
+                *self = Self::Refreshing {
+                    observer: Observer::state(observer.client().clone()),
+                    covered: vec![answer],
+                    later: Vec::new(),
+                };
+            }
+            Self::Refreshing { later, .. } => later.push(answer),
+        }
+    }
+
+    /// Drop the read in flight for a new one, which covers every answer so far.
+    fn restart(&mut self) {
+        let (Self::Observing(observer) | Self::Refreshing { observer, .. }) = self;
+        *observer = Observer::state(observer.client().clone());
+        if let Self::Refreshing { covered, later, .. } = self {
+            covered.append(later);
+        }
+    }
+
+    /// The read in flight has arrived. Returns the answers that it settles, and
+    /// begins one more read for all the later ones.
+    fn finish(&mut self) -> Vec<PendingDelivery> {
+        let Self::Refreshing {
+            observer,
+            covered,
+            later,
+        } = self
+        else {
+            return Vec::new();
+        };
+        let settled = std::mem::take(covered);
+        let later = std::mem::take(later);
+        let next = Observer::state(observer.client().clone());
+        *self = if later.is_empty() {
+            // The old observer knows what the GUI already shows.
+            Self::Observing(std::mem::replace(observer, next))
+        } else {
+            Self::Refreshing {
+                observer: next,
+                covered: later,
+                later: Vec::new(),
+            }
+        };
+        settled
+    }
+
+    /// Cancel the read. Returns every answer that waited, oldest first.
+    fn retire(self) -> Vec<PendingDelivery> {
+        match self {
+            Self::Observing(_) => Vec::new(),
+            Self::Refreshing {
+                mut covered, later, ..
+            } => {
+                covered.extend(later);
+                covered
+            }
+        }
+    }
+
+    const fn observer(&self) -> &Observer<Observation> {
+        let (Self::Observing(observer) | Self::Refreshing { observer, .. }) = self;
+        observer
+    }
+
+    const fn observer_mut(&mut self) -> &mut Observer<Observation> {
+        let (Self::Observing(observer) | Self::Refreshing { observer, .. }) = self;
+        observer
     }
 }
 
