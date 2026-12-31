@@ -7,7 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Selectable as _, h_flex};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{A50_VOLUME_MAX, CHAT_MIX_GAME_END, DeviceKind, HeadsetBluetooth};
 
 use super::TabColumns;
 use crate::app::home::{device_photo, rename_action};
@@ -100,6 +100,27 @@ fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = An
             glance_hint(battery, record.is_online()),
         )
     });
+    let online = record.is_online();
+    let chat_mix = record.chat_mix.filter(|_| online).map(|step| {
+        (
+            "ChatMix".into(),
+            format!("Voice  ·  {step}/{CHAT_MIX_GAME_END}  ·  Game"),
+        )
+    });
+    let volume = record.headset_volume.filter(|_| online).map(|step| {
+        (
+            tr!("device.headset_volume"),
+            format!("{step}/{A50_VOLUME_MAX}"),
+        )
+    });
+    let bluetooth = record.headset_bluetooth.filter(|_| online).map(|status| {
+        let label = match status {
+            HeadsetBluetooth::Unknown => tr!("device.connection_unknown"),
+            HeadsetBluetooth::Disconnected => tr!("device.disconnected"),
+            HeadsetBluetooth::Connected => tr!("device.connected"),
+        };
+        (tr!("device.bluetooth"), label.to_string())
+    });
     let identifier = record.serial_number.clone().map_or_else(
         || (tr!("device.device_key"), elided_key(&record.config_key)),
         |serial| (tr!("device.serial"), serial),
@@ -108,6 +129,9 @@ fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = An
         model,
         Some((tr!("device.connection"), connection)),
         battery,
+        chat_mix,
+        volume,
+        bluetooth,
         Some(identifier),
     ];
     std::iter::once(name_row(record, pal).into_any_element()).chain(

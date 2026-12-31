@@ -305,6 +305,30 @@ impl Orchestrator {
         }
     }
 
+    /// Update one online headset's live reading and wake IPC observers.
+    ///
+    /// The device remains in the same inventory with its other readings and
+    /// settings intact. This does not run the inventory reconciliation path.
+    pub fn update_headset_reading(
+        &mut self,
+        address: &openlogi_core::device::RawDeviceAddress,
+        reading: openlogi_core::device::HeadsetReading,
+    ) {
+        let InventoryState::Ready(snapshot) = &mut self.inventory.state else {
+            return;
+        };
+        let Some(device) = snapshot
+            .standalone
+            .iter_mut()
+            .find(|device| device.online && device.address == *address)
+        else {
+            return;
+        };
+        if device.apply_headset_reading(reading) {
+            self.publish_inventory();
+        }
+    }
+
     /// Reads the one field that holds these facts so this can never disagree with
     /// the `inventory` / `standalone` / `inventory_health` accessors.
     pub(super) fn publish_inventory(&self) {
