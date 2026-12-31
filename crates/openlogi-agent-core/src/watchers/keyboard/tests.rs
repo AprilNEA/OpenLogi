@@ -44,8 +44,8 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
         bindings: BTreeMap::from([(SEARCH_KEY, Binding::Single(action))]),
         gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
-            controls: BTreeMap::from([(0x00d4, SEARCH_KEY)]),
-            grid: BTreeMap::new(),
+            controls: BTreeSet::from([ControlId(0x00d4)]),
+            grid: BTreeSet::new(),
             gaming: GamingWanted::default(),
         },
     }
@@ -190,12 +190,12 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
     per_app
         .bindings
         .insert(backlight_down, Binding::Single(Action::Copy));
-    per_app.keys.controls.insert(0x01a1, backlight_down);
+    per_app.keys.controls.insert(ControlId(0x01a1));
     let grid_key = ButtonId::grid(openlogi_core::binding::GridKey::TopLeft);
     per_app
         .bindings
         .insert(grid_key, Binding::Single(Action::Paste));
-    per_app.keys.grid.insert(1, grid_key);
+    per_app.keys.grid.insert(GridKey::TopLeft);
 
     let resets_profile = reconcile_session(
         &mut session,

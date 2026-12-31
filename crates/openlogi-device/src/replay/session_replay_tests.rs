@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
-use openlogi_core::binding::ButtonId;
 use openlogi_core::hid::PairingError;
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
@@ -808,9 +807,10 @@ fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
     KeyboardWanted {
         controls: cids
             .iter()
-            .map(|&cid| (cid, ButtonId::control(cid)))
+            .copied()
+            .map(reprog_controls::ControlId)
             .collect(),
-        grid: BTreeMap::new(),
+        grid: BTreeSet::new(),
         gaming: GamingWanted::default(),
     }
 }

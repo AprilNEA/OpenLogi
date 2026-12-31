@@ -18,7 +18,7 @@ use openlogi_core::bindings::{button_bindings_for, hidpp_gesture_maps_for, oshoo
 use openlogi_core::config::{Config, MomentumScrolling, OnboardMemory, ThumbwheelSensitivity};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
-use openlogi_hid::reprog_controls::DPI_MODE_SHIFT_CIDS;
+use openlogi_hid::reprog_controls::{ControlId, DPI_MODE_SHIFT_CIDS};
 use openlogi_hid::session::gesture::{
     CaptureSpec, DIVERTABLE_STANDARD_BUTTONS, GESTURE_SOURCE_BUTTONS, HostMode, OnboardTarget,
     SlotRoute,
@@ -137,20 +137,20 @@ impl DeviceCapturePlan {
 
     /// The dispatch map keeps resolving the released controls, so a press the other
     /// session forwards still finds its action.
-    pub(crate) fn release_controls(&mut self, owned: &BTreeMap<u16, ButtonId>) {
+    pub(crate) fn release_controls(&mut self, owned: &BTreeSet<ControlId>) {
         let spec = &mut self.target.spec;
         let before = spec.divert_buttons.len()
             + spec.divert_gesture_buttons.len()
             + spec.divert_gesture_sources.len()
             + spec.divert_wheel_buttons.len();
         spec.divert_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
+            .retain(|(cid, _)| !owned.contains(&ControlId(*cid)));
         spec.divert_gesture_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
+            .retain(|(cid, _)| !owned.contains(&ControlId(*cid)));
         spec.divert_gesture_sources
-            .retain(|cid| !owned.contains_key(cid));
+            .retain(|cid| !owned.contains(&ControlId(*cid)));
         spec.divert_wheel_buttons
-            .retain(|(cid, _)| !owned.contains_key(cid));
+            .retain(|(cid, _)| !owned.contains(&ControlId(*cid)));
         let released = before
             - spec.divert_buttons.len()
             - spec.divert_gesture_buttons.len()
@@ -936,13 +936,14 @@ mod tests {
     #[test]
     fn releasing_a_control_releases_its_wheel_hold_diversion() {
         let mut plan = plan_for_device(&wheel_hold_config(true), "2b01a", route(), None, 0, true);
-        let owned: BTreeMap<u16, ButtonId> = plan
+        let owned: BTreeSet<ControlId> = plan
             .target
             .spec
             .divert_wheel_buttons
             .iter()
             .copied()
             .filter(|&(_, button)| button == ButtonId::Back)
+            .map(|(cid, _)| ControlId(cid))
             .collect();
         plan.release_controls(&owned);
         assert!(!wheel_diverts(&plan, ButtonId::Back));

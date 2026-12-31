@@ -21,6 +21,9 @@ Public entry points include:
 - `set_keyboard_color_with` for solid keyboard RGB over a selected feature,
   with the lighting worker retaining ownership through cleanup.
 - `dump_features` and `dump_reprog_reporting` for diagnostics.
+- `run_keyboard_capture_session` with a `KeyboardWanted` set of HID++
+  `ControlId`s and keypad `GridKey`s; captured edges carry the corresponding
+  `ButtonId` without a caller-supplied mapping.
 - The re-exported `_on` operations for callers that already own a shared channel.
 
 For scripted or non-native backends, call `openlogi_device::write` with an

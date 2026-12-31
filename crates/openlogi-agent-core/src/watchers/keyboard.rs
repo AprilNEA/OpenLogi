@@ -13,12 +13,13 @@
 //! excludes) both. Like the gesture watcher, this needs no macOS Accessibility
 //! permission — the key events arrive over HID++.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use openlogi_core::binding::{Binding, ButtonId, GKeyProfile};
+use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::GamingKeyMode;
+use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
     GamingWanted, KeyboardWanted, PendingCaptureRestore, run_keyboard_capture_session,
@@ -57,13 +58,13 @@ pub struct KeyboardSpec {
     /// As inventory last saw it. Paces arming only: a running session outlives
     /// the keyboard's naps.
     pub online: bool,
-    /// `0x1b04` control ID → button, for exactly the bound keys. Empty while
+    /// `0x1b04` controls for exactly the bound keys. Empty while
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
-    pub wanted: BTreeMap<u16, ButtonId>,
-    /// Keypad grid keys → button, keyed by the wire index, for exactly the
+    pub wanted: BTreeSet<ControlId>,
+    /// Keypad grid keys for exactly the
     /// bound keys. These change no firmware state.
-    pub grid: BTreeMap<u8, ButtonId>,
+    pub grid: BTreeSet<GridKey>,
     /// The `0x8010` G-key row and the M keys above it. Default for every other
     /// keyboard.
     pub gaming: GamingWanted,

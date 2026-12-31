@@ -34,7 +34,7 @@
 //! The plain F1–F12 codes of an Fn-locked row travel the ordinary HID keyboard
 //! interface and never reach `0x1b04`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hidpp::feature::CreatableFeature as _;
@@ -42,7 +42,7 @@ use hidpp::feature::gaming_g_keys::{GKeys, GamingGKeysEvent, GamingGKeysFeature}
 use hidpp::feature::gaming_m_keys::{self, GamingMKeysEvent, MKeys};
 use hidpp::feature::macro_record::{self, MacroRecordEvent};
 use hidpp::protocol::v20;
-use openlogi_core::binding::{ButtonId, GKey, ModeKey};
+use openlogi_core::binding::{ButtonId, GKey, GridKey, ModeKey};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
@@ -66,7 +66,7 @@ use super::restore::rollback_start;
 use crate::channel::route::DeviceRoute;
 use crate::{ChannelRegistry, SharedChannel};
 
-use crate::reprog_controls::{self, CtrlIdInfo, RawControlEvent, ReprogControlsV4};
+use crate::reprog_controls::{self, ControlId, CtrlIdInfo, RawControlEvent, ReprogControlsV4};
 
 /// Controls that are never diverted as keyboard keys, whatever a binding says.
 ///
@@ -98,13 +98,12 @@ pub fn is_reserved_keyboard_control(cid: u16) -> bool {
 /// Which keys the keyboard session captures, by the plane each reports on.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct KeyboardWanted {
-    /// `0x1b04` controls to divert, keyed by control ID. Controls the device
+    /// `0x1b04` controls to divert. Controls the device
     /// doesn't expose (or can't divert) are skipped, so a partially-supported
     /// keyboard degrades per key rather than failing whole.
-    pub controls: BTreeMap<u16, ButtonId>,
-    /// Keypad grid keys to observe, keyed by the wire index the vendor report
-    /// carries (the numbering [`openlogi_core::binding::GridKey`] pins).
-    pub grid: BTreeMap<u8, ButtonId>,
+    pub controls: BTreeSet<ControlId>,
+    /// Keypad grid keys to observe.
+    pub grid: BTreeSet<GridKey>,
     /// What to do with the G-series gaming cluster.
     pub gaming: GamingWanted,
 }
@@ -205,15 +204,16 @@ async fn read_keyboard(
 /// `Mutex`.
 #[derive(Debug, Default)]
 struct DivertedKeys {
-    buttons: BTreeMap<u16, ButtonId>,
-    held: BTreeSet<u16>,
+    controls: BTreeSet<ControlId>,
+    held: BTreeSet<ControlId>,
 }
 
 impl DivertedKeys {
     /// Unchanged snapshots are deliberately silent.
     fn report(&mut self, cids: &[u16], sink: &mpsc::UnboundedSender<CapturedInput>) {
-        for (&cid, &button) in &self.buttons {
-            let now = cids.contains(&cid);
+        for &cid in &self.controls {
+            let button = ButtonId::control(cid.0);
+            let now = cids.contains(&cid.0);
             let was = self.held.contains(&cid);
             if now && !was {
                 let _ = sink.send(CapturedInput::ButtonDown(button));
@@ -230,8 +230,8 @@ impl DivertedKeys {
 
     /// A press still held gets no release edge: the binding change that
     /// removed the key also cancels the owner's input lifecycles.
-    fn remove(&mut self, cid: u16) {
-        self.buttons.remove(&cid);
+    fn remove(&mut self, cid: ControlId) {
+        self.controls.remove(&cid);
         self.held.remove(&cid);
     }
 }
@@ -240,33 +240,24 @@ impl DivertedKeys {
 /// native function in between.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DivertChange {
-    hand_back: Vec<u16>,
-    divert: Vec<(u16, ButtonId)>,
-    keep: Vec<(u16, ButtonId)>,
+    hand_back: Vec<ControlId>,
+    divert: Vec<ControlId>,
 }
 
 impl DivertChange {
     fn between(
-        diverted: &BTreeMap<u16, ButtonId>,
-        wanted: &BTreeMap<u16, ButtonId>,
+        diverted: &BTreeSet<ControlId>,
+        wanted: &BTreeSet<ControlId>,
         table: &[CtrlIdInfo],
     ) -> Self {
-        let mut change = Self {
-            hand_back: diverted
-                .keys()
+        Self {
+            hand_back: diverted.difference(wanted).copied().collect(),
+            divert: wanted
+                .difference(diverted)
                 .copied()
-                .filter(|cid| !wanted.contains_key(cid))
+                .filter(|cid| can_divert(cid.0, table))
                 .collect(),
-            ..Self::default()
-        };
-        for (&cid, &button) in wanted {
-            if diverted.contains_key(&cid) {
-                change.keep.push((cid, button));
-            } else if can_divert(cid, table) {
-                change.divert.push((cid, button));
-            }
         }
-        change
     }
 
     fn writes_nothing(&self) -> bool {
@@ -314,20 +305,23 @@ fn grid_key_frame(bytes: &[u8]) -> Option<impl Iterator<Item = u8> + '_> {
 /// Unbound indices never enter the state, so their firmware function is all
 /// they do.
 fn emit_grid_edges(
-    down: &mut BTreeSet<u8>,
+    down: &mut BTreeSet<GridKey>,
     bytes: &[u8],
-    grid: &BTreeMap<u8, ButtonId>,
+    grid: &BTreeSet<GridKey>,
     sink: &mpsc::UnboundedSender<CapturedInput>,
 ) {
     let Some(ids) = grid_key_frame(bytes) else {
         return;
     };
-    let held: BTreeSet<u8> = ids.filter(|id| grid.contains_key(id)).collect();
-    for index in down.difference(&held) {
-        let _ = sink.send(CapturedInput::ButtonUp(grid[index]));
+    let held: BTreeSet<GridKey> = ids
+        .filter_map(GridKey::from_index)
+        .filter(|key| grid.contains(key))
+        .collect();
+    for &key in down.difference(&held) {
+        let _ = sink.send(CapturedInput::ButtonUp(ButtonId::grid(key)));
     }
-    for index in held.difference(down) {
-        let _ = sink.send(CapturedInput::ButtonDown(grid[index]));
+    for &key in held.difference(down) {
+        let _ = sink.send(CapturedInput::ButtonDown(ButtonId::grid(key)));
     }
     *down = held;
 }
@@ -336,8 +330,8 @@ fn emit_grid_edges(
 /// report whatever the binding does.
 #[derive(Debug, Default)]
 struct GridKeys {
-    buttons: BTreeMap<u8, ButtonId>,
-    held: BTreeSet<u8>,
+    buttons: BTreeSet<GridKey>,
+    held: BTreeSet<GridKey>,
 }
 
 impl GridKeys {
@@ -347,9 +341,9 @@ impl GridKeys {
 
     /// A held key that left the set gets no release edge, as in
     /// [`DivertedKeys::remove`].
-    fn follow(&mut self, wanted: &BTreeMap<u8, ButtonId>) {
+    fn follow(&mut self, wanted: &BTreeSet<GridKey>) {
         self.buttons.clone_from(wanted);
-        self.held.retain(|index| wanted.contains_key(index));
+        self.held.retain(|key| wanted.contains(key));
     }
 }
 
@@ -698,31 +692,27 @@ impl ArmedKeys {
             return Ok(());
         };
         for cid in change.hand_back {
-            controls.hand_back(cid, self.shared.route()).await?;
+            controls.hand_back(cid.0, self.shared.route()).await?;
             self.keys
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(cid);
         }
-        for (cid, button) in change.divert {
-            let original = controls.feature().get_cid_reporting(cid).await?;
+        for cid in change.divert {
+            let original = controls.feature().get_cid_reporting(cid.0).await?;
             // Dispatched before the write lands, so the key's first diverted
             // report is not dropped.
             self.keys
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .buttons
-                .insert(cid, button);
+                .controls
+                .insert(cid);
             controls
                 .divert(
-                    ArmedReporting::keyboard(cid, original),
+                    ArmedReporting::keyboard(cid.0, original),
                     divert_keyboard_key(original),
                 )
                 .await?;
-        }
-        let mut keys = self.keys();
-        for (cid, button) in change.keep {
-            keys.buttons.insert(cid, button);
         }
         Ok(())
     }
@@ -735,7 +725,7 @@ impl ArmedCapture for ArmedKeys {
     fn log_active(&self, device_index: u8, wake_rearm: bool) {
         info!(
             index = device_index,
-            keys = self.keys().buttons.len(),
+            keys = self.keys().controls.len(),
             grid_keys = self.grid().buttons.len(),
             g_row = self.gaming().row.owed().is_some(),
             wake_rearm,
@@ -818,7 +808,7 @@ impl ArmedCapture for ArmedKeys {
         let wanted = self.wanted.borrow_and_update().clone();
         self.grid().follow(&wanted.grid);
         self.follow_gaming(&wanted.gaming).await?;
-        let change = DivertChange::between(&self.keys().buttons, &wanted.controls, &self.table);
+        let change = DivertChange::between(&self.keys().controls, &wanted.controls, &self.table);
         if !change.writes_nothing() {
             debug!(
                 hand_back = change.hand_back.len(),
@@ -1060,10 +1050,7 @@ mod tests {
     #[test]
     fn keyboard_snapshots_emit_balanced_edges_without_duplicates() {
         let mut keys = DivertedKeys {
-            buttons: BTreeMap::from([
-                (0x00d4, ButtonId::control(0x00d4)),
-                (0x0103, ButtonId::control(0x0103)),
-            ]),
+            controls: BTreeSet::from([ControlId(0x00d4), ControlId(0x0103)]),
             held: BTreeSet::new(),
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
@@ -1088,14 +1075,14 @@ mod tests {
     #[test]
     fn a_removed_key_emits_no_edges() {
         let mut keys = DivertedKeys {
-            buttons: BTreeMap::from([(0x00d4, ButtonId::control(0x00d4))]),
+            controls: BTreeSet::from([ControlId(0x00d4)]),
             held: BTreeSet::new(),
         };
         let (sink, mut inputs) = mpsc::unbounded_channel();
         keys.report(&[0x00d4], &sink);
-        keys.remove(0x00d4);
+        keys.remove(ControlId(0x00d4));
         keys.report(&[], &sink);
-        keys.buttons.insert(0x00d4, ButtonId::control(0x00d4));
+        keys.controls.insert(ControlId(0x00d4));
         keys.report(&[0x00d4], &sink);
 
         assert_eq!(
@@ -1120,10 +1107,8 @@ mod tests {
         }
     }
 
-    fn keys(cids: &[u16]) -> BTreeMap<u16, ButtonId> {
-        cids.iter()
-            .map(|&cid| (cid, ButtonId::control(cid)))
-            .collect()
+    fn keys(cids: &[u16]) -> BTreeSet<ControlId> {
+        cids.iter().copied().map(ControlId).collect()
     }
 
     #[test]
@@ -1143,9 +1128,8 @@ mod tests {
         assert_eq!(
             change,
             DivertChange {
-                hand_back: vec![0x00e8],
-                divert: vec![(0x00e9, ButtonId::control(0x00e9))],
-                keep: vec![(0x00e7, ButtonId::control(0x00e7))],
+                hand_back: vec![ControlId(0x00e8)],
+                divert: vec![ControlId(0x00e9)],
             }
         );
 
@@ -1154,7 +1138,7 @@ mod tests {
         assert!(DivertChange::between(&keys(&[]), &keys(&[]), &table).writes_nothing());
         assert_eq!(
             DivertChange::between(&keys(&[0x00e7, 0x00e8]), &keys(&[]), &table).hand_back,
-            [0x00e7, 0x00e8]
+            [ControlId(0x00e7), ControlId(0x00e8)]
         );
     }
 
@@ -1200,10 +1184,7 @@ mod tests {
     /// even and odd values alike.
     #[test]
     fn a_press_and_its_empty_release_frame_make_one_edge_pair() {
-        let grid = BTreeMap::from([
-            (8, ButtonId::grid(GridKey::BottomMiddle)),
-            (9, ButtonId::grid(GridKey::BottomRight)),
-        ]);
+        let grid = BTreeSet::from([GridKey::BottomMiddle, GridKey::BottomRight]);
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
@@ -1225,7 +1206,7 @@ mod tests {
 
     #[test]
     fn grid_edges_are_balanced_and_ignore_unbound_keys() {
-        let grid = BTreeMap::from([(2, ButtonId::grid(GridKey::TopMiddle))]);
+        let grid = BTreeSet::from([GridKey::TopMiddle]);
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 
@@ -1248,14 +1229,11 @@ mod tests {
     #[test]
     fn a_grid_key_removed_while_held_emits_no_release() {
         let mut grid = GridKeys::default();
-        grid.follow(&BTreeMap::from([
-            (2, ButtonId::grid(GridKey::TopMiddle)),
-            (3, ButtonId::grid(GridKey::TopRight)),
-        ]));
+        grid.follow(&BTreeSet::from([GridKey::TopMiddle, GridKey::TopRight]));
         let (sink, mut inputs) = mpsc::unbounded_channel();
 
         grid.report(&grid_pdu(0x01, &[2, 3]), &sink);
-        grid.follow(&BTreeMap::from([(3, ButtonId::grid(GridKey::TopRight))]));
+        grid.follow(&BTreeSet::from([GridKey::TopRight]));
         grid.report(&grid_pdu(0x02, &[]), &sink);
 
         assert_eq!(
@@ -1271,10 +1249,7 @@ mod tests {
 
     #[test]
     fn grid_chords_emit_one_balanced_edge_pair_per_key() {
-        let grid = BTreeMap::from([
-            (3, ButtonId::grid(GridKey::TopRight)),
-            (8, ButtonId::grid(GridKey::BottomMiddle)),
-        ]);
+        let grid = BTreeSet::from([GridKey::TopRight, GridKey::BottomMiddle]);
         let (sink, mut inputs) = mpsc::unbounded_channel();
         let mut down = BTreeSet::new();
 

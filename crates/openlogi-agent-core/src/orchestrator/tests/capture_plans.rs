@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
 
 use super::*;
 use crate::runtime::PointerSelection;
@@ -778,8 +778,8 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
 
     let spec = sole_keyboard_spec(&orch).expect("the bound key publishes a spec");
     assert_eq!(
-        spec.wanted.keys().copied().collect::<Vec<_>>(),
-        [multiplatform_back]
+        spec.wanted.iter().copied().collect::<Vec<_>>(),
+        [ControlId(multiplatform_back)]
     );
     let published = orch.shared.capture_plans.borrow();
     let diverted: Vec<u16> = published.plans()[0]
@@ -846,7 +846,7 @@ fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     assert_eq!(in_editor.route, elsewhere.route);
     assert_eq!(
         in_editor.wanted.into_iter().collect::<Vec<_>>(),
-        [(KEY, ButtonId::control(KEY))]
+        [ControlId(KEY)]
     );
 }
 #[test]

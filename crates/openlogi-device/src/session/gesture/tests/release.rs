@@ -1,7 +1,7 @@
 //! Arming releases the `0x1b04` diversions no session owns: the write behind
 //! it, `release_change`, and the arm-time pass over a scripted mouse's table.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use openlogi_fixture::RequestMatch;
@@ -459,7 +459,7 @@ pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -
         };
         if let Some(cid) = bound {
             let (_wanted, wanted) = watch::channel(KeyboardWanted {
-                controls: BTreeMap::from([(cid, ButtonId::control(cid))]),
+                controls: BTreeSet::from([reprog_controls::ControlId(cid)]),
                 ..KeyboardWanted::default()
             });
             run_keyboard_capture_session(TEST_ROUTE, wanted, host).await

@@ -1,10 +1,10 @@
 //! Per-device settings the orchestrator derives: wheel mode, host-switch links and the DPI cycle.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openlogi_core::hid::{HidppOperation, WriteError};
-use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hook::ScrollInversion;
 
@@ -1303,11 +1303,11 @@ fn keyboard_spec_diverts_exactly_the_bound_controls() {
     let spec = sole_keyboard_spec(&orch).expect("bound keys publish a spec");
     assert_eq!(
         spec.wanted,
-        BTreeMap::from([
-            (multiplatform_back, ButtonId::control(multiplatform_back)),
-            (0x010a, ButtonId::control(0x010a)),
-            (0x01f3, ButtonId::control(0x01f3)),
-            (0x00e5, ButtonId::control(0x00e5)),
+        BTreeSet::from([
+            ControlId(multiplatform_back),
+            ControlId(0x010a),
+            ControlId(0x01f3),
+            ControlId(0x00e5),
         ])
     );
     assert_eq!(spec.config_key, "kbd");
@@ -1332,11 +1332,7 @@ fn grid_only_bindings_publish_their_index_set() {
     orch.devices = vec![keypad];
 
     let spec = sole_keyboard_spec(&orch).expect("the bound grid key publishes a spec");
-    assert_eq!(
-        spec.grid,
-        // `Middle` is the vendor report's index 5.
-        BTreeMap::from([(5, ButtonId::grid(GridKey::Middle))])
-    );
+    assert_eq!(spec.grid, BTreeSet::from([GridKey::Middle]));
     assert!(spec.wanted.is_empty(), "grid keys divert nothing");
 }
 
@@ -1438,8 +1434,8 @@ fn every_bound_keyboard_publishes_its_own_spec() {
         .map(|spec| {
             (
                 spec.config_key.as_str(),
-                spec.wanted.keys().copied().collect::<Vec<_>>(),
-                spec.grid.keys().copied().collect::<Vec<_>>(),
+                spec.wanted.iter().map(|cid| cid.0).collect::<Vec<_>>(),
+                spec.grid.iter().map(|key| key.index()).collect::<Vec<_>>(),
             )
         })
         .collect();
@@ -1565,7 +1561,7 @@ fn keyboard_spec_never_diverts_reserved_controls() {
     orch.devices = vec![keyboard("kbd", 1, true)];
     assert_eq!(
         sole_keyboard_spec(&orch).expect("spec").wanted,
-        BTreeMap::from([(0x010a, ButtonId::control(0x010a))])
+        BTreeSet::from([ControlId(0x010a)])
     );
 }
 
@@ -1764,8 +1760,8 @@ fn a_paged_keypad_with_nothing_bound_captures_its_paging_keys() {
     let spec = sole_keyboard_spec(&orch).expect("the paging keys hold a session");
     let [left, right] = openlogi_core::binding::Cid::PAGING;
     assert_eq!(
-        spec.wanted.keys().copied().collect::<Vec<_>>(),
-        [left.raw(), right.raw()]
+        spec.wanted.iter().copied().collect::<Vec<_>>(),
+        [ControlId(left.raw()), ControlId(right.raw())]
     );
     assert_eq!(
         spec.bindings[&ButtonId::Control(right)],
@@ -1821,10 +1817,7 @@ fn a_page_turn_swaps_dispatch_without_changing_the_observed_keys() {
     let first = sole_keyboard_spec(&orch).expect("bound keys publish a spec");
     assert_eq!(
         first.grid,
-        BTreeMap::from([
-            (1, ButtonId::grid(GridKey::TopLeft)),
-            (5, ButtonId::grid(GridKey::Middle)),
-        ])
+        BTreeSet::from([GridKey::TopLeft, GridKey::Middle])
     );
     assert_eq!(
         first.bindings.get(&ButtonId::grid(GridKey::Middle)),
