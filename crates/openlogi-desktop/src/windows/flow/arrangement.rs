@@ -225,8 +225,9 @@ fn screen(pal: Palette, this: bool, selected: bool, quiet: bool) -> gpui::Div {
         } else {
             pal.text_muted.opacity(0.6)
         })
+        // Opaque, so the stage's grid does not run through the name.
         .bg(if this {
-            theme::accent_tint()
+            pal.panel.blend(theme::accent_tint())
         } else if quiet {
             pal.muted
         } else {
@@ -289,7 +290,8 @@ fn this_tile(selected: bool, pal: Palette, cx: &Context<FlowView>) -> BaseButton
         screen(pal, true, selected, false).child(
             div()
                 .px_2()
-                .truncate()
+                .line_clamp(2)
+                .text_center()
                 .text_caption()
                 .text_color(theme::accent())
                 .child(tr!("flow.this_computer")),
