@@ -88,12 +88,10 @@ impl DisableKeysFeature {
         args: [u8; 3],
         completion: crate::protocol::WriteCompletion,
     ) -> Result<DisableableKeys, Hidpp20Error> {
-        let response = match completion {
-            crate::protocol::WriteCompletion::Bounded => self.endpoint.call(function, args).await,
-            crate::protocol::WriteCompletion::Drain => {
-                self.endpoint.call_write_through(function, args).await
-            }
-        }?;
+        let response = self
+            .endpoint
+            .call_with_completion(function, args, completion)
+            .await?;
         let payload = response.extend_payload();
         Ok(DisableableKeys::from_bits_retain(payload[0]))
     }

@@ -131,7 +131,7 @@ impl Bench {
             },
         )
         .await;
-        assert!(probe.verdict.is_healthy(), "the mouse answers every pass");
+        assert!(probe.result.is_healthy(), "the mouse answers every pass");
         for outcome in probe.outcomes {
             if let CacheOutcome::Fresh(key, entry) | CacheOutcome::Update(key, entry) = outcome {
                 self.cache.insert(key, entry);

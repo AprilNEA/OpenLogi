@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use openlogi_core::config::AppSettings;
 use openlogi_core::device::{BatteryInfo, BatteryStatus, LockKey};
+use openlogi_core::hid::BacklightLevel;
 use openlogi_hid::{DeviceRoute, WriteError};
 use openlogi_ipc::{LockKeyChange, NoticeKind};
 use tokio::sync::mpsc;
@@ -63,7 +64,7 @@ pub(super) enum Command {
     LockKey(LockKeyChange),
     /// `levels` includes level zero.
     Backlight {
-        level: u8,
+        level: BacklightLevel,
         levels: u8,
     },
     Advance(Duration),
@@ -190,7 +191,10 @@ fn parse_backlight<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<Comm
             "level {level} is not one of {levels} levels, which count from 0"
         ));
     }
-    Ok(Command::Backlight { level, levels })
+    Ok(Command::Backlight {
+        level: BacklightLevel::new(level),
+        levels,
+    })
 }
 
 impl MockAgent {

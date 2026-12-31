@@ -1,6 +1,7 @@
 //! A `commit_*` whose value is already set writes nothing and is still reported.
 
 use super::device_key::DeviceKey;
+use super::devices::SettingsKey;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
@@ -13,6 +14,26 @@ use openlogi_core::config::{
 use openlogi_core::update_feed::UpdateChannel;
 
 impl AppState {
+    fn commit_app_setting<T: PartialEq>(
+        &mut self,
+        value: T,
+        slot: impl FnOnce(&mut AppSettings) -> &mut T,
+        persist: impl FnOnce(&mut Self) -> bool,
+    ) -> StateEvents {
+        let changed = self.config.edit(|config| {
+            let current = slot(&mut config.app_settings);
+            if *current == value {
+                return false;
+            }
+            *current = value;
+            true
+        });
+        if changed {
+            persist(self);
+        }
+        StateEvent::SettingsChanged.into()
+    }
+
     /// Read-only view; mutate via the `commit_*` methods below so the change is
     /// persisted.
     #[must_use]
@@ -44,85 +65,65 @@ impl AppState {
     /// setter is gated the same way to stay dead-code-clean on Linux.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn commit_show_in_menu_bar(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.show_in_menu_bar == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.show_in_menu_bar = enabled);
-        self.persist_and_reload("show-in-menu-bar setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.show_in_menu_bar,
+            |s| s.persist_and_reload("show-in-menu-bar setting"),
+        )
     }
     /// No immediate side effect beyond the next launch reading the new value.
     pub fn commit_check_for_updates(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.check_for_updates == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.check_for_updates = enabled);
-        self.persist_config("update-check setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.check_for_updates,
+            |s| s.persist_config("update-check setting"),
+        )
     }
     /// The updater reads it at the next launch, so there is no immediate side
     /// effect here.
     pub fn commit_update_channel(&mut self, channel: UpdateChannel) -> StateEvents {
-        if self.config.app_settings.update_channel == Some(channel) {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.update_channel = Some(channel));
-        self.persist_config("update-channel setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            Some(channel),
+            |s| &mut s.update_channel,
+            |s| s.persist_config("update-channel setting"),
+        )
     }
     /// The launch-time updater observer reads this live, so a newer version found
     /// after this is enabled downloads and stages on its own.
     pub fn commit_auto_install_updates(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.auto_install_updates == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.auto_install_updates = enabled);
-        self.persist_config("auto-install setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.auto_install_updates,
+            |s| s.persist_config("auto-install setting"),
+        )
     }
     /// The caller re-applies the live theme via
     /// [`crate::ui::theme::apply_from_settings`]; this only writes the choice.
     pub fn commit_appearance(&mut self, appearance: Appearance) -> StateEvents {
-        if self.config.app_settings.appearance == appearance {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.appearance = appearance);
-        self.persist_config("appearance setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            appearance,
+            |s| &mut s.appearance,
+            |s| s.persist_config("appearance setting"),
+        )
     }
     /// Open window roots apply the new rem size when the caller refreshes them.
     pub fn commit_ui_scale(&mut self, scale: UiScale) -> StateEvents {
-        if self.config.app_settings.ui_scale == scale {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.ui_scale = scale);
-        self.persist_config("UI scale setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            scale,
+            |s| &mut s.ui_scale,
+            |s| s.persist_config("UI scale setting"),
+        )
     }
     /// `None` is the OpenLogi brand theme.
     pub fn commit_theme(&mut self, mode: ThemeMode, name: Option<String>) -> StateEvents {
-        let current = match mode {
-            ThemeMode::Light => &self.config.app_settings.theme_light,
-            ThemeMode::Dark => &self.config.app_settings.theme_dark,
-        };
-        if *current == name {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config.edit(|config| {
-            let slot = match mode {
-                ThemeMode::Light => &mut config.app_settings.theme_light,
-                ThemeMode::Dark => &mut config.app_settings.theme_dark,
-            };
-            *slot = name;
-        });
-        self.persist_config("theme setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            name,
+            |settings| match mode {
+                ThemeMode::Light => &mut settings.theme_light,
+                ThemeMode::Dark => &mut settings.theme_dark,
+            },
+            |s| s.persist_config("theme setting"),
+        )
     }
     /// Unlike the theme settings this one leaves the process twice over: the icon
     /// is written onto the app bundle so it survives a quit, and the agent is told
@@ -144,24 +145,20 @@ impl AppState {
     }
     /// `None` is each theme's own radius.
     pub fn commit_ui_radius(&mut self, radius: Option<u8>) -> StateEvents {
-        if self.config.app_settings.ui_radius == radius {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.ui_radius = radius);
-        self.persist_config("UI radius setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            radius,
+            |s| &mut s.ui_radius,
+            |s| s.persist_config("UI radius setting"),
+        )
     }
     /// Persist the Home device-gallery layout. An already-set value writes
     /// nothing and is still reported.
     pub fn commit_device_view_mode(&mut self, mode: DeviceViewMode) -> StateEvents {
-        if self.config.app_settings.device_view_mode == mode {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.device_view_mode = mode);
-        self.persist_config("device view mode");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            mode,
+            |s| &mut s.device_view_mode,
+            |s| s.persist_config("device view mode"),
+        )
     }
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).
     #[must_use]
@@ -169,13 +166,20 @@ impl AppState {
         self.config.device_enabled(key)
     }
 
-    /// `record_key` is distinct per live serial-less camera even though their
+    /// The record key is distinct per live serial-less camera even though their
     /// hardware settings intentionally share a model-scoped config key.
     pub fn commit_device_custom_name(
         &mut self,
-        record_key: &str,
+        record_key: &super::RecordKey,
+        key: &SettingsKey,
         custom_name: &str,
     ) -> StateEvents {
+        if !self.devices.records.iter().any(|record| {
+            record.record_identity() == *record_key && record.settings_key().as_ref() == Some(key)
+        }) {
+            return StateEvents::none();
+        }
+        let record_key = record_key.as_str();
         let custom_name = match custom_name.trim() {
             "" => None,
             name => Some(name.to_string()),
@@ -203,8 +207,8 @@ impl AppState {
     }
 
     /// The agent tears down or re-arms the device's capture session on reload.
-    pub fn commit_device_enabled(&mut self, key: &DeviceKey, enabled: bool) -> StateEvents {
-        let events = StateEvent::DeviceConfigChanged(key.clone()).into();
+    pub fn commit_device_enabled(&mut self, key: &SettingsKey, enabled: bool) -> StateEvents {
+        let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
         let key = key.as_str();
         if self.config.device_enabled(key) == enabled {
             return events;
@@ -228,24 +232,17 @@ impl AppState {
     /// instead of pinning today's default forever.
     pub fn commit_device_thumbwheel_sensitivity(
         &mut self,
-        key: &DeviceKey,
+        key: &SettingsKey,
         sensitivity: ThumbwheelSensitivity,
     ) -> StateEvents {
-        let events = StateEvent::DeviceConfigChanged(key.clone()).into();
+        let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
         let key = key.as_str();
-        let override_value =
-            (sensitivity != self.config.app_settings.thumbwheel_sensitivity).then_some(sensitivity);
-        let stored = self
+        if !self
             .config
-            .devices
-            .get(key)
-            .and_then(|d| d.thumbwheel_sensitivity);
-        if stored == override_value {
+            .edit(|config| config.set_device_thumbwheel_sensitivity(key, sensitivity))
+        {
             return events;
         }
-        self.config.edit(|config| {
-            config.set_device_thumbwheel_sensitivity(key, override_value);
-        });
         self.persist_and_reload("device thumbwheel sensitivity");
         events
     }
@@ -256,46 +253,38 @@ impl AppState {
         &mut self,
         sensitivity: ThumbwheelSensitivity,
     ) -> StateEvents {
-        if self.config.app_settings.thumbwheel_sensitivity == sensitivity {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.thumbwheel_sensitivity = sensitivity);
-        self.persist_and_reload("thumbwheel sensitivity");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            sensitivity,
+            |s| &mut s.thumbwheel_sensitivity,
+            |s| s.persist_and_reload("thumbwheel sensitivity"),
+        )
     }
     /// Persist the application target for mouse button profiles and reload the
     /// agent. An unchanged value writes nothing; failed saves restore the
     /// previous selection through the shared configuration rollback boundary.
     pub fn commit_mouse_profile_target(&mut self, target: MouseProfileTarget) -> StateEvents {
-        if self.config.app_settings.mouse_profile_target == target {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.mouse_profile_target = target);
-        self.persist_and_reload("mouse profile target");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            target,
+            |s| &mut s.mouse_profile_target,
+            |s| s.persist_and_reload("mouse profile target"),
+        )
     }
     /// The agent publishes the change to the scroll worker on config reload.
     pub fn commit_smooth_scroll(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.smooth_scroll == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.smooth_scroll = enabled);
-        self.persist_and_reload("smooth scroll");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.smooth_scroll,
+            |s| s.persist_and_reload("smooth scroll"),
+        )
     }
     /// The agent reads them on config reload, and re-arms a smoothed wheel's
     /// capture when the switch flips.
     pub fn commit_momentum_scrolling(&mut self, momentum: MomentumScrolling) -> StateEvents {
-        if self.config.app_settings.momentum_scrolling == momentum {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.momentum_scrolling = momentum);
-        self.persist_and_reload("momentum scrolling");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            momentum,
+            |s| &mut s.momentum_scrolling,
+            |s| s.persist_and_reload("momentum scrolling"),
+        )
     }
 
     /// The effective momentum-scrolling settings for `key` (its per-device
@@ -333,19 +322,12 @@ impl AppState {
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.clone()).into();
         let key = key.as_str();
-        let override_value =
-            (momentum != self.config.app_settings.momentum_scrolling).then_some(momentum);
-        let stored = self
+        if !self
             .config
-            .devices
-            .get(key)
-            .and_then(|device| device.momentum_scrolling);
-        if stored == override_value {
+            .edit(|config| config.set_device_momentum_scrolling(key, momentum))
+        {
             return events;
         }
-        self.config.edit(|config| {
-            config.set_device_momentum_scrolling(key, override_value);
-        });
         self.persist_and_reload("device momentum scrolling");
         events
     }
@@ -353,46 +335,38 @@ impl AppState {
     /// The agent decides when a battery is low, so it reads the new value on config
     /// reload.
     pub fn commit_low_battery_notifications(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.low_battery_notifications == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.low_battery_notifications = enabled);
-        self.persist_and_reload("low-battery notifications setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.low_battery_notifications,
+            |s| s.persist_and_reload("low-battery notifications setting"),
+        )
     }
     /// The agent decides what the indicator shows, so it reads the new value on
     /// config reload.
     pub fn commit_lock_key_notifications(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.lock_key_notifications == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.lock_key_notifications = enabled);
-        self.persist_and_reload("lock-key notifications setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.lock_key_notifications,
+            |s| s.persist_and_reload("lock-key notifications setting"),
+        )
     }
 
     /// Persist whether the microphone mute badge is enabled.
     pub fn commit_microphone_mute_indicator(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.microphone_mute_indicator == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.microphone_mute_indicator = enabled);
-        self.persist_and_reload("microphone mute indicator setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.microphone_mute_indicator,
+            |s| s.persist_and_reload("microphone mute indicator setting"),
+        )
     }
 
     /// Persist whether the microphone badge includes text.
     pub fn commit_microphone_indicator_show_text(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.microphone_indicator_show_text == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.microphone_indicator_show_text = enabled);
-        self.persist_and_reload("microphone indicator text setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.microphone_indicator_show_text,
+            |s| s.persist_and_reload("microphone indicator text setting"),
+        )
     }
 
     /// Persist the microphone badge placement.
@@ -400,57 +374,47 @@ impl AppState {
         &mut self,
         position: MicrophoneIndicatorPosition,
     ) -> StateEvents {
-        if self.config.app_settings.microphone_indicator_position == position {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.microphone_indicator_position = position);
-        self.persist_and_reload("microphone indicator position setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            position,
+            |s| &mut s.microphone_indicator_position,
+            |s| s.persist_and_reload("microphone indicator position setting"),
+        )
     }
 
     /// The agent switches desktops, so it reads the new value on config reload.
     pub fn commit_animate_desktop_switch(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.animate_desktop_switch == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.animate_desktop_switch = enabled);
-        self.persist_and_reload("desktop switch animation setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.animate_desktop_switch,
+            |s| s.persist_and_reload("desktop switch animation setting"),
+        )
     }
     /// The agent publishes the value to its scroll worker on config reload.
     pub fn commit_vertical_scroll_sensitivity(
         &mut self,
         sensitivity: VerticalScrollSensitivity,
     ) -> StateEvents {
-        if self.config.app_settings.vertical_scroll_sensitivity == sensitivity {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.vertical_scroll_sensitivity = sensitivity);
-        self.persist_and_reload("vertical scroll sensitivity");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            sensitivity,
+            |s| &mut s.vertical_scroll_sensitivity,
+            |s| s.persist_and_reload("vertical scroll sensitivity"),
+        )
     }
     pub fn commit_auto_download_assets(&mut self, enabled: bool) -> StateEvents {
-        if self.config.app_settings.auto_download_assets == enabled {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.auto_download_assets = enabled);
-        self.persist_config("auto-download-assets setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            enabled,
+            |s| &mut s.auto_download_assets,
+            |s| s.persist_config("auto-download-assets setting"),
+        )
     }
     /// The Settings view requests a refresh separately when automatic downloads are
     /// enabled, so this setter remains side-effect-free beyond configuration I/O.
     pub fn commit_asset_source(&mut self, source: AssetSourcePreference) -> StateEvents {
-        if self.config.app_settings.asset_source == source {
-            return StateEvent::SettingsChanged.into();
-        }
-        self.config
-            .edit(|config| config.app_settings.asset_source = source);
-        self.persist_config("asset-source setting");
-        StateEvent::SettingsChanged.into()
+        self.commit_app_setting(
+            source,
+            |s| &mut s.asset_source,
+            |s| s.persist_config("asset-source setting"),
+        )
     }
     /// Marks the prompt as seen so it never reappears.
     pub fn record_update_consent(&mut self, enabled: bool) -> StateEvents {

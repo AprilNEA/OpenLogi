@@ -169,12 +169,12 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
     let _locale = LOCALE_LOCK.lock().unwrap();
     cx.update(gpui_kit::init);
     cx.update(|cx| {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         // The mouse's buttons have a profile for every install of the app; its
         // Actions Ring has none for it yet.
         config.set_per_app_binding(
             MOUSE,
-            "exe:photoshop.exe",
+            &"exe:photoshop.exe".into(),
             ButtonId::Back,
             Some(Action::Undo),
         );
@@ -192,9 +192,9 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         deliver(&snapshot_candidate(&profile()), &mut links, cx);
         assert_eq!(page(cx), (device_page(MOUSE), DetailTab::Buttons));
         let state = AppState::try_read(cx).unwrap();
-        assert_eq!(state.editing_app(), Some("exe:photoshop.exe"));
+        assert_eq!(state.editing_app(), Some(&"exe:photoshop.exe".into()));
         assert_eq!(state.button_bindings()[&ButtonId::Back], Action::Undo);
-        assert_eq!(state.editing_action_ring_app(), Some(PHOTOSHOP));
+        assert_eq!(state.editing_action_ring_app(), Some(&PHOTOSHOP.into()));
 
         links.dispatch(device_link(KEYBOARD), cx);
         let keyboard_page = page(cx);
@@ -209,7 +209,7 @@ fn window_links_open_their_window_and_replace_a_waiting_device_link(cx: &mut Tes
     let _locale = LOCALE_LOCK.lock().unwrap();
     cx.update(gpui_kit::init);
     let mut links = Deeplinks::default();
-    cx.update(|cx| launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx));
+    cx.update(|cx| launch(Config::default(), ConfigPersistence::MemoryOnly, cx));
     cx.run_until_parked();
 
     cx.update(|cx| {
@@ -249,7 +249,7 @@ fn a_link_followed_while_the_main_window_opens_shows_its_page(cx: &mut TestAppCo
     let _locale = LOCALE_LOCK.lock().unwrap();
     cx.update(gpui_kit::init);
     cx.update(|cx| {
-        launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx);
+        launch(Config::default(), ConfigPersistence::MemoryOnly, cx);
         let mut links = Deeplinks::default();
         deliver(&snapshot_candidate(&profile()), &mut links, cx);
         links.dispatch(device_link(KEYBOARD), cx);
@@ -290,10 +290,10 @@ fn a_profile_link_follows_the_device_link_before_it_while_the_main_window_opens(
         let cx = cx.new_app();
         cx.update(gpui_kit::init);
         cx.update(|cx| {
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.set_per_app_binding(
                 MOUSE,
-                "exe:photoshop.exe",
+                &"exe:photoshop.exe".into(),
                 ButtonId::Back,
                 Some(Action::Undo),
             );
@@ -310,7 +310,13 @@ fn a_profile_link_follows_the_device_link_before_it_while_the_main_window_opens(
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(page(cx), expected_page);
-            assert_eq!(AppState::try_read(cx).unwrap().editing_app(), expected_app);
+            assert_eq!(
+                AppState::try_read(cx)
+                    .unwrap()
+                    .editing_app()
+                    .map(openlogi_core::app::AppProfileKey::as_str),
+                expected_app
+            );
         });
     }
 }
@@ -320,13 +326,13 @@ fn camera_links_open_the_camera_on_its_preview_or_its_device_information(cx: &mu
     const KEY: &str = "camera:046d:0893:serial:ab12";
     let _locale = LOCALE_LOCK.lock().unwrap();
     cx.update(gpui_kit::init);
-    cx.update(|cx| launch(Config::ephemeral(), ConfigPersistence::MemoryOnly, cx));
+    cx.update(|cx| launch(Config::default(), ConfigPersistence::MemoryOnly, cx));
     cx.run_until_parked();
     cx.update(|cx| {
         let mut links = Deeplinks::default();
         let camera = openlogi_camera::Camera {
             name: "StreamCam".into(),
-            unique_id: "0x14100000046d0893".into(),
+            unique_id: "0x14100000046d0893".parse().unwrap(),
             serial_number: Some("AB12".into()),
             vendor_id: 0x046d,
             product_id: 0x0893,

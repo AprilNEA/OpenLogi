@@ -17,8 +17,6 @@ use anyhow::{Context as _, Result};
 use openlogi_core::paths;
 use xshell::{Shell, cmd};
 
-use super::super::bundle::quoted_identity;
-
 const DEVELOPMENT: &str = "Apple Development:";
 
 pub(super) enum Signing {
@@ -71,20 +69,30 @@ pub(super) fn resolve(app: &Path) -> Result<Signing> {
         return Ok(Signing::Identity(pinned));
     }
 
-    let available = development_identities()?;
-    let Some(first) = available.first() else {
+    if let Some(identity) = development_identity(app)? {
+        Ok(Signing::Identity(identity))
+    } else {
         println!(
             "note: no Apple Development identity found — signing the dev bundle ad-hoc.\n      \
              Ad-hoc signatures are identified by their hash, so macOS voids the dev\n      \
              build's Accessibility grant on every rebuild."
         );
-        return Ok(Signing::AdHoc);
+        Ok(Signing::AdHoc)
+    }
+}
+
+/// Both dev bundle paths share the remembered certificate, regardless of the
+/// order `security find-identity` returns identities in.
+pub(in crate::commands::macos) fn development_identity(app: &Path) -> Result<Option<String>> {
+    let available = development_identities()?;
+    let Some(first) = available.first() else {
+        return Ok(None);
     };
 
     let remembered = read_remembered()?.or_else(|| signed_with(app));
     if let Some(kept) = remembered.as_ref().filter(|it| available.contains(it)) {
         remember(kept)?;
-        return Ok(Signing::Identity(kept.clone()));
+        return Ok(Some(kept.clone()));
     }
 
     if let Some(gone) = remembered {
@@ -106,7 +114,7 @@ pub(super) fn resolve(app: &Path) -> Result<Signing> {
         );
     }
     remember(first)?;
-    Ok(Signing::Identity(first.clone()))
+    Ok(Some(first.clone()))
 }
 
 /// Sorted so that even a first run on a fresh machine is deterministic.
@@ -117,8 +125,13 @@ fn development_identities() -> Result<Vec<String>> {
     };
     let mut identities: Vec<String> = output
         .lines()
-        .filter_map(quoted_identity)
-        .filter(|identity| identity.starts_with(DEVELOPMENT))
+        .filter_map(|line| {
+            let (_, quoted) = line.split_once('"')?;
+            let (identity, _) = quoted.split_once('"')?;
+            identity
+                .starts_with(DEVELOPMENT)
+                .then(|| identity.to_owned())
+        })
         .collect();
     identities.sort_unstable();
     Ok(identities)

@@ -2,13 +2,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+use openlogi_core::device::{BatteryInfo, BatteryLevel};
 
-use super::events::{EventFeatureIndices, EventSubscriptionHandle};
+use super::events::EventFeatureIndices;
 use super::features::{
     BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed, probe_features,
     read_battery, refresh_features,
 };
+use super::probe::PassContext;
 use crate::backend::NodeId;
 use crate::host_lock::ReceiverRegisterPhase;
 
@@ -110,11 +111,7 @@ fn hold_percentage_while_charging(
     prev: Option<&BatteryInfo>,
     probe: BatteryProbe,
 ) -> BatteryInfo {
-    let charging = matches!(
-        fresh.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    );
-    if !charging {
+    if !fresh.status.is_charging() {
         return fresh;
     }
     let held = |p: &BatteryInfo| BatteryInfo {
@@ -156,20 +153,20 @@ async fn refresh_battery(
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
-) -> (Option<BatteryInfo>, bool) {
+) -> BatteryRead {
     match read_battery(channel, index, probe, registers).await {
-        BatteryRead::Reading(battery) => (
-            Some(hold_percentage_while_charging(
-                battery,
-                previous.and_then(|known| known.battery.as_ref()),
-                probe,
-            )),
-            false,
-        ),
-        BatteryRead::Unlinked => (None, true),
-        BatteryRead::Unavailable => previous.map_or((None, false), |known| {
-            (known.battery.clone(), known.unlinked)
-        }),
+        BatteryRead::Reading(battery) => BatteryRead::Reading(hold_percentage_while_charging(
+            battery,
+            previous.and_then(|known| match &known.battery {
+                BatteryRead::Reading(info) => Some(info),
+                BatteryRead::Unlinked | BatteryRead::Unavailable => None,
+            }),
+            probe,
+        )),
+        BatteryRead::Unlinked => BatteryRead::Unlinked,
+        BatteryRead::Unavailable => {
+            previous.map_or(BatteryRead::Unavailable, |known| known.battery.clone())
+        }
     }
 }
 
@@ -232,14 +229,11 @@ pub(super) async fn probe_or_reuse(
     channel: &Arc<HidppChannel>,
     target: ProbeTarget<'_>,
     id: Option<CacheKey>,
-    cached: Option<&Cached>,
     online: bool,
-    now: Instant,
-    subscriptions: Option<&EventSubscriptionHandle>,
+    pass: PassContext<'_>,
 ) -> (ProbedFeatures, CacheOutcome) {
-    let probed =
-        probe_or_reuse_registered(channel, target, id, cached, online, now, subscriptions).await;
-    if let Some(subscriptions) = subscriptions {
+    let probed = probe_or_reuse_registered(channel, target, id, online, pass).await;
+    if let Some(subscriptions) = pass.subscriptions {
         subscriptions
             .sync_lock_keys(channel, target.index, online)
             .await;
@@ -251,11 +245,11 @@ async fn probe_or_reuse_registered(
     channel: &Arc<HidppChannel>,
     target: ProbeTarget<'_>,
     id: Option<CacheKey>,
-    cached: Option<&Cached>,
     online: bool,
-    now: Instant,
-    subscriptions: Option<&EventSubscriptionHandle>,
+    pass: PassContext<'_>,
 ) -> (ProbedFeatures, CacheOutcome) {
+    let cached = id.as_ref().and_then(|key| pass.cache.get(key));
+    let (now, subscriptions) = (pass.now, pass.subscriptions);
     let ProbeTarget { index, registers } = target;
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);
@@ -295,7 +289,7 @@ async fn probe_or_reuse_registered(
         };
         let (mut fresh, battery, events) = probed;
         if let Some(probe) = battery {
-            (fresh.battery, fresh.unlinked) = refresh_battery(
+            fresh.battery = refresh_battery(
                 channel,
                 index,
                 probe,
@@ -367,7 +361,7 @@ async fn probe_or_reuse_registered(
                     entry.probed_at = now;
                 }
                 if let Some(probe) = battery {
-                    (entry.probe.battery, entry.probe.unlinked) =
+                    entry.probe.battery =
                         refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
                 }
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));

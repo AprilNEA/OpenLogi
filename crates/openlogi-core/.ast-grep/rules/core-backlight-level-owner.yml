@@ -1,0 +1,22 @@
+id: core-backlight-level-owner
+language: rust
+severity: error
+message: Use openlogi_core::hid::BacklightLevel for keyboard backlight levels.
+note: BacklightState::accepts owns the device-dependent level range. Firmware codecs keep raw bytes.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/**
+rule:
+  any:
+    - kind: field_declaration
+      regex: '\bcurrent_level\s*:\s*u8\b'
+    - all:
+        - kind: enum_variant
+          regex: '^Level\s*\(\s*u8\s*\)'
+        - inside:
+            kind: enum_item
+            has:
+              kind: type_identifier
+              regex: '^BacklightChange$'
+            stopBy: end

@@ -190,6 +190,7 @@ fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
     let mut presence = presence(true, false);
     let now = Instant::now();
     let request = proto::HandoffRequest {
+        transfer_id: 1,
         devices: vec![unit_identity(KEYBOARD_UNIT)],
         ..Default::default()
     };
@@ -201,6 +202,13 @@ fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
     assert_eq!(place(now), Some(Place::Here));
     // It never came, so the desk still has it.
     assert_eq!(place(now + LATE_ARRIVAL), Some(Place::Peer(DESK)));
+
+    for cancelled in [0, 2] {
+        presence.peer_keeps(DESK, cancelled);
+        assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Here));
+    }
+    presence.peer_keeps(DESK, 1);
+    assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Peer(DESK)));
 }
 
 /// Two hosts whose inventories both list the mouse, hearing of each other in

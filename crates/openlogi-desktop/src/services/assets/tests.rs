@@ -275,7 +275,7 @@ fn resolves_old_schema_depot_on_disk() {
         asset.image_path.file_name().expect("image has a file name"),
         "front.png"
     );
-    assert_eq!((asset.png_width, asset.png_height), (100, 200));
+    assert_eq!(asset.image_size, ImageSize::new(100, 200));
     assert_eq!(asset.metadata.assignments().count(), 1);
 }
 
@@ -400,7 +400,7 @@ fn resolves_left_handed_lift_for_business_b033_ext6() {
     assert_eq!(asset.depot, depot);
     assert_eq!(asset.image_path, dir.join("front_ext_6.png"));
     assert_eq!(asset.hero_image_path, Some(dir.join("front_ext_6.png")));
-    assert_eq!((asset.png_width, asset.png_height), (860, 1256));
+    assert_eq!(asset.image_size, ImageSize::new(860, 1256));
     let mut assignments = asset.metadata.assignments();
     let back = assignments.next().expect("left-hand back button hotspot");
     assert_eq!(back.slot_name, "SLOT_NAME_BACK_BUTTON");
@@ -442,7 +442,7 @@ fn resolves_standalone_registry_model_without_synthetic_hidpp_info() {
     assert_eq!(asset.display_name, "Litra Glow");
     assert_eq!(asset.kind, Some(DeviceKind::Light));
     assert_eq!(asset.image_path, depot.join("front.png"));
-    assert_eq!((asset.png_width, asset.png_height), (396, 396));
+    assert_eq!(asset.image_size, ImageSize::new(396, 396));
 }
 
 #[test]
@@ -633,7 +633,7 @@ fn standalone_resolution_prefers_the_first_read_root() {
     let asset = resolver
         .resolve_registry_model("8c900")
         .expect("bundle asset should resolve");
-    assert_eq!((asset.png_width, asset.png_height), (10, 10));
+    assert_eq!(asset.image_size, ImageSize::new(10, 10));
     assert_eq!(
         asset.image_path,
         roots[0].path().join("litra_glow/front.png")
@@ -764,7 +764,7 @@ fn g512_in_the_shared_g513_depot_shows_its_own_name() {
         assert_eq!(asset.depot, "g513");
         assert_eq!(asset.image_path, depot.join("front_ext6.png"));
         assert_eq!(asset.hero_image_path, Some(depot.join("front_ext6.png")));
-        assert_eq!((asset.png_width, asset.png_height), (300, 100));
+        assert_eq!(asset.image_size, ImageSize::new(300, 100));
         let canvas = asset.metadata.origin().expect("G512 metadata");
         assert_eq!((canvas.width, canvas.height), (300., 100.));
     }
@@ -980,7 +980,8 @@ fn colour_variants_of_one_depot_are_remembered_apart() {
 
     assert_eq!(graphite.image_path, dir.join("side_ext_2.png"));
     assert_eq!(pale_grey.image_path, dir.join("side_ext_12.png"));
-    assert_eq!((graphite.png_width, pale_grey.png_width), (100, 200));
+    assert_eq!(graphite.image_size.unwrap().width(), 100);
+    assert_eq!(pale_grey.image_size.unwrap().width(), 200);
 }
 
 /// The C922 / StreamCam family ships `front.png` and a manifest but none of the
@@ -1032,7 +1033,7 @@ fn resolves_camera_depot_without_hotspot_metadata() {
         asset.hero_image_path.as_deref(),
         Some(asset.image_path.as_path())
     );
-    assert_eq!((asset.png_width, asset.png_height), (300, 150));
+    assert_eq!(asset.image_size, ImageSize::new(300, 150));
     assert_eq!(asset.kind, Some(DeviceKind::Camera));
     assert_eq!(asset.metadata.assignments().count(), 0);
 }
@@ -1160,7 +1161,9 @@ fn render_sizes_are_read_from_png_and_webp_headers() {
     let size_of = |bytes: &[u8]| {
         let path = root.path().join("1b909bb1-911c-42b7-bf07-b60be1655de5");
         std::fs::write(&path, bytes).expect("write render");
-        images::read_image_dimensions(&path).ok()
+        images::read_image_dimensions(&path)
+            .ok()
+            .map(|size| (size.width(), size.height()))
     };
     // Lossy: a key-frame tag and the start code, then 640 with the scale bits
     // set, and 480.
@@ -1185,7 +1188,9 @@ fn a_render_without_a_readable_size_has_none() {
     let size_of = |bytes: &[u8]| {
         let path = root.path().join("render");
         std::fs::write(&path, bytes).expect("write render");
-        images::read_image_dimensions(&path).ok()
+        images::read_image_dimensions(&path)
+            .ok()
+            .map(|size| (size.width(), size.height()))
     };
     let no_start_code = [0x30, 0x01, 0x00, 0, 0, 0, 0x80, 0x02, 0xe0, 0x01];
 
@@ -1196,6 +1201,15 @@ fn a_render_without_a_readable_size_has_none() {
     );
     assert_eq!(size_of(&webp_vp8x_header(1157, 2800)[..28]), None);
     assert_eq!(size_of(&png_header(1391, 2700)[..20]), None);
+    assert_eq!(size_of(&png_header(0, 2700)), None);
+    assert_eq!(size_of(&png_header(1391, 0)), None);
+    assert_eq!(
+        size_of(&webp_header(
+            *b"VP8 ",
+            &[0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0, 0, 0xe0, 0x01]
+        )),
+        None
+    );
     assert_eq!(size_of(&webp_header(*b"VP8 ", &no_start_code)), None);
     assert_eq!(
         size_of(&webp_header(*b"VP8L", &[0; 5])),
@@ -1299,7 +1313,7 @@ fn an_encrypted_colour_variant_is_drawn_as_the_base_model() {
         .expect("the purple G502 LIGHTSPEED resolves");
     assert_eq!(asset.image_path, dir.join("front.png"));
     assert_eq!(asset.hero_image_path, Some(dir.join("front.png")));
-    assert_eq!((asset.png_width, asset.png_height), (1391, 2700));
+    assert_eq!(asset.image_size, ImageSize::new(1391, 2700));
     let side = asset.side_view.as_ref().expect("the side view");
     assert_eq!(side.image_path, dir.join("side.png"));
     assert_eq!(
@@ -1323,6 +1337,15 @@ fn a_drawable_colour_variant_keeps_its_renders_and_metadata() {
         dir.join("58ee56b0-5ca6-4e7b-b764-2d1746094b78")
     );
     assert_eq!(first_front_marker_x(&asset), Some(535.0));
+    assert_eq!(
+        asset
+            .side_view
+            .as_ref()
+            .expect("the variant side view")
+            .image_path,
+        dir.join("642c5810-f750-48db-99b1-9dc46f750908"),
+        "a drawable depot-keyed variant must not use the base side view"
+    );
 }
 
 const G502X_PLUS_EXT2_FRONT: &str = "3253a30b-28e6-4704-85ea-a14a2e5b5df6";
@@ -1397,9 +1420,9 @@ fn a_webp_colour_variant_gets_both_views_at_their_own_size() {
         .expect("the G502 X PLUS ext2 resolves");
     let side = asset.side_view.as_ref().expect("the WebP side view");
     assert_eq!(side.image_path, dir.join(G502X_PLUS_EXT2_SIDE));
-    assert_eq!((side.png_width, side.png_height), (1157, 2800));
+    assert_eq!(side.image_size, ImageSize::new(1157, 2800).unwrap());
     assert_eq!(asset.image_path, dir.join(G502X_PLUS_EXT2_FRONT));
-    assert_eq!((asset.png_width, asset.png_height), (1662, 2800));
+    assert_eq!(asset.image_size, ImageSize::new(1662, 2800));
 }
 
 #[test]
@@ -1407,7 +1430,7 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
     let dir = tempfile::tempdir().expect("tempdir");
     let png_path = dir.path().join("late_arrival.png");
 
-    assert!(scaled_render_image(&png_path, 240, 136).is_none());
+    assert!(scaled_render_image(&png_path, ImageSize::new(240, 136).unwrap()).is_none());
 
     // - A transparent border carrying poison green RGB, so any non-premultiplied
     //   resize bleeds bright green into the silhouette edge.
@@ -1427,9 +1450,10 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
     img.save(&png_path).expect("save test png");
 
     // 240x120 is >= 200x120, so interior sharpening runs.
-    let (first_arc, dst_w, dst_h) =
-        scaled_render_image(&png_path, 240, 136).expect("scaled image built");
-    assert_eq!((dst_w, dst_h), (240, 120));
+    let (first_arc, size) = scaled_render_image(&png_path, ImageSize::new(240, 136).unwrap())
+        .expect("scaled image built");
+    assert_eq!(Some(size), ImageSize::new(240, 120));
+    let dst_w = size.width();
 
     let bgra = first_arc.as_bytes(0).expect("frame 0 BGRA bytes");
     let px_at = |x: u32, y: u32| -> [u8; 4] {
@@ -1467,18 +1491,18 @@ fn scaled_render_image_preserves_aspect_ratio_and_never_poisons_missing_files() 
     );
 
     let isolated_cache = super::images::ScaledImageCache::new();
-    let (cached_first, _, _) = isolated_cache
-        .get_or_build(&png_path, 240, 136)
+    let (cached_first, _) = isolated_cache
+        .get_or_build(&png_path, ImageSize::new(240, 136).unwrap())
         .expect("isolated first lookup");
-    let (cached_second, cached_w, cached_h) = isolated_cache
-        .get_or_build(&png_path, 240, 136)
+    let (cached_second, cached_size) = isolated_cache
+        .get_or_build(&png_path, ImageSize::new(240, 136).unwrap())
         .expect("isolated second lookup");
-    assert_eq!((cached_w, cached_h), (240, 120));
+    assert_eq!(Some(cached_size), ImageSize::new(240, 120));
     assert!(Arc::ptr_eq(&cached_first, &cached_second));
 
     isolated_cache.clear();
-    let (cached_third, _, _) = isolated_cache
-        .get_or_build(&png_path, 240, 136)
+    let (cached_third, _) = isolated_cache
+        .get_or_build(&png_path, ImageSize::new(240, 136).unwrap())
         .expect("rebuilt after cache clear");
     assert!(!Arc::ptr_eq(&cached_first, &cached_third));
 }
@@ -1490,11 +1514,11 @@ fn scaled_image_cache_survives_resolver_creation_and_reuses_decoded_source_acros
     let img = image::RgbaImage::from_pixel(400, 200, image::Rgba([200, 100, 50, 255]));
     img.save(&png_path).expect("save resize test png");
 
-    let (first_global, _, _) =
-        scaled_render_image(&png_path, 240, 136).expect("first global lookup");
+    let (first_global, _) = scaled_render_image(&png_path, ImageSize::new(240, 136).unwrap())
+        .expect("first global lookup");
     let _concurrent_resolver = AssetResolver::new();
-    let (second_global, _, _) =
-        scaled_render_image(&png_path, 240, 136).expect("second global lookup after resolver");
+    let (second_global, _) = scaled_render_image(&png_path, ImageSize::new(240, 136).unwrap())
+        .expect("second global lookup after resolver");
     assert!(
         Arc::ptr_eq(&first_global, &second_global),
         "AssetResolver::new() must not evict process-wide scaled image cache entries"
@@ -1502,12 +1526,18 @@ fn scaled_image_cache_survives_resolver_creation_and_reuses_decoded_source_acros
 
     // Dragging the Keys view window height resizes one image to many target sizes.
     let cache = super::images::ScaledImageCache::new();
-    let (_, w1, h1) = cache.get_or_build(&png_path, 200, 120).expect("size 1");
-    let (_, w2, h2) = cache.get_or_build(&png_path, 300, 180).expect("size 2");
-    let (_, w3, h3) = cache.get_or_build(&png_path, 360, 200).expect("size 3");
-    assert_eq!((w1, h1), (200, 100));
-    assert_eq!((w2, h2), (300, 150));
-    assert_eq!((w3, h3), (360, 180));
+    let (_, size1) = cache
+        .get_or_build(&png_path, ImageSize::new(200, 120).unwrap())
+        .expect("size 1");
+    let (_, size2) = cache
+        .get_or_build(&png_path, ImageSize::new(300, 180).unwrap())
+        .expect("size 2");
+    let (_, size3) = cache
+        .get_or_build(&png_path, ImageSize::new(360, 200).unwrap())
+        .expect("size 3");
+    assert_eq!(Some(size1), ImageSize::new(200, 100));
+    assert_eq!(Some(size2), ImageSize::new(300, 150));
+    assert_eq!(Some(size3), ImageSize::new(360, 180));
     assert_eq!(
         cache.decode_count(&png_path),
         1,
@@ -1527,42 +1557,52 @@ fn clear_rejects_old_worker() {
     let super::images::RequestStep::Spawn {
         ticket: old_ticket,
         display: initial_display,
-    } = cache.begin_request(&png_path, 100, 50)
+    } = cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected Spawn for cold cache");
     };
     assert!(initial_display.is_none());
-    assert!(cache.is_building_with_ticket(&png_path, 100, 50, old_ticket));
+    assert!(cache.is_building_with_ticket(&png_path, ImageSize::new(100, 50).unwrap(), old_ticket));
 
     cache.clear();
     let super::images::RequestStep::Spawn {
         ticket: replacement_ticket,
         ..
-    } = cache.begin_request(&png_path, 100, 50)
+    } = cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected Spawn for replacement after clear");
     };
     assert_ne!(old_ticket, replacement_ticket);
 
     assert!(
-        cache.run_ticket(&png_path, 100, 50, old_ticket).is_none(),
+        cache
+            .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), old_ticket)
+            .is_none(),
         "old worker from previous cache generation must be rejected"
     );
     assert!(
-        cache.is_building_with_ticket(&png_path, 100, 50, replacement_ticket),
+        cache.is_building_with_ticket(
+            &png_path,
+            ImageSize::new(100, 50).unwrap(),
+            replacement_ticket
+        ),
         "old worker must not finish or overwrite the active replacement request"
     );
     assert!(matches!(
-        cache.begin_request(&png_path, 100, 50),
+        cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap()),
         super::images::RequestStep::InFlight { .. }
     ));
 
-    let (published_arc, w, h) = cache
-        .run_ticket(&png_path, 100, 50, replacement_ticket)
+    let (published_arc, size) = cache
+        .run_ticket(
+            &png_path,
+            ImageSize::new(100, 50).unwrap(),
+            replacement_ticket,
+        )
         .expect("replacement worker publishes");
-    assert_eq!((w, h), (100, 50));
-    let super::images::RequestStep::Ready((ready_arc, _, _)) =
-        cache.begin_request(&png_path, 100, 50)
+    assert_eq!(Some(size), ImageSize::new(100, 50));
+    let super::images::RequestStep::Ready((ready_arc, _)) =
+        cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected Ready after replacement finishes");
     };
@@ -1579,18 +1619,18 @@ fn refresh_replaces_same_path_artwork() {
 
     let cache = super::images::ScaledImageCache::new();
     let super::images::RequestStep::Spawn { ticket: t1, .. } =
-        cache.begin_request(&png_path, 100, 50)
+        cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected initial Spawn");
     };
-    let (red_arc, _, _) = cache
-        .run_ticket(&png_path, 100, 50, t1)
+    let (red_arc, _) = cache
+        .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), t1)
         .expect("build red image");
     let red_bgra = red_arc.as_bytes(0).expect("red bytes");
     assert_eq!(&red_bgra[0..4], &[40, 20, 240, 255]);
 
     assert!(matches!(
-        cache.begin_request(&png_path, 100, 50),
+        cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap()),
         super::images::RequestStep::Ready(_)
     ));
 
@@ -1602,20 +1642,20 @@ fn refresh_replaces_same_path_artwork() {
     let super::images::RequestStep::Spawn {
         ticket: t2,
         display: fallback,
-    } = cache.begin_request(&png_path, 100, 50)
+    } = cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected Spawn when same-path artwork changes on disk");
     };
-    let (fb_arc, _, _) = fallback.expect("previous texture provided as non-blocking fallback");
+    let (fb_arc, _) = fallback.expect("previous texture provided as non-blocking fallback");
     assert!(Arc::ptr_eq(&fb_arc, &red_arc));
 
-    let (blue_arc, _, _) = cache
-        .run_ticket(&png_path, 100, 50, t2)
+    let (blue_arc, _) = cache
+        .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), t2)
         .expect("build refreshed blue image");
     assert!(!Arc::ptr_eq(&red_arc, &blue_arc));
 
-    let super::images::RequestStep::Ready((ready_blue, _, _)) =
-        cache.begin_request(&png_path, 100, 50)
+    let super::images::RequestStep::Ready((ready_blue, _)) =
+        cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected Ready after refresh ticket completes");
     };
@@ -1635,7 +1675,9 @@ fn fallback_cache_respects_capacity() {
         let color = u8::try_from(idx % 250).unwrap_or(0);
         let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([color, 100, 200, 255]));
         img.save(&p).expect("save fallback test png");
-        let _ = cache.get_or_build(&p, 32, 32).expect("build entry");
+        let _ = cache
+            .get_or_build(&p, ImageSize::new(32, 32).unwrap())
+            .expect("build entry");
         paths.push(p);
     }
 
@@ -1657,10 +1699,6 @@ fn fallback_cache_respects_capacity() {
 }
 
 #[test]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "test stage dimensions fit cleanly in f32"
-)]
 fn wide_card_stage_fits_keyboard_image_and_glow_to_identical_bounds() {
     // At GALLERY_CARD_MAX_W (25.3125 rem = 405 px) minus 32 px horizontal padding,
     // the card photo stage is 373 x 196 px.
@@ -1676,9 +1714,9 @@ fn wide_card_stage_fits_keyboard_image_and_glow_to_identical_bounds() {
     let img = image::RgbaImage::from_pixel(1376, 613, image::Rgba([220, 220, 220, 255]));
     img.save(&kbd_path).expect("save wide keyboard png");
 
-    let (_, dst_w, dst_h) = scaled_render_image(&kbd_path, 373, 196).expect("scaled wide kbd");
-    let image_aspect = (dst_w as f32) / (dst_h as f32);
-    let image_fit = contain_fit_bounds(stage, image_aspect);
+    let (_, size) =
+        scaled_render_image(&kbd_path, ImageSize::new(373, 196).unwrap()).expect("scaled wide kbd");
+    let image_fit = contain_fit_bounds(stage, size.aspect());
 
     assert_eq!(f32::from(image_fit.size.width), 373.0);
     assert!(
@@ -1701,7 +1739,8 @@ fn ready_image_requests_do_not_read_source() {
     let cache = super::images::ScaledImageCache::new();
     assert_eq!(cache.source_read_count(), 0);
 
-    let super::images::RequestStep::Spawn { ticket, .. } = cache.begin_request(&png_path, 100, 50)
+    let super::images::RequestStep::Spawn { ticket, .. } =
+        cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
     else {
         panic!("expected Spawn on cold cache");
     };
@@ -1711,20 +1750,20 @@ fn ready_image_requests_do_not_read_source() {
         "UI-thread begin_request must not read the source file"
     );
 
-    let (built_arc, _, _) = cache
-        .run_ticket(&png_path, 100, 50, ticket)
+    let (built_arc, _) = cache
+        .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), ticket)
         .expect("background worker builds texture");
     assert_eq!(cache.source_read_count(), 1);
     assert_eq!(cache.decode_count(&png_path), 1);
 
     std::fs::remove_file(&png_path).expect("remove source file after texture is cached");
     for _ in 0..8 {
-        let super::images::RequestStep::Ready((hit_arc, w, h)) =
-            cache.begin_request(&png_path, 100, 50)
+        let super::images::RequestStep::Ready((hit_arc, size)) =
+            cache.begin_request(&png_path, ImageSize::new(100, 50).unwrap())
         else {
             panic!("expected Ready cache hit without touching disk");
         };
-        assert_eq!((w, h), (100, 50));
+        assert_eq!(Some(size), ImageSize::new(100, 50));
         assert!(Arc::ptr_eq(&built_arc, &hit_arc));
     }
     assert_eq!(

@@ -20,7 +20,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::Envelope;
 use openlogi_flow::generated as proto;
-use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
+use openlogi_flow::negotiation::PROTOCOL_RANGE;
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::{
     LinkState, PeerConfig, SessionManager, SessionManagerError, SessionPolicy, TrustedInitialState,
@@ -30,11 +30,12 @@ use openlogi_flow::transport::{
     FlowEndpoint, IncomingRpc, MachineIdentity, PeerTrust, TransportError,
 };
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::devices::InventoryDevice;
+use super::handoff::TransferId;
 use super::identity::{self, IdentityLoadError};
 use super::pointer::{PointerThread, PointerWaker};
 use crate::observable::ObservableState;
@@ -78,7 +79,7 @@ enum Event {
         envelope: Envelope,
     },
     Sent {
-        transfer_id: u64,
+        transfer_id: TransferId,
         report: SendReport,
     },
 }
@@ -237,11 +238,9 @@ impl FlowRuntime {
         let crossings = crossings_tx.clone();
         // Through the actor, not straight to the observable: the thread of a
         // generation that fails to start can answer after the next one's.
-        let (found_tx, pointer_found) = oneshot::channel();
-        let pointer = PointerThread::start(probe, crossings_tx, move |found| {
-            let _ = found_tx.send(found);
-        })
-        .map_err(FlowRuntimeError::Pointer)?;
+        let (sees_edges_tx, sees_edges) = watch::channel(false);
+        let pointer = PointerThread::start(probe, crossings_tx, sees_edges_tx)
+            .map_err(FlowRuntimeError::Pointer)?;
         let waker = pointer.waker();
 
         let mut writers = Vec::with_capacity(peer_keys.len());
@@ -266,7 +265,7 @@ impl FlowRuntime {
                 events: events_rx,
                 events_tx: events_tx.clone(),
                 crossings: crossings_rx,
-                pointer_found,
+                sees_edges,
                 stop: stop_rx.clone(),
             },
         );
@@ -398,8 +397,8 @@ pub(super) fn bind(
 
 pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) -> proto::Hello {
     proto::Hello {
-        proto_min: PROTOCOL_MIN,
-        proto_max: PROTOCOL_MAX,
+        proto_min: PROTOCOL_RANGE.min(),
+        proto_max: PROTOCOL_RANGE.max(),
         public_key: local_key.as_bytes().to_vec(),
         machine_name: machine_name(),
         platform: platform().into(),
@@ -410,7 +409,10 @@ pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) ->
 }
 
 fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRuntimeError> {
-    let record = MdnsRecord::new(endpoint.public_key(), PROTOCOL_MIN, PROTOCOL_MAX)?;
+    let record = MdnsRecord {
+        public_key: endpoint.public_key(),
+        protocols: PROTOCOL_RANGE,
+    };
     let port = endpoint.local_addr()?.port();
     match MdnsAdvertiser::start(record, port) {
         Ok(advertiser) => Ok(Some(advertiser)),
@@ -422,7 +424,7 @@ fn advertise(endpoint: &FlowEndpoint) -> Result<Option<MdnsAdvertiser>, FlowRunt
 }
 
 fn browse() -> Option<Arc<dyn CandidateSource>> {
-    match MdnsCandidateSource::browse(PROTOCOL_MIN, PROTOCOL_MAX) {
+    match MdnsCandidateSource::browse(PROTOCOL_RANGE) {
         Ok(browser) => Some(Arc::new(browser)),
         Err(error) => {
             warn!(%error, "Flow mDNS browsing is unavailable; only manual addresses work");

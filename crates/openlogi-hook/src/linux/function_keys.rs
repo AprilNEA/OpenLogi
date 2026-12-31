@@ -24,7 +24,7 @@ const MODIFIERS: [KeyCode; 8] = [
 pub(super) struct FunctionKeys {
     /// One bit per entry of [`MODIFIERS`].
     modifiers: u8,
-    held: Vec<(KeyCode, u16)>,
+    held: Vec<(KeyCode, FunctionKey)>,
 }
 
 impl FunctionKeys {
@@ -43,13 +43,13 @@ impl FunctionKeys {
             }
             return None;
         }
-        let keycode = function_key(key)?.keycode();
+        let function_key = function_key(key)?;
         self.held.retain(|(held, _)| *held != key);
         if pressed {
-            self.held.push((key, keycode));
+            self.held.push((key, function_key));
         }
         Some(KeyEvent {
-            keycode,
+            key: function_key,
             pressed,
             modifiers: self.modifiers(),
         })
@@ -61,8 +61,8 @@ impl FunctionKeys {
         let modifiers = self.modifiers();
         self.held
             .drain(..)
-            .map(|(_, keycode)| KeyEvent {
-                keycode,
+            .map(|(_, key)| KeyEvent {
+                key,
                 pressed: false,
                 modifiers,
             })
@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(
             released,
             [KeyEvent {
-                keycode: FunctionKey::F1.keycode(),
+                key: FunctionKey::F1,
                 pressed: false,
                 modifiers: KeyModifiers::default(),
             }],

@@ -15,7 +15,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::device::{default_true, is_true};
+use super::default_true;
+use super::device::is_true;
 use crate::device_order::PhysicalDeviceKey;
 
 /// Key in `peer_channels` that names this machine's own Easy-Switch slot.

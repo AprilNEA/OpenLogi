@@ -379,20 +379,8 @@ impl CidReportingChange {
 pub struct CidReportingChangeEcho {
     /// Control ID whose reporting state was changed.
     pub cid: ControlId,
-    /// Echoed temporary diversion state when changed.
-    pub diverted: Option<bool>,
-    /// Echoed persistent diversion state when changed.
-    pub persistently_diverted: Option<bool>,
-    /// Echoed force raw XY state when changed.
-    pub force_raw_xy: Option<bool>,
-    /// Echoed raw XY state when changed.
-    pub raw_xy: Option<bool>,
-    /// Echoed remap target, or `None` when the request kept the current remap.
-    pub remap: Option<ControlId>,
-    /// Echoed analytics key event state when changed.
-    pub analytics_key_events: Option<bool>,
-    /// Echoed raw wheel state when changed.
-    pub raw_wheel: Option<bool>,
+    /// Changes echoed by the device; absent fields kept their previous values.
+    pub change: CidReportingChange,
 }
 
 impl CidReportingChangeEcho {
@@ -400,15 +388,17 @@ impl CidReportingChangeEcho {
         let remap = ControlId::from_payload(&payload[3..=4]);
         Self {
             cid: ControlId::from_payload(&payload[0..=1]),
-            diverted: (payload[2] & (1 << 1) != 0).then_some(payload[2] & (1 << 0) != 0),
-            persistently_diverted: (payload[2] & (1 << 3) != 0)
-                .then_some(payload[2] & (1 << 2) != 0),
-            raw_xy: (payload[2] & (1 << 5) != 0).then_some(payload[2] & (1 << 4) != 0),
-            force_raw_xy: (payload[2] & (1 << 7) != 0).then_some(payload[2] & (1 << 6) != 0),
-            remap: (remap.0 != 0).then_some(remap),
-            analytics_key_events: (payload[5] & (1 << 1) != 0)
-                .then_some(payload[5] & (1 << 0) != 0),
-            raw_wheel: (payload[5] & (1 << 3) != 0).then_some(payload[5] & (1 << 2) != 0),
+            change: CidReportingChange {
+                diverted: (payload[2] & (1 << 1) != 0).then_some(payload[2] & (1 << 0) != 0),
+                persistently_diverted: (payload[2] & (1 << 3) != 0)
+                    .then_some(payload[2] & (1 << 2) != 0),
+                raw_xy: (payload[2] & (1 << 5) != 0).then_some(payload[2] & (1 << 4) != 0),
+                force_raw_xy: (payload[2] & (1 << 7) != 0).then_some(payload[2] & (1 << 6) != 0),
+                remap: (remap.0 != 0).then_some(remap),
+                analytics_key_events: (payload[5] & (1 << 1) != 0)
+                    .then_some(payload[5] & (1 << 0) != 0),
+                raw_wheel: (payload[5] & (1 << 3) != 0).then_some(payload[5] & (1 << 2) != 0),
+            },
         }
     }
 }

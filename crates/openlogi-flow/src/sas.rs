@@ -54,12 +54,6 @@ impl TryFrom<&[u8]> for PublicKey {
 pub struct SessionNonce([u8; 16]);
 
 impl SessionNonce {
-    /// Creates a session nonce from its canonical 16-byte representation.
-    #[must_use]
-    pub const fn new(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
     /// Draws a session nonce from the operating system's secure generator.
     pub fn random() -> Result<Self, RandomError> {
         random_bytes().map(Self)
@@ -69,20 +63,6 @@ impl SessionNonce {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
-    }
-}
-
-impl From<[u8; 16]> for SessionNonce {
-    fn from(value: [u8; 16]) -> Self {
-        Self::new(value)
-    }
-}
-
-impl TryFrom<&[u8]> for SessionNonce {
-    type Error = FixedBytesError;
-
-    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
-        fixed(value).map(Self)
     }
 }
 
@@ -209,18 +189,6 @@ impl FixedBytesError {
     const fn new(expected: usize, actual: usize) -> Self {
         Self { expected, actual }
     }
-
-    /// Returns the required byte count.
-    #[must_use]
-    pub const fn expected(self) -> usize {
-        self.expected
-    }
-
-    /// Returns the supplied byte count.
-    #[must_use]
-    pub const fn actual(self) -> usize {
-        self.actual
-    }
 }
 
 /// The operating system's secure random generator failed.
@@ -231,14 +199,6 @@ pub struct RandomError;
 /// A six-decimal-digit Flow short authentication string.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SasCode(u32);
-
-impl SasCode {
-    /// In the range `0..1_000_000`.
-    #[must_use]
-    pub const fn value(self) -> u32 {
-        self.0
-    }
-}
 
 impl fmt::Display for SasCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

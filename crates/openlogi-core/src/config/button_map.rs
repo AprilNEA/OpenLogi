@@ -9,6 +9,7 @@ use std::marker::PhantomData;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 
+use crate::app::AppProfileKey;
 use crate::binding::ButtonId;
 
 pub(super) fn deserialize_button_map<'de, D, V>(
@@ -23,12 +24,12 @@ where
 
 pub(super) fn deserialize_button_maps_by_app<'de, D, V>(
     deserializer: D,
-) -> Result<BTreeMap<String, BTreeMap<ButtonId, V>>, D::Error>
+) -> Result<BTreeMap<AppProfileKey, BTreeMap<ButtonId, V>>, D::Error>
 where
     D: Deserializer<'de>,
     V: Deserialize<'de>,
 {
-    let maps = BTreeMap::<String, ButtonMap<V>>::deserialize(deserializer)?;
+    let maps = BTreeMap::<AppProfileKey, ButtonMap<V>>::deserialize(deserializer)?;
     Ok(maps.into_iter().map(|(app, map)| (app, map.0)).collect())
 }
 

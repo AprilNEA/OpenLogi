@@ -1,14 +1,14 @@
 use std::sync::PoisonError;
 
 use core_graphics::event::{CGEventFlags, CGEventType, EventField};
-use openlogi_core::binding::{KeyboardUsage, Shortcut};
+use openlogi_core::binding::{KeyboardUsage, Modifiers, Shortcut};
 
 use super::{
     HELD_KEY_PRESSES, KeyEdge, TYPED_TEXT_KEYS, held_key_event, key_event, keystroke,
     needs_arrow_flags, post_key, text_events, typed_text_key,
 };
 use crate::inject::macos::{combo, event::posted, virtual_keyboard::FakeVirtualKeyboard};
-use crate::inject::{HeldKey, HeldModifiers, KeyPhase};
+use crate::inject::{HeldKey, KeyPhase};
 
 const NONE: CGEventFlags = CGEventFlags::CGEventFlagNull;
 const COMMAND: CGEventFlags = CGEventFlags::CGEventFlagCommand;
@@ -128,7 +128,7 @@ fn edges(edges: &[KeyEdge]) -> Vec<(i64, Edge, CGEventFlags)> {
 #[test]
 fn space_shortcut_presses_control_as_a_key_and_flags_the_arrow_like_a_keyboard() {
     assert!(needs_arrow_flags(0x7c, CONTROL | FN));
-    let events = keystroke(0x7c, CONTROL | FN, HeldModifiers::default()).expect("keyboard events");
+    let events = keystroke(0x7c, CONTROL | FN, Modifiers::empty()).expect("keyboard events");
     assert_eq!(
         edges(&events),
         [
@@ -145,7 +145,7 @@ fn space_shortcut_presses_control_as_a_key_and_flags_the_arrow_like_a_keyboard()
 #[test]
 fn a_custom_arrow_shortcut_flags_the_arrow_like_a_keyboard() {
     assert!(needs_arrow_flags(0x7b, CONTROL));
-    let events = keystroke(0x7b, CONTROL, HeldModifiers::default()).expect("keyboard events");
+    let events = keystroke(0x7b, CONTROL, Modifiers::empty()).expect("keyboard events");
     assert_eq!(
         edges(&events),
         [
@@ -160,8 +160,7 @@ fn a_custom_arrow_shortcut_flags_the_arrow_like_a_keyboard() {
 #[test]
 fn keystroke_nests_several_modifiers_and_flags_only_arrows_as_numeric_pad() {
     assert!(!needs_arrow_flags(0x14, COMMAND | SHIFT));
-    let events =
-        keystroke(0x14, COMMAND | SHIFT, HeldModifiers::default()).expect("keyboard events");
+    let events = keystroke(0x14, COMMAND | SHIFT, Modifiers::empty()).expect("keyboard events");
     assert_eq!(
         edges(&events),
         [
@@ -179,7 +178,7 @@ fn keystroke_nests_several_modifiers_and_flags_only_arrows_as_numeric_pad() {
 /// Switcher open (#2178).
 #[test]
 fn a_shortcut_releases_every_modifier_it_presses() {
-    let events = keystroke(0x30, COMMAND, HeldModifiers::default()).expect("keyboard events");
+    let events = keystroke(0x30, COMMAND, Modifiers::empty()).expect("keyboard events");
     assert_eq!(
         edges(&events),
         [
@@ -189,8 +188,7 @@ fn a_shortcut_releases_every_modifier_it_presses() {
             (0x37, Flags, NONE),
         ]
     );
-    let events =
-        keystroke(0x30, CONTROL | SHIFT, HeldModifiers::default()).expect("keyboard events");
+    let events = keystroke(0x30, CONTROL | SHIFT, Modifiers::empty()).expect("keyboard events");
     assert_eq!(
         edges(&events),
         [
@@ -206,8 +204,8 @@ fn a_shortcut_releases_every_modifier_it_presses() {
 
 #[test]
 fn keystroke_leaves_shared_held_modifiers_down() {
-    let mut held = HeldModifiers::default();
-    held.set(HeldKey::Control, true);
+    let mut held = Modifiers::empty();
+    held.set(Modifiers::CONTROL, true);
     let events = keystroke(0x7c, CONTROL | FN, held).expect("keyboard events");
     assert_eq!(
         edges(&events),
@@ -222,9 +220,9 @@ fn keystroke_leaves_shared_held_modifiers_down() {
 /// shortcut.
 #[test]
 fn keystroke_lifts_held_modifiers_the_shortcut_does_not_use() {
-    let mut held = HeldModifiers::default();
-    held.set(HeldKey::Control, true);
-    held.set(HeldKey::Shift, true);
+    let mut held = Modifiers::empty();
+    held.set(Modifiers::CONTROL, true);
+    held.set(Modifiers::SHIFT, true);
     let events = keystroke(0x7c, CONTROL | FN, held).expect("keyboard events");
     assert_eq!(
         edges(&events),
@@ -236,8 +234,8 @@ fn keystroke_lifts_held_modifiers_the_shortcut_does_not_use() {
         ]
     );
 
-    let mut held = HeldModifiers::default();
-    held.set(HeldKey::Shift, true);
+    let mut held = Modifiers::empty();
+    held.set(Modifiers::SHIFT, true);
     let events = keystroke(0x7c, CONTROL | FN, held).expect("keyboard events");
     assert_eq!(
         edges(&events),
@@ -255,7 +253,7 @@ fn keystroke_lifts_held_modifiers_the_shortcut_does_not_use() {
 /// The hook skips OpenLogi's own key edges only by their tag.
 #[test]
 fn every_keystroke_edge_carries_the_synthetic_tag() {
-    for edge in keystroke(0x7b, CONTROL | FN, HeldModifiers::default()).expect("keyboard events") {
+    for edge in keystroke(0x7b, CONTROL | FN, Modifiers::empty()).expect("keyboard events") {
         assert_eq!(
             edge.event
                 .get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA),
@@ -266,7 +264,7 @@ fn every_keystroke_edge_carries_the_synthetic_tag() {
 
 #[test]
 fn held_edges_carry_the_aggregate_modifier_state() {
-    let mut modifiers = HeldModifiers::default();
+    let mut modifiers = Modifiers::empty();
     let (_, flags) = held_key_event(HeldKey::Command, KeyPhase::Down, &mut modifiers)
         .expect("Command has a macOS virtual-key mapping");
     assert!(flags.contains(CGEventFlags::CGEventFlagCommand));

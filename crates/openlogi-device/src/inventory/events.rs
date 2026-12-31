@@ -44,12 +44,12 @@ use hidpp::feature::fn_inversion::{
 };
 use hidpp::feature::hires_wheel::{self, HiResWheelEvent};
 use hidpp::feature::lock_key_state::{LockKeyStateFeature, LockKeys};
-use hidpp::feature::multi_platform::PlatformChange;
 use hidpp::feature::unified_battery::BatteryEvent;
 use hidpp::feature::wireless_device_status::WirelessDeviceStatusEvent;
 use hidpp::protocol::{v10, v20};
 use hidpp::receiver::{bolt, unifying};
 use openlogi_core::device::LockKey;
+use openlogi_core::hid::BacklightLevel;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -122,7 +122,7 @@ pub struct BacklightUpdate {
     /// HID++ device index that emitted the event.
     pub device_index: u8,
     /// Current backlight level.
-    pub current_level: u8,
+    pub current_level: BacklightLevel,
     /// Number of selectable backlight levels, including zero.
     pub levels: u8,
     /// Whether the backlight is lit, so the indicator should show.
@@ -133,7 +133,7 @@ impl BacklightUpdate {
     fn from_info(device_index: u8, info: BacklightInfoUpdate) -> Self {
         Self {
             device_index,
-            current_level: info.current_level,
+            current_level: BacklightLevel::new(info.current_level),
             levels: info.nb_levels,
             visible: !matches!(
                 info.status,
@@ -435,9 +435,7 @@ impl EventFeatureIndices {
         }
         // Logi Options+ takes every unsolicited `0x4531` report for a platform
         // change, whatever its function.
-        if self.multi_platform == Some(header.feature_index)
-            && PlatformChange::decode(&payload).is_some()
-        {
+        if self.multi_platform == Some(header.feature_index) {
             return Some(HidppEventSource::MultiPlatform);
         }
         // Only the report's function is trusted. Options+ reads byte 0 as the
@@ -1489,7 +1487,7 @@ mod tests {
             *backlights.borrow(),
             Some(BacklightUpdate {
                 device_index: 1,
-                current_level: 4,
+                current_level: 4.into(),
                 levels: 8,
                 visible: true,
             })
@@ -1834,7 +1832,7 @@ mod tests {
         let mut backlights = receiver.backlights();
         let update = |current_level| BacklightUpdate {
             device_index: 2,
-            current_level,
+            current_level: BacklightLevel::new(current_level),
             levels: 8,
             visible: true,
         };

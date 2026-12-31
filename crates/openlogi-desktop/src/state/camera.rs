@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use openlogi_camera::{CameraControl, StreamMode};
+use openlogi_camera::{CameraControl, CameraId, StreamMode, VideoSize};
 use openlogi_core::config::CameraStreamMode;
 
 use super::events::StateEvents;
@@ -82,7 +82,7 @@ impl AppState {
         control: CameraControl,
         value: i32,
     ) -> StateEvents {
-        self.commit_camera_entry(config_key, control.name(), value);
+        self.commit_camera_entries(config_key, [(control.name(), value)]);
         StateEvent::CameraChanged.into()
     }
     /// Persist a camera auto toggle for `config_key` (stored as 0/1).
@@ -92,7 +92,7 @@ impl AppState {
         toggle: openlogi_camera::AutoToggle,
         on: bool,
     ) -> StateEvents {
-        self.commit_camera_entry(config_key, toggle.name(), i32::from(on));
+        self.commit_camera_entries(config_key, [(toggle.name(), i32::from(on))]);
         StateEvent::CameraChanged.into()
     }
     /// Not checked against what the camera offers: that needs the device, so the
@@ -101,8 +101,7 @@ impl AppState {
     pub fn camera_stream_mode(&self, config_key: &str) -> Option<StreamMode> {
         let saved = self.config.camera_stream_mode(config_key)?;
         Some(StreamMode {
-            width: saved.width.get(),
-            height: saved.height.get(),
+            size: VideoSize::new(saved.width.get(), saved.height.get()),
             fps: saved.fps.get(),
         })
     }
@@ -120,8 +119,8 @@ impl AppState {
             return StateEvents::none();
         }
         let (Some(width), Some(height), Some(fps)) = (
-            NonZeroU32::new(mode.width),
-            NonZeroU32::new(mode.height),
+            NonZeroU32::new(mode.size.width),
+            NonZeroU32::new(mode.size.height),
             NonZeroU32::new(mode.fps),
         ) else {
             return StateEvents::none();
@@ -141,17 +140,32 @@ impl AppState {
         autos: &[(openlogi_camera::AutoToggle, bool)],
         values: &[(CameraControl, i32)],
     ) -> StateEvents {
-        for (toggle, on) in autos {
-            self.commit_camera_entry(config_key, toggle.name(), i32::from(*on));
-        }
-        for (control, value) in values {
-            self.commit_camera_entry(config_key, control.name(), *value);
-        }
+        self.commit_camera_entries(
+            config_key,
+            autos
+                .iter()
+                .map(|(toggle, on)| (toggle.name(), i32::from(*on)))
+                .chain(
+                    values
+                        .iter()
+                        .map(|(control, value)| (control.name(), *value)),
+                ),
+        );
         StateEvent::CameraChanged.into()
     }
-    fn commit_camera_entry(&mut self, config_key: &str, name: &str, value: i32) {
+    fn commit_camera_entries<'a>(
+        &mut self,
+        config_key: &str,
+        entries: impl IntoIterator<Item = (&'a str, i32)>,
+    ) {
+        let mut entries = entries.into_iter().peekable();
+        if entries.peek().is_none() {
+            return;
+        }
         let mut controls = self.config.camera_controls(config_key).unwrap_or_default();
-        controls.0.insert(name.to_string(), value);
+        controls
+            .0
+            .extend(entries.map(|(name, value)| (name.to_owned(), value)));
         self.config
             .edit(|config| config.set_camera_controls(config_key, controls));
         self.persist_config("camera controls");
@@ -161,7 +175,7 @@ impl AppState {
     /// [`DeviceRecord::inventory_key`](super::DeviceRecord::inventory_key), so two
     /// serial-less same-model units honestly share one settings bag rather than
     /// risk cross-assigning on port moves.
-    pub fn migrate_legacy_camera_key(&mut self, config_key: &str, capture_id: &str) {
+    pub fn migrate_legacy_camera_key(&mut self, config_key: &str, capture_id: &CameraId) {
         if self.camera_key_has_settings(config_key) {
             return;
         }

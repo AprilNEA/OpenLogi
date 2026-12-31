@@ -73,8 +73,8 @@ use openlogi_hid::{
 };
 use openlogi_ipc::transport;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentSnapshot, AgentStatus,
-    BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
+    ActionRingCommandError, ActionRingInvocation, ActionRingSessionId, Agent, AgentSnapshot,
+    AgentStatus, BacklightObservation, ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget,
     FlowPairingCommandError, ForegroundApps, FoundDevice, Generation, Identity, InventoryHealth,
     LockKeyChange, LockKeyObservation, MonitorEvent, NoticeKind, NoticeObservation, OBSERVE_HOLD,
     Observation, PROTOCOL_VERSION, PairingCommandError, PairingFailure, PairingPhase,
@@ -513,7 +513,7 @@ impl State {
     /// deduplicated shape the real agent publishes.
     fn foreground(&self) -> ForegroundApps {
         let app = |(id, name): (&str, &str)| ForegroundApp {
-            id: id.to_string(),
+            id: id.into(),
             display_name: name.to_string(),
         };
         let elapsed = self.clock.elapsed().as_secs() / FOREGROUND_SWITCH_PERIOD.as_secs();
@@ -1029,7 +1029,7 @@ impl Agent for MockAgent {
     async fn action_ring_hover(
         self,
         _: Context,
-        _session_id: u64,
+        _session_id: ActionRingSessionId,
         _slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
@@ -1038,13 +1038,13 @@ impl Agent for MockAgent {
     async fn action_ring_activate(
         self,
         _: Context,
-        _session_id: u64,
+        _session_id: ActionRingSessionId,
         _slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }
 
-    async fn action_ring_cancel(self, _: Context, _session_id: u64) {}
+    async fn action_ring_cancel(self, _: Context, _session_id: ActionRingSessionId) {}
 
     async fn set_dpi(self, _: Context, route: DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
         let mut state = self.state.lock().await;
@@ -1566,7 +1566,7 @@ impl Agent for MockAgent {
     async fn action_ring_unhover(
         self,
         _: Context,
-        _session_id: u64,
+        _session_id: ActionRingSessionId,
     ) -> Result<(), ActionRingCommandError> {
         Err(ActionRingCommandError::SessionNotFound)
     }

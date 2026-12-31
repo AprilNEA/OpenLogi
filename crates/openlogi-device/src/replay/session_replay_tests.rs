@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use openlogi_core::binding::ButtonId;
@@ -12,7 +12,7 @@ use super::{
     ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
     ReplayChannel, ReplayNode, ReplayResponseBarrier, ReplayTopology,
 };
-use crate::session::gesture::CaptureSpec;
+use crate::session::gesture::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::{
     CaptureChannelSlot, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, CapturedInput, ChannelRegistry, DeviceIoGate, DeviceIoSignal, DeviceRoute,
@@ -62,7 +62,11 @@ async fn gesture_capture_replay_restores_original_reporting_on_normal_shutdown()
     let capture = run_capture_session(
         replay.route.clone(),
         CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
+            controls: vec![CapturedControl {
+                cid: reprog_controls::ControlId(GESTURE_CID),
+                button: ButtonId::GestureButton,
+                role: CaptureRole::Source,
+            }],
             ..CaptureSpec::default()
         },
         host,
@@ -207,7 +211,11 @@ async fn keyboard_capture_replay_hands_back_a_g_key_row_whose_release_failed() {
     let (wanted_tx, wanted) = watch::channel(g_row(true));
     let (sink, _captured) = mpsc::unbounded_channel();
     let (_shutdown, host) = replay.host(sink);
-    let capture = run_keyboard_capture_session(replay.route.clone(), wanted, host);
+    let capture = Box::pin(run_keyboard_capture_session(
+        replay.route.clone(),
+        wanted,
+        host,
+    ));
     let hand_back = async {
         replay.wireless_lookup.request_written().await;
         wanted_tx.send_replace(g_row(false));
@@ -369,7 +377,11 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                     run_capture_session(
                         replay.route.clone(),
                         CaptureSpec {
-                            divert_gesture_sources: vec![cid],
+                            controls: vec![CapturedControl {
+                                cid: reprog_controls::ControlId(cid),
+                                button: ButtonId::GestureButton,
+                                role: CaptureRole::Source,
+                            }],
                             ..CaptureSpec::default()
                         },
                         host,
@@ -401,7 +413,11 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
     let capture = run_capture_session(
         replay.route.clone(),
         CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
+            controls: vec![CapturedControl {
+                cid: reprog_controls::ControlId(GESTURE_CID),
+                button: ButtonId::GestureButton,
+                role: CaptureRole::Source,
+            }],
             ..CaptureSpec::default()
         },
         host,
@@ -804,9 +820,10 @@ fn keyboard_keys(cids: &[u16]) -> KeyboardWanted {
     KeyboardWanted {
         controls: cids
             .iter()
-            .map(|&cid| (cid, ButtonId::control(cid)))
+            .copied()
+            .map(reprog_controls::ControlId)
             .collect(),
-        grid: BTreeMap::new(),
+        grid: BTreeSet::new(),
         gaming: GamingWanted::default(),
     }
 }

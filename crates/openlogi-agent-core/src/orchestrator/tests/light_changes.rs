@@ -59,13 +59,7 @@ fn with_glow(config: Config) -> Orchestrator {
 }
 
 fn settings(enabled: bool, brightness_percent: u8, temperature_kelvin: u16) -> LightSettings {
-    LightSettings {
-        enabled,
-        auto_camera: false,
-        brightness_percent,
-        temperature_kelvin: Some(temperature_kelvin),
-        color: None,
-    }
+    LightSettings::new(enabled, brightness_percent, Some(temperature_kelvin))
 }
 
 fn config_with(light: LightSettings) -> Config {
@@ -127,7 +121,7 @@ fn a_change_on_the_light_stands_in_for_the_saved_setting() {
             state: state(false, 135, 5000),
             changed_on_light: ChangedOnLight {
                 enabled: Some(false),
-                brightness_percent: Some(50),
+                brightness_percent: Some(openlogi_core::hid::Percent::clamped(50)),
                 temperature_kelvin: Some(5000),
             },
         }]
@@ -145,7 +139,7 @@ fn only_the_controls_changed_on_the_light_are_kept() {
     assert_eq!(
         changed_on_light(&orch),
         ChangedOnLight {
-            brightness_percent: Some(50),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(50)),
             ..ChangedOnLight::default()
         }
     );
@@ -171,7 +165,7 @@ fn a_state_an_openlogi_write_read_back_is_published_and_keeps_the_change() {
             route: route(),
             state: state(true, 135, 5000),
             changed_on_light: ChangedOnLight {
-                brightness_percent: Some(50),
+                brightness_percent: Some(openlogi_core::hid::Percent::clamped(50)),
                 ..ChangedOnLight::default()
             },
         }]
@@ -275,7 +269,11 @@ fn a_gui_write_of_a_control_not_changed_on_the_light_takes_nothing() {
     let changed = changed_on_light(&orch);
     assert_eq!(changed.temperature_kelvin, Some(5000));
     assert_eq!(
-        writing(&mut orch, &route(), LightCommand::BrightnessPercent(70)),
+        writing(
+            &mut orch,
+            &route(),
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(70))
+        ),
         None
     );
     assert_eq!(changed_on_light(&orch), changed);
@@ -299,7 +297,7 @@ fn a_gui_write_takes_only_the_control_it_sets() {
     assert_eq!(
         writing(&mut orch, &route(), LightCommand::BrightnessNative(200)),
         Some(taken(ChangedOnLight {
-            brightness_percent: Some(50),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(50)),
             ..ChangedOnLight::default()
         }))
     );
@@ -334,7 +332,14 @@ fn a_gui_write_takes_only_the_control_it_sets() {
     assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(changed_on_light(&orch), ChangedOnLight::default());
     orch.light_changed(&route(), change(state(true, 135, 4000), false, true, false));
-    assert!(writing(&mut orch, &route(), LightCommand::BrightnessPercent(70)).is_some());
+    assert!(
+        writing(
+            &mut orch,
+            &route(),
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(70))
+        )
+        .is_some()
+    );
     assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(
         writing(&mut orch, &route(), LightCommand::Power(true)),
@@ -372,13 +377,16 @@ fn a_failed_gui_write_puts_back_only_what_no_newer_change_replaced() {
         "the change announced during the write is newer than the one taken"
     );
 
-    let Some(brightness) = orch.light_writing(&route(), LightCommand::BrightnessPercent(80)) else {
+    let Some(brightness) = orch.light_writing(
+        &route(),
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(80)),
+    ) else {
         panic!("the pressed brightness is taken");
     };
     orch.light_changed(&route(), change(state(false, 60, 6000), false, true, false));
     orch.light_write_failed(brightness);
     let newer = ChangedOnLight {
-        brightness_percent: Some(17),
+        brightness_percent: Some(openlogi_core::hid::Percent::clamped(17)),
         temperature_kelvin: Some(6000),
         ..pressed
     };
@@ -390,7 +398,7 @@ fn a_failed_gui_write_puts_back_only_what_no_newer_change_replaced() {
 
     let taken: Vec<_> = [
         LightCommand::Power(true),
-        LightCommand::BrightnessPercent(80),
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(80)),
         LightCommand::TemperatureKelvin(4000),
     ]
     .into_iter()
@@ -422,7 +430,7 @@ fn a_failed_gui_write_puts_the_change_back_after_the_light_went_offline() {
     assert_eq!(
         orch.effective_light_settings(KEY)
             .map(|light| light.brightness_percent),
-        Some(50)
+        Some(openlogi_core::hid::Percent::clamped(50))
     );
 }
 
@@ -452,7 +460,7 @@ fn a_reload_during_a_gui_write_replaces_what_the_write_took() {
     assert_eq!(
         orch.effective_light_settings(KEY)
             .map(|light| light.brightness_percent),
-        Some(70),
+        Some(openlogi_core::hid::Percent::clamped(70)),
         "the reconnect writes the edit"
     );
 }
@@ -533,7 +541,7 @@ async fn a_snapshot_published_during_a_gui_write_no_longer_offers_the_old_change
         changed_on_light(&*orch.lock().await),
         ChangedOnLight {
             enabled: Some(false),
-            brightness_percent: Some(17),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(17)),
             temperature_kelvin: Some(5000),
         },
         "a change the light announced during the write stands"
@@ -649,6 +657,7 @@ fn brightness_changed_on_light(orch: &Orchestrator) -> Option<u8> {
         .changed_on_light
         .get(KEY)
         .and_then(|changed| changed.brightness_percent)
+        .map(openlogi_core::hid::Percent::into_inner)
 }
 
 fn writes_brightness(percent: u8) -> Vec<LightWrite> {

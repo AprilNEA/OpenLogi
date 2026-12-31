@@ -151,7 +151,7 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `typos` | `typos --config .config/typos.toml .` | any (needs `typos`; included in the devenv shell) |
 | `ast-grep` | `ast-grep scan`, then `ast-grep scan .github` | any (needs `ast-grep`; included in the devenv shell). The single-source-of-truth guards stored with their owners and registered in root `sgconfig.yml` |
 | `publish closure` | `cargo xtask release check-publish` | any |
-| `shell` | `git ls-files -z \| xargs -0 shfmt -f` piped into `xargs shellcheck` and `xargs shfmt -d` | any (needs `shellcheck` + `shfmt`; both are in the devenv shell) |
+| `shell` | `git ls-files -z \| xargs -0 shfmt -f` piped into `xargs shellcheck` and `xargs shfmt -d`, then `sh packaging/linux/tests/install-smoke.sh` | Unix (needs `shellcheck`, `shfmt`, and `dash`; shellcheck and shfmt are in the devenv shell) |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **Linux** is the CI job. Host clippy on macOS/Windows compiles a different `cfg` |
 | `MSRV (cargo check, <os>)` | `RUSTUP_TOOLCHAIN=<rust-version> cargo check --workspace --all-targets` | macOS and Linux. `<rust-version>` is `rust-version` in the root `Cargo.toml` |
 | `rustdoc (non-GUI crates)` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay` | any |
@@ -161,8 +161,8 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `cargo-deny` | `cargo deny --config .cargo/deny.toml --all-features --manifest-path crates/openlogi/Cargo.toml check` | any (needs `cargo-deny`; `nix run nixpkgs#cargo-deny -- …` also works) |
 | `clippy (windows)` | `cargo clippy --workspace --all-targets -- -D warnings` | **Windows**. Elsewhere: `devenv tasks run openlogi:check-windows` (ring-free subset, not the full workspace) |
 | `clippy (macos)` | `cargo clippy --workspace --all-targets -- -D warnings` | **macOS** only. CI runs it on Apple Silicon; it is the one job that lints the macOS `cfg` (`tests (macos)` compiles it, without clippy), and no other host can reproduce it |
-| `wasm (portable crates)` | `cargo check -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
-| `lean proofs` | `cargo xtask ci lean`, which runs `lake exe cache get`, `lake build --wfail`, `lake lint`, and `lake check` in `proofs/`. CI runs it only when a file other than Markdown changes in `proofs/`. It checks the Lean models, so it does not notice a change to the Rust code that a model describes | Linux (needs [elan](https://github.com/leanprover/elan), `bubblewrap`, and about 18 GB of memory; about 13 minutes) |
+| `wasm (portable crates)` | `cargo check -p openlogi-device-registry -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
+| `lean proofs` | `cargo xtask ci lean`, which runs `lake exe cache get`, `lake exe mk_all --check`, `lake build --wfail`, `lake lint`, and `lake check` in `proofs/`. CI runs it only when a file other than Markdown changes in `proofs/`. It checks the Lean models, so it does not notice a change to the Rust code that a model describes | Linux (needs [elan](https://github.com/leanprover/elan), `bubblewrap`, and about 9 GB of memory; about 13 minutes) |
 | `CI results` | none — the aggregate every other job feeds, and the one status check the master ruleset requires. Passes when every job succeeded or was skipped by the path filter; fails on any failure or cancellation. `ci_results_needs_every_job` fails when a job is missing from its `needs` | n/a |
 
 CI always sets `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`, and
@@ -204,7 +204,7 @@ Host clippy on macOS is not CI's `clippy` job. For linux cfg outside camera:
 ```sh
 cargo clippy --target aarch64-unknown-linux-musl \
   -p openlogi-hook -p openlogi-inject -p openlogi-hid -p openlogi-hidpp \
-  -p openlogi-core -p openlogi-agent -p openlogi-agent-core -p openlogi-ipc \
+  -p openlogi-core -p openlogi-ipc -p openlogi-clipboard \
   -p openlogi-permissions --all-targets -- -D warnings
 ```
 

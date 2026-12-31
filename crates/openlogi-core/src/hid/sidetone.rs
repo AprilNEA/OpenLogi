@@ -22,6 +22,7 @@ const RAW_MAX: u8 = 100;
         Ord,
         Hash,
         TryFrom,
+        FromStr,
         Into,
         Display,
         Serialize,

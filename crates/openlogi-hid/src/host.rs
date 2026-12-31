@@ -12,23 +12,19 @@
 use std::sync::Arc;
 
 use openlogi_core::device::{DeviceInventory, LightState, StandaloneDevice};
-use openlogi_core::hid::{FnLockState, LightCommand, OnboardState, PairingError, WriteError};
+use openlogi_core::hid::{LightCommand, OnboardState, WriteError};
 
-use crate::probe_cache::FileProbeCacheStore;
 use crate::transport::native_backend;
 use openlogi_core::hid::smartshift::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, TunableTorque,
 };
 use openlogi_device::ChannelPool;
-use openlogi_device::backend::{HidBackend, HotplugStream};
-use openlogi_device::backlight::{BacklightChange, BacklightState};
+use openlogi_device::backend::HidBackend;
+use openlogi_device::inventory::InventoryError;
 use openlogi_device::inventory::hid_only::HidOnlyProduct;
-use openlogi_device::inventory::{Enumerator, InventoryError};
-use openlogi_device::pairing::PairingReceiver;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, HapticWaveform, LightingMethod,
-    LitraModel, PointerScaling, ReprogControlEntry, ReprogControlReporting, ScrollResolution,
-    ScrollWheelMode, SidetoneLevel,
+    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, LightingMethod, LitraModel,
+    PointerScaling, ReprogControlReporting, ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -141,20 +137,6 @@ pub async fn set_scroll_resolution(
     device::set_scroll_resolution(&*native_backend(), route, resolution).await
 }
 
-/// Set the scroll-wheel inversion of the device `route` reaches.
-pub async fn set_scroll_inversion(route: &DeviceRoute, inverted: bool) -> Result<(), WriteError> {
-    device::set_scroll_inversion(&*native_backend(), route, inverted).await
-}
-
-/// Set both scroll-wheel resolution and inversion in one pass.
-pub async fn set_scroll_wheel_mode(
-    route: &DeviceRoute,
-    resolution: ScrollResolution,
-    inverted: bool,
-) -> Result<ScrollWheelMode, WriteError> {
-    device::set_scroll_wheel_mode(&*native_backend(), route, resolution, inverted).await
-}
-
 /// Read the onboard memory of the device on `route`.
 pub async fn get_onboard(route: &DeviceRoute) -> Result<OnboardState, WriteError> {
     device::get_onboard(&*native_backend(), route).await
@@ -164,39 +146,6 @@ pub async fn get_onboard(route: &DeviceRoute) -> Result<OnboardState, WriteError
 /// mode.
 pub async fn watch_button_spy(route: &DeviceRoute) -> Result<ButtonSpyWatch, ButtonSpyError> {
     device::watch_button_spy(&*native_backend(), route).await
-}
-
-/// Read the Fn-lock state of the keyboard `route` reaches.
-pub async fn get_fn_lock(route: &DeviceRoute) -> Result<FnLockState, WriteError> {
-    device::get_fn_lock(&*native_backend(), route).await
-}
-
-/// Set the Fn-lock of the keyboard `route` reaches and read it back.
-pub async fn set_fn_lock(route: &DeviceRoute, on: bool) -> Result<FnLockState, WriteError> {
-    device::set_fn_lock(&*native_backend(), route, on).await
-}
-
-/// Read the backlight state of the keyboard `route` reaches.
-pub async fn get_backlight(route: &DeviceRoute) -> Result<BacklightState, WriteError> {
-    device::get_backlight(&*native_backend(), route).await
-}
-
-/// Apply one change to the backlight of the keyboard `route` reaches.
-pub async fn update_backlight(
-    route: &DeviceRoute,
-    change: BacklightChange,
-) -> Result<BacklightState, WriteError> {
-    device::update_backlight(&*native_backend(), route, change).await
-}
-
-/// Set every key of the keyboard `route` reaches to one colour.
-pub async fn set_keyboard_color(
-    route: &DeviceRoute,
-    r: u8,
-    g: u8,
-    b: u8,
-) -> Result<(), WriteError> {
-    set_keyboard_color_with(route, LightingMethod::Auto, r, g, b).await
 }
 
 /// Set every key to one colour over a chosen lighting feature.
@@ -234,11 +183,6 @@ pub async fn walk_per_key_zones(
     observe: impl AsyncFnMut(device::LitZone) -> device::ZoneWalkStep,
 ) -> Result<(), WriteError> {
     device::walk_per_key_zones(&*native_backend(), route, lit, observe).await
-}
-
-/// Play a haptic waveform on the device `route` reaches.
-pub async fn play_haptic(route: &DeviceRoute, waveform: HapticWaveform) -> Result<(), WriteError> {
-    device::play_haptic(&*native_backend(), route, waveform).await
 }
 
 /// `None` when only the Litra's raw report reaches it.
@@ -289,13 +233,6 @@ pub async fn dump_firmware_entities(
     device::dump_firmware_entities(&*native_backend(), route).await
 }
 
-/// Walk the reprogrammable controls of the device `route` reaches.
-pub async fn dump_reprog_controls(
-    route: &DeviceRoute,
-) -> Result<Vec<ReprogControlEntry>, WriteError> {
-    device::dump_reprog_controls(&*native_backend(), route).await
-}
-
 /// Read every reprogrammable control with its current reporting state.
 pub async fn dump_reprog_reporting(
     route: &DeviceRoute,
@@ -315,25 +252,6 @@ pub async fn read_battery_raw(route: &DeviceRoute) -> Result<String, WriteError>
     device::read_battery_raw(&*native_backend(), route).await
 }
 
-/// The probe cache is memory-only: one-shot callers (the CLI) have nothing to
-/// warm-start from and leave nothing behind.
-#[must_use]
-pub fn enumerator() -> Enumerator {
-    Enumerator::with_backend(native_backend())
-}
-
-/// The probe cache is the on-disk one, so a device fully probed once keeps its
-/// identity across restarts. Falls back to memory-only when no data dir
-/// resolves — a warm start is an optimization, never a requirement.
-#[must_use]
-pub fn persisted_enumerator() -> Enumerator {
-    let enumerator = enumerator();
-    match FileProbeCacheStore::in_data_dir() {
-        Some(store) => enumerator.with_probe_cache(Arc::new(store)),
-        None => enumerator,
-    }
-}
-
 /// A channel pool over this host's HID stack.
 #[must_use]
 pub fn channel_pool() -> ChannelPool {
@@ -350,17 +268,7 @@ pub async fn enumerate_hid_only() -> Result<Vec<HidOnlyProduct>, InventoryError>
     openlogi_device::inventory::hid_only::enumerate_hid_only(&*native_backend()).await
 }
 
-/// Subscribe to this host's HID hotplug events.
-pub fn watch_hotplug() -> Result<HotplugStream, InventoryError> {
-    openlogi_device::inventory::hotplug::watch_hotplug(&*native_backend())
-}
-
 /// Enumerate the HID++ receivers and paired devices on this host, once.
 pub async fn enumerate() -> Result<Vec<DeviceInventory>, InventoryError> {
     openlogi_device::inventory::enumerate(native_backend()).await
-}
-
-/// List the pairing-capable receivers connected to this host.
-pub async fn list_pairing_receivers() -> Result<Vec<PairingReceiver>, PairingError> {
-    openlogi_device::pairing::list_pairing_receivers(&*native_backend()).await
 }

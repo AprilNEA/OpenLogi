@@ -87,7 +87,12 @@ ThumbwheelScrollUp = \"HorizontalScrollRight\"
     fs::write(&path, v6).expect("write");
 
     let cfg = Config::load_from_path(&path).expect("load v6");
-    let app = cfg.effective_bindings("unit:6be9d300", Some("com.example.Editor"));
+    let app = cfg.effective_bindings(
+        "unit:6be9d300",
+        Some(crate::app::AppContext::Foreground(
+            &"com.example.Editor".into(),
+        )),
+    );
     assert_eq!(
         app.get(&ButtonId::ThumbwheelScrollUp),
         Some(&Binding::Single(Action::HorizontalScrollLeft))
@@ -280,7 +285,11 @@ gesture_owner = \"Off\"
 
     let cfg = Config::load_from_path(&path).expect("load");
     assert!(!cfg.is_gesture_mode("2b042", ButtonId::GestureButton));
-    assert!(cfg.gesture_mode_buttons("2b042").is_empty());
+    assert!(
+        ButtonId::ALL
+            .iter()
+            .all(|button| !cfg.is_gesture_mode("2b042", *button))
+    );
     assert_eq!(
         cfg.stored_bindings("2b042").get(&ButtonId::GestureButton),
         Some(&Binding::Single(default_binding(ButtonId::GestureButton)))

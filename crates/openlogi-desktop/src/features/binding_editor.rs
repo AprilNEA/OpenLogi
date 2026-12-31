@@ -4,22 +4,26 @@ use std::rc::Rc;
 
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{
+    Action, ActionRingIcon, ApplicationTarget, Category, GestureDirection,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
+pub(crate) use self::workflow::{WorkflowEditor, WorkflowScope, workflow_button};
+use crate::features::keyboard::editors::TextEditorKind;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::section::section_label;
-use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
 mod shortcut_recorder;
+mod workflow;
 
 pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
@@ -55,68 +59,14 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
     }
 }
 
-/// Exhaustive so a new action must deliberately choose an icon.
+/// The binding picker keeps its established glyphs where they differ from the ring.
 pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     match action {
-        Action::None => "action-icons/ban.svg",
-        Action::LeftClick | Action::RightClick => "action-icons/mouse-pointer-click.svg",
-        Action::MiddleClick
-        | Action::MouseButton6
-        | Action::MouseButton7
-        | Action::MouseButton8
-        | Action::MouseButton9 => "action-icons/mouse.svg",
-        Action::MouseBack => "action-icons/circle-arrow-left.svg",
-        Action::MouseForward => "action-icons/circle-arrow-right.svg",
-        Action::Copy => "action-icons/copy.svg",
-        Action::Paste => "action-icons/clipboard-paste.svg",
-        Action::Cut => "action-icons/scissors.svg",
-        Action::Undo => "action-icons/undo-2.svg",
-        Action::Redo => "action-icons/redo-2.svg",
-        Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
-        Action::Find => "action-icons/search.svg",
-        Action::Save => "action-icons/save.svg",
-        Action::BrowserBack => "action-icons/arrow-left.svg",
-        Action::BrowserForward => "action-icons/arrow-right.svg",
-        Action::NewTab => "action-icons/square-plus.svg",
-        Action::CloseTab => "action-icons/square-x.svg",
-        Action::ReopenTab => "action-icons/rotate-ccw.svg",
-        Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
-        Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
-        Action::ReloadPage => "action-icons/rotate-cw.svg",
-        Action::MissionControl | Action::ShowActionsRing => "action-icons/layout-grid.svg",
-        Action::AppExpose | Action::GShift => "action-icons/layers.svg",
-        Action::PreviousDesktop => "action-icons/square-arrow-left.svg",
-        Action::NextDesktop => "action-icons/square-arrow-right.svg",
-        Action::ShowDesktop => "action-icons/monitor.svg",
-        Action::LaunchpadShow | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
-        Action::LockScreen => "action-icons/lock.svg",
-        Action::Screenshot | Action::CaptureRegion => "action-icons/camera.svg",
         Action::Sleep => "action-icons/moon.svg",
-        Action::PlayPause => "action-icons/play.svg",
-        Action::NextTrack => "action-icons/skip-forward.svg",
-        Action::PrevTrack => "action-icons/skip-back.svg",
-        Action::VolumeUp => "action-icons/volume-2.svg",
-        Action::VolumeDown => "action-icons/volume-1.svg",
-        Action::MuteVolume => "action-icons/volume-x.svg",
         Action::MuteMicrophone => "action-icons/microphone-off.svg",
-        Action::CycleDpiPresets
-        | Action::SetDpiPreset(_)
-        | Action::TogglePrecisionMode
-        | Action::DpiShift => "action-icons/gauge.svg",
-        Action::ToggleSmartShift => "action-icons/refresh-cw.svg",
-        Action::EasySwitchChannel1 => "action-icons/square-1.svg",
-        Action::EasySwitchChannel2 => "action-icons/square-2.svg",
-        Action::EasySwitchChannel3 => "action-icons/square-3.svg",
-        Action::ScrollUp | Action::NextDpiPreset => "action-icons/chevrons-up.svg",
-        Action::ScrollDown | Action::PreviousDpiPreset => "action-icons/chevrons-down.svg",
-        Action::HorizontalScrollLeft => "action-icons/chevrons-left.svg",
-        Action::HorizontalScrollRight => "action-icons/chevrons-right.svg",
-        Action::CustomShortcut(_)
-        | Action::HoldShortcut(_)
-        | Action::TapKeyHoldingModifiers(_)
-        | Action::HoldModifier(_)
-        | Action::TypeText(_) => "action-icons/keyboard.svg",
+        Action::Workflow(_) => "action-icons/list-checks.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
+        _ => ActionRingIcon::for_action(action).asset_path(),
     }
 }
 
@@ -124,6 +74,7 @@ pub(crate) fn action_icon_path(action: &Action) -> &'static str {
 pub(crate) struct ActionOffer<'a> {
     pub extra: &'a [Action],
     pub hidden: &'a [Action],
+    pub icon: Option<fn(&Action) -> &'static str>,
 }
 
 pub(crate) fn action_rows_with(
@@ -176,40 +127,18 @@ pub(crate) fn action_rows_with(
                     let selected = current == Some(&action);
                     let label = localized_action_label(&action);
                     let accessible_label = label.clone();
-                    let icon_path = action_icon_path(&action);
+                    let icon_path = offer.icon.unwrap_or(action_icon_path)(&action);
                     let on_pick = on_pick.clone();
-                    MenuRow::new((id_prefix, action_key))
-                        .debug_selector(|| format!("{id_prefix}-{action:?}"))
-                        .selected(selected)
-                        .role(Role::MenuItem)
-                        .aria_label(accessible_label)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label)),
-                        )
-                        .when(selected, |row| {
-                            row.child(
-                                div()
-                                    .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
-                                    .flex_none()
-                                    .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
-                            )
-                        })
-                        .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
+                    MenuRow::choice(
+                        (id_prefix, action_key),
+                        Icon::empty().path(icon_path).text_color(pal.text_muted),
+                        label,
+                    )
+                    .debug_selector(|| format!("{id_prefix}-{action:?}"))
+                    .selected(selected)
+                    .role(Role::MenuItem)
+                    .aria_label(accessible_label)
+                    .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
                 })),
         );
     }
@@ -303,7 +232,7 @@ pub(crate) fn command_editor(
         tr!("actions.run_shell_command_heading"),
         input,
         invalid,
-        move |command, window, cx| match run_command_action(command) {
+        move |command, window, cx| match TextEditorKind::RunShellCommand.parse(command) {
             Some(action) => (on_pick)(action, window, cx),
             None => (on_invalid)(cx),
         },
@@ -311,16 +240,7 @@ pub(crate) fn command_editor(
     )
 }
 
-/// A blank command would run nothing.
-fn run_command_action(command: String) -> Option<Action> {
-    if command.trim().is_empty() {
-        None
-    } else {
-        Some(Action::RunShellCommand(command))
-    }
-}
-
-fn add_field_editor(
+pub(crate) fn add_field_editor(
     id_prefix: &'static str,
     field: &'static str,
     heading: gpui::SharedString,
@@ -381,18 +301,17 @@ mod tests {
     #[test]
     fn run_command_field_commits_its_text_and_rejects_a_blank_command() {
         assert_eq!(
-            run_command_action("snipaste snip".to_string()),
+            TextEditorKind::RunShellCommand.parse("snipaste snip".to_string()),
             Some(Action::RunShellCommand("snipaste snip".to_string()))
         );
-        assert_eq!(run_command_action(String::new()), None);
-        assert_eq!(run_command_action("  \t".to_string()), None);
+        assert_eq!(TextEditorKind::RunShellCommand.parse(String::new()), None);
+        assert_eq!(
+            TextEditorKind::RunShellCommand.parse("  \t".to_string()),
+            None
+        );
     }
 
-    /// [`action_icon_path`] is exhaustive over [`Action`], so the compiler
-    /// catches a missing arm — but nothing checks that the path an arm names is
-    /// actually embedded, and an unembedded path renders as a blank slot with
-    /// no error anywhere. [`Action::catalog`] misses the parameterised arms,
-    /// which hold the only references to the keyboard and terminal glyphs.
+    /// An unembedded path renders a blank slot. The catalog omits payload actions.
     #[test]
     fn every_reachable_action_icon_is_embedded() {
         use gpui::AssetSource as _;

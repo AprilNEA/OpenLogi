@@ -4,7 +4,7 @@ use super::super::Action;
 
 /// Variant names are persisted in TOML and declaration order is part of the
 /// agent IPC wire format, so variants are append-only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, strum::VariantArray)]
 pub enum ActionRingIcon {
     /// Pointer click glyph.
     Pointer,
@@ -190,65 +190,7 @@ impl ActionRingIcon {
     }
 
     /// Every icon offered by the Actions Ring editor.
-    pub const ALL: [Self; 57] = [
-        Self::Pointer,
-        Self::Mouse,
-        Self::Copy,
-        Self::Paste,
-        Self::Cut,
-        Self::Search,
-        Self::Save,
-        Self::Keyboard,
-        Self::Applications,
-        Self::Grid,
-        Self::Layers,
-        Self::Monitor,
-        Self::Lock,
-        Self::Camera,
-        Self::Play,
-        Self::Volume,
-        Self::Gauge,
-        Self::Refresh,
-        Self::ArrowUp,
-        Self::ArrowDown,
-        Self::ArrowLeft,
-        Self::ArrowRight,
-        Self::Undo,
-        Self::Redo,
-        Self::SelectAll,
-        Self::MouseBack,
-        Self::MouseForward,
-        Self::NewTab,
-        Self::CloseTab,
-        Self::ReopenTab,
-        Self::NextTab,
-        Self::PreviousTab,
-        Self::Reload,
-        Self::PreviousDesktop,
-        Self::NextDesktop,
-        Self::PreviousTrack,
-        Self::NextTrack,
-        Self::VolumeDown,
-        Self::Mute,
-        Self::ScrollLeft,
-        Self::ScrollRight,
-        Self::Folder,
-        Self::File,
-        Self::Globe,
-        Self::Terminal,
-        Self::Settings,
-        Self::Star,
-        Self::Heart,
-        Self::Calendar,
-        Self::Bell,
-        Self::User,
-        Self::Palette,
-        Self::Book,
-        Self::Ban,
-        Self::Channel1,
-        Self::Channel2,
-        Self::Channel3,
-    ];
+    pub const ALL: &'static [Self] = <Self as strum::VariantArray>::VARIANTS;
 
     /// Stable catalog key used as this icon's accessible label.
     #[must_use]

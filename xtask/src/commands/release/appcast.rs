@@ -19,11 +19,10 @@ use gpui_updater_release::{
     Appcast, AppcastItem, Enclosure, ReleaseNotes, SparkleKey, ensure_sparkle_version,
 };
 use openlogi_core::update_feed::UpdateChannel;
-use strum::VariantArray as _;
 use time::{OffsetDateTime, format_description::well_known::Rfc2822};
 
 use crate::support::release_tag::{BUILD_VERSION_ENV, BuildVersion, ReleaseTag};
-use crate::support::update_feed::{self, MacArch};
+use crate::support::update_feed::{self, MacArch, PerArch};
 
 /// The base64 private key: the 32-byte seed Sparkle's `generate_keys -x`
 /// exports. Read only from the environment, so it never shows up in a
@@ -50,7 +49,7 @@ pub(crate) struct Args {
     build_version: String,
     /// Public update base URL, for example `https://updates.openlogi.org`.
     #[arg(long, env = update_feed::BASE_URL_ENV)]
-    base_url: String,
+    base_url: update_feed::UpdateHost,
     /// The public key the bundles embed (`SUPublicEDKey`). Signing fails unless
     /// the private key belongs to it: a feed signed with any other key is one
     /// every installed app rejects.
@@ -61,15 +60,12 @@ pub(crate) struct Args {
     release_notes: Option<PathBuf>,
 }
 
-struct Release<'a> {
+struct Release {
     /// `CFBundleVersion` of the bundles in the DMGs, which Sparkle compares against
     /// the running app's.
-    bundle_version: &'a str,
-    /// The version people read: `X.Y.Z` or `X.Y.Z-beta.N`.
-    version: &'a str,
-    channel: UpdateChannel,
+    build: BuildVersion,
+    tag: ReleaseTag,
     pub_date: String,
-    page_url: String,
     notes: Option<String>,
 }
 
@@ -99,19 +95,17 @@ fn write_appcasts(args: &Args, private_key: &str) -> Result<()> {
                 .with_context(|| format!("could not read release notes {}", path.display()))
         })
         .transpose()?;
-    let version = tag.version().to_string();
+    let release_base = args.base_url.release_url(&tag);
+    let record_base = args.base_url.record_url(&tag);
+    let output_dir = args.stage.join(update_feed::record_dir(&tag));
     let release = Release {
-        bundle_version: &bundle_version,
-        version: &version,
-        channel: tag.channel(),
+        build,
+        tag,
         pub_date: OffsetDateTime::now_utc()
             .format(&Rfc2822)
             .context("could not format the publication date")?,
-        page_url: update_feed::release_page_url(&tag),
         notes,
     };
-    let release_base = update_feed::release_url(&args.base_url, &tag);
-    let record_base = update_feed::record_url(&args.base_url, &tag);
 
     // Collect every record before writing any, so a bad delta leaves no
     // record half-written next to the others.
@@ -133,7 +127,6 @@ fn write_appcasts(args: &Args, private_key: &str) -> Result<()> {
         records.push((arch, record(&record_url, &release, arch, item), record_url));
     }
 
-    let output_dir = args.stage.join(update_feed::record_dir(&tag));
     fs_err::create_dir_all(&output_dir)
         .with_context(|| format!("could not create {}", output_dir.display()))?;
     for (arch, xml, record_url) in records {
@@ -175,8 +168,11 @@ fn file_name(path: &Path) -> Result<&str> {
 
 /// Both architectures are required: the publish gate guarantees them, and a
 /// feed left behind would keep offering that architecture the previous release.
-fn release_dmgs(dist: &Path) -> Result<Vec<(MacArch, PathBuf)>> {
-    let mut dmgs: Vec<(MacArch, PathBuf)> = Vec::new();
+fn release_dmgs(dist: &Path) -> Result<PerArch<PathBuf>> {
+    let mut dmgs: PerArch<Option<PathBuf>> = PerArch {
+        arm64: None,
+        x86_64: None,
+    };
     for entry in fs_err::read_dir(dist)
         .with_context(|| format!("could not read artifact directory {}", dist.display()))?
     {
@@ -188,7 +184,11 @@ fn release_dmgs(dist: &Path) -> Result<Vec<(MacArch, PathBuf)>> {
         else {
             continue;
         };
-        if let Some((_, other)) = dmgs.iter().find(|(seen, _)| *seen == arch) {
+        let slot = match arch {
+            MacArch::Arm64 => &mut dmgs.arm64,
+            MacArch::X86_64 => &mut dmgs.x86_64,
+        };
+        if let Some(other) = slot {
             bail!(
                 "two {} DMGs: {} and {}",
                 arch.as_str(),
@@ -196,18 +196,13 @@ fn release_dmgs(dist: &Path) -> Result<Vec<(MacArch, PathBuf)>> {
                 path.display()
             );
         }
-        dmgs.push((arch, path));
+        *slot = Some(path);
     }
-    for arch in MacArch::VARIANTS {
-        ensure!(
-            dmgs.iter().any(|(seen, _)| seen == arch),
-            "no {} DMG in {}",
-            arch.as_str(),
-            dist.display()
-        );
-    }
-    dmgs.sort_by_key(|(arch, _)| MacArch::VARIANTS.iter().position(|a| a == arch));
-    Ok(dmgs)
+    PerArch::try_from_fn(|arch| {
+        dmgs.get(arch)
+            .clone()
+            .with_context(|| format!("no {} DMG in {}", arch.as_str(), dist.display()))
+    })
 }
 
 /// A delta to any build but `bundle_version` would hand the app a bundle the
@@ -252,18 +247,19 @@ fn release_deltas(dist: &Path, dmg: &str, bundle_version: &str) -> Result<Vec<Sp
         .collect()
 }
 
-fn item(release: &Release<'_>, enclosure: Enclosure) -> AppcastItem {
-    let mut item = AppcastItem::new(release.bundle_version, enclosure)
-        .title(format!("OpenLogi {}", release.version))
+fn item(release: &Release, enclosure: Enclosure) -> AppcastItem {
+    let page_url = update_feed::release_page_url(&release.tag);
+    let mut item = AppcastItem::new(release.build.to_string(), enclosure)
+        .title(format!("OpenLogi {}", release.tag.version()))
         .pub_date(Some(release.pub_date.clone()))
-        .short_version(release.version)
+        .short_version(release.tag.version().to_string())
         .minimum_system_version(update_feed::MACOS_MINIMUM_OS_VERSION)
-        .link(&release.page_url)
-        .full_release_notes_link(&release.page_url);
+        .link(&page_url)
+        .full_release_notes_link(&page_url);
     // Sparkle offers an item without a channel to everyone, and one with a
     // channel only to apps that allow it.
-    if release.channel != update_feed::APPCAST_CHANNEL {
-        item = item.channel(release.channel.as_str());
+    if release.tag.channel() != update_feed::APPCAST_CHANNEL {
+        item = item.channel(release.tag.channel().as_str());
     }
     match &release.notes {
         Some(notes) => item.notes(ReleaseNotes::Markdown(notes.clone())),
@@ -271,11 +267,11 @@ fn item(release: &Release<'_>, enclosure: Enclosure) -> AppcastItem {
     }
 }
 
-fn record(record_url: &str, release: &Release<'_>, arch: MacArch, item: AppcastItem) -> String {
+fn record(record_url: &str, release: &Release, arch: MacArch, item: AppcastItem) -> String {
     Appcast::new("OpenLogi", record_url)
         .description(format!(
             "OpenLogi {} for {} (feed record)",
-            release.version,
+            release.tag.version(),
             arch.as_str()
         ))
         .item(item)

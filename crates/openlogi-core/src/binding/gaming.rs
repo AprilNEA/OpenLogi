@@ -173,13 +173,6 @@ impl GamingLayout {
             .find(|layout| layout.model_keys.contains(&model_key))
     }
 
-    /// The slot of `button`.
-    #[must_use]
-    pub fn slot_of(&self, button: ButtonId) -> Option<u8> {
-        let slot = self.slots.iter().position(|slot| slot.button == button)?;
-        u8::try_from(slot).ok()
-    }
-
     /// The button printed `G{number}`.
     #[must_use]
     pub fn button_for_g_number(&self, number: u8) -> Option<ButtonId> {
@@ -240,8 +233,11 @@ mod tests {
     #[test]
     fn g502_lightspeed_slots_match_the_hardware_dump() {
         let layout = GamingLayout::for_model_key("0407f").unwrap();
-        assert_eq!(layout.slot_of(ButtonId::G9), Some(8));
-        assert_eq!(layout.slot_of(ButtonId::WheelTiltLeft), Some(10));
+        assert_eq!(layout.button_for_g_number(9), Some(ButtonId::G9));
+        assert_eq!(
+            layout.button_for_g_number(11),
+            Some(ButtonId::WheelTiltLeft)
+        );
         assert_eq!(layout.button_for_g_number(4), Some(ButtonId::Back));
         assert_eq!(
             layout.button_for_g_number(10),

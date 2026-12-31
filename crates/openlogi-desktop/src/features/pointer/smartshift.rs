@@ -107,7 +107,7 @@ impl SmartShiftPanel {
                 AppState::apply(cx, |state| {
                     state
                         .current_record()
-                        .map(DeviceRecord::device_key)
+                        .and_then(DeviceRecord::settings_key)
                         .map_or_else(StateEvents::none, |key| {
                             state.commit_device_thumbwheel_sensitivity(&key, sensitivity)
                         })
@@ -321,7 +321,7 @@ fn smartshift_write_feedback(
     pal: Palette,
 ) -> Option<AnyElement> {
     match status {
-        Some(SmartShiftWriteStatus::Applying { .. }) => {
+        Some(SmartShiftWriteStatus::Applying) => {
             Some(status_line(tr!("pointer.reading_smartshift_settings"), pal).into_any_element())
         }
         Some(SmartShiftWriteStatus::Confirmed) => {

@@ -1,0 +1,17 @@
+id: device-pairing-selection-owner
+language: rust
+severity: error
+message: Use ReceiverTarget's matching methods and the registry's ReceiverProtocol for pairing selection.
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - kind: enum_item
+      has:
+        field: name
+        regex: '^ReceiverFamily$'
+    - kind: match_arm
+      has:
+        kind: scoped_identifier
+        regex: '^ReceiverTarget::Selector$'
+        stopBy: end

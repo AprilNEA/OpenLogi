@@ -1,0 +1,16 @@
+id: hook-linux-poll-owner
+language: rust
+severity: error
+message: Use linux::poll_source_or_stop so descriptor deadlines share rounding and interruption handling.
+files:
+  - crates/openlogi-hook/src/linux.rs
+  - crates/openlogi-hook/src/linux/foreground/**
+rule:
+  pattern: libc::poll($$$ARGS)
+  not:
+    inside:
+      kind: function_item
+      has:
+        field: name
+        regex: ^poll_source_or_stop$
+      stopBy: end

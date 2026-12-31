@@ -4,6 +4,7 @@ use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::DeviceRoute;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 
 const HOSTS_INDEX: u8 = 0x0c;
@@ -259,6 +260,22 @@ async fn reads_every_slot_with_its_name_and_os() {
     // is not asked for a name or an OS.
     assert_eq!(keyboard.name_reads, [(0, 0), (1, 0), (1, 14)]);
     assert_eq!(keyboard.os_reads, [0, 1]);
+}
+
+#[tokio::test]
+async fn a_named_slot_with_empty_status_is_paired_and_can_be_renamed() {
+    let keyboard = Arc::new(Mutex::new(Keyboard::new()));
+    keyboard.lock().expect("keyboard lock").slots[0].status = 0;
+    let shared = keyboard_channel(&keyboard).await;
+    let hosts = get_easy_switch_hosts_on(&shared).await.expect("the read");
+    assert!(hosts.slots[0].paired);
+    assert_eq!(hosts.slots[0].name.as_deref(), Some("MacBook Pro"));
+    assert!(!hosts.slots[2].paired);
+
+    let renamed = rename_easy_switch_host_on(&shared, 0, "Studio")
+        .await
+        .expect("a named slot can be renamed despite its status");
+    assert_eq!(renamed.slots[0].name.as_deref(), Some("Studio"));
 }
 
 #[tokio::test]

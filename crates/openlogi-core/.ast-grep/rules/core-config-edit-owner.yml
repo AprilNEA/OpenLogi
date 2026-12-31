@@ -28,3 +28,17 @@ rule:
           any:
             - pattern: ConfigFile::load_from_path($$$)
             - pattern: ConfigFile::load_or_default()
+---
+id: core-device-override-normalization-owner
+language: rust
+severity: error
+message: Pass device values to Config setters; config/per_device.rs owns clearing overrides equal to app-wide values.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/config/per_device.rs
+rule:
+  pattern: ($VALUE != $CONFIG.app_settings.$FIELD).then_some($VALUE)
+constraints:
+  FIELD:
+    regex: ^(thumbwheel_sensitivity|momentum_scrolling)$

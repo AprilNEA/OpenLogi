@@ -6,11 +6,14 @@ use objc2::AnyThread;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_foundation::{NSUserDefaults, ns_string};
+use openlogi_core::binding::ScrollDirection;
 use openlogi_core::scroll::ScrollDelta;
 use std::sync::{LazyLock, Mutex};
 
 use super::event::SyntheticEvent;
 
+// Ordinary and smoothed pixel streams keep independent fractional remainders;
+// merging them would let one stream's fraction change the other's next event.
 static PIXEL_SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
 static SMOOTH_SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
@@ -148,10 +151,8 @@ fn post_wheel_event(event: &SyntheticEvent, phase: Option<SmoothScrollPhase>) {
     event.post();
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-pub(super) fn dispatch_scroll(dx: i8, dy: i8) {
-    let vertical = i32::from(dy) * 3;
-    let horizontal = i32::from(dx) * 3;
+pub(super) fn dispatch_scroll(direction: ScrollDirection) {
+    let (horizontal, vertical) = direction.components(3);
     if let Some(event) = SyntheticEvent::scroll(ScrollEventUnit::PIXEL, vertical, horizontal) {
         post_wheel_event(&event, None);
     }
@@ -165,32 +166,25 @@ pub(in crate::inject) fn post_scroll(delta: ScrollDelta) {
         return;
     }
 
-    let Ok(mut quantizer) = PIXEL_SCROLL_QUANTIZER.lock() else {
-        tracing::warn!("macOS scroll quantizer mutex poisoned");
-        return;
-    };
-    let delta = quantizer.quantize(delta, 1.0);
-    drop(quantizer);
-    if delta == QuantizedScroll::default() {
-        return;
-    }
-    if let Some(event) = continuous_scroll_event(delta, None) {
-        post_wheel_event(&event, None);
-    }
+    post_continuous_scroll(delta, None, &PIXEL_SCROLL_QUANTIZER);
 }
 
-pub(in crate::inject) fn post_smooth_scroll(delta: ScrollDelta, _phase: SmoothScrollPhase) {
-    post_continuous_scroll(delta, None);
+pub(in crate::inject) fn post_smooth_scroll(delta: ScrollDelta) {
+    post_continuous_scroll(delta, None, &SMOOTH_SCROLL_QUANTIZER);
 }
 
 pub(in crate::inject) fn post_phased_scroll(delta: ScrollDelta, phase: SmoothScrollPhase) {
-    post_continuous_scroll(delta, Some(phase));
+    post_continuous_scroll(delta, Some(phase), &SMOOTH_SCROLL_QUANTIZER);
 }
 
 /// Phaseless is the default for smoothed wheel output (see
 /// [`SmoothScrollPhase`]). A phase is stamped only where a gesture is the
 /// point, such as a horizontal swipe AppKit's recognisers must see.
-fn post_continuous_scroll(delta: ScrollDelta, phase: Option<SmoothScrollPhase>) {
+fn post_continuous_scroll(
+    delta: ScrollDelta,
+    phase: Option<SmoothScrollPhase>,
+    quantizer: &Mutex<ScrollQuantizer>,
+) {
     let delta = frame_distance(delta, phase);
     if let ScrollDelta::WheelTicks { x, y } = delta {
         if phase.is_none() && x == 0.0 && y == 0.0 {
@@ -202,8 +196,8 @@ fn post_continuous_scroll(delta: ScrollDelta, phase: Option<SmoothScrollPhase>) 
         return;
     }
 
-    let Ok(mut quantizer) = SMOOTH_SCROLL_QUANTIZER.lock() else {
-        tracing::warn!("macOS smooth-scroll quantizer mutex poisoned");
+    let Ok(mut quantizer) = quantizer.lock() else {
+        tracing::warn!("macOS scroll quantizer mutex poisoned");
         return;
     };
     let delta = quantizer.quantize(delta, 1.0);

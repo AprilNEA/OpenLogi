@@ -3,7 +3,7 @@ use super::*;
 fn dark() -> BacklightState {
     BacklightState {
         enabled: false,
-        current_level: 0,
+        current_level: 0.into(),
         ..lit()
     }
 }

@@ -37,6 +37,7 @@ use super::super::DesktopSwitch;
 use super::super::space_switch::{
     self, Backend, Direction, Failure, Lease, Pace, PostGate, SlideFrame, SlidePhase, SpaceState,
 };
+use super::drag::DockPhase;
 use super::{app_services, app_services_symbol};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -375,14 +376,18 @@ fn swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> {
 }
 
 fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> {
-    let make = |phase| {
+    let make = |phase: SlidePhase| {
         let event = CGEvent::new(None)?;
         // Establish the private DockControl type before setting its fields,
         // as required by CGEventSetIntegerValueField's API contract. This is
         // type 30 (also private field 55), not the generic Gesture type 29.
         CGEvent::set_type(Some(&event), CGEventType(30));
         // DockSwipe HID kind, horizontal motion, and balanced gesture phases.
-        for (field, value) in [(110, 23), (123, 1), (132, phase)] {
+        for (field, value) in [
+            (110, 23),
+            (123, 1),
+            (132, i64::from(DockPhase::from(phase).bits())),
+        ] {
             CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
         }
         CGEvent::set_integer_value_field(
@@ -394,7 +399,7 @@ fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> 
         CGEvent::set_double_value_field(Some(&event), CGEventField(129), direction.sign() * 9999.0);
         Some(event)
     };
-    Some([make(1)?, make(4)?])
+    Some([make(SlidePhase::Began)?, make(SlidePhase::Ended)?])
 }
 
 fn slide_events(direction: Direction) -> Option<Vec<(Duration, CFRetained<CGEvent>)>> {
@@ -413,7 +418,7 @@ fn slide_events(direction: Direction) -> Option<Vec<(Duration, CFRetained<CGEven
 fn slide_event(frame: SlideFrame) -> Option<CFRetained<CGEvent>> {
     let event = CGEvent::new(None)?;
     CGEvent::set_type(Some(&event), CGEventType(30));
-    let phase = i64::from(slide_phase(frame.phase));
+    let phase = i64::from(DockPhase::from(frame.phase).bits());
     // Dock swipe subtype, horizontal motion, and the phase in both slots the
     // trackpad path fills.
     for (field, value) in [(110, 23), (123, 1), (165, 1), (132, phase), (134, phase)] {
@@ -446,11 +451,13 @@ fn slide_event(frame: SlideFrame) -> Option<CFRetained<CGEvent>> {
     Some(event)
 }
 
-const fn slide_phase(phase: SlidePhase) -> u32 {
-    match phase {
-        SlidePhase::Began => 1,
-        SlidePhase::Changed => 2,
-        SlidePhase::Ended => 4,
+impl From<SlidePhase> for DockPhase {
+    fn from(phase: SlidePhase) -> Self {
+        match phase {
+            SlidePhase::Began => Self::Began,
+            SlidePhase::Changed => Self::Changed,
+            SlidePhase::Ended => Self::Ended,
+        }
     }
 }
 
@@ -521,15 +528,15 @@ impl HidSwipe {
     }
 
     /// `progress` is signed the way the private fields sign it.
-    fn event(&self, phase: u32, progress: f64) -> Option<CFRetained<CGEvent>> {
-        self.axis_event(DockAxis::Horizontal, phase, progress, None)
+    fn event(&self, phase: SlidePhase, progress: f64) -> Option<CFRetained<CGEvent>> {
+        self.axis_event(DockAxis::Horizontal, phase.into(), progress, None)
     }
 
     /// A swipe event on `axis` at `progress`, with an optional exit velocity.
     fn axis_event(
         &self,
         axis: DockAxis,
-        phase: u32,
+        phase: DockPhase,
         progress: f64,
         exit: Option<f64>,
     ) -> Option<CFRetained<CGEvent>> {
@@ -556,8 +563,8 @@ impl HidSwipe {
 fn hid_swipe_events(direction: Direction, natural: bool) -> Option<[CFRetained<CGEvent>; 2]> {
     let swipe = HidSwipe::new(natural)?;
     Some([
-        swipe.event(1, direction.sign())?,
-        swipe.event(4, direction.sign())?,
+        swipe.event(SlidePhase::Began, direction.sign())?,
+        swipe.event(SlidePhase::Ended, direction.sign())?,
     ])
 }
 
@@ -570,12 +577,7 @@ fn hid_slide_events(
     let swipe = HidSwipe::new(natural)?;
     frames
         .iter()
-        .map(|frame| {
-            Some((
-                frame.at,
-                swipe.event(slide_phase(frame.phase), frame.progress)?,
-            ))
-        })
+        .map(|frame| Some((frame.at, swipe.event(frame.phase, frame.progress)?)))
         .collect()
 }
 
@@ -587,7 +589,7 @@ fn hid_slide_events(
 fn dock_hid_event(
     class: &AnyClass,
     axis: DockAxis,
-    phase: u32,
+    phase: DockPhase,
     progress: f64,
     exit: Option<f64>,
 ) -> Option<Retained<AnyObject>> {
@@ -599,12 +601,12 @@ fn dock_hid_event(
     // SAFETY: private `HIDEvent` setters taking (u32), (NSInteger, u32),
     // (double, u32) and (HIDEvent) respectively.
     unsafe {
-        let _: () = msg_send![&*hid, setOptions: phase << HID_OPTION_PHASE_SHIFT];
+        let _: () = msg_send![&*hid, setOptions: phase.bits() << HID_OPTION_PHASE_SHIFT];
         let _: () = msg_send![&*hid, setIntegerValue: motion, forField: HID_FIELD_MOTION];
         let _: () =
             msg_send![&*hid, setIntegerValue: HID_FLAVOR_DOCK_PRIMARY, forField: HID_FIELD_FLAVOR];
         let _: () = msg_send![&*hid, setDoubleValue: progress, forField: HID_FIELD_PROGRESS];
-        if phase == 4 || phase == 8 {
+        if matches!(phase, DockPhase::Ended | DockPhase::Cancelled) {
             let velocity = hid_event(class, HID_TYPE_VELOCITY)?;
             let speed = exit.unwrap_or_else(|| progress.signum() * 9999.0);
             let _: () =
@@ -642,7 +644,7 @@ impl DockAxis {
 /// `TouchSimulator`, which also posts a companion gesture event.
 pub(super) fn post_dock_drag(
     axis: DockAxis,
-    phase: u32,
+    phase: DockPhase,
     progress: f64,
     exit: Option<f64>,
     natural: bool,
@@ -671,7 +673,7 @@ fn dock_companion_event() -> Option<CFRetained<CGEvent>> {
 /// One drag frame in the private type-30 fields, through macOS 26.
 fn drag_field_event(
     axis: DockAxis,
-    phase: u32,
+    phase: DockPhase,
     progress: f64,
     exit: Option<f64>,
     natural: bool,
@@ -679,7 +681,7 @@ fn drag_field_event(
     let event = CGEvent::new(None)?;
     CGEvent::set_type(Some(&event), CGEventType(30));
     let code = i64::from(axis.code());
-    let phase = i64::from(phase);
+    let phase = i64::from(phase.bits());
     for (field, value) in [
         (110, 23),
         (123, code),

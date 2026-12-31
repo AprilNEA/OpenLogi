@@ -397,7 +397,7 @@ async fn a_write_goes_to_the_resolved_feature_and_is_read_back() {
         &backend,
         &backend.route(),
         LitraModel::Glow,
-        LightCommand::BrightnessPercent(50),
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50)),
     )
     .await
     .expect("the write succeeds")
@@ -584,7 +584,6 @@ async fn values_are_checked_against_the_ranges_the_light_reports() {
     for (command, control) in [
         (LightCommand::BrightnessNative(285), "brightness_native"),
         (LightCommand::TemperatureKelvin(2750), "temperature_kelvin"),
-        (LightCommand::BrightnessPercent(101), "brightness_percent"),
     ] {
         let error = apply(&backend, &route, LitraModel::Glow, command)
             .await

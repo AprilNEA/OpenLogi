@@ -8,7 +8,6 @@
 
 use objc2::msg_send;
 use objc2::runtime::AnyClass;
-use objc2_io_kit::{IOHIDAccessType, IOHIDCheckAccess, IOHIDRequestType};
 
 use crate::{Permission, PermissionStatus};
 
@@ -16,16 +15,6 @@ use crate::{Permission, PermissionStatus};
 // in `bluetooth()`.
 #[link(name = "CoreBluetooth", kind = "framework")]
 unsafe extern "C" {}
-
-/// Current Input Monitoring ("listen event") status.
-#[must_use]
-pub fn input_monitoring() -> PermissionStatus {
-    match IOHIDCheckAccess(IOHIDRequestType::ListenEvent) {
-        IOHIDAccessType::Granted => PermissionStatus::Granted,
-        IOHIDAccessType::Denied => PermissionStatus::Denied,
-        _ => PermissionStatus::Unknown,
-    }
-}
 
 /// Current CoreBluetooth authorization status.
 #[must_use]

@@ -15,8 +15,7 @@ use crate::state::Sources;
 fn install_state(cx: &mut App) -> mpsc::UnboundedReceiver<Command> {
     let (sender, receiver) = mpsc::unbounded_channel();
     let resolver = AssetResolver::new();
-    let state =
-        cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, sender)));
+    let state = cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, sender)));
     AppState::set_global(state, cx);
     receiver
 }

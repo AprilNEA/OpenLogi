@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openlogi_assets::http::safe_component_path;
+use openlogi_assets::manifest::DepotResource;
 use openlogi_assets::{
     BUTTONS_RENDER_FILES, DepotManifest, DeviceEntry, FRONT_RENDER_FILES, Index, METADATA_FILES,
     Metadata,
@@ -41,11 +42,12 @@ use openlogi_core::device::{DeviceKind, DeviceModelInfo};
 use tracing::{debug, warn};
 use walkdir::WalkDir;
 
-pub(crate) use self::images::{ScaledImage, contain_fit_bounds, refresh_scaled_image_cache};
+pub(crate) use self::images::{
+    ImageSize, ScaledImage, contain_fit_bounds, refresh_scaled_image_cache,
+};
 use self::images::{
-    buttons_image_for, clear_scaled_image_cache, find_front_in_manifest, find_variant_in_manifest,
-    is_drawable_image, load_manifest, metadata_for, read_image_dimensions, side_image_for,
-    variant_image_for,
+    clear_scaled_image_cache, find_variant_in_manifest, is_drawable_image, load_manifest,
+    read_image_dimensions,
 };
 pub(crate) use self::paths::user_cache_root;
 use self::paths::{bundle_assets_root, load_index};
@@ -112,7 +114,7 @@ fn open_in_file_manager(path: &Path) {
     }
 }
 
-pub const SIDE_VIEW_KEY: &str = "device_side";
+pub const SIDE_VIEW_KEY: &str = DepotResource::Side.as_str();
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedAsset {
@@ -135,8 +137,7 @@ pub struct ResolvedAsset {
     /// silhouette inside* the PNG — the PNG ships with extra transparent padding on
     /// the sides. Without the real PNG size we can't tell where that padding lives,
     /// and hotspot percentages drift off the real buttons.
-    pub png_width: u32,
-    pub png_height: u32,
+    pub image_size: Option<ImageSize>,
     /// G-series side render, drawn beside the main one.
     pub side_view: Option<SideView>,
 }
@@ -144,8 +145,7 @@ pub struct ResolvedAsset {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideView {
     pub image_path: PathBuf,
-    pub png_width: u32,
-    pub png_height: u32,
+    pub image_size: ImageSize,
 }
 
 fn main_view(path: PathBuf, side: Option<&SideView>, front: Option<&PathBuf>) -> PathBuf {
@@ -158,6 +158,7 @@ fn main_view(path: PathBuf, side: Option<&SideView>, front: Option<&PathBuf>) ->
 fn resolve_side_view(
     dir: &Path,
     entry: &DeviceEntry,
+    depot: &str,
     manifest: Option<&DepotManifest>,
     extended_model_id: u8,
     metadata: &Metadata,
@@ -166,20 +167,16 @@ fn resolve_side_view(
         .image(SIDE_VIEW_KEY)
         .filter(|image| !image.assignments.is_empty())?;
     let variant = manifest.and_then(|m| {
-        entry.model_id_candidates().find_map(|base| {
-            m.resource_for_variant(base, extended_model_id, SIDE_VIEW_KEY)
-                .map(str::to_string)
-        })
+        find_variant_in_manifest(m, entry, depot, extended_model_id, DepotResource::Side)
     });
-    let (image_path, (png_width, png_height)) = variant
+    let (image_path, image_size) = variant
         .into_iter()
         .chain(["side.png".to_string()])
         .filter_map(|n| safe_component_path(dir, &n, "asset file").ok())
         .find_map(|p| read_image_dimensions(&p).ok().map(|dims| (p, dims)))?;
     Some(SideView {
         image_path,
-        png_width,
-        png_height,
+        image_size,
     })
 }
 
@@ -372,12 +369,12 @@ impl AssetResolver {
                 continue;
             }
 
-            let buttons_name = manifest
-                .as_ref()
-                .and_then(|m| find_variant_in_manifest(m, entry, depot, ext, buttons_image_for));
+            let buttons_name = manifest.as_ref().and_then(|m| {
+                find_variant_in_manifest(m, entry, depot, ext, DepotResource::Buttons)
+            });
             let variant_front_name = manifest
                 .as_ref()
-                .and_then(|m| find_front_in_manifest(m, entry, depot, ext));
+                .and_then(|m| find_variant_in_manifest(m, entry, depot, ext, DepotResource::Front));
             // Resolved against this same root so it sits beside the buttons image.
             let hero_image_path = variant_front_name
                 .clone()
@@ -413,10 +410,11 @@ impl AssetResolver {
                 debug!(depot, root = %root.display(), "depot ships no hotspot metadata — rendering image without hotspots");
                 Metadata::default()
             };
-            let side_view = resolve_side_view(&dir, entry, manifest.as_ref(), ext, &metadata);
+            let side_view =
+                resolve_side_view(&dir, entry, depot, manifest.as_ref(), ext, &metadata);
             let image_path = main_view(image_path, side_view.as_ref(), hero_image_path.as_ref());
-            let (png_width, png_height) = match read_image_dimensions(&image_path) {
-                Ok(dims) => dims,
+            let image_size = match read_image_dimensions(&image_path) {
+                Ok(dims) => Some(dims),
                 Err(e) => {
                     warn!(
                         path = %image_path.display(),
@@ -428,8 +426,8 @@ impl AssetResolver {
                         clippy::cast_sign_loss,
                         reason = "canvas sizes are a few thousand pixels, and the cast saturates"
                     )]
-                    metadata.origin().map_or((0, 0), |o| {
-                        (o.width.round() as u32, o.height.round() as u32)
+                    metadata.origin().and_then(|o| {
+                        ImageSize::new(o.width.round() as u32, o.height.round() as u32)
                     })
                 }
             };
@@ -438,8 +436,7 @@ impl AssetResolver {
                 root = %root.display(),
                 image = %image_name,
                 ext,
-                png_width,
-                png_height,
+                ?image_size,
                 "asset hit"
             );
             let kind = DeviceKind::from_registry_type(&entry.kind);
@@ -457,8 +454,7 @@ impl AssetResolver {
                 hero_image_path,
                 glow,
                 metadata,
-                png_width,
-                png_height,
+                image_size,
                 side_view,
             });
         }
@@ -479,7 +475,7 @@ impl AssetResolver {
             let manifest = load_manifest(&dir);
             let Some(image_name) = manifest
                 .as_ref()
-                .and_then(|manifest| manifest.device_image_for(registry_model_id))
+                .and_then(|manifest| manifest.resource_for(registry_model_id, DepotResource::Front))
                 .or_else(|| entry.preferred_file(&FRONT_RENDER_FILES))
             else {
                 continue;
@@ -490,7 +486,7 @@ impl AssetResolver {
             if !image_path.is_file() {
                 continue;
             }
-            let Ok((png_width, png_height)) = read_image_dimensions(&image_path) else {
+            let Ok(image_size) = read_image_dimensions(&image_path) else {
                 continue;
             };
             debug!(
@@ -510,8 +506,7 @@ impl AssetResolver {
                 // verified front image; shared metadata remains for HID++
                 // button hotspots in `load_files`.
                 metadata: Metadata::default(),
-                png_width,
-                png_height,
+                image_size: Some(image_size),
                 side_view: None,
             });
         }
@@ -541,12 +536,16 @@ fn drawable_variant(
     let Some(manifest) = manifest.filter(|_| ext != 0) else {
         return ext;
     };
-    let renders: Vec<PathBuf> = [variant_image_for, buttons_image_for, side_image_for]
-        .into_iter()
-        .filter_map(|lookup| find_variant_in_manifest(manifest, entry, depot, ext, lookup))
-        .filter_map(|name| safe_component_path(dir, &name, "asset file").ok())
-        .filter(|path| path.is_file())
-        .collect();
+    let renders: Vec<PathBuf> = [
+        DepotResource::Front,
+        DepotResource::Buttons,
+        DepotResource::Side,
+    ]
+    .into_iter()
+    .filter_map(|lookup| find_variant_in_manifest(manifest, entry, depot, ext, lookup))
+    .filter_map(|name| safe_component_path(dir, &name, "asset file").ok())
+    .filter(|path| path.is_file())
+    .collect();
     if renders.is_empty() || renders.iter().any(|path| is_drawable_image(path)) {
         return ext;
     }
@@ -571,7 +570,7 @@ fn resolve_metadata(
     ext: u8,
 ) -> Option<(String, PathBuf)> {
     let mut candidates: Vec<String> = manifest
-        .and_then(|m| find_variant_in_manifest(m, entry, depot, ext, metadata_for))
+        .and_then(|m| find_variant_in_manifest(m, entry, depot, ext, DepotResource::Metadata))
         .into_iter()
         .collect();
     candidates.extend(METADATA_FILES.map(str::to_string));

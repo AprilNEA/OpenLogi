@@ -34,10 +34,7 @@ impl AppState {
     /// What is known of the active keyboard's own Fn-lock state.
     #[must_use]
     pub fn current_fn_lock_load(&self) -> FnLockLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The Fn-lock state the toggle should show: the keyboard's own reading
@@ -92,10 +89,12 @@ impl AppState {
                 default_fn_lock,
             },
         );
+        let write = self.begin_device_write::<FnLockState>(&device_key);
         self.send_ipc(crate::services::ipc::SetFnLock {
             route,
             fn_lock,
             key: device_key,
+            write,
         });
         events
     }
@@ -105,8 +104,12 @@ impl AppState {
     pub fn apply_fn_lock_written(
         &mut self,
         key: &DeviceKey,
+        write: super::WriteId,
         result: Result<FnLockState, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<FnLockState>(key, write) {
+            return StateEvents::none();
+        }
         match result {
             Ok(state) => self.pointer.reads.set_ready(key, state),
             Err(error) => {
@@ -118,24 +121,6 @@ impl AppState {
     }
 
     pub(crate) fn retry_fn_lock_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<FnLockState>(key);
-        StateEvent::FnLockChanged(key.clone()).into()
-    }
-
-    pub(super) fn load_current_fn_lock(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.fn_lock)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<FnLockState>(key, route, self.ipc_sender(), cx);
+        self.retry_read::<FnLockState>(key)
     }
 }

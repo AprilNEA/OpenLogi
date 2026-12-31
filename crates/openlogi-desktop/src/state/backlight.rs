@@ -81,10 +81,7 @@ impl AppState {
     /// What is known of the active keyboard's backlight.
     #[must_use]
     pub fn current_backlight_load(&self) -> BacklightLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// No-op when [`change_target`] finds no reading that accepts `change` or that
@@ -134,7 +131,7 @@ impl AppState {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: super::WriteId,
         result: Result<BacklightState, WriteError>,
     ) -> StateEvents {
         let (read_back, refusal) = match result {
@@ -146,7 +143,7 @@ impl AppState {
             .reads
             .finish_backlight_write(key, route, write, read_back)
         {
-            debug!(key = %key, write, "backlight answer superseded, or for a connection no read is on — dropping it");
+            debug!(key = %key, ?write, "backlight answer superseded, or for a connection no read is on — dropping it");
             return StateEvents::none();
         }
         if let Some(error) = refusal {
@@ -168,25 +165,7 @@ impl AppState {
     }
 
     pub(crate) fn retry_backlight_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry::<BacklightState>(key);
-        StateEvent::BacklightChanged(key.clone()).into()
-    }
-
-    pub(super) fn load_current_backlight(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.backlight)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure::<BacklightState>(key, route, self.ipc_sender(), cx);
+        self.retry_read::<BacklightState>(key)
     }
 }
 

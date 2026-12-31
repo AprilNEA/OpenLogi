@@ -142,7 +142,7 @@ mod tests {
             (vec!["off"], "Off"),
             (vec!["auto", "on"], "Auto { set: On }"),
             (vec!["auto", "off"], "Auto { set: Off }"),
-            (vec!["level", "3"], "Level { level: 3 }"),
+            (vec!["level", "3"], "Level { level: BacklightLevel(3) }"),
             (vec!["battery-saving", "on"], "BatterySaving { set: On }"),
             (vec!["battery-saving", "off"], "BatterySaving { set: Off }"),
         ] {
@@ -231,7 +231,11 @@ mod tests {
             Cli::try_parse_from(["openlogi", "diag", "smartshift", "--torque", "75"]).unwrap();
         match cli.cmd.expect("subcommand present") {
             Command::Diag(DiagCmd::Smartshift(args)) => {
-                assert_eq!(args.torque.map(std::num::NonZeroU8::get), Some(75));
+                assert_eq!(
+                    args.torque
+                        .map(openlogi_core::hid::TunableTorque::into_inner),
+                    Some(75)
+                );
             }
             other => panic!("expected Diag(Smartshift), got {other:?}"),
         }
@@ -268,7 +272,7 @@ mod tests {
 
         match cli.cmd.expect("subcommand present") {
             Command::Diag(DiagCmd::Lighting(args)) => {
-                assert_eq!(args.color, "ff0000");
+                assert_eq!(args.color.components(), (255, 0, 0));
                 assert!(matches!(args.method, Method::Effects));
             }
             other => panic!("expected Diag(Lighting), got {other:?}"),
@@ -281,6 +285,23 @@ mod tests {
             "openlogi", "diag", "lighting", "ff0000", "--method", "bogus",
         ]);
         result.expect_err("an unknown lighting method must be rejected");
+    }
+
+    #[test]
+    fn invalid_device_arguments_fail_during_cli_parsing() {
+        for args in [
+            vec!["diag", "hidpp", "--feature", "0x1b05", "--call", "16"],
+            vec!["diag", "lighting", "gg1234"],
+            vec!["diag", "zones", "--color", "#12345"],
+            vec!["diag", "smartshift", "--torque", "101"],
+            vec!["diag", "sidetone", "101"],
+            vec!["camera", "set", "unknown", "1"],
+            vec!["camera", "--camera", ""],
+            vec!["snapshot", "--camera", ""],
+        ] {
+            let error = Cli::try_parse_from(std::iter::once("openlogi").chain(args)).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        }
     }
 
     #[test]

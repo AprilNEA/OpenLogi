@@ -13,12 +13,13 @@
 //! excludes) both. Like the gesture watcher, this needs no macOS Accessibility
 //! permission — the key events arrive over HID++.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use openlogi_core::binding::{Binding, ButtonId, GKeyProfile};
+use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::GamingKeyMode;
+use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{
     CaptureHost, CaptureSessionOutcome, CaptureSessionStop, CapturedInput, DeviceRoute,
     GamingWanted, KeyboardWanted, PendingCaptureRestore, run_keyboard_capture_session,
@@ -34,7 +35,7 @@ use super::retry::RETRY_DELAY;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
-use crate::runtime::{ActionDispatcher, HidppSessionId};
+use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId};
 
 use rearm::{Failure, RearmPacing};
 
@@ -57,13 +58,13 @@ pub struct KeyboardSpec {
     /// As inventory last saw it. Paces arming only: a running session outlives
     /// the keyboard's naps.
     pub online: bool,
-    /// `0x1b04` control ID → button, for exactly the bound keys. Empty while
+    /// `0x1b04` controls for exactly the bound keys. Empty while
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
-    pub wanted: BTreeMap<u16, ButtonId>,
-    /// Keypad grid keys → button, keyed by the wire index, for exactly the
+    pub wanted: BTreeSet<ControlId>,
+    /// Keypad grid keys for exactly the
     /// bound keys. These change no firmware state.
-    pub grid: BTreeMap<u8, ButtonId>,
+    pub grid: BTreeSet<GridKey>,
     /// The `0x8010` G-key row and the M keys above it. Default for every other
     /// keyboard.
     pub gaming: GamingWanted,
@@ -219,14 +220,14 @@ fn dispatch_input(
 /// reconnected, restarted, or woken keyboard starts on M1 like its firmware
 /// does, and two keyboards never share one.
 #[derive(Debug, Default)]
-struct GKeyProfiles(HashMap<DeviceRoute, (u64, GKeyProfile)>);
+struct GKeyProfiles(HashMap<DeviceRoute, (CaptureEpoch, GKeyProfile)>);
 
 impl GKeyProfiles {
     fn forget(&mut self, route: &DeviceRoute) {
         self.0.remove(route);
     }
 
-    fn active(&self, route: &DeviceRoute, epoch: u64) -> GKeyProfile {
+    fn active(&self, route: &DeviceRoute, epoch: CaptureEpoch) -> GKeyProfile {
         match self.0.get(route) {
             Some(&(selected_by, profile)) if selected_by == epoch => profile,
             _ => GKeyProfile::M1,
@@ -236,7 +237,7 @@ impl GKeyProfiles {
     fn resolve(
         &mut self,
         route: &DeviceRoute,
-        epoch: u64,
+        epoch: CaptureEpoch,
         mode: GamingKeyMode,
         input: CapturedInput,
     ) -> Resolved {
@@ -434,6 +435,20 @@ impl KeyboardManagerState {
         }
     }
 
+    /// A later session on a forgotten route starts from its own plan.
+    fn forget_idle_routes(&mut self) {
+        let tracked =
+            |route: &DeviceRoute| self.slots.contains_key(route) || self.rearm.contains(route);
+        self.keys.retain(|route, _| tracked(route));
+        self.profiles.0.retain(|route, _| tracked(route));
+    }
+}
+
+impl CaptureManager for KeyboardManagerState {
+    type Published = Arc<Vec<KeyboardSpec>>;
+    type Event = KeyboardSessionEvent;
+    type Channels = KeyboardSessionChannels;
+
     fn deadline(
         &self,
         requests: &ReceiverRequestState,
@@ -443,45 +458,23 @@ impl KeyboardManagerState {
     }
 
     fn expedite_pending_restores(&mut self) {
-        let now = tokio::time::Instant::now();
-        for slot in self.slots.values_mut() {
-            if let Some(pending) = slot
-                .recovery_mut()
-                .and_then(|recovery| recovery.pending_restore.as_mut())
-            {
-                pending.retry_at = now;
-            }
-        }
-    }
-
-    /// A later session on a forgotten route starts from its own plan.
-    fn forget_idle_routes(&mut self) {
-        let tracked =
-            |route: &DeviceRoute| self.slots.contains_key(route) || self.rearm.contains(route);
-        self.keys.retain(|route, _| tracked(route));
-        self.profiles.0.retain(|route, _| tracked(route));
+        capture_manager::expedite_pending_restores(
+            self.slots
+                .values_mut()
+                .filter_map(CaptureSlot::recovery_mut),
+        );
     }
 
     fn has_pending_restores(&self) -> bool {
-        self.slots.values().any(|slot| {
-            slot.recovery()
-                .is_some_and(|recovery| recovery.pending_restore.is_some())
-        })
+        capture_manager::has_pending_restores(self.slots.values().filter_map(CaptureSlot::recovery))
     }
 
     async fn reconcile(
         &mut self,
         requests: &ReceiverRequestState,
-        device_io_allowed: bool,
-        published: &[KeyboardSpec],
+        published: &Self::Published,
         channels: &KeyboardSessionChannels,
     ) {
-        // Preserve the passive listeners and diverted-key ownership across
-        // display sleep. Stopping or retrying them while suspended would issue
-        // the same proactive HID writes that can promote macOS DarkWake.
-        if !device_io_allowed {
-            return;
-        }
         let now = tokio::time::Instant::now();
         let wanted = wanted_sessions(requests, published);
         for (route, slot) in &mut self.slots {
@@ -575,7 +568,7 @@ impl KeyboardManagerState {
                 else {
                     self.dispatcher.cancel_hidpp_session(&input.session);
                     debug!(
-                        epoch = input.session.epoch(),
+                        epoch = %input.session.epoch(),
                         "input from a stale keyboard session — ignored"
                     );
                     return false;
@@ -651,113 +644,55 @@ impl KeyboardManagerState {
             }
         }
     }
-}
-
-async fn drain_for_shutdown(
-    state: &mut KeyboardManagerState,
-    event_rx: &mut mpsc::UnboundedReceiver<KeyboardSessionEvent>,
-    receiver_requests: &watch::Receiver<ReceiverRequestState>,
-    specs: &SharedKeyboardSpecs,
-    channels: &KeyboardSessionChannels,
-) {
-    for (route, slot) in &mut state.slots {
-        if let Some(running) = slot.session_mut() {
-            reconcile_session(
-                running,
-                None,
-                &state.dispatcher,
-                route_keys(&mut state.keys, route),
-            );
-        }
-    }
-    while state.slots.values().any(|slot| slot.session().is_some()) {
-        let Some(event) = event_rx.recv().await else {
-            break;
-        };
-        state.handle_session_event(
-            event,
-            channels.access.device_io.allows_io(),
-            receiver_requests,
-            specs,
-        );
-    }
-
-    if state.has_pending_restores() {
-        warn!("keyboard watcher is waiting for pending firmware restoration before stopping");
-    }
-    let mut device_io = channels.access.device_io.clone();
-    while state.has_pending_restores() {
-        if !device_io.allows_io() && !device_io.wait_until_allowed().await {
-            // A closed suspended gate cannot prove firmware is native. The
-            // process lifecycle bounds terminal exits; confirmed replacement
-            // deliberately remains here rather than losing these tokens.
-            std::future::pending::<()>().await;
-        }
-        state.expedite_pending_restores();
-        let requests = receiver_requests.borrow().clone();
-        state.reconcile(&requests, true, &[], channels).await;
-        if state.has_pending_restores() {
-            tokio::time::sleep(RETRY_DELAY).await;
-        }
-    }
-}
-
-struct KeyboardManager {
-    state: KeyboardManagerState,
-    channels: KeyboardSessionChannels,
-}
-
-impl CaptureManager for KeyboardManager {
-    type Published = Arc<Vec<KeyboardSpec>>;
-    type Event = KeyboardSessionEvent;
-
-    async fn reconcile(&mut self, requests: &ReceiverRequestState, published: &Self::Published) {
-        self.state
-            .reconcile(requests, true, published, &self.channels)
-            .await;
-    }
-
-    fn handle_session_event(
-        &mut self,
-        event: KeyboardSessionEvent,
-        device_io_allowed: bool,
-        receiver_requests: &watch::Receiver<ReceiverRequestState>,
-        published: &watch::Receiver<Self::Published>,
-    ) -> bool {
-        self.state
-            .handle_session_event(event, device_io_allowed, receiver_requests, published)
-    }
-
-    fn deadline(
-        &self,
-        requests: &ReceiverRequestState,
-        device_io_allowed: bool,
-    ) -> Option<tokio::time::Instant> {
-        self.state.deadline(requests, device_io_allowed)
-    }
-
-    fn has_pending_restores(&self) -> bool {
-        self.state.has_pending_restores()
-    }
-
-    fn expedite_pending_restores(&mut self) {
-        self.state.expedite_pending_restores();
-    }
 
     async fn drain_for_shutdown(
         &mut self,
-        events: &mut mpsc::UnboundedReceiver<KeyboardSessionEvent>,
+        event_rx: &mut mpsc::UnboundedReceiver<KeyboardSessionEvent>,
         receiver_requests: &watch::Receiver<ReceiverRequestState>,
-        published: &watch::Receiver<Self::Published>,
+        specs: &SharedKeyboardSpecs,
+        channels: &KeyboardSessionChannels,
     ) {
-        drain_for_shutdown(
-            &mut self.state,
-            events,
-            receiver_requests,
-            published,
-            &self.channels,
-        )
-        .await;
+        for (route, slot) in &mut self.slots {
+            if let Some(running) = slot.session_mut() {
+                reconcile_session(
+                    running,
+                    None,
+                    &self.dispatcher,
+                    route_keys(&mut self.keys, route),
+                );
+            }
+        }
+        while self.slots.values().any(|slot| slot.session().is_some()) {
+            let Some(event) = event_rx.recv().await else {
+                break;
+            };
+            self.handle_session_event(
+                event,
+                channels.access.device_io.allows_io(),
+                receiver_requests,
+                specs,
+            );
+        }
+
+        if self.has_pending_restores() {
+            warn!("keyboard watcher is waiting for pending firmware restoration before stopping");
+        }
+        let mut device_io = channels.access.device_io.clone();
+        let unpublished = Arc::new(Vec::new());
+        while self.has_pending_restores() {
+            if !device_io.allows_io() && !device_io.wait_until_allowed().await {
+                // A closed suspended gate cannot prove firmware is native. The
+                // process lifecycle bounds terminal exits; confirmed replacement
+                // deliberately remains here rather than losing these tokens.
+                std::future::pending::<()>().await;
+            }
+            self.expedite_pending_restores();
+            let requests = receiver_requests.borrow().clone();
+            self.reconcile(&requests, &unpublished, channels).await;
+            if self.has_pending_restores() {
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+        }
     }
 }
 
@@ -774,11 +709,9 @@ async fn manage(context: KeyboardManagerContext) -> ManagerCompletion {
     let device_io = access.device_io.clone();
     let channels = KeyboardSessionChannels { access, events };
     capture_manager::run(
-        KeyboardManager {
-            state: KeyboardManagerState::new(dispatcher),
-            channels,
-        },
+        KeyboardManagerState::new(dispatcher),
         ManagerInputs {
+            channels,
             published: specs,
             receiver_requests,
             registry_changes,

@@ -263,7 +263,7 @@ fn profile_validator_rejects_route_and_setting_inconsistencies() {
         enabled: true,
         mode: BacklightMode::PermanentManual,
         status: BacklightStatus::PermanentManual,
-        current_level: 4,
+        current_level: 4.into(),
         nb_levels: 4,
         power_save: false,
         duration: None,
@@ -573,8 +573,20 @@ async fn direct_profile_probe_runs_through_production_enumerator() {
 
 #[tokio::test]
 async fn receiver_backed_dpi_read_runs_through_production_route() {
-    let fixture = receiver_dpi_fixture();
+    let mut fixture = receiver_dpi_fixture();
     fixture.profile.validate().expect("valid semantic profile");
+    let denied_node = NodeId::from("denied-direct-keyboard".to_string());
+    fixture.topology.nodes.insert(
+        0,
+        ReplayNode {
+            info: node_info(denied_node.clone(), 0xb35b, "Denied Direct Keyboard"),
+            presence: NodePresence::Present,
+            open_outcome: OpenOutcome::Denied,
+            channel: None,
+            raw_writer: RawWriterAvailability::Capture,
+            receiver_slots: Vec::new(),
+        },
+    );
     let backend = ReplayBackend::new(fixture.topology, vec![fixture.cassette])
         .expect("valid receiver replay fixture");
 
@@ -583,6 +595,10 @@ async fn receiver_backed_dpi_read_runs_through_production_route() {
         .expect("receiver-backed DPI read succeeds");
 
     assert_eq!(dpi, Dpi::new(800));
+    assert_eq!(
+        backend.open_count(&denied_node).expect("known denied node"),
+        0
+    );
     assert_eq!(backend.open_count(&fixture.node_id).expect("known node"), 1);
     backend.require_complete().expect("DPI cassette consumed");
 }

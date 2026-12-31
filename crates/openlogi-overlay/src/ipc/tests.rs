@@ -54,11 +54,11 @@ fn an_agent_that_keeps_coming_back_never_accumulates_its_way_to_an_exit() {
 #[test]
 fn activation_takes_priority_over_queued_hover_updates() {
     let hover = OverlayCommand::Hover {
-        session_id: 1,
+        session_id: ActionRingSessionId::new(1),
         slot: Some(ActionRingSlot::Top),
     };
     let activation = OverlayCommand::Activate {
-        session_id: 1,
+        session_id: ActionRingSessionId::new(1),
         slot: ActionRingSlot::Right,
     };
     assert!(matches!(
@@ -79,23 +79,27 @@ fn activation_takes_priority_over_queued_hover_updates() {
 /// hovered.
 #[test]
 fn a_new_sessions_hover_survives_the_previous_sessions_dismissal() {
-    let closing = OverlayCommand::Cancel { session_id: 1 };
+    let closing = OverlayCommand::Cancel {
+        session_id: ActionRingSessionId::new(1),
+    };
     let hover = OverlayCommand::Hover {
-        session_id: 2,
+        session_id: ActionRingSessionId::new(2),
         slot: Some(ActionRingSlot::Top),
     };
 
     assert!(matches!(
         coalesce_command(closing, hover),
-        OverlayCommand::Hover { session_id: 2, .. }
+        OverlayCommand::Hover { session_id, .. } if session_id == ActionRingSessionId::new(2)
     ));
 }
 
 #[tokio::test]
 async fn newer_activation_supersedes_a_stale_retry_immediately() {
-    let stale = OverlayCommand::Cancel { session_id: 1 };
+    let stale = OverlayCommand::Cancel {
+        session_id: ActionRingSessionId::new(1),
+    };
     let replacement = OverlayCommand::Activate {
-        session_id: 2,
+        session_id: ActionRingSessionId::new(2),
         slot: ActionRingSlot::Right,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -114,9 +118,11 @@ async fn newer_activation_supersedes_a_stale_retry_immediately() {
 
 #[tokio::test]
 async fn newer_activation_supersedes_a_stalled_terminal_request() {
-    let stale = OverlayCommand::Cancel { session_id: 1 };
+    let stale = OverlayCommand::Cancel {
+        session_id: ActionRingSessionId::new(1),
+    };
     let replacement = OverlayCommand::Activate {
-        session_id: 2,
+        session_id: ActionRingSessionId::new(2),
         slot: ActionRingSlot::Right,
     };
     let stale_started = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -166,7 +172,7 @@ async fn newer_activation_supersedes_a_stalled_terminal_request() {
 #[tokio::test]
 async fn stalled_hover_stops_when_the_command_channel_closes() {
     let hover = OverlayCommand::Hover {
-        session_id: 1,
+        session_id: ActionRingSessionId::new(1),
         slot: Some(ActionRingSlot::Top),
     };
     let request_started = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -204,14 +210,16 @@ async fn stalled_hover_stops_when_the_command_channel_closes() {
 #[test]
 fn only_terminal_commands_are_retryable() {
     let hover = OverlayCommand::Hover {
-        session_id: 1,
+        session_id: ActionRingSessionId::new(1),
         slot: Some(ActionRingSlot::Top),
     };
     let activation = OverlayCommand::Activate {
-        session_id: 1,
+        session_id: ActionRingSessionId::new(1),
         slot: ActionRingSlot::Top,
     };
-    let cancellation = OverlayCommand::Cancel { session_id: 1 };
+    let cancellation = OverlayCommand::Cancel {
+        session_id: ActionRingSessionId::new(1),
+    };
     assert!(!hover.is_terminal());
     assert!(activation.is_terminal());
     assert!(cancellation.is_terminal());
@@ -390,7 +398,7 @@ fn multiplexed_test_agent(
                     AgentRequest::ObserveBacklight { since: 0 } => {
                         Ok(AgentResponse::ObserveBacklight(BacklightObservation {
                             generation: 1,
-                            current_level: 3,
+                            current_level: 3.into(),
                             levels: 7,
                             visible: true,
                         }))
@@ -558,7 +566,7 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
 
     cmd_tx
         .send(OverlayCommand::Activate {
-            session_id: 1,
+            session_id: ActionRingSessionId::new(1),
             slot: ActionRingSlot::Top,
         })
         .unwrap();
@@ -583,7 +591,7 @@ async fn all_observers_and_commands_share_a_single_agent_connection() {
 
     cmd_tx
         .send(OverlayCommand::Activate {
-            session_id: 2,
+            session_id: ActionRingSessionId::new(2),
             slot: ActionRingSlot::Right,
         })
         .unwrap();

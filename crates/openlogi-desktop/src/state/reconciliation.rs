@@ -2,7 +2,7 @@ use openlogi_core::config::ConfigRevision;
 
 use crate::services::ipc::{ConfigReloadContext, ReloadConfig};
 
-use super::{AppState, ConfigReconciliation, DisableKeysError, StateEvent, StateEvents};
+use super::{AppState, ConfigReconciliation, DisableKeysError, StateEvent, StateEvents, WriteId};
 
 impl AppState {
     /// Another writer is the menu-bar item, `openlogi api --save`, or Flow pairing.
@@ -22,7 +22,7 @@ impl AppState {
             Ok(events) => events,
             Err(events) => return events,
         };
-        let request_id = self.disable_keys_reads.next_config_reload();
+        let request_id = WriteId::next();
         self.disable_keys_reads
             .track_config_reload(ConfigReloadContext::Reconciled(request_id));
         self.send_config_reload(ReloadConfig::reconciled(request_id, self.config.revision()));
@@ -34,7 +34,7 @@ impl AppState {
         if self.disable_keys_reads.reconciliation() == &ConfigReconciliation::Confirmed {
             return;
         }
-        let request_id = self.disable_keys_reads.next_config_reload();
+        let request_id = WriteId::next();
         reload.track_reconciliation(request_id);
         self.disable_keys_reads
             .track_config_reload(ConfigReloadContext::Reconciled(request_id));
@@ -54,7 +54,7 @@ impl AppState {
 
     pub(crate) fn apply_reconciled_config_reload_result(
         &mut self,
-        request_id: u64,
+        request_id: WriteId,
         result: Result<openlogi_ipc::SavedConfigVerdict, openlogi_ipc::ConfigReloadError>,
     ) -> StateEvents {
         let context = ConfigReloadContext::Reconciled(request_id);

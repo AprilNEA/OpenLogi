@@ -137,10 +137,7 @@ fn map_protocol_error(error: &ProtocolIdentityError) -> CassetteRejectionReason 
         ProtocolIdentityError::AmbiguousFeatureMapping => {
             CassetteRejectionReason::AmbiguousFeatureMapping
         }
-        ProtocolIdentityError::MalformedIdentity
-        | ProtocolIdentityError::NonSyntheticIdentity { .. } => {
-            CassetteRejectionReason::MalformedIdentity
-        }
+        ProtocolIdentityError::MalformedIdentity => CassetteRejectionReason::MalformedIdentity,
         ProtocolIdentityError::PairingTraffic => CassetteRejectionReason::PairingTraffic,
     }
 }

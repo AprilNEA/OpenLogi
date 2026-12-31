@@ -140,18 +140,18 @@ pub(crate) fn declared_speed(bos: &[u8]) -> Option<UsbSpeed> {
 
 /// Keyed by `unique_id`. The one place a platform's findings land, so reading
 /// them is the same everywhere.
-static LINKS: LazyLock<Mutex<HashMap<String, UsbLink>>> = LazyLock::new(Mutex::default);
+static LINKS: LazyLock<Mutex<HashMap<crate::CameraId, UsbLink>>> = LazyLock::new(Mutex::default);
 
 /// Held only to read or swap the map, never across I/O, so a UI thread asking
 /// for a link does not wait on a scan.
-fn links() -> MutexGuard<'static, HashMap<String, UsbLink>> {
+fn links() -> MutexGuard<'static, HashMap<crate::CameraId, UsbLink>> {
     LINKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Replaces what earlier scans found: a camera that is no longer attached
 /// reports no link.
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
-pub(crate) fn remember_links(found: HashMap<String, UsbLink>) {
+pub(crate) fn remember_links(found: HashMap<crate::CameraId, UsbLink>) {
     *links() = found;
 }
 
@@ -160,7 +160,7 @@ pub(crate) fn remember_links(found: HashMap<String, UsbLink>) {
 /// has seen the camera or its link could not be read, and always on Linux,
 /// which cannot tell yet.
 #[must_use]
-pub fn usb_link(unique_id: &str) -> Option<UsbLink> {
+pub fn usb_link(unique_id: &crate::CameraId) -> Option<UsbLink> {
     links().get(unique_id).copied()
 }
 
@@ -304,12 +304,17 @@ mod tests {
             speed: UsbSpeed::High,
             capable: Some(UsbSpeed::Super),
         };
-        remember_links(HashMap::from([("store-a".to_owned(), link)]));
-        assert_eq!(usb_link("store-a"), Some(link));
-        assert_eq!(usb_link("store-unseen"), None);
+        let camera = "store-a".parse().unwrap();
+        remember_links(HashMap::from([(camera, link)]));
+        assert_eq!(usb_link(&"store-a".parse().unwrap()), Some(link));
+        assert_eq!(usb_link(&"store-unseen".parse().unwrap()), None);
 
         remember_links(HashMap::new());
-        assert_eq!(usb_link("store-a"), None, "a camera that left reports none");
+        assert_eq!(
+            usb_link(&"store-a".parse().unwrap()),
+            None,
+            "a camera that left reports none"
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ use gpui_kit::component::{
     select::{SelectEvent, SelectItem, SelectState},
     v_flex,
 };
-use openlogi_camera::{StreamMode, StreamModes};
+use openlogi_camera::{StreamMode, StreamModes, VideoSize};
 
 use super::PREVIEW_W;
 use crate::state::AppState;
@@ -31,13 +31,13 @@ pub(super) struct ModeChoice {
 }
 
 #[derive(Clone)]
-pub(super) struct ResolutionOption((u32, u32));
+pub(super) struct ResolutionOption(VideoSize);
 
 impl SelectItem for ResolutionOption {
-    type Value = (u32, u32);
+    type Value = VideoSize;
 
     fn title(&self) -> SharedString {
-        format!("{}×{}", self.0.0, self.0.1).into()
+        format!("{}×{}", self.0.width, self.0.height).into()
     }
 
     fn value(&self) -> &Self::Value {
@@ -70,7 +70,7 @@ fn resolution_options(modes: &StreamModes) -> Vec<ResolutionOption> {
         .collect()
 }
 
-fn rate_options(modes: &StreamModes, resolution: (u32, u32)) -> Vec<RateOption> {
+fn rate_options(modes: &StreamModes, resolution: VideoSize) -> Vec<RateOption> {
     modes
         .rates_at(resolution)
         .into_iter()
@@ -113,8 +113,8 @@ impl ModePicker {
         let shown = self.shown.as_ref();
         let sizes_changed = shown.map(|shown| &shown.modes) != Some(&choice.modes);
         // The rates on offer follow the size, so a new size is a new list.
-        let rates_changed = sizes_changed
-            || shown.map(|shown| shown.selected.resolution()) != Some(selected.resolution());
+        let rates_changed =
+            sizes_changed || shown.map(|shown| shown.selected.size) != Some(selected.size);
 
         // A replaced list keeps the old selection, whose index may mean another
         // row now, so it is selected again even when the value is the same.
@@ -123,16 +123,14 @@ impl ModePicker {
             self.resolution
                 .update(cx, |select, cx| select.set_items(options, window, cx));
         }
-        if sizes_changed
-            || self.resolution.read(cx).selected_value() != Some(&selected.resolution())
-        {
+        if sizes_changed || self.resolution.read(cx).selected_value() != Some(&selected.size) {
             self.resolution.update(cx, |select, cx| {
-                select.set_selected_value(&selected.resolution(), window, cx);
+                select.set_selected_value(&selected.size, window, cx);
             });
         }
 
         if rates_changed {
-            let options = rate_options(&choice.modes, selected.resolution());
+            let options = rate_options(&choice.modes, selected.size);
             self.rate
                 .update(cx, |select, cx| select.set_items(options, window, cx));
         }
@@ -242,7 +240,10 @@ mod tests {
     use super::*;
 
     fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-        StreamMode { width, height, fps }
+        StreamMode {
+            size: VideoSize::new(width, height),
+            fps,
+        }
     }
 
     fn modes() -> StreamModes {
@@ -260,7 +261,14 @@ mod tests {
             .into_iter()
             .map(|option| option.0)
             .collect();
-        assert_eq!(sizes, [(1920, 1080), (1280, 720), (640, 360)]);
+        assert_eq!(
+            sizes,
+            [
+                VideoSize::new(1920, 1080),
+                VideoSize::new(1280, 720),
+                VideoSize::new(640, 360)
+            ]
+        );
     }
 
     #[test]
@@ -271,16 +279,21 @@ mod tests {
                 .map(|option| option.0)
                 .collect()
         };
-        assert_eq!(rates((1920, 1080)), [60, 30]);
-        assert_eq!(rates((1280, 720)), [30]);
+        assert_eq!(rates(VideoSize::new(1920, 1080)), [60, 30]);
+        assert_eq!(rates(VideoSize::new(1280, 720)), [30]);
         assert!(
-            rates((800, 600)).is_empty(),
+            rates(VideoSize::new(800, 600)).is_empty(),
             "a size the camera does not offer lists no rates"
         );
     }
 
     #[test]
     fn a_size_is_titled_width_by_height() {
-        assert_eq!(ResolutionOption((1920, 1080)).title().as_ref(), "1920×1080");
+        assert_eq!(
+            ResolutionOption(VideoSize::new(1920, 1080))
+                .title()
+                .as_ref(),
+            "1920×1080"
+        );
     }
 }

@@ -13,12 +13,12 @@ use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
 
 use super::{HidppWheel, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
-use crate::runtime::{HidppSessionId, receive_command};
+use crate::runtime::{
+    CaptureEpoch, HidppSessionId, SHUTDOWN_TIMEOUT, ShutdownRequest, receive_command, stop_worker,
+};
 
 /// OS-hook callbacks must fail open rather than wait for the worker.
 const INPUT_QUEUE_CAPACITY: usize = 128;
-/// Bounds graceful process shutdown if platform injection stops returning.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const SMOOTH_SCROLL_FLAG: u8 = 0x80;
 const SENSITIVITY_MASK: u8 = !SMOOTH_SCROLL_FLAG;
 
@@ -167,10 +167,6 @@ enum ScrollCommand {
     Wake,
 }
 
-struct ShutdownRequest {
-    done: mpsc::SyncSender<()>,
-}
-
 /// Lossless fallback for overflow cancellation and graceful shutdown.
 enum ScrollControl {
     CancelOverflowSession {
@@ -190,7 +186,13 @@ struct Cancellations {
     /// The latest overflow-cancelled `(epoch, generation)` per device. A
     /// successor may emit while late input from its predecessor remains
     /// rejected, and repeated session restarts replace one watermark.
-    sessions: HashMap<String, (u64, u64)>,
+    sessions: HashMap<String, CancelledThrough>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CancelledThrough {
+    epoch: CaptureEpoch,
+    generation: u64,
 }
 
 impl Cancellations {
@@ -202,7 +204,10 @@ impl Cancellations {
     }
 
     fn cancel(&mut self, session: &HidppSessionId, generation: u64) {
-        let cancelled = (session.epoch(), generation);
+        let cancelled = CancelledThrough {
+            epoch: session.epoch(),
+            generation,
+        };
         self.sessions
             .entry(session.device_key().to_owned())
             .and_modify(|latest| *latest = (*latest).max(cancelled))
@@ -220,10 +225,16 @@ impl Cancellations {
     fn accepts(&self, input: &ScrollInput) -> bool {
         match &input.source {
             ScrollSource::OsHook(_) => input.generation == self.generation,
-            ScrollSource::Hidpp(session, _) => self
-                .sessions
-                .get(session.device_key())
-                .is_none_or(|cancelled| (session.epoch(), input.generation) > *cancelled),
+            ScrollSource::Hidpp(session, _) => {
+                self.sessions
+                    .get(session.device_key())
+                    .is_none_or(|cancelled| {
+                        CancelledThrough {
+                            epoch: session.epoch(),
+                            generation: input.generation,
+                        } > *cancelled
+                    })
+            }
         }
     }
 }
@@ -454,31 +465,14 @@ impl ScrollRuntime {
     }
 
     fn shutdown_with_timeout(&mut self, timeout: Duration) -> bool {
-        let Some(worker) = self.worker.take() else {
-            return true;
-        };
         self.input.stop_accepting();
-        let (done, wait) = mpsc::sync_channel(0);
-        if self
-            .controls
-            .send(ScrollControl::Shutdown(ShutdownRequest { done }))
-            .is_err()
-        {
-            let _ = worker.join();
-            return false;
-        }
-        // Send the wake only after the shutdown request is visible. Otherwise
-        // an idle worker could consume it first and block again on `commands`.
-        self.input.wake();
-        if wait.recv_timeout(timeout).is_err() {
-            warn!("smooth-scroll worker did not shut down before the deadline");
-            return false;
-        }
-        if worker.join().is_err() {
-            warn!("smooth-scroll worker panicked during shutdown");
-            return false;
-        }
-        true
+        stop_worker(
+            &mut self.worker,
+            timeout,
+            "smooth-scroll",
+            |request| self.controls.send(ScrollControl::Shutdown(request)).is_ok(),
+            || self.input.wake(),
+        )
     }
 }
 

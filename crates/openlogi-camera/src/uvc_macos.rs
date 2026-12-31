@@ -67,6 +67,21 @@ impl Payload {
             Self::PanTilt(_) => PAN_TILT_LEN,
         }
     }
+
+    fn encode(self, value: i32) -> Result<[u8; 4], ControlError> {
+        let unsupported = |_| ControlError::Unsupported;
+        let value = match self {
+            Self::U8 => i32::from(u8::try_from(value).map_err(unsupported)?),
+            Self::U16 => i32::from(u16::try_from(value).map_err(unsupported)?),
+            Self::I16 => i32::from(i16::try_from(value).map_err(unsupported)?),
+            Self::U32 => {
+                u32::try_from(value).map_err(unsupported)?;
+                value
+            }
+            Self::PanTilt(_) => value,
+        };
+        Ok(value.to_le_bytes())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,14 +171,26 @@ impl AutoToggle {
     }
 }
 
-const UVC_SET_CUR: u8 = 0x01;
-const UVC_GET_CUR: u8 = 0x81;
-const UVC_GET_MIN: u8 = 0x82;
-const UVC_GET_MAX: u8 = 0x83;
-const UVC_GET_DEF: u8 = 0x87;
-// bmRequestType: class request to an interface recipient. Bit 7 = data direction.
-const RT_GET: u8 = 0xA1; // device-to-host | class | interface
-const RT_SET: u8 = 0x21; // host-to-device | class | interface
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Request {
+    SetCurrent = 0x01,
+    Current = 0x81,
+    Minimum = 0x82,
+    Maximum = 0x83,
+    Default = 0x87,
+}
+
+impl Request {
+    /// Class request to an interface recipient, with the direction derived
+    /// from the request rather than supplied independently.
+    const fn request_type(self) -> u8 {
+        match self {
+            Self::SetCurrent => 0x21,
+            _ => 0xA1,
+        }
+    }
+}
 
 const CC_VIDEO: u8 = 0x0E;
 const SC_VIDEOCONTROL: u8 = 0x01;
@@ -188,30 +215,8 @@ fn quiesce() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// # Errors
-/// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
-/// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the
-/// request.
-pub fn control_range(
-    unique_id: &str,
-    control: CameraControl,
-) -> Result<ControlRange, ControlError> {
-    let _quiesce = quiesce();
-    let dev = UsbDevice::open_for(unique_id)?;
-    dev.range(control)
-}
-
-/// Batching keeps the device-seize count down — important while the camera is
-/// streaming.
-///
-/// # Errors
 /// [`ControlError::NotFound`] when no USB device matches.
-pub fn control_ranges(unique_id: &str) -> Result<Vec<(CameraControl, ControlRange)>, ControlError> {
-    Ok(read_camera_state(unique_id)?.controls)
-}
-
-/// # Errors
-/// [`ControlError::NotFound`] when no USB device matches.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
     let mut state = CameraState::default();
@@ -222,8 +227,8 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
     }
     for toggle in AutoToggle::ALL {
         if let (Ok(current), Ok(default)) = (
-            dev.get_auto(toggle, UVC_GET_CUR),
-            dev.get_auto(toggle, UVC_GET_DEF),
+            dev.get_auto(toggle, Request::Current),
+            dev.get_auto(toggle, Request::Default),
         ) {
             state.autos.push((toggle, AutoState { current, default }));
         }
@@ -232,9 +237,10 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 }
 
 /// # Errors
-/// As [`control_range`].
+/// [`ControlError::NotFound`] when no USB device matches, [`ControlError::Io`]
+/// on an IOKit failure, or [`ControlError::Unsupported`] if the camera NAKs the request.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
@@ -244,8 +250,12 @@ pub fn set_control(
 }
 
 /// # Errors
-/// As [`control_range`].
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+/// As [`set_control`].
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
     dev.set_auto(toggle, on)
@@ -263,27 +273,18 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 /// [`ControlError::NotFound`] when no USB device matches; otherwise the first
 /// per-write error after attempting the whole batch.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
     let _quiesce = quiesce();
     let dev = UsbDevice::open_for(unique_id)?;
-    let mut first_err = None;
-    for (toggle, on) in autos {
-        if let Err(e) = dev.set_auto(*toggle, *on) {
-            first_err.get_or_insert(e);
-        }
-    }
-    for (control, value) in values
+    let auto_writes = autos.iter().map(|&(toggle, on)| dev.set_auto(toggle, on));
+    let value_writes = values
         .iter()
         .filter(|(control, _)| !control.handed_to_auto(autos))
-    {
-        if let Err(e) = dev.set(*control, *value) {
-            first_err.get_or_insert(e);
-        }
-    }
-    first_err.map_or(Ok(()), Err)
+        .map(|&(control, value)| dev.set(control, value));
+    crate::controls::run_batch(auto_writes.chain(value_writes)).map_or(Ok(()), Err)
 }
 
 // macOS UVC `uniqueID`s are `<location hex><vid %04x><pid %04x>` — but the
@@ -292,7 +293,8 @@ pub fn apply_settings(
 // the trailing 8 vid+pid digits; taking a fixed leading 8 would swallow a
 // nibble of the vid and shift the location. Only used to pick between two
 // identical cameras; matching is primarily by vendor id.
-pub(crate) fn location_hint(unique_id: &str) -> Option<u32> {
+pub(crate) fn location_hint(unique_id: &crate::CameraId) -> Option<u32> {
+    let unique_id = unique_id.as_ref();
     let hex = unique_id.strip_prefix("0x").unwrap_or(unique_id);
     let location = hex.get(..hex.len().checked_sub(8)?)?;
     if location.is_empty() {
@@ -354,23 +356,22 @@ struct UsbDevice {
 }
 
 impl UsbDevice {
-    fn open_for(unique_id: &str) -> Result<Self, ControlError> {
+    fn open_for(unique_id: &crate::CameraId) -> Result<Self, ControlError> {
         let want_vid = crate::LOGITECH_VID;
-        // The pid is not needed for matching: we open every Logitech UVC device and
-        // pick the one whose location matches.
+        // The location identifies the device before any interface is seized.
         let want_location = location_hint(unique_id);
 
         let services = iokit::usb_devices().map_err(|call| ControlError::Io(call.to_string()))?;
-        let mut chosen: Option<Opened> = None;
+        let mut chosen = None;
         // With a parseable location only an exact match opens; without a hint (an
         // unparseable unique id) the first Logitech camera is a best effort that is
         // only safe when it's the *only* one.
         let mut vendor_candidates = 0usize;
         for service in services {
-            let Some(found) = Self::try_open(&service, want_vid) else {
+            let Some(found) = Self::try_open(&service, want_vid, want_location) else {
                 continue;
             };
-            if want_location.is_some_and(|want| found.matched_location == Some(want)) {
+            if want_location.is_some() {
                 chosen = Some(found);
                 break;
             }
@@ -390,27 +391,25 @@ impl UsbDevice {
             return Err(ControlError::Ambiguous);
         }
 
-        chosen
-            .map(Opened::into_device)
-            .ok_or(ControlError::NotFound)
+        chosen.ok_or(ControlError::NotFound)
     }
 
-    fn try_open(service: &IoObject, want_vid: u16) -> Option<Opened> {
+    fn try_open(service: &IoObject, want_vid: u16, want_location: Option<u32>) -> Option<Self> {
         let interface = UsbInterface::open(service)?;
         if interface.vendor_id()? != want_vid {
             return None;
         }
         let matched_location = interface.location_id();
+        if want_location.is_some_and(|want| matched_location != Some(want)) {
+            return None;
+        }
         let device = interface.seize()?;
         let topology = video_control_topology(&device)?;
-        Some(Opened {
-            device: Self {
-                device,
-                vc_interface: topology.vc_interface,
-                unit_id: topology.processing_unit,
-                terminal_id: topology.camera_terminal,
-            },
-            matched_location,
+        Some(Self {
+            device,
+            vc_interface: topology.vc_interface,
+            unit_id: topology.processing_unit,
+            terminal_id: topology.camera_terminal,
         })
     }
 
@@ -426,30 +425,23 @@ impl UsbDevice {
     /// safe reset target.
     fn range(&self, control: CameraControl) -> Result<ControlRange, ControlError> {
         if control == CameraControl::LowLightCompensation {
-            let current = self.get(control, UVC_GET_CUR)?;
-            return Ok(ControlRange {
-                min: 0,
-                max: 1,
-                default: self.get(control, UVC_GET_DEF).unwrap_or(current),
+            let current = self.get(control, Request::Current)?;
+            return Ok(ControlRange::new(
+                0..=1,
+                self.get(control, Request::Default).unwrap_or(current),
                 current,
-                value_mask: None,
-            });
+                None,
+            ));
         }
-        let min = self.get(control, UVC_GET_MIN)?;
-        let max = self.get(control, UVC_GET_MAX)?;
-        let default = self.get(control, UVC_GET_DEF)?;
-        let current = self.get(control, UVC_GET_CUR).unwrap_or(default);
-        Ok(ControlRange {
-            min,
-            max,
-            default,
-            current,
-            value_mask: None,
-        })
+        let min = self.get(control, Request::Minimum)?;
+        let max = self.get(control, Request::Maximum)?;
+        let default = self.get(control, Request::Default)?;
+        let current = self.get(control, Request::Current).unwrap_or(default);
+        Ok(ControlRange::new(min..=max, default, current, None))
     }
 
     /// `req` is one of GET_MIN/MAX/DEF/CUR.
-    fn get(&self, control: CameraControl, req: u8) -> Result<i32, ControlError> {
+    fn get(&self, control: CameraControl, req: Request) -> Result<i32, ControlError> {
         let ControlSpec {
             unit,
             selector,
@@ -457,7 +449,7 @@ impl UsbDevice {
         } = control.spec();
         let entity = self.entity(unit)?;
         let mut buf = [0u8; PAN_TILT_LEN];
-        self.transfer(RT_GET, req, selector, entity, &mut buf[..payload.len()])?;
+        self.transfer(req, selector, entity, &mut buf[..payload.len()])?;
         Ok(match payload {
             Payload::U8 => i32::from(buf[0]),
             Payload::U32 => i32::try_from(u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]))
@@ -481,14 +473,13 @@ impl UsbDevice {
             // is surfaced rather than written over with a zeroed sibling axis,
             // which would recentre the axis the caller never asked about.
             let mut buf = [0u8; PAN_TILT_LEN];
-            self.transfer(RT_GET, UVC_GET_CUR, selector, entity, &mut buf)?;
+            self.transfer(Request::Current, selector, entity, &mut buf)?;
             patch_pan_tilt(&mut buf, axis, value);
-            return self.transfer(RT_SET, UVC_SET_CUR, selector, entity, &mut buf);
+            return self.transfer(Request::SetCurrent, selector, entity, &mut buf);
         }
-        let mut buf = value.cast_unsigned().to_le_bytes();
+        let mut buf = payload.encode(value)?;
         self.transfer(
-            RT_SET,
-            UVC_SET_CUR,
+            Request::SetCurrent,
             selector,
             entity,
             &mut buf[..payload.len()],
@@ -496,11 +487,11 @@ impl UsbDevice {
     }
 
     /// `req` is GET_CUR or GET_DEF.
-    fn get_auto(&self, toggle: AutoToggle, req: u8) -> Result<bool, ControlError> {
+    fn get_auto(&self, toggle: AutoToggle, req: Request) -> Result<bool, ControlError> {
         let ToggleSpec { unit, selector } = toggle.spec();
         let entity = self.entity(unit)?;
         let mut buf = [0u8; 1];
-        self.transfer(RT_GET, req, selector, entity, &mut buf)?;
+        self.transfer(req, selector, entity, &mut buf)?;
         Ok(match toggle {
             AutoToggle::Exposure => buf[0] != AE_MANUAL,
             _ => buf[0] != 0,
@@ -518,7 +509,7 @@ impl UsbDevice {
         };
         let mut last = ControlError::Unsupported;
         for &mode in candidates {
-            match self.transfer(RT_SET, UVC_SET_CUR, selector, entity, &mut [mode]) {
+            match self.transfer(Request::SetCurrent, selector, entity, &mut [mode]) {
                 Ok(()) => return Ok(()),
                 Err(e) => last = e,
             }
@@ -528,15 +519,14 @@ impl UsbDevice {
 
     fn transfer(
         &self,
-        request_type: u8,
-        request: u8,
+        request: Request,
         selector: u16,
         entity: u8,
         data: &mut [u8],
     ) -> Result<(), ControlError> {
         let mut req = IOUSBDevRequest {
-            bmRequestType: request_type,
-            bRequest: request,
+            bmRequestType: request.request_type(),
+            bRequest: request as u8,
             wValue: selector << 8,
             wIndex: (u16::from(entity) << 8) | u16::from(self.vc_interface),
             #[expect(
@@ -552,19 +542,6 @@ impl UsbDevice {
         } else {
             Err(ControlError::Unsupported)
         }
-    }
-}
-
-/// Carries the location id the device reported so the caller can prefer an
-/// exact-location match.
-struct Opened {
-    device: UsbDevice,
-    matched_location: Option<u32>,
-}
-
-impl Opened {
-    fn into_device(self) -> UsbDevice {
-        self.device
     }
 }
 
@@ -657,6 +634,35 @@ mod tests {
     const PAN_TILT_SAMPLE: [u8; PAN_TILT_LEN] = [1, 0, 0, 0, 2, 0, 0, 0];
 
     #[test]
+    fn scalar_writes_reject_truncation_and_preserve_signed_values() {
+        for (payload, min, max) in [
+            (Payload::U8, 0, 255),
+            (Payload::U16, 0, 65535),
+            (Payload::I16, -32768, 32767),
+        ] {
+            for value in [min, max] {
+                assert_eq!(payload.encode(value).unwrap(), value.to_le_bytes());
+            }
+            assert!(matches!(
+                payload.encode(min - 1),
+                Err(super::ControlError::Unsupported)
+            ));
+            assert!(matches!(
+                payload.encode(max + 1),
+                Err(super::ControlError::Unsupported)
+            ));
+        }
+        assert!(matches!(
+            Payload::U32.encode(-1),
+            Err(super::ControlError::Unsupported)
+        ));
+        assert_eq!(
+            Payload::U32.encode(i32::MAX).unwrap(),
+            i32::MAX.to_le_bytes()
+        );
+    }
+
+    #[test]
     fn flicker_and_low_light_use_standard_uvc_controls() {
         let flicker = CameraControl::PowerLineFrequency.spec();
         assert_eq!(flicker.unit, Unit::Processing);
@@ -743,19 +749,24 @@ mod tests {
     /// `NotFound` (the bug the exact-match requirement exposed).
     #[test]
     fn unpadded_location_parses() {
-        assert_eq!(location_hint("0x1123000046d0893"), Some(0x0112_3000));
+        assert_eq!(
+            location_hint(&"0x1123000046d0893".parse().unwrap()),
+            Some(0x0112_3000)
+        );
     }
 
     #[test]
     fn padded_location_parses() {
-        assert_eq!(location_hint("0x14110000046d082d"), Some(0x1411_0000));
+        assert_eq!(
+            location_hint(&"0x14110000046d082d".parse().unwrap()),
+            Some(0x1411_0000)
+        );
     }
 
     #[test]
     fn too_short_ids_yield_no_hint() {
-        assert_eq!(location_hint("0x46d0893"), None);
-        assert_eq!(location_hint("46d0893"), None);
-        assert_eq!(location_hint(""), None);
+        assert_eq!(location_hint(&"0x46d0893".parse().unwrap()), None);
+        assert_eq!(location_hint(&"46d0893".parse().unwrap()), None);
     }
 
     fn interface(number: u8, class: u8, subclass: u8) -> Vec<u8> {

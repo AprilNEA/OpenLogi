@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use gpui::{App, Context, Entity, Global};
-use openlogi_core::app::{AppAliases, ForegroundApp, profile_applies_to};
+use openlogi_core::app::{AppAliases, AppId, AppProfileKey, ForegroundApp, profile_applies_to};
 use openlogi_core::binding::GamingLayout;
 use openlogi_core::config::Config;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
@@ -28,9 +28,11 @@ pub use backlight::DurationSteps;
 pub use config::ConfigPersistence;
 pub(crate) use device_key::DeviceKey;
 pub(crate) use device_session::ObservedConnection;
+pub(crate) use device_session::{WriteId, WriteTracker};
 pub use devices::DeviceRecord;
 #[cfg(test)]
 pub(crate) use devices::{Link, Presence};
+pub(crate) use devices::{RecordKey, SettingsKey};
 pub(crate) use easy_switch::HostRenameRefusal;
 pub(crate) use events::{RemovalOrigin, StateEvent, StateEvents};
 pub(crate) use flow::{
@@ -49,12 +51,7 @@ pub(crate) use receivers::{ReceiverSlot, ReceiverSlots, SlotOccupant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmartShiftWriteStatus {
     /// The optimistic value is visible while the confirming read runs.
-    Applying {
-        /// Value written optimistically.
-        expected: SmartShiftStatus,
-        /// Used to reject replies from older writes.
-        write_id: u64,
-    },
+    Applying,
     /// The device returned the value that was written.
     Confirmed,
     /// The confirming read failed, closed, or returned a different value.
@@ -70,7 +67,7 @@ use light::LightSession;
 use pointer::PointerState;
 
 use crate::services::assets::AssetResolver;
-use crate::services::device_reads::DeviceReads;
+use crate::services::device_reads::{DeviceReads, DeviceSetting};
 pub(crate) use crate::services::disable_keys_reads::ConfigReconciliation;
 use crate::services::disable_keys_reads::DisableKeysReads;
 use crate::state::config::ConfigState;
@@ -192,10 +189,9 @@ pub struct AppState {
     devices: DeviceStore,
     receivers: Vec<ReceiverSlots>,
     bindings: BindingState,
-    action_ring_editing_apps: BTreeMap<String, String>,
+    action_ring_editing_apps: BTreeMap<String, AppProfileKey>,
     pointer: PointerState,
     disable_keys_reads: DisableKeysReads,
-    next_disable_keys_request_id: u64,
     lights: LightSession,
     duration_steps: DurationSteps,
     ipc_commands: mpsc::UnboundedSender<crate::services::ipc::Command>,
@@ -233,19 +229,46 @@ impl AppState {
     /// caches.
     pub(crate) fn load_current_device_reads(cx: &mut App) {
         Self::update(cx, |state, cx| {
-            state.load_current_dpi(cx);
-            state.load_current_smartshift(cx);
-            state.confirm_current_smartshift(cx);
-            state.load_current_fn_lock(cx);
-            state.load_current_report_rate(cx);
-            state.load_current_pointer_speed(cx);
-            state.load_current_sidetone(cx);
-            state.load_current_force_sensing(cx);
-            state.load_current_backlight(cx);
-            state.load_current_easy_switch(cx);
+            state.load_current::<openlogi_core::hid::DpiInfo>(cx);
+            if let Some(key) = state.current_record().map(DeviceRecord::device_key) {
+                state.apply_dpi_read(&key);
+            }
+            state.load_current::<SmartShiftStatus>(cx);
+            state.load_current::<openlogi_core::hid::FnLockState>(cx);
+            state.load_current::<openlogi_core::hid::ReportRateInfo>(cx);
+            state.load_current::<openlogi_core::hid::PointerSpeed>(cx);
+            state.load_current::<openlogi_core::hid::SidetoneLevel>(cx);
+            state.load_current::<openlogi_core::hid::ForceSensingInfo>(cx);
+            state.load_current::<openlogi_core::hid::BacklightState>(cx);
+            state.load_current::<openlogi_core::hid::EasySwitchHosts>(cx);
             state.load_current_disable_keys(cx);
-            state.load_current_onboard(cx);
+            state.load_current::<openlogi_core::hid::OnboardState>(cx);
         });
+    }
+
+    pub(crate) fn current_load<T: DeviceSetting>(&self) -> Load<std::sync::Arc<T>> {
+        self.current_record()
+            .and_then(|record| self.pointer.reads.load(&record.device_key()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn retry_read<T: DeviceSetting>(&mut self, key: &DeviceKey) -> StateEvents {
+        self.pointer.reads.retry::<T>(key);
+        T::changed(key.clone()).into()
+    }
+
+    fn load_current<T: DeviceSetting>(&mut self, cx: &mut Context<Self>) {
+        let Some((key, route)) = self
+            .current_record()
+            .filter(|record| T::supported(record))
+            .and_then(|record| Some((record.device_key(), record.addressable_route()?.clone())))
+        else {
+            return;
+        };
+        self.pointer
+            .reads
+            .ensure::<T>(key, route, self.ipc_sender(), cx);
     }
 
     pub(crate) fn set_global(state: Entity<Self>, cx: &mut App) {
@@ -302,7 +325,6 @@ impl AppState {
             lights: LightSession::default(),
             duration_steps: DurationSteps::Short,
             disable_keys_reads: DisableKeysReads::default(),
-            next_disable_keys_request_id: 0,
             ipc_commands,
             #[cfg(target_os = "macos")]
             camera_permission_poll: None,
@@ -377,10 +399,7 @@ impl AppState {
         if let Some(dpi) = self
             .current_record()
             .filter(|record| {
-                !self
-                    .pointer
-                    .pending_dpi_writes
-                    .contains_key(&record.device_key())
+                !self.has_pending_device_write::<openlogi_core::hid::DpiInfo>(&record.device_key())
             })
             .and_then(|record| {
                 record
@@ -506,7 +525,7 @@ impl AppState {
     }
 
     /// `(identifier, override count)` in identifier order.
-    pub fn app_profiles(&self) -> impl Iterator<Item = (&str, usize)> {
+    pub fn app_profiles(&self) -> impl Iterator<Item = (&AppProfileKey, usize)> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
             .into_iter()
@@ -523,17 +542,17 @@ impl AppState {
 
     /// `(identifier, display name)`, newest first. The only identifiers a picker
     /// may offer — see [`openlogi_ipc::ForegroundApps`].
-    pub fn recent_apps(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn recent_apps(&self) -> impl Iterator<Item = (&AppId, &str)> {
         self.foreground()
             .recent
             .iter()
-            .map(|app| (app.id.as_str(), app.display_name.as_str()))
+            .map(|app| (&app.id, app.display_name.as_str()))
     }
 
     /// `None` when the agent has seen no such application this session: a
     /// hand-written profile, or one carried in from another machine.
     #[must_use]
-    pub fn recent_app_name(&self, key: &str) -> Option<&str> {
+    pub fn recent_app_name(&self, key: &AppProfileKey) -> Option<&str> {
         self.foreground()
             .recent
             .iter()

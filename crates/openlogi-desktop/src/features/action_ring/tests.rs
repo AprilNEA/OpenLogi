@@ -59,7 +59,7 @@ fn draw_narrow_panel(cx: &mut TestAppContext) -> &mut VisualTestContext {
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
     let (_, cx) = cx.add_window_view(|_, cx| NarrowHost {
@@ -85,6 +85,81 @@ fn the_slot_editor_wraps_below_the_ring_in_a_narrow_column(cx: &mut TestAppConte
         editor.top() >= px(PREVIEW_SIZE),
         "the slot editor {editor:?} wraps below the ring"
     );
+}
+
+#[gpui::test]
+fn blank_ring_commands_show_an_error_and_valid_commands_clear_it(cx: &mut TestAppContext) {
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let state = cx.new(|_| {
+            crate::state::tests::state_with_inventory(
+                Config::default(),
+                &[crate::state::tests::direct_inventory([
+                    0xa3, 0x93, 0xca, 0xe0,
+                ])],
+            )
+            .0
+        });
+        AppState::set_global(state, cx);
+    });
+    let (panel, cx) = cx.add_window_view(|_, cx| ActionRingPanel::new(cx));
+    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let submit = |text: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .shell_command_input
+                    .as_ref()
+                    .unwrap()
+                    .update(cx, |input, cx| {
+                        input.set_value(text.to_string(), window, cx);
+                    });
+            });
+            window.draw(cx).clear(cx);
+        });
+        let add = cx
+            .debug_bounds("ring-custom-command-add")
+            .expect("Add command is drawn");
+        let editor = cx.debug_bounds("ring-slot-editor").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: editor.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                px(0.),
+                editor.center().y - add.center().y,
+            )),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let add = cx.debug_bounds("ring-custom-command-add").unwrap();
+        cx.simulate_click(add.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    submit(" \t ", cx);
+    assert!(cx.debug_bounds("ring-custom-command-error").is_some());
+    cx.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .current_action_ring()
+                .default
+                .slots[&ActionRingSlot::Top]
+                .action(),
+            &Action::Cut
+        );
+    });
+    submit("echo hello", cx);
+    assert!(cx.debug_bounds("ring-custom-command-error").is_none());
+    cx.update(|_, cx| {
+        let ring = AppState::try_read(cx).unwrap().current_action_ring();
+        assert_eq!(
+            ring.default.slots[&ActionRingSlot::Top].action(),
+            &Action::RunShellCommand("echo hello".into())
+        );
+    });
 }
 
 /// Beside the text, the segment would leave the caption a few words per line.

@@ -29,11 +29,21 @@ Exact commands: cargo xtask ci --dry-run
 Full map:       .claude/rules/ci.md
 ";
 
-pub(crate) const JOB_NAMES_HELP: &str = "\
-Jobs: rustfmt typos publish-closure shell clippy msrv rustdoc tests cargo-deny clippy-windows clippy-macos lean
-Also: i18n wire
-The focused suites are not CI jobs of their own; they fail the test jobs.
-`cargo xtask ci --list` prints what each name runs.";
+pub(crate) fn job_names_help() -> String {
+    let names = |jobs: Vec<Job>| {
+        jobs.iter()
+            .map(|job| format!("  {:?}", job.name()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    format!(
+        "Jobs:\n{}\nAlso:\n{}\n\
+         The focused suites are not CI jobs of their own; they fail the test jobs.\n\
+         `cargo xtask ci --list` prints what each name runs.",
+        names(Job::default_run().collect()),
+        names(Job::focused().collect()),
+    )
+}
 
 pub(crate) fn render() -> String {
     format!(

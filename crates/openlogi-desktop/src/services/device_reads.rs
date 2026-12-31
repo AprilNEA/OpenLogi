@@ -25,11 +25,13 @@ use super::ipc::{
     Command, ReadBacklight, ReadDpi, ReadEasySwitchHosts, ReadFnLock, ReadForceSensing,
     ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
 };
-use crate::state::{AppState, DeviceKey, HostRenameRefusal, Load, StateEvent};
+use crate::state::{
+    AppState, DeviceKey, DeviceRecord, HostRenameRefusal, Load, StateEvent, WriteId, WriteTracker,
+};
 
 const ROOT: &str = "device-read";
 
-const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
+pub(super) const READ_RETRY_POLICY: RetryPolicy = RetryPolicy {
     // Retry at once: a wait would add latency to device tabs.
     interval: Duration::ZERO,
     max_retries: Some(2),
@@ -47,6 +49,8 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 
     const REPORTS_UNCHANGED: bool = false;
 
+    fn supported(record: &DeviceRecord) -> bool;
+
     /// Local writes the device has not answered yet, shown over its readings.
     /// `()` for a setting that shows a reading as it is.
     type Writes: Default;
@@ -61,7 +65,7 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 
     /// A permanent error is not retried and shows the setting as unsupported.
     fn is_permanent(error: &WriteError) -> bool {
-        matches!(error, WriteError::FeatureUnsupported { .. })
+        feature_unsupported(error)
     }
 
     fn shown(_writes: &mut Self::Writes, reading: Arc<Self>) -> Arc<Self> {
@@ -74,7 +78,7 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
         _state: &mut AppState,
         _key: &DeviceKey,
         _query: &QueryState<Cached<Self>, WriteError>,
-        _confirms: Option<u64>,
+        _confirms: Option<WriteId>,
     ) {
     }
 }
@@ -82,6 +86,10 @@ pub(crate) trait DeviceSetting: PartialEq + MaybeSend + MaybeSync + Sized + 'sta
 impl DeviceSetting for DpiInfo {
     const KIND: &'static str = "dpi";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities_or_presumed().pointer
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.dpi
@@ -110,7 +118,7 @@ impl DeviceSetting for DpiInfo {
         state: &mut AppState,
         key: &DeviceKey,
         _query: &QueryState<Cached<Self>, WriteError>,
-        _confirms: Option<u64>,
+        _confirms: Option<WriteId>,
     ) {
         state.apply_dpi_read(key);
     }
@@ -123,6 +131,10 @@ impl DeviceSetting for SmartShiftStatus {
     /// Applying can transition to Confirmed.
     const REPORTS_UNCHANGED: bool = true;
     type Writes = ();
+
+    fn supported(_record: &DeviceRecord) -> bool {
+        true
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.smartshift
@@ -144,10 +156,12 @@ impl DeviceSetting for SmartShiftStatus {
         state: &mut AppState,
         key: &DeviceKey,
         query: &QueryState<Cached<Self>, WriteError>,
-        confirms: Option<u64>,
+        confirms: Option<WriteId>,
     ) {
-        if smartshift_read_is_settled(query) {
-            state.apply_smartshift_read(key, confirms);
+        if smartshift_read_is_settled(query)
+            && let Some(write_id) = confirms
+        {
+            state.apply_smartshift_read(key, write_id);
         }
     }
 }
@@ -155,6 +169,10 @@ impl DeviceSetting for SmartShiftStatus {
 impl DeviceSetting for FnLockState {
     const KIND: &'static str = "fn-lock";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.fn_lock)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.fn_lock
@@ -177,6 +195,10 @@ impl DeviceSetting for ReportRateInfo {
     const KIND: &'static str = "report-rate";
     type Writes = ();
 
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.report_rate)
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.report_rate
     }
@@ -197,6 +219,10 @@ impl DeviceSetting for ReportRateInfo {
 impl DeviceSetting for PointerSpeed {
     const KIND: &'static str = "pointer-speed";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.pointer_scaling)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.pointer_speed
@@ -219,6 +245,10 @@ impl DeviceSetting for SidetoneLevel {
     const KIND: &'static str = "sidetone";
     type Writes = ();
 
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.sidetone)
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.sidetone
     }
@@ -240,6 +270,10 @@ impl DeviceSetting for ForceSensingInfo {
     const KIND: &'static str = "force-sensing";
     type Writes = ();
 
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.force_sensing)
+    }
+
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.force_sensing
     }
@@ -260,6 +294,10 @@ impl DeviceSetting for ForceSensingInfo {
 impl DeviceSetting for BacklightState {
     const KIND: &'static str = "backlight";
     type Writes = BacklightWrites;
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.backlight)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.backlight
@@ -287,6 +325,10 @@ impl DeviceSetting for EasySwitchHosts {
     /// `None` until a rename is sent or answered on the read. Before that, a
     /// refusal has no earlier reading to show again.
     type Writes = Option<HostRenames>;
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record.capabilities.is_some_and(|caps| caps.easy_switch)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.easy_switch
@@ -316,6 +358,12 @@ impl DeviceSetting for EasySwitchHosts {
 impl DeviceSetting for OnboardState {
     const KIND: &'static str = "onboard";
     type Writes = ();
+
+    fn supported(record: &DeviceRecord) -> bool {
+        record
+            .capabilities
+            .is_some_and(|caps| caps.onboard_profiles)
+    }
 
     fn reads(reads: &DeviceReads) -> &Reads<Self> {
         &reads.onboard
@@ -362,9 +410,7 @@ pub(crate) struct DeviceReads {
     sidetone: Reads<SidetoneLevel>,
     force_sensing: Reads<ForceSensingInfo>,
     backlight: Reads<BacklightState>,
-    next_backlight_write: u64,
     easy_switch: Reads<EasySwitchHosts>,
-    next_host_rename: u64,
     onboard: Reads<OnboardState>,
 }
 
@@ -372,9 +418,7 @@ pub(crate) struct DeviceReads {
 /// answer to one also covers every earlier rename, and none of the later ones.
 #[derive(Default)]
 pub(crate) struct HostRenames {
-    /// Oldest first: the number, the zero-based slot and the name.
-    pending: Vec<(u64, u8, String)>,
-    answered: u64,
+    writes: WriteTracker<(u8, String)>,
     /// Without the pending names.
     reading: Option<Arc<EasySwitchHosts>>,
     /// Kept until another rename is sent or one lands.
@@ -383,11 +427,11 @@ pub(crate) struct HostRenames {
 
 impl HostRenames {
     fn shown(&self, hosts: Arc<EasySwitchHosts>) -> Arc<EasySwitchHosts> {
-        if self.pending.is_empty() {
+        if !self.writes.has_pending() {
             return hosts;
         }
         let mut shown = (*hosts).clone();
-        for (_, slot, name) in &self.pending {
+        for (slot, name) in self.writes.pending() {
             if let Some(entry) = shown
                 .slots
                 .iter_mut()
@@ -404,9 +448,7 @@ impl HostRenames {
 /// answer to one also covers every earlier change, and none of the later ones.
 #[derive(Default)]
 pub(crate) struct BacklightWrites {
-    /// Oldest first.
-    pending: Vec<(u64, BacklightChange)>,
-    answered: u64,
+    writes: WriteTracker<BacklightChange>,
     /// An observed revision may be newer than an outstanding RPC's readback.
     /// Read again once local intent settles rather than trusting that reply.
     refresh_after_pending: bool,
@@ -417,10 +459,10 @@ impl BacklightWrites {
     /// holds changes nothing: a reading taken after some of them landed shows the
     /// same as one taken before.
     fn shown(&self, state: Arc<BacklightState>) -> Arc<BacklightState> {
-        if self.pending.is_empty() {
+        if !self.writes.has_pending() {
             return state;
         }
-        let shown = self.pending.iter().fold(*state, |shown, &(_, change)| {
+        let shown = self.writes.pending().fold(*state, |shown, &change| {
             if shown.accepts(change) {
                 shown.changed(change)
             } else {
@@ -473,7 +515,7 @@ impl DeviceReads {
         &mut self,
         key: DeviceKey,
         route: DeviceRoute,
-        write_id: u64,
+        write_id: WriteId,
         commands: mpsc::UnboundedSender<Command>,
         cx: &mut Context<AppState>,
     ) -> bool {
@@ -486,7 +528,7 @@ impl DeviceReads {
         &mut self,
         key: DeviceKey,
         route: DeviceRoute,
-        confirms: Option<u64>,
+        confirms: Option<WriteId>,
         commands: mpsc::UnboundedSender<Command>,
         cx: &mut Context<AppState>,
     ) -> bool {
@@ -502,7 +544,10 @@ impl DeviceReads {
         let fetch_route = route.clone();
         let fetcher = Retry::new(
             runtime,
-            move |_| read_ipc::<T>(fetch_route.clone(), commands.clone()),
+            move |_| {
+                let route = fetch_route.clone();
+                read_ipc(move |reply| T::request(route, reply), commands.clone())
+            },
             READ_RETRY_POLICY,
         )
         .retry_if(|error| !T::is_permanent(error));
@@ -517,11 +562,11 @@ impl DeviceReads {
             read_through(&client, query_key::<T>(&key), &handle);
         }
         let query = Query::from_handle(handle, cx);
-        let load = project_load(query.read(cx));
+        let load = project_load(query.read(cx), T::is_permanent);
         let observed_key = key.clone();
         let observer = cx.observe(query.state(), move |state, query_state, cx| {
             let query_state = query_state.read(cx);
-            let load = project_load::<T>(query_state);
+            let load = project_load(query_state, T::is_permanent);
             if state.device_reads_mut().update(&observed_key, flight, load) {
                 T::answered(state, &observed_key, query_state, confirms);
                 cx.emit(T::changed(observed_key.clone()));
@@ -655,7 +700,7 @@ impl DeviceReads {
         self.refresh::<SidetoneLevel>(key);
         self.refresh::<ReportRateInfo>(key);
         if let Some(read) = self.backlight.get_mut(key) {
-            if !read.writes.pending.is_empty() {
+            if read.writes.writes.has_pending() {
                 read.writes.refresh_after_pending = true;
             }
             if let Some(client) = &self.client {
@@ -727,16 +772,14 @@ impl DeviceReads {
         route: &DeviceRoute,
         change: BacklightChange,
         shown: BacklightState,
-    ) -> Option<u64> {
+    ) -> Option<WriteId> {
         let read = self
             .backlight
             .get_mut(key)
             .filter(|read| read.route == *route)?;
         let value = Arc::new(shown);
         read.load = Load::Ready(value.clone());
-        self.next_backlight_write += 1;
-        let write = self.next_backlight_write;
-        read.writes.pending.push((write, change));
+        let write = read.writes.writes.begin(change);
         publish(self.client.as_ref(), key, Some(value));
         Some(write)
     }
@@ -753,7 +796,7 @@ impl DeviceReads {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: WriteId,
         read_back: Option<BacklightState>,
     ) -> bool {
         let Some(read) = self
@@ -764,12 +807,10 @@ impl DeviceReads {
             return false;
         };
         let writes = &mut read.writes;
-        if write <= writes.answered {
+        if !writes.writes.finish(write) {
             return false;
         }
-        writes.answered = write;
-        writes.pending.retain(|&(pending, _)| pending > write);
-        if writes.pending.is_empty() && std::mem::take(&mut writes.refresh_after_pending) {
+        if !writes.writes.has_pending() && std::mem::take(&mut writes.refresh_after_pending) {
             if let Some(client) = &self.client {
                 client.invalidate(query_key::<BacklightState>(key));
             }
@@ -799,7 +840,7 @@ impl DeviceReads {
         route: &DeviceRoute,
         slot: u8,
         name: &str,
-    ) -> Option<u64> {
+    ) -> Option<WriteId> {
         let read = self
             .easy_switch
             .get_mut(key)
@@ -808,12 +849,10 @@ impl DeviceReads {
             return None;
         };
         let renames = read.writes.get_or_insert_default();
-        if renames.pending.is_empty() {
+        if !renames.writes.has_pending() {
             renames.reading = Some(shown.clone());
         }
-        self.next_host_rename += 1;
-        let write = self.next_host_rename;
-        renames.pending.push((write, slot, name.to_owned()));
+        let write = renames.writes.begin((slot, name.to_owned()));
         renames.refused = None;
         if let Some(reading) = renames.reading.clone() {
             read.load = Load::Ready(renames.shown(reading));
@@ -827,7 +866,7 @@ impl DeviceReads {
         &mut self,
         key: &DeviceKey,
         route: &DeviceRoute,
-        write: u64,
+        write: WriteId,
         result: Result<EasySwitchHosts, WriteError>,
     ) -> bool {
         let Some(read) = self
@@ -838,16 +877,10 @@ impl DeviceReads {
             return false;
         };
         let renames = read.writes.get_or_insert_default();
-        if write <= renames.answered {
+        let slot = renames.writes.get(write).map(|(slot, _)| *slot);
+        if !renames.writes.finish(write) {
             return false;
         }
-        renames.answered = write;
-        let slot = renames
-            .pending
-            .iter()
-            .find(|&&(pending, ..)| pending == write)
-            .map(|&(_, slot, _)| slot);
-        renames.pending.retain(|&(pending, ..)| pending > write);
         match result {
             Ok(hosts) => {
                 renames.refused = None;
@@ -919,13 +952,13 @@ pub(super) fn read_through<T>(
     }
 }
 
-async fn read_ipc<T: DeviceSetting>(
-    route: DeviceRoute,
+pub(super) async fn read_ipc<T>(
+    request: impl FnOnce(Reply<T>) -> Command,
     commands: mpsc::UnboundedSender<Command>,
 ) -> Result<Cached<T>, WriteError> {
     let (reply, result) = oneshot::channel();
     commands
-        .send(T::request(route, reply))
+        .send(request(reply))
         .map_err(|_| WriteError::AgentUnavailable)?;
     result
         .await
@@ -933,7 +966,14 @@ async fn read_ipc<T: DeviceSetting>(
         .map(|value| Some(Arc::new(value)))
 }
 
-fn project_load<T: DeviceSetting>(state: &QueryState<Cached<T>, WriteError>) -> Load<Arc<T>> {
+pub(super) fn feature_unsupported(error: &WriteError) -> bool {
+    matches!(error, WriteError::FeatureUnsupported { .. })
+}
+
+pub(super) fn project_load<T>(
+    state: &QueryState<Cached<T>, WriteError>,
+    is_permanent: impl FnOnce(&WriteError) -> bool,
+) -> Load<Arc<T>> {
     let data = state.data.as_deref().and_then(Option::as_ref);
     if state.is_validating && data.is_none() {
         return Load::Loading;
@@ -941,10 +981,10 @@ fn project_load<T: DeviceSetting>(state: &QueryState<Cached<T>, WriteError>) -> 
     if !state.is_validating
         && let Some(error) = state.error.as_deref()
     {
-        return if T::is_permanent(error) {
-            Load::Unsupported(error.to_string())
+        return if is_permanent(error) {
+            Load::Unsupported(error.clone())
         } else {
-            Load::Failed(error.to_string())
+            Load::Failed(error.clone())
         };
     }
     data.cloned().map_or(Load::Unknown, Load::Ready)
@@ -1018,18 +1058,18 @@ mod tests {
 
     #[test]
     fn swr_state_projects_to_the_five_load_states() {
+        let project_load = |state: &QueryState<Cached<DpiInfo>, WriteError>| {
+            super::project_load(state, DpiInfo::is_permanent)
+        };
         let info = Arc::new(DpiInfo {
             current: Dpi::new(1600),
             capabilities: DpiCapabilities::new(vec![800, 1600]).expect("valid DPI list"),
         });
         assert_eq!(
-            project_load(&state::<DpiInfo>(None, None, false, false)),
+            project_load(&state(None, None, false, false)),
             Load::Unknown
         );
-        assert_eq!(
-            project_load(&state::<DpiInfo>(None, None, true, true)),
-            Load::Loading
-        );
+        assert_eq!(project_load(&state(None, None, true, true)), Load::Loading);
         assert_eq!(
             project_load(&state(
                 Some(Arc::new(Some(info.clone()))),
@@ -1048,24 +1088,24 @@ mod tests {
             )),
             Load::Ready(info.clone())
         );
-        assert!(matches!(
+        assert_eq!(
             project_load(&state(
                 Some(Arc::new(Some(info))),
                 Some(Arc::new(WriteError::AgentUnavailable)),
                 false,
                 false,
             )),
-            Load::Failed(_)
-        ));
-        assert!(matches!(
-            project_load(&state::<DpiInfo>(
+            Load::Failed(WriteError::AgentUnavailable)
+        );
+        assert_eq!(
+            project_load(&state(
                 None,
                 Some(Arc::new(WriteError::EmptyDpiList)),
                 false,
                 false,
             )),
-            Load::Unsupported(_)
-        ));
+            Load::Unsupported(WriteError::EmptyDpiList)
+        );
     }
 
     #[test]
@@ -1078,7 +1118,7 @@ mod tests {
         let validating = state(Some(Arc::new(Some(optimistic.clone()))), None, false, true);
 
         assert_eq!(
-            project_load(&validating),
+            project_load(&validating, SmartShiftStatus::is_permanent),
             Load::Ready(optimistic.clone()),
             "the optimistic value stays visible while confirmation is in flight"
         );

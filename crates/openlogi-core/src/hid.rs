@@ -24,8 +24,8 @@ pub mod sidetone;
 pub mod smartshift;
 
 pub use backlight::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightMode,
+    BacklightState, BacklightStatus,
 };
 pub use disable_keys::{DisableKeysMask, DisableKeysState};
 pub use dpi::{Dpi, DpiCapabilities, DpiInfo};
@@ -33,7 +33,7 @@ pub use easy_switch::{EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInf
 pub use error::{HidppFeatureErrorKind, HidppOperation, WriteError};
 pub use fn_lock::FnLockState;
 pub use force_sensing::ForceSensingInfo;
-pub use light::{LightCommand, commands_for_light_settings};
+pub use light::{LightCommand, Percent, commands_for_light_settings};
 pub use onboard::{OnboardMode, OnboardProfile, OnboardState, ProfileIndex};
 pub use pairing::{Click, PairingError, PasskeyMethod, ReceiverSelector};
 pub use pointer_speed::PointerSpeed;

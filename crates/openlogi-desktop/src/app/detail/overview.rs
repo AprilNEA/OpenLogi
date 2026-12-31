@@ -174,7 +174,7 @@ pub(super) fn device_enabled_row(device_enabled: bool, pal: Palette) -> impl Int
                 AppState::apply(cx, |state| {
                     state
                         .current_record()
-                        .map(DeviceRecord::device_key)
+                        .and_then(DeviceRecord::settings_key)
                         .map_or_else(StateEvents::none, |key| {
                             state.commit_device_enabled(&key, enabled)
                         })

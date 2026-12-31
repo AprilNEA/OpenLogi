@@ -37,6 +37,7 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _,
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
+    invalid_input: Option<PowerUserKind>,
     application_input: Option<Entity<InputState>>,
     shortcut_input: Option<Entity<InputState>>,
     type_text_input: Option<Entity<InputState>>,
@@ -55,6 +56,7 @@ impl ActionRingPanel {
         Self {
             focus_handle: cx.focus_handle(),
             selected_slot: ActionRingSlot::Top,
+            invalid_input: None,
             application_input: None,
             shortcut_input: None,
             type_text_input: None,
@@ -71,7 +73,15 @@ impl ActionRingPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PowerUserInputs {
+        let panel = cx.entity();
         PowerUserInputs {
+            invalid: self.invalid_input,
+            on_validation: std::rc::Rc::new(move |invalid, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.invalid_input = invalid;
+                    cx.notify();
+                });
+            }),
             type_text: editor_input(
                 &mut self.type_text_input,
                 text_editor_placeholder(PowerUserKind::TypeText),

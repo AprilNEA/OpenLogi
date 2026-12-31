@@ -38,7 +38,7 @@ use super::widgets::{
 };
 use crate::features::lighting::visual as light_visual;
 use crate::services::assets::GlowGeometry;
-use crate::state::{AppState, DeviceRecord, ObservedConnection};
+use crate::state::{AppState, DeviceRecord, ObservedConnection, RecordKey, SettingsKey};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
@@ -98,9 +98,7 @@ pub(crate) fn keyboard_glow(
     if record.kind != DeviceKind::Keyboard {
         return None;
     }
-    let lighting = state
-        .lighting_for(&record.config_key, &record.route_key)
-        .filter(|l| l.enabled)?;
+    let lighting = state.lighting_for(record).filter(|l| l.enabled)?;
     let geom = record.asset.as_ref()?.glow.clone()?;
     let (r, g, b) = lighting.color.components();
     let color = gpui::Rgba {
@@ -340,7 +338,7 @@ pub(super) fn custom_model_subtitle(record: &DeviceRecord) -> Option<SharedStrin
 pub(super) fn device_menu(
     record: &DeviceRecord,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    let record_key = record.record_key();
+    let record_key = record.record_identity();
     let rename = rename_action(record);
     let display_name = record.display_name.clone();
     // A live device would simply re-register on the next inventory snapshot,
@@ -410,7 +408,12 @@ pub(super) fn device_menu_button(record: &DeviceRecord, pal: Palette) -> impl In
         .dropdown_menu_with_anchor(Anchor::TopRight, device_menu(record))
 }
 
-fn open_delete_confirmation(window: &mut Window, cx: &mut App, record_key: String, name: String) {
+fn open_delete_confirmation(
+    window: &mut Window,
+    cx: &mut App,
+    record_key: RecordKey,
+    name: String,
+) {
     window.open_alert_dialog(cx, move |alert, _, _| {
         alert
             .title(tr!("device.delete_named_device_confirmation", name => name.clone()))
@@ -437,7 +440,7 @@ fn open_delete_confirmation(window: &mut Window, cx: &mut App, record_key: Strin
 fn open_stale_pairings_confirmation(
     window: &mut Window,
     cx: &mut App,
-    record_key: String,
+    record_key: RecordKey,
     name: String,
 ) {
     window.open_alert_dialog(cx, move |alert, _, _| {
@@ -464,14 +467,19 @@ fn open_stale_pairings_confirmation(
 pub(super) fn rename_action(
     record: &DeviceRecord,
 ) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
-    let record_key = record.record_key();
+    let record_key = record.record_identity();
+    let settings_key = record.settings_key();
     let custom_name = record.custom_name().unwrap_or_default().to_owned();
     let model_name = record.model_name.clone();
     move |window, cx| {
+        let Some(settings_key) = &settings_key else {
+            return;
+        };
         open_rename_dialog(
             window,
             cx,
             record_key.clone(),
+            settings_key.clone(),
             custom_name.clone(),
             model_name.clone(),
         );
@@ -481,7 +489,8 @@ pub(super) fn rename_action(
 pub(super) fn open_rename_dialog(
     window: &mut Window,
     cx: &mut App,
-    record_key: String,
+    record_key: RecordKey,
+    settings_key: SettingsKey,
     custom_name: String,
     model_name: String,
 ) {
@@ -507,10 +516,11 @@ pub(super) fn open_rename_dialog(
             .on_ok({
                 let input = input.clone();
                 let record_key = record_key.clone();
+                let settings_key = settings_key.clone();
                 move |_, _, cx| {
                     let custom_name = input.read(cx).value().to_string();
                     AppState::apply(cx, |state| {
-                        state.commit_device_custom_name(&record_key, &custom_name)
+                        state.commit_device_custom_name(&record_key, &settings_key, &custom_name)
                     });
                     true
                 }
