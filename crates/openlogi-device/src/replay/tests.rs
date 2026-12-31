@@ -9,8 +9,7 @@ use openlogi_core::device::{
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, CassetteExchange, DeviceProfile, FIXTURE_SCHEMA_VERSION,
-    FixtureError, HidCassette, ProfileDeviceSettings, ProfileSetting, ProfileSupport,
-    ReportSupport, RequestMatch,
+    FixtureError, HidCassette, ProfileDeviceSettings, ProfileSetting, ProfileSupport, RequestMatch,
 };
 
 use crate::backend::{HidBackend, RawWriter};
@@ -20,6 +19,7 @@ use crate::{
     get_dpi,
 };
 
+use super::test_support::{cassette, h20, node_info, replay_channel, short};
 use super::*;
 
 mod slot_state;
@@ -934,48 +934,6 @@ fn topology(info: NodeInfo, channel: &str, receiver_slots: Vec<ReceiverSlot>) ->
             raw_writer: RawWriterAvailability::Capture,
             receiver_slots,
         }],
-        channels: vec![ReplayChannel {
-            id: channel.to_string(),
-            connection: ChannelConnection::Connected,
-            report_support: ReportSupport::ShortAndLong,
-        }],
+        channels: vec![replay_channel(channel)],
     }
-}
-
-fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
-    NodeInfo {
-        id,
-        vendor_id: 0x046d,
-        product_id,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
-        name: name.to_string(),
-        manufacturer: Some("Logitech".to_string()),
-        serial_number: None,
-    }
-}
-
-fn cassette(name: &str, channel: &str, exchanges: Vec<CassetteExchange>) -> HidCassette {
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: name.to_string(),
-        channel: channel.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
-}
-
-fn h20(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10, device, feature, function, payload[0], payload[1], payload[2],
-    ]
 }

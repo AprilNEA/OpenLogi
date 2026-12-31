@@ -10,6 +10,9 @@ mod channel;
 mod fixture;
 mod slots;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 use openlogi_fixture::FixtureError;
 use thiserror::Error;
 
