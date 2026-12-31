@@ -168,15 +168,10 @@ impl SmartShiftEnhancedStatus {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::{
         Hidpp20Error, SmartShiftEnhancedCapabilities, SmartShiftEnhancedFeature,
         SmartShiftEnhancedStatus, SmartShiftEnhancedStatusChange, TorquePercent, WheelMode,
     };
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
-    use crate::nibble::U4;
     use crate::protocol::v20::{Message, MessageHeader};
 
     fn exchange<T, F>(
@@ -187,23 +182,8 @@ mod tests {
     where
         F: Future<Output = Result<T, Hidpp20Error>>,
     {
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let mut pending = Box::pin(call(SmartShiftEnhancedFeature::new(channel, 3, 6)));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 6,
-                function_id: U4::from_lo(function),
-                software_id: U4::from_lo(1),
-            };
-            handle.send_incoming(reply(header).into()).await;
-            let result = pending.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("the request was sent").clone();
-            (result, request)
-        })
+        let (result, mut written) = crate::channel::mock::feature_call(6, function, call, reply);
+        (result, written.pop().expect("the request was sent"))
     }
 
     #[test]

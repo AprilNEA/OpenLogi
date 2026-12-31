@@ -101,40 +101,23 @@ pub enum WheelMode {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU8;
-    use std::sync::Arc;
 
     use super::{Hidpp20Error, RatchetControlMode, SmartShiftFeature, WheelMode};
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
-    use crate::nibble::U4;
-    use crate::protocol::v20::{Message, MessageHeader};
+    use crate::protocol::v20::Message;
 
     fn set_with_reply(reply: [u8; 3]) -> Result<RatchetControlMode, Hidpp20Error> {
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = SmartShiftFeature::new(channel, 3, 6);
-            let mut write = Box::pin(feature.set_ratchet_control_mode(
-                Some(WheelMode::Freespin),
-                NonZeroU8::new(10),
-                None,
-            ));
-            assert!(futures::poll!(write.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 6,
-                function_id: U4::from_lo(1),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Short(header, reply).into())
-                .await;
-            let result = write.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("setRatchetControlMode was sent");
-            assert_eq!(&request[4..7], &[1, 10, 0]);
-            result
-        })
+        let (result, written) = crate::channel::mock::feature_call(
+            6,
+            1,
+            |feature: SmartShiftFeature| async move {
+                feature
+                    .set_ratchet_control_mode(Some(WheelMode::Freespin), NonZeroU8::new(10), None)
+                    .await
+            },
+            |header| Message::Short(header, reply),
+        );
+        assert_eq!(&written[0][4..7], &[1, 10, 0]);
+        result
     }
 
     #[test]

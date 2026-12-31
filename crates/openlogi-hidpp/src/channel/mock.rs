@@ -19,6 +19,46 @@ pub(crate) async fn channel_with_reader(raw: MockRawHidChannel) -> HidppChannel 
         .expect("the mock transport speaks HID++")
 }
 
+pub(crate) fn feature_call<T, Feature, Call>(
+    feature_index: u8,
+    function: u8,
+    call: impl FnOnce(Feature) -> Call,
+    reply: impl FnOnce(crate::protocol::v20::MessageHeader) -> crate::protocol::v20::Message,
+) -> (T, Vec<Vec<u8>>)
+where
+    Feature: crate::feature::CreatableFeature,
+    Call: Future<Output = T>,
+{
+    use crate::nibble::U4;
+    use crate::protocol::v20::MessageHeader;
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let header = MessageHeader {
+            device_index: 3,
+            feature_index,
+            function_id: U4::new(function).expect("the expected function fits a nibble"),
+            software_id: channel.get_sw_id(),
+        };
+        let mut pending = Box::pin(call(Feature::new(channel, 3, feature_index)));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        let written = handle.written_reports();
+        assert_eq!(written.len(), 1, "one feature request was sent");
+        assert_eq!(
+            &written[0][1..4],
+            &[
+                header.device_index,
+                feature_index,
+                header.function_id.to_hi() | header.software_id.to_lo()
+            ],
+            "the request names the expected device, feature and function"
+        );
+        handle.send_incoming(reply(header).into()).await;
+        (pending.await, written)
+    })
+}
+
 #[derive(Clone)]
 pub(crate) struct MockRawHidHandle {
     incoming_tx: async_channel::Sender<Vec<u8>>,

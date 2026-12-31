@@ -346,11 +346,7 @@ impl HostsInfoFeature {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
     use crate::nibble::U4;
     use crate::protocol::v20::{Message, MessageHeader};
 
@@ -362,23 +358,8 @@ mod tests {
     where
         F: std::future::Future<Output = Result<T, Hidpp20Error>>,
     {
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = HostsInfoFeature::new(channel, 3, 0x0c);
-            let mut pending = Box::pin(call(feature));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            handle.send_incoming(reply.into()).await;
-            let result = pending.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("a request was sent");
-            assert_eq!(
-                request[3] >> 4,
-                function,
-                "the request names function {function}"
-            );
-            (result, request[4..].to_vec())
-        })
+        let (result, written) = crate::channel::mock::feature_call(0x0c, function, call, |_| reply);
+        (result, written[0][4..].to_vec())
     }
 
     fn header(function: u8) -> MessageHeader {

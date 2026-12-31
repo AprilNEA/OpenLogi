@@ -128,29 +128,10 @@ mod tests {
     where
         F: Future<Output = Result<T, Hidpp20Error>>,
     {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::{Message, MessageHeader};
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let mut pending = Box::pin(call(super::AdjustableDpiFeature::new(channel, 3, 8)));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 8,
-                function_id: U4::from_lo(function),
-                software_id: U4::from_lo(1),
-            };
-            handle
-                .send_incoming(Message::Long(header, reply).into())
-                .await;
-            pending.await
+        crate::channel::mock::feature_call(8, function, call, |header| {
+            crate::protocol::v20::Message::Long(header, reply)
         })
+        .0
     }
 
     fn dpi_list_reply(sensor: u8) -> [u8; 16] {
