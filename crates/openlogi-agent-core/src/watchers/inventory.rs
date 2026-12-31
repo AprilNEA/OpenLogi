@@ -658,7 +658,7 @@ impl InventoryWorker {
                 if self
                     .state
                     .raw_nodes
-                    .update_headset_reading(&address, reading)
+                    .update_headset_reading(&address, reading.clone())
                 {
                     let _ = self.events.send(InventoryEvent::HeadsetReadingChanged {
                         address: address.clone(),

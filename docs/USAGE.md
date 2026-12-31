@@ -134,8 +134,8 @@ base indicates full. USB-C charging also works off the dock, so the charge
 status does not indicate whether the headset is docked.
 
 OpenLogi reads the values during device discovery and subsequent inventory
-refreshes, including after USB reconnect. Wheel and Bluetooth link reports
-update the running agent's readings as they arrive. If a query times out,
+refreshes, including after USB reconnect. Battery, wheel and Bluetooth link
+reports update the running agent's readings as they arrive. If a query times out,
 its reading may be unavailable. An unavailable Bluetooth reading is shown
 as unknown.
 

@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use hidpp::async_trait;
 use hidpp::channel::HidppChannel;
 
-use openlogi_core::device::{BatteryStatus, HeadsetBluetooth, HeadsetReading};
+use openlogi_core::device::{
+    BatteryInfo, BatteryLevel, BatteryStatus, HeadsetBluetooth, HeadsetReading,
+};
 
 use super::{
     OPEN_TIMEOUT, REFRESH_BUDGET, REPLY_TIMEOUT, WRITE_TIMEOUT, open_headset_watch, query_battery,
@@ -131,14 +133,13 @@ fn backend(reports: Vec<Vec<u8>>) -> (Backend, Writes) {
     )
 }
 
-#[tokio::test(start_paused = true)]
-async fn headset_stream_publishes_measured_reports_without_more_output_requests() {
+fn measured_wheel_reports() -> Vec<Vec<u8>> {
     let capture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../docs/diagnostics/astro-a50-gen5-volume-wheel-arch.json"
     ))
     .expect("valid passive Arch capture");
     let reports = capture["reports"].as_array().expect("captured reports");
-    let wheel_reports: Vec<Vec<u8>> = reports
+    reports
         .iter()
         .map(|captured| {
             let report: Vec<_> = captured["hex"]
@@ -151,8 +152,12 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
             assert_eq!(report[5], 0x00);
             report
         })
-        .collect();
+        .collect()
+}
 
+#[tokio::test(start_paused = true)]
+async fn headset_stream_publishes_measured_reports_without_more_output_requests() {
+    let wheel_reports = measured_wheel_reports();
     // The volume baseline supersedes the earlier wheel report. The next wheel
     // report arrives while the Bluetooth GET is pending and must be kept.
     let mut initial_reply = wheel_reports[0].clone();
@@ -166,14 +171,32 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
     disconnected[6] = 0;
     let mut invalid = disconnected.clone();
     invalid[6] = 2;
+    let mut docked = vec![0; 64];
+    docked[..9].copy_from_slice(&[0x02, 0x0c, 0x06, 0, 0x06, 0, 0x47, 0x4b, 1]);
+    let mut progress = docked.clone();
+    progress[6..8].copy_from_slice(&[0x4c, 0x50]);
+    let mut invalid_percent = docked.clone();
+    invalid_percent[6] = 101;
+    let charging = |percent| {
+        HeadsetReading::Battery(BatteryInfo {
+            percentage: Some(percent),
+            level: BatteryLevel::Unknown,
+            status: BatteryStatus::Charging,
+        })
+    };
     let mut queued = vec![
         wheel_reports[0].clone(),
         initial_reply.clone(),
+        docked.clone(),
         wheel_reports[1].clone(),
         bluetooth_reply.clone(),
         initial_reply,
         bluetooth_reply,
         invalid,
+        capture_report("input_reports"),
+        docked[..63].to_vec(),
+        invalid_percent,
+        progress,
         disconnected[..7].to_vec(),
         disconnected,
     ];
@@ -194,12 +217,14 @@ async fn headset_stream_publishes_measured_reports_without_more_output_requests(
         [
             HeadsetReading::Volume(12),
             HeadsetReading::Volume(17),
+            charging(71),
             HeadsetReading::Volume(11),
             HeadsetReading::Bluetooth(HeadsetBluetooth::Connected),
         ]
     );
 
     let readings = [
+        charging(76),
         HeadsetReading::Bluetooth(HeadsetBluetooth::Disconnected),
         HeadsetReading::Volume(12),
         HeadsetReading::Volume(11),

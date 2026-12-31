@@ -23,7 +23,18 @@ pub async fn query_battery(
     node: &NodeInfo,
     deadline: Instant,
 ) -> Result<BatteryInfo, BackendError> {
-    let battery = query(backend, node, deadline, 0x06, decode_battery_report).await?;
+    query(
+        backend,
+        node,
+        deadline,
+        BATTERY_COMMAND,
+        decode_battery_info,
+    )
+    .await
+}
+
+fn decode_battery_info(report: &[u8]) -> Result<BatteryInfo, BatteryReportError> {
+    let battery = decode_battery_report(report)?;
     Ok(BatteryInfo {
         percentage: Some(battery.percent()),
         level: BatteryLevel::Unknown,
@@ -46,6 +57,7 @@ pub async fn query_chat_mix(
     query(backend, node, deadline, 0x0a, decode_chat_mix_report).await
 }
 
+const BATTERY_COMMAND: u8 = 0x06;
 const VOLUME_COMMAND: u8 = 0x08;
 const BLUETOOTH_COMMAND: u8 = 0x0e;
 const GET_HANDLE: u8 = 0x0c;
@@ -57,7 +69,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_millis(50);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(25);
 const REPLY_TIMEOUT: Duration = Duration::from_millis(80);
 
-/// The open A50 vendor channel for volume and Bluetooth changes.
+/// The open A50 vendor channel for battery, volume and Bluetooth changes.
 pub struct HeadsetWatch(Box<dyn RawChannel>);
 
 impl HeadsetWatch {
@@ -110,6 +122,9 @@ fn decode_reading(report: &[u8], command: u8, handle: u8) -> Option<HeadsetReadi
         return None;
     }
     match command {
+        BATTERY_COMMAND => decode_battery_info(report)
+            .ok()
+            .map(HeadsetReading::Battery),
         VOLUME_COMMAND => decode_volume_report(report)
             .ok()
             .map(HeadsetReading::Volume),
@@ -259,7 +274,7 @@ pub fn decode_battery_report(report: &[u8]) -> Result<BatteryReport, BatteryRepo
     if report.len() != 64 {
         return Err(BatteryReportError::ReportSize(report.len()));
     }
-    if report[0] != 0x02 || report[1] != 0x0c || report[3] != 0 || report[4] != 0x06 {
+    if report[0] != 0x02 || report[1] != 0x0c || report[3] != 0 || report[4] != BATTERY_COMMAND {
         return Err(BatteryReportError::Header);
     }
     // LEN counts reserved byte, command, handle and the three payload bytes.

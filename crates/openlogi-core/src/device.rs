@@ -715,12 +715,14 @@ pub enum HeadsetBluetooth {
 }
 
 /// One headset reading delivered by the vendor protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadsetReading {
     /// The hardware volume step.
     Volume(u8),
     /// The base station's Bluetooth link state.
     Bluetooth(HeadsetBluetooth),
+    /// Charge status and percentage from one battery report.
+    Battery(BatteryInfo),
 }
 
 /// ChatMix step at the Game endpoint. The Voice endpoint is zero.
@@ -733,6 +735,13 @@ impl StandaloneDevice {
     /// Apply one reading and report whether the snapshot changed.
     pub fn apply_headset_reading(&mut self, reading: HeadsetReading) -> bool {
         match reading {
+            HeadsetReading::Battery(battery) => {
+                if self.battery.as_ref() == Some(&battery) {
+                    return false;
+                }
+                self.battery = Some(battery);
+                true
+            }
             HeadsetReading::Volume(step) => self.headset_volume.replace(step) != Some(step),
             HeadsetReading::Bluetooth(status) => {
                 self.headset_bluetooth.replace(status) != Some(status)

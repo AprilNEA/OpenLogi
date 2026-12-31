@@ -153,7 +153,7 @@ fn settings_changes_only_publish_for_online_inventory_routes() {
 
 #[test]
 fn headset_updates_reach_observers_without_reconciling_inventory() {
-    use openlogi_core::device::{HeadsetBluetooth, HeadsetReading};
+    use openlogi_core::device::{BatteryStatus, HeadsetBluetooth, HeadsetReading};
     let observable = Arc::new(ObservableState::new("test".into()));
     let mut orch = Orchestrator::new(Config::default(), Arc::clone(&observable));
     let mut headset = StandaloneDevice {
@@ -193,6 +193,27 @@ fn headset_updates_reach_observers_without_reconciling_inventory() {
         InventoryRefreshKind::Observed,
     );
     let mut subscription = observable.subscribe();
+
+    for (percent, status) in [
+        (67, BatteryStatus::Charging),
+        (68, BatteryStatus::Charging),
+        (68, BatteryStatus::Full),
+        (68, BatteryStatus::Discharging),
+        (68, BatteryStatus::Unknown),
+    ] {
+        let battery = headset.battery.as_mut().unwrap();
+        battery.percentage = Some(percent);
+        battery.status = status;
+        let reading = HeadsetReading::Battery(battery.clone());
+        orch.update_headset_reading(&address, reading.clone());
+        assert!(subscription.has_changed().unwrap());
+        assert_eq!(
+            subscription.borrow_and_update().snapshot.standalone,
+            [headset.clone()]
+        );
+        orch.update_headset_reading(&address, reading);
+        assert!(!subscription.has_changed().unwrap());
+    }
 
     for step in [12, 11, 12, 13, 12] {
         orch.update_headset_reading(&address, HeadsetReading::Volume(step));

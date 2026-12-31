@@ -6,7 +6,8 @@ continues to use the system USB Audio driver; OpenLogi changes no audio routes.
 
 Standalone enumeration sends separate 64-byte battery, ChatMix, hardware
 volume and Bluetooth requests. The agent uses one vendor channel for volume
-and Bluetooth and keeps it open for spontaneous updates. The A50 reads
+and Bluetooth and keeps it open for spontaneous battery, volume and
+Bluetooth updates. The A50 reads
 in one scan share a 600 ms budget, with limits of 50 ms for an open,
 25 ms for a write, and 80 ms for a reply. The agent refreshes the readings during
 normal inventory reconciliation, including the recovery scan (approximately 29
@@ -80,6 +81,42 @@ produced `0x01`, so the status cannot identify dock position or power state.
 Full describes the base's indication. It does not override byte 6 with
 100% or establish the physical state of charge. The Arch and Windows
 samples with `0x03` still display 91% and 92% respectively.
+
+## Arch Linux spontaneous battery reports
+
+With the headset powered on, placing it on the dock produced
+`02 0c 06 00 06 00 47 4b 01` (71%, charging). The previous GET reply was
+`02 0c 06 00 06 0c 47 4b 00` (71%, discharging). On build `1d894d59`,
+the agent still showed discharging until the next GET about 22 seconds later.
+A second spontaneous report during charging was
+`02 0c 06 00 06 00 4c 50 01` (76%). All three prefixes are followed by
+55 zero bytes. After switching off on the dock, the owner observed continued
+charging and the agent still reported charging at 76%.
+
+The listener accepts battery events with handle `0x00` using the same
+validation and status mapping as the initial query. To test live updates,
+compare a passive capture with the running agent's inventory. Check for
+the new reading before the next GET, including when only the status changes.
+
+With the live update enabled, two changes reached the running agent before
+any subsequent battery GET. Both 64-byte events had 55 trailing zero bytes.
+
+| Arch observation | Event prefix | First matching CLI sample after event |
+| --- | --- | --- |
+| Charging, 80% to 81% | `02 0c 06 00 06 00 51 55 01` | 466 ms |
+| Lifted off the dock while powered off, still 81% | `02 0c 06 00 06 00 51 55 00` | 524 ms |
+
+The user saw the charging symbol disappear immediately on removal.
+The CLI sampled the agent about every two seconds at these points. The
+intervals above are upper bounds for the observed agent updates, not GUI
+latency measurements. Discharging here means the base no longer reports
+charging. No current draw was measured with the headset powered off.
+
+Replacing the powered-off headset on the dock at 81% produced
+`02 0c 06 00 06 00 51 55 01` followed by 55 zero bytes. The user saw the
+charging symbol return immediately. A GET reply followed 573 ms after the
+event, before the first CLI sample showing charging, so this transition
+alone cannot distinguish an event update from a refresh.
 
 ## Local Linux hardware check
 
@@ -204,7 +241,8 @@ The [byte-exact capture](astro-a50-gen5-volume-wheel-arch.json) is used
 by the decoder test.
 
 The agent keeps the headset channel open between scans and publishes
-matching handle-`0x00` volume and Bluetooth events to clients. It closes the
+matching handle-`0x00` battery, volume and Bluetooth events to clients.
+It closes the
 reader before replacing the baseline in a scan or suspending device I/O.
 The GET remains the initial and recovery reading. A failed listener is
 reopened on the next successful scan.
