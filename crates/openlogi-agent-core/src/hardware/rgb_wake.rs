@@ -1,6 +1,6 @@
 //! Wake the `0x8071` lighting of a device the agent holds, on the first key
 //! press after the firmware dimmed it for inactivity, and paint it again, also
-//! when the firmware replaces that paint after the wake.
+//! when another client sets the power mode after the wake.
 
 use openlogi_hid::lighting::LightingJob;
 use openlogi_hid::write::{
@@ -83,7 +83,7 @@ async fn listen(
                 return;
             }
         };
-        let (opened, withdrawn) = open_listener(&access, &channel).await;
+        let (opened, withdrawn) = open_listener(&route, &access, &channel).await;
         let mut listener = match opened {
             Ok(listener) => listener,
             Err(error) if withdrawn || !access.registry.is_current(&channel) => {
@@ -157,16 +157,18 @@ async fn listen(
 /// Open the listener on `channel`. The flag tells whether the connection was
 /// unpublished at any check of the open, also when it is published again now.
 async fn open_listener(
+    route: &DeviceRoute,
     access: &DeviceAccess,
     channel: &SharedChannel,
 ) -> (Result<RgbWakeListener, openlogi_hid::WriteError>, bool) {
     let withdrawn = AtomicBool::new(false);
     let opened = async {
-        let _lease = tokio::time::timeout(WRITE_TIMEOUT, access.receiver_access.acquire_for_io())
-            .await
-            .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
-                operation: HidppOperation::Lighting,
-            })?;
+        let _lease =
+            tokio::time::timeout(WRITE_TIMEOUT, access.receiver_access.acquire_for_io(route))
+                .await
+                .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
+                    operation: HidppOperation::Lighting,
+                })?;
         RgbWakeListener::open(channel, || {
             let current = access.registry.is_current(channel);
             if !current {
@@ -195,16 +197,18 @@ async fn give_power_back(
         return;
     };
     let job = LightingJob::spawn(route, {
+        let route = route.clone();
         let channel = channel.clone();
         let registry = access.registry.clone();
         let receiver_access = access.receiver_access.clone();
         let device_io = access.device_io.clone();
         move |_| async move {
-            let _lease = tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io())
-                .await
-                .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
-                    operation: HidppOperation::Lighting,
-                })?;
+            let _lease =
+                tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io(&route))
+                    .await
+                    .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
+                        operation: HidppOperation::Lighting,
+                    })?;
             release_power_control(&channel, claim, || {
                 device_io.allows_io() && registry.is_current(&channel)
             })
@@ -232,12 +236,13 @@ async fn wake_up(
     // The budget starts before the job waits for the route lock, so the whole wake ends in time.
     let deadline = tokio::time::Instant::now() + WAKE_BUDGET;
     let job = LightingJob::spawn(route, {
+        let route = route.clone();
         let channel = channel.clone();
         let registry = access.registry.clone();
         let receiver_access = access.receiver_access.clone();
         let device_io = access.device_io.clone();
         move |_| async move {
-            let _lease = tokio::time::timeout_at(deadline, receiver_access.acquire_for_io())
+            let _lease = tokio::time::timeout_at(deadline, receiver_access.acquire_for_io(&route))
                 .await
                 .map_err(|_| openlogi_hid::WriteError::RequestTimedOut {
                     operation: HidppOperation::Lighting,
