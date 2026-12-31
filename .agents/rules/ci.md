@@ -1,6 +1,7 @@
 ---
 paths:
   - ".github/workflows/**"
+  - ".github/actions/**"
   - "xtask/src/commands/ci.rs"
   - "xtask/src/commands/ci/**"
   - ".cargo/deny.toml"
@@ -169,8 +170,8 @@ CI always sets `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`, and
 job deliberately skips sccache setup. The Linux and macOS `clippy`, `MSRV`, and
 `tests` jobs and Linux `rustdoc` keep Cargo's registry, git sources, and
 `target/` on a per-job Namespace cache volume that only a push to master commits;
-each empties `target/` once it passes `CACHED_TARGET_LIMIT_MB`, because Cargo never
-prunes it. In the other jobs `rust-cache` stores only Cargo registry/git inputs
+`.github/actions/cargo-volume` sets it up and empties `target/` once it passes a size
+limit, because Cargo never prunes it. In the other jobs `rust-cache` stores only Cargo registry/git inputs
 (`cache-targets: false`). sccache owns compiler outputs everywhere. PRs read the
 default branch's sccache objects but do not write their isolated merge-ref cache.
 

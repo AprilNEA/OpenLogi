@@ -25,11 +25,6 @@ env:
   # 10 GB allowance. Let PRs reuse master's compiler objects without filling
   # the cache with entries no other PR can read.
   SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
-  # Cargo never deletes a stale artifact, so a cached target/ only grows. The
-  # cache-volume jobs empty it past this size: the volume is the default
-  # 20 GB, and it also holds about 2 GB of registry and git sources plus up to
-  # 6 GB that one cold build adds.
-  CACHED_TARGET_LIMIT_MB: 10240
 
 # Runners: every job runs on Namespace (namespace.so), which sponsors
 # OpenLogi's CI. Labels pick the shape: 2x4 for jobs that compile nothing,
@@ -41,9 +36,9 @@ env:
 # - The Linux and macOS compile jobs (clippy, MSRV, tests, and Linux rustdoc)
 #   each attach their own Namespace cache volume, tagged per job because a
 #   shared one would be overwritten by whichever job finished last.
-#   nscloud-cache-action keeps Cargo's registry, git sources and target/ on it,
-#   so unchanged dependencies are fresh and never reach rustc. Only a push to
-#   master commits the volume: every other run gets
+#   .github/actions/cargo-volume keeps Cargo's registry, git sources and
+#   target/ on it, so unchanged dependencies are fresh and never reach rustc.
+#   Only a push to master commits the volume: every other run gets
 #   nscloud-cache-exp-do-not-commit, because a fork's PR branch can be called
 #   master too.
 # - rust-cache keeps Cargo's registry/git inputs only for the other jobs;
@@ -87,6 +82,7 @@ jobs:
               - 'packaging/**'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+              - '.github/actions/cargo-volume/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.rustfmt.toml'
@@ -182,17 +178,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.23.0"
-      - &cargo_volume
-        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      # The trailing slash is load-bearing: on macOS the action links target/ to
-      # the volume, and without it `du` measures the link and `find` deletes
-      # nothing.
-      - &bound_target
-        name: Bound the cached target directory
-        shell: bash
-        run: if [ "$(du -sm target/ | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target/ -mindepth 1 -delete; fi
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -250,8 +236,7 @@ jobs:
             gcc g++ clang libfontconfig-dev libwayland-dev \
             libxkbcommon-x11-dev libx11-xcb-dev \
             libssl-dev libzstd-dev pkg-config
-      - *cargo_volume
-      - *bound_target
+      - uses: ./.github/actions/cargo-volume
       - run: cargo check --workspace --all-targets
 
   # Stable Linux typecheck is covered by `clippy` above (clippy subsumes
@@ -272,8 +257,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.23.0"
-      - *cargo_volume
-      - *bound_target
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -315,8 +299,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.23.0"
-      - *cargo_volume
-      - *bound_target
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -357,8 +340,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.23.0"
-      - *cargo_volume
-      - *bound_target
+      - uses: ./.github/actions/cargo-volume
       # Fails here, not halfway through the suite, when x86_64 code cannot run.
       - name: Ensure Rosetta 2
         if: ${{ matrix.target }}
@@ -466,8 +448,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: "v0.23.0"
-      - *cargo_volume
-      - *bound_target
+      - uses: ./.github/actions/cargo-volume
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   wasm:
