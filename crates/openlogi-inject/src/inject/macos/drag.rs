@@ -46,9 +46,9 @@ const SPACE_SEPARATOR_WIDTH: f64 = 63.0;
 /// A release later than this after the last motion starts no momentum: the
 /// hand had stopped.
 const MOMENTUM_MAX_IDLE: Duration = Duration::from_millis(50);
-/// Weight of the newest raw-XY report in a three-finger drag's velocity: a
-/// short average, so one stray report as the hand lets go cannot flip it.
-const DOCK_VELOCITY_WEIGHT: f64 = 0.35;
+/// What a three-finger drag's velocity is averaged over: short, but long enough
+/// that one stray report as the hand lets go cannot flip it.
+const DOCK_VELOCITY_SPAN: Duration = Duration::from_millis(20);
 /// A three-finger drag whose hand rested this long before release ends with
 /// no exit velocity: the Dock then decides from how far it was dragged.
 const DOCK_REST: Duration = Duration::from_millis(60);
@@ -618,10 +618,8 @@ struct DockDrag {
     scale: f64,
     natural: bool,
     progress: f64,
-    /// Smoothed progress per report, signed like `progress`.
-    velocity: f64,
-    /// Arrival of the last report that moved the swipe.
-    moved_at: Instant,
+    /// Of `progress`, which has one dimension: the second stays zero.
+    flick: FlickVelocity,
 }
 
 impl DockDrag {
@@ -639,8 +637,7 @@ impl DockDrag {
             scale,
             natural: spaces::natural_scrolling(),
             progress: 0.0,
-            velocity: 0.0,
-            moved_at: at,
+            flick: FlickVelocity::default(),
         };
         drag.post(dx, dy, DockPhase::Began, at);
         drag
@@ -659,8 +656,7 @@ impl DockDrag {
             return;
         }
         self.progress += delta;
-        self.velocity += DOCK_VELOCITY_WEIGHT * (delta - self.velocity);
-        self.moved_at = self.moved_at.max(at);
+        self.flick.sample_over(DOCK_VELOCITY_SPAN, delta, 0.0, at);
         spaces::post_dock_drag(self.axis, phase.bits(), self.progress, None, self.natural);
     }
 
@@ -668,11 +664,10 @@ impl DockDrag {
         // A hand that came to rest lets the Dock decide from the distance; a
         // hand still moving back cancels the swipe, as on a trackpad. The
         // velocity is averaged, so a wobble as the button lets go does not.
-        let velocity = if at.saturating_duration_since(self.moved_at) > DOCK_REST {
-            0.0
-        } else {
-            self.velocity
-        };
+        let velocity = self
+            .flick
+            .exit(at, DOCK_REST)
+            .map_or(0.0, |(velocity, _)| velocity);
         let phase = if velocity != 0.0 && velocity.signum() != self.progress.signum() {
             DockPhase::Cancelled
         } else {
@@ -689,7 +684,7 @@ impl DockDrag {
             self.axis,
             phase.bits(),
             self.progress,
-            Some(velocity * 100.0),
+            Some(velocity),
             self.natural,
         );
     }
@@ -807,6 +802,28 @@ mod tests {
             phases[ended + 1..],
             [Touch::Began, Touch::Cancelled].map(|touch| ScrollPhase::Touch(touch).fields())
         );
+    }
+
+    #[test]
+    fn dock_drag_exit_velocity_timing() {
+        let _recording = recording::Recording::start();
+        let start = Instant::now();
+        // 1.5 Spaces in 1500 points: 20 points are 0.02 of a swipe.
+        let exit = |interval| {
+            let at = |report: u32| start + Duration::from_millis(interval) * report;
+            let mut drag = DockDrag::begin((1437.0, 900.0), 20.0, 0.0, at(0));
+            for report in 1..=4 {
+                drag.moved(20.0, 0.0, at(report));
+            }
+            drag.flick.exit(at(4), DOCK_REST).expect("measured").0
+        };
+        for (interval, expected) in [(8, -2.5), (32, -0.625)] {
+            let velocity = exit(interval);
+            assert!(
+                (velocity - expected).abs() < 1e-9,
+                "{interval} ms: {velocity} instead of {expected}"
+            );
+        }
     }
 
     /// No input makes Core Graphics refuse an event, so the missing one is
