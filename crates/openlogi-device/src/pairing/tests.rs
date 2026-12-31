@@ -750,8 +750,8 @@ async fn unpair_refuses_a_hidpp20_receiver_slot_without_touching_hardware() {
         slot: 1,
     };
 
-    assert!(matches!(
-        unpair(&backend, &route).await,
-        Err(PairingError::UnsupportedCommand)
-    ));
+    let result = tokio::time::timeout(Duration::from_secs(30), unpair(&backend, &route))
+        .await
+        .expect("unpair answers before the test deadline");
+    assert!(matches!(result, Err(PairingError::UnsupportedCommand)));
 }

@@ -808,7 +808,9 @@ async fn an_offline_hidpp20_slot_still_owns_its_usb_channel() {
     };
     let (raw, _handle) =
         ScriptedRawHidChannel::with_dynamic_responder(|request| Some(request.to_vec()));
-    let channel = scripted_channel(raw).await;
+    let channel = tokio::time::timeout(std::time::Duration::from_secs(30), scripted_channel(raw))
+        .await
+        .expect("the scripted channel opens before the test deadline");
     let registry = ChannelRegistry::default();
     let node = NodeId::from("receiver-node".to_owned());
     registry.replace_node(node.clone(), [route.clone()], channel.clone());
