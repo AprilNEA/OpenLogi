@@ -1307,7 +1307,12 @@ fn bind_pairing(
 ) -> Result<FlowEndpoint, FlowPairingCommandError> {
     let local_key = identity.public_key();
     let trust = PeerTrust::pairing(std::iter::empty());
-    match bind(address, identity.clone(), trust.clone(), hello(local_key)) {
+    match bind(
+        address,
+        identity.clone(),
+        trust.clone(),
+        hello(local_key, &[]),
+    ) {
         Err(TransportError::Io(error))
             if error.kind() == io::ErrorKind::AddrInUse && address.port() != 0 =>
         {
@@ -1316,7 +1321,7 @@ fn bind_pairing(
                 SocketAddr::new(address.ip(), 0),
                 identity,
                 trust,
-                hello(local_key),
+                hello(local_key, &[]),
             )
         }
         bound => bound,

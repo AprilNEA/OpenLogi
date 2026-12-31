@@ -224,6 +224,8 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Toggle mute on the default microphone.
+    MuteMicrophone,
     /// Activate or end the live keypad key at this grid key (see
     /// [`LiveKey`](crate::config::LiveKey)). Bound by the agent to a live
     /// key, never picked by the user. Appended — variant order is wire format.
@@ -314,6 +316,7 @@ macro_rules! for_each_unit_action {
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
+            MuteMicrophone "Microphone Mute" "actions.mute_microphone" Media Mute,
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,

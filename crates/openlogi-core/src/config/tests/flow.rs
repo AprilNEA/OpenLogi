@@ -12,6 +12,7 @@ const VALID: &str = r#"
 [flow]
 enabled = true
 require_modifier = false
+clipboard = false
 
 [[flow.peers]]
 name = "work-laptop"
@@ -41,6 +42,7 @@ fn full_flow_section_roundtrips() {
     let flow = &config.flow;
     assert!(flow.enabled);
     assert!(!flow.require_modifier);
+    assert!(!flow.clipboard);
 
     let [peer] = flow.peers() else {
         panic!("expected one peer, got {:?}", flow.peers());
@@ -100,6 +102,23 @@ fn empty_flow_section_uses_defaults() {
 }
 
 #[test]
+fn clipboard_sync_defaults_on_and_is_written_only_when_off() {
+    let mut config = parse("[flow]\nenabled = true\n").expect("the clipboard key is optional");
+    assert!(config.flow.clipboard, "clipboard sync must default to on");
+    let written = |config: &Config| toml::to_string_pretty(config).expect("serialize Flow config");
+    assert!(
+        !written(&config).contains("clipboard"),
+        "the default clipboard setting should be omitted"
+    );
+
+    config.flow.clipboard = false;
+    assert!(
+        written(&config).contains("clipboard = false"),
+        "a disabled clipboard setting must be written"
+    );
+}
+
+#[test]
 fn parts_build_a_config_and_refuse_a_broken_edit() {
     let name = FlowPeerName::new("desk").unwrap();
     let peer = FlowPeer {
@@ -137,9 +156,10 @@ fn parts_build_a_config_and_refuse_a_broken_edit() {
     );
 }
 
-/// Only what decides who this computer connects to needs a new connection.
+/// Only who this computer connects to, and what the two agree on as they
+/// connect, needs a new connection.
 #[test]
-fn only_peers_and_the_switch_itself_change_the_connections() {
+fn only_what_two_computers_agree_on_changes_the_connections() {
     let before = parse(VALID).unwrap().flow;
     let edited = |edit: fn(&mut FlowConfigParts)| {
         let mut parts = before.clone().into_parts();
@@ -156,8 +176,9 @@ fn only_peers_and_the_switch_itself_change_the_connections() {
     for edit in same {
         assert!(edited(edit).has_same_connections(&before));
     }
-    let different: [fn(&mut FlowConfigParts); 3] = [
+    let different: [fn(&mut FlowConfigParts); 4] = [
         |parts| parts.enabled = false,
+        |parts| parts.clipboard = true,
         |parts| parts.peers[0].addresses.clear(),
         |parts| parts.peers[0].public_key = OTHER_KEY.parse().unwrap(),
     ];

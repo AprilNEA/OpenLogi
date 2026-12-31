@@ -443,6 +443,14 @@ impl AppState {
         })
     }
 
+    pub(crate) fn commit_flow_clipboard(&mut self, synced: bool) -> StateEvents {
+        self.commit_flow("Flow clipboard", |flow| {
+            let mut flow = flow.clone();
+            flow.clipboard = synced;
+            Ok(flow)
+        })
+    }
+
     pub(crate) fn commit_flow_edge(&mut self, peer: &FlowPeerName, edge: FlowEdge) -> StateEvents {
         self.commit_flow("Flow arrangement", |flow| placed(flow, peer, edge))
     }

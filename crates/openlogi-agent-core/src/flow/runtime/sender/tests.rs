@@ -19,6 +19,7 @@ use super::{
 };
 use crate::flow::devices::LocalDevices;
 use crate::flow::follow_up::{FollowUp, Validity};
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::hello;
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
@@ -57,14 +58,14 @@ async fn pair() -> Pair {
         loopback,
         local,
         PeerTrust::pinned([remote_key]),
-        hello(local_key),
+        hello(local_key, &[]),
     )
     .expect("bind the sender");
     let peer = FlowEndpoint::bind(
         loopback,
         remote,
         PeerTrust::pinned([local_key]),
-        hello(remote_key),
+        hello(remote_key, &[]),
     )
     .expect("bind the peer");
     let address = peer.local_addr().expect("peer address");
@@ -124,6 +125,7 @@ fn start_following(
         ],
         result: result_rx,
         follows,
+        clipboard: ClipboardSync::default(),
         stop: stop_rx,
         device_io,
     };

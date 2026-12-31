@@ -20,6 +20,8 @@ appcatalog = "0.1.1"
 openlogi-core = { path = "../openlogi-core", features = ["logging", "worker"] }
 openlogi-ui = { path = "../openlogi-ui", features = ["lucide"] }
 openlogi-camera = { path = "../openlogi-camera" }
+# Only whether this OS has a clipboard Flow can sync; the agent uses it.
+openlogi-clipboard = { path = "../openlogi-clipboard" }
 openlogi-hook = { path = "../openlogi-hook" }
 openlogi-assets = { path = "../openlogi-assets" }
 openlogi-ipc = { path = "../openlogi-ipc" }

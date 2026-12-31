@@ -45,6 +45,7 @@ mod main_thread;
     reason = "Accessibility element creation and actions are unsafe FFI calls"
 )]
 mod menu_shortcut;
+mod microphone;
 mod scroll;
 #[expect(
     unsafe_code,
@@ -73,6 +74,9 @@ pub(super) use keyboard::{hold_keys, press_combo, type_text};
 use keyboard_layout::layout_key;
 pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
+pub(crate) use microphone::{
+    changed_notification as microphone_changed, muted as microphone_muted,
+};
 use scroll::dispatch_scroll;
 pub use scroll::zoom_gesture_engaged_by;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
@@ -106,6 +110,7 @@ pub(super) fn execute(action: &Action) {
         // Media/volume controls are NX system-defined keys, not ordinary
         // keyboard virtual-key events. Posting kVK_Volume* through
         // CGEventCreateKeyboardEvent is ignored by macOS' volume handler.
+        Effect::Media(MediaKey::MicrophoneMute) => microphone::toggle(),
         Effect::Media(key) => post_media_key(nx_key(key)),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -264,6 +269,7 @@ fn nx_key(key: MediaKey) -> i32 {
         MediaKey::VolumeUp => NX_KEYTYPE_SOUND_UP,
         MediaKey::VolumeDown => NX_KEYTYPE_SOUND_DOWN,
         MediaKey::Mute => NX_KEYTYPE_MUTE,
+        MediaKey::MicrophoneMute => unreachable!("microphone mute uses Core Audio"),
     }
 }
 

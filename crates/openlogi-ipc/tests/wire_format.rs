@@ -421,13 +421,13 @@ fn key_brightness_calls() {
         &AgentRequest::ReadKeyBrightness {
             route: route.clone(),
         },
-        "3a02fb6d04fb54c3",
+        "3b02fb6d04fb54c3",
     );
     assert_wire(
         &AgentRequest::SetKeyBrightness { route, brightness },
-        "3b02fb6d04fb54c328",
+        "3c02fb6d04fb54c328",
     );
-    assert_wire(&AgentResponse::SetKeyBrightness(Ok(brightness)), "3b0028");
+    assert_wire(&AgentResponse::SetKeyBrightness(Ok(brightness)), "3c0028");
 }
 
 #[test]
@@ -538,6 +538,12 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel3, "40");
 }
 
+/// The microphone action follows the existing action variants on the wire.
+#[test]
+fn microphone_mute_action() {
+    assert_wire(&openlogi_core::binding::Action::MuteMicrophone, "41");
+}
+
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
 /// every earlier index is unchanged.
 #[test]
@@ -548,7 +554,7 @@ fn easy_switch_channel_icons() {
 }
 
 /// A live keypad key's activation crosses the wire as its appended variant
-/// index (after the Easy-Switch channels) and the key's persisted name.
+/// index (after the microphone action) and the key's persisted name.
 #[test]
 fn activate_live_key() {
     use openlogi_core::binding::Action;
@@ -557,7 +563,7 @@ fn activate_live_key() {
             page: KeypadPage::new(2).expect("page 2 exists"),
             key: GridKey::Middle,
         })),
-        "411070616765323a677269644d6964646c65",
+        "421070616765323a677269644d6964646c65",
     );
 }
 
@@ -1547,5 +1553,37 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+/// The indicator query is appended to the service and carries the last state.
+#[test]
+fn microphone_indicator_request_and_response() {
+    assert_wire(
+        &AgentRequest::MicrophoneIndicator {
+            previous: openlogi_ipc::MicrophoneIndicatorObservation {
+                state: openlogi_ipc::MicrophoneMuteState::Muted,
+                ..Default::default()
+            },
+        },
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            ..Default::default()
+        }),
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            appearance: openlogi_core::config::MicrophoneIndicatorAppearance {
+                show_text: false,
+                position: openlogi_core::config::MicrophoneIndicatorPosition::BottomCenter,
+            },
+            language: None,
+        }),
+        "3a02000006",
     );
 }

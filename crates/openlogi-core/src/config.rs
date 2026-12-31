@@ -63,9 +63,10 @@ pub use settings::LightSettings;
 pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
     DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, KeyDisplayBrightness, Lighting,
-    MomentumParams, MomentumScrolling, MouseProfileTarget, OnboardMemory,
-    SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift,
-    ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity, WheelMode,
+    MicrophoneIndicatorAppearance, MicrophoneIndicatorPosition, MomentumParams, MomentumScrolling,
+    MouseProfileTarget, OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
+    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
+    VerticalScrollSensitivity, WheelMode,
 };
 
 use crate::app::AppAliases;
@@ -82,7 +83,11 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v12 adds the MX Creative Keypad's per-device LCD settings:
+/// v12 adds `clipboard` to the `[flow]` section. A file without it loads with
+/// clipboard sync on. It also adds the microphone indicator settings, off when
+/// absent.
+///
+/// v12 also adds the MX Creative Keypad's per-device LCD settings:
 /// [`DeviceConfig::key_display_brightness`], the styled faces of its LCD keys
 /// ([`DeviceConfig::key_faces`], [`DeviceConfig::per_app_key_faces`]) and the
 /// keys that show a live value ([`DeviceConfig::live_keys`]). A file without

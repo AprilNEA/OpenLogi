@@ -40,12 +40,14 @@ use super::pointer::{PointerThread, PointerWaker};
 use crate::observable::ObservableState;
 
 mod actor;
+mod clipboard;
 mod link;
 mod sender;
 #[cfg(test)]
 mod tests;
 
 use actor::{Actor, ActorInputs, ActorPeer};
+use clipboard::{Clipboard, ClipboardSync};
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
@@ -133,6 +135,7 @@ fn spawn_links(
     sessions: &SessionManager,
     writers: Vec<(PublicKey, mpsc::Receiver<Envelope>)>,
     events: &mpsc::Sender<Event>,
+    clipboard: &ClipboardSync,
     state: &watch::Receiver<TrustedInitialState>,
     stop: &watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
@@ -149,6 +152,7 @@ fn spawn_links(
         tasks.push(tokio::spawn(link::read_peer(
             handle.clone(),
             events.clone(),
+            clipboard.clone(),
             stop.clone(),
         )));
         tasks.push(tokio::spawn(link::write_peer(
@@ -169,6 +173,8 @@ pub(super) struct Binding {
     /// Without the pointer probe, as on Wayland or with no display, the
     /// generation still receives handoffs.
     pub(super) probe: bool,
+    /// The clipboard to sync, unless this machine does not.
+    pub(super) clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 impl FlowRuntime {
@@ -176,6 +182,7 @@ impl FlowRuntime {
         let identity = tokio::task::spawn_blocking(identity::load)
             .await
             .map_err(|_| FlowRuntimeError::IdentityTask)??;
+        let clipboard = start.config.clipboard.then(clipboard::system).flatten();
         Self::start_on(
             start,
             Binding {
@@ -183,6 +190,7 @@ impl FlowRuntime {
                 address: SocketAddr::from((Ipv6Addr::UNSPECIFIED, DEFAULT_PORT)),
                 mdns: true,
                 probe: true,
+                clipboard,
             },
         )
     }
@@ -199,6 +207,7 @@ impl FlowRuntime {
             address,
             mdns,
             probe,
+            clipboard,
         } = binding;
         let local_key = identity.public_key();
         let peer_keys: Vec<PublicKey> = config
@@ -206,11 +215,12 @@ impl FlowRuntime {
             .iter()
             .map(|peer| PublicKey::new(*peer.public_key.as_bytes()))
             .collect();
+        let clipboard = clipboard.map_or_default(ClipboardSync::new);
         let endpoint = Arc::new(bind(
             address,
             identity,
             PeerTrust::pinned(peer_keys.iter().copied()),
-            hello(local_key),
+            hello(local_key, clipboard.capabilities()),
         )?);
         let (advertiser, browser) = if mdns {
             (advertise(&endpoint)?, browse())
@@ -251,6 +261,7 @@ impl FlowRuntime {
             pointer,
             observable,
             hardware,
+            clipboard.clone(),
             ActorInputs {
                 events: events_rx,
                 events_tx: events_tx.clone(),
@@ -272,7 +283,10 @@ impl FlowRuntime {
         )?;
 
         actor.attach(&sessions);
-        let tasks = spawn_links(&sessions, writers, &events_tx, &state_rx, &stop_rx);
+        let mut tasks = spawn_links(
+            &sessions, writers, &events_tx, &clipboard, &state_rx, &stop_rx,
+        );
+        tasks.extend(clipboard.spawn_worker());
         info!(peers = peer_keys.len(), "Flow runtime started");
         Ok(Self {
             config: config_tx,
@@ -382,7 +396,7 @@ pub(super) fn bind(
     }
 }
 
-pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
+pub(super) fn hello(local_key: PublicKey, capabilities: &[proto::Capability]) -> proto::Hello {
     proto::Hello {
         proto_min: PROTOCOL_MIN,
         proto_max: PROTOCOL_MAX,
@@ -390,6 +404,7 @@ pub(super) fn hello(local_key: PublicKey) -> proto::Hello {
         machine_name: machine_name(),
         platform: platform().into(),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        capabilities: capabilities.iter().copied().map(Into::into).collect(),
         ..Default::default()
     }
 }

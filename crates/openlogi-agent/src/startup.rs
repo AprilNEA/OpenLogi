@@ -366,3 +366,67 @@ fn seed_permission_facts(observable: &ObservableState) {
     observable.set_accessibility_and_hook(Hook::has_accessibility(), false);
     observable.set_input_monitoring_granted(openlogi_hid::permissions::has_access());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlogi_core::config::ConfigRevision;
+    use openlogi_ipc::{Agent, MicrophoneIndicatorObservation};
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn indicator_observation_wakes_when_config_changes() {
+        let observable = Arc::new(ObservableState::new("test".into()));
+        let config = Config::default();
+        let orchestrator = Arc::new(Mutex::new(Orchestrator::new(
+            config.clone(),
+            Arc::clone(&observable),
+        )));
+        let shared = orchestrator.lock().await.shared();
+        let mut inputs = InputServices::start(&shared).expect("input services start");
+        let pairing = Arc::new(pairing::PairingManager::new(
+            shared.clone(),
+            Arc::clone(&observable),
+        ));
+        let (server, _demand) = AgentServer::new(
+            Arc::clone(&orchestrator),
+            shared,
+            Arc::clone(&observable),
+            pairing,
+            Arc::new(EventMonitor::default()),
+            Arc::clone(&inputs.ring),
+            inputs.dispatcher.clone(),
+            BacklightOverlayManager::default(),
+        );
+        let pending = server.clone().microphone_indicator(
+            tarpc::context::current(),
+            MicrophoneIndicatorObservation::default(),
+        );
+        tokio::pin!(pending);
+        assert!(
+            futures::poll!(pending.as_mut()).is_pending(),
+            "unchanged settings wait"
+        );
+        let mut changed = config;
+        changed.app_settings.microphone_indicator_show_text = false;
+        orchestrator.lock().await.reload_config(changed.clone());
+        observable.set_config_revision(ConfigRevision::of("indicator settings changed"));
+        let observed = tokio::time::timeout(Duration::from_millis(10), pending)
+            .await
+            .expect("config notification wakes the real server without the audio timeout");
+        assert!(!observed.appearance.show_text);
+
+        // A second save that lands before the next request must not wait either.
+        changed.app_settings.microphone_indicator_show_text = true;
+        orchestrator.lock().await.reload_config(changed);
+        observable.set_config_revision(ConfigRevision::of("indicator settings changed again"));
+        let latest = tokio::time::timeout(
+            Duration::from_millis(10),
+            server.microphone_indicator(tarpc::context::current(), observed),
+        )
+        .await
+        .expect("an already-applied presentation change returns immediately");
+        assert!(latest.appearance.show_text);
+        inputs.shutdown();
+    }
+}

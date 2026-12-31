@@ -7,8 +7,8 @@ use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, KeyDisplayBrightness,
-    MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity,
+    MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
+    UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -379,6 +379,43 @@ impl AppState {
         self.persist_and_reload("lock-key notifications setting");
         StateEvent::SettingsChanged.into()
     }
+
+    /// Persist whether the microphone mute badge is enabled.
+    pub fn commit_microphone_mute_indicator(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.microphone_mute_indicator == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.microphone_mute_indicator = enabled);
+        self.persist_and_reload("microphone mute indicator setting");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Persist whether the microphone badge includes text.
+    pub fn commit_microphone_indicator_show_text(&mut self, enabled: bool) -> StateEvents {
+        if self.config.app_settings.microphone_indicator_show_text == enabled {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.microphone_indicator_show_text = enabled);
+        self.persist_and_reload("microphone indicator text setting");
+        StateEvent::SettingsChanged.into()
+    }
+
+    /// Persist the microphone badge placement.
+    pub fn commit_microphone_indicator_position(
+        &mut self,
+        position: MicrophoneIndicatorPosition,
+    ) -> StateEvents {
+        if self.config.app_settings.microphone_indicator_position == position {
+            return StateEvent::SettingsChanged.into();
+        }
+        self.config
+            .edit(|config| config.app_settings.microphone_indicator_position = position);
+        self.persist_and_reload("microphone indicator position setting");
+        StateEvent::SettingsChanged.into()
+    }
+
     /// The agent switches desktops, so it reads the new value on config reload.
     pub fn commit_animate_desktop_switch(&mut self, enabled: bool) -> StateEvents {
         if self.config.app_settings.animate_desktop_switch == enabled {

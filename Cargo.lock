@@ -6395,6 +6395,7 @@ dependencies = [
  "gethostname",
  "image",
  "objc2-core-media-io",
+ "openlogi-clipboard",
  "openlogi-core",
  "openlogi-device",
  "openlogi-device-registry",
@@ -6497,6 +6498,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openlogi-clipboard"
+version = "0.9.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "openlogi-core"
 version = "0.9.1"
 dependencies = [
@@ -6546,6 +6555,7 @@ dependencies = [
  "opener",
  "openlogi-assets",
  "openlogi-camera",
+ "openlogi-clipboard",
  "openlogi-core",
  "openlogi-device",
  "openlogi-fixture",
@@ -6720,6 +6730,7 @@ dependencies = [
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-application-services",
+ "objc2-core-audio",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
@@ -6728,8 +6739,10 @@ dependencies = [
  "openlogi-core",
  "serde",
  "shellexpand",
+ "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus 5.19.1",
 ]

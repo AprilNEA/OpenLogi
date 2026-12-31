@@ -23,6 +23,8 @@ use openlogi_core::scroll::ScrollDelta;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{VirtualKeyboard, is_virtual_keyboard_product, zoom_gesture_engaged_by};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{microphone_changed, microphone_muted};
 
 #[cfg(any(target_os = "macos", test))]
 mod space_switch;
@@ -44,6 +46,15 @@ use linux as platform;
 use macos as platform;
 #[cfg(target_os = "windows")]
 use windows as platform;
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn serialize_microphone_toggle<T>(toggle: impl FnOnce() -> T) -> T {
+    static TOGGLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = TOGGLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    toggle()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyPhase {
@@ -1072,6 +1083,49 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_microphone_toggles_preserve_parity() {
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        let value = Arc::new(AtomicBool::new(false));
+        let start = Arc::new(Barrier::new(8));
+        let overlapping = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let value = Arc::clone(&value);
+                let start = Arc::clone(&start);
+                let active = &active;
+                let overlapping = &overlapping;
+                scope.spawn(move || {
+                    start.wait();
+                    for _ in 0..200 {
+                        super::serialize_microphone_toggle(|| {
+                            if active.fetch_add(1, Ordering::SeqCst) != 0 {
+                                overlapping.fetch_add(1, Ordering::SeqCst);
+                            }
+                            let before = value.load(Ordering::SeqCst);
+                            std::thread::yield_now();
+                            value.store(!before, Ordering::SeqCst);
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            overlapping.load(Ordering::SeqCst),
+            0,
+            "read/write pairs must not overlap"
+        );
+        assert!(
+            !value.load(Ordering::SeqCst),
+            "an even number of toggles returns to unmuted"
+        );
+    }
+
     use openlogi_core::scroll::ScrollDelta;
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

@@ -18,6 +18,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
 use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
@@ -92,6 +93,7 @@ pub(super) struct Actor {
     pointer: PointerThread,
     observable: Arc<ObservableState>,
     hardware: FlowHardware,
+    clipboard: ClipboardSync,
     outgoing: Option<Outgoing>,
     /// `None` once none of them is left, the peer goes away, or a peer sends
     /// devices here.
@@ -120,6 +122,7 @@ impl Actor {
         pointer: PointerThread,
         observable: Arc<ObservableState>,
         hardware: FlowHardware,
+        clipboard: ClipboardSync,
         inputs: ActorInputs,
     ) -> Self {
         let ActorInputs {
@@ -144,6 +147,7 @@ impl Actor {
             pointer,
             observable,
             hardware,
+            clipboard,
             outgoing: None,
             follow_up: None,
             events,
@@ -386,6 +390,7 @@ impl Actor {
         );
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
+        let clipboard = self.clipboard.clone();
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -398,6 +403,7 @@ impl Actor {
                         switches,
                         result: result_rx,
                         follows,
+                        clipboard,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };

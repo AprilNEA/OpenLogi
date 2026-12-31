@@ -127,7 +127,7 @@ async fn only_a_change_to_the_connections_ends_them() {
         loopback,
         remote,
         PeerTrust::pinned([local.public_key()]),
-        hello(remote_key),
+        hello(remote_key, &[]),
     )
     .expect("bind the peer");
     let mut parts = config_with_key(
@@ -161,6 +161,7 @@ async fn only_a_change_to_the_connections_ends_them() {
                         address: loopback,
                         mdns: false,
                         probe: false,
+                        clipboard: None,
                     },
                 );
                 Some(started.expect("start the generation"))

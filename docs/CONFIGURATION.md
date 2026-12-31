@@ -62,7 +62,11 @@ v10 adds the per-device `disabled_keys` policy. Older readers reject a v10
 header before parsing its fields. A v9 file without the policy still loads.
 v11 adds the `[flow]` section. Older readers reject a v11 header before
 parsing its fields. A v10 file without the section loads with Flow disabled.
-v12 adds the MX Creative Keypad's per-device `key_display_brightness`,
+v12 adds `clipboard` to `[flow]`. A v11 file without it loads with clipboard
+sync on.
+v12 also adds the microphone indicator settings. A v11 file without them loads
+with the indicator off.
+v12 also adds the MX Creative Keypad's per-device `key_display_brightness`,
 `key_faces`, `per_app_key_faces` and `live_keys`. Older readers reject a v12
 header before parsing its fields. A v11 file loads with all four unset.
 
@@ -151,6 +155,14 @@ optional physical device key.
   one on screen. The state a keyboard reports when it connects is not
   announced. With the setting off the agent shows nothing, and an indicator
   already on screen still closes on its own. Fn Lock is not shown.
+- `microphone_mute_indicator` (default `false`, macOS only): show a badge while
+  the default input's Core Audio master mute property reports muted.
+  `microphone_indicator_show_text` (default `true`) includes the label; set it
+  to `false` for an icon-only badge. `microphone_indicator_position` defaults
+  to `top_right` and also accepts `top_left`, `top_center`, `middle_left`,
+  `middle_right`, `bottom_left`, `bottom_center`, and `bottom_right`. The badge
+  appears on each display. An app's own software mute may not change this
+  property, and an unreadable property hides the badge.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →
@@ -650,6 +662,9 @@ and devices here. Its fields are:
 - `enabled` and `require_modifier` (both default `false`). With
   `require_modifier` on, the cursor crosses a configured screen edge only while
   Control is held.
+- `clipboard` (default `true`): text copied here goes with the pointer to the
+  computer it crosses to, and text that comes with it from there replaces this
+  computer's clipboard. See [Copied text](#copied-text).
 - `[[flow.peers]]`: one trusted machine each, with a `name`, its
   `public_key` (`ed25519:` and 64 lower-case hex digits), and optional
   `addresses`. Each address is an IP, a hostname, or `host:port`, tried
@@ -713,8 +728,9 @@ the computer it wakes on.
   connection.
 - A second mouse or a trackball does not follow. Move its pointer off the edge.
 - After the background agent restarts, or after you turn Flow off and on, change
-  a computer in `[[flow.peers]]`, or add the keyboard to `[[flow.devices]]`, a
-  sleeping keyboard has to connect to that computer once before it can follow.
+  `clipboard` or a computer in `[[flow.peers]]`, or add the keyboard to
+  `[[flow.devices]]`, a sleeping keyboard has to connect to that computer once
+  before it can follow.
 
 Over Bluetooth a mouse can take several seconds to connect to the other
 computer. The pointer then moves to the edge you entered through when the mouse
@@ -724,10 +740,27 @@ After a Flow handoff to Windows, the first wheel notch can scroll in the opposit
 direction if you scroll before the mouse accepts its saved scroll direction.
 See [Windows wheel direction after handoff](FLOW-PROTOCOL.md#windows-wheel-direction-after-handoff).
 
+#### Copied text
+
+Text you copied goes with the pointer when both computers run Windows and have
+`clipboard` on. macOS and Linux do not send or receive it yet. Only plain text
+goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
+
+It goes over the same encrypted connection as the handoff, and only to the
+computer the pointer crosses to. What a password manager marks as private never
+goes. A password you select and copy yourself carries no such mark, so it does.
+
+Changing `clipboard` reconnects the computers.
+
 ## Actions
 
 Action names are the serialized Rust variant names, including `Copy`,
-`BrowserBack`, `PlayPause`, `CycleDpiPresets`, and `ShowActionsRing`.
+`BrowserBack`, `PlayPause`, `MuteMicrophone`, `CycleDpiPresets`, and `ShowActionsRing`.
+
+Bind `MuteMicrophone` to a button, keyboard key, or Actions Ring slot to toggle
+the default input device’s mute on macOS and Windows. Linux sends the native
+microphone mute key, which the desktop environment handles. The optional mute
+indicator is available on macOS only; see `[app_settings]` above.
 
 On Linux, `PlayPause`, `NextTrack`, and `PrevTrack` go over D-Bus MPRIS to
 the player in use: the first one playing, else the only paused one, else the

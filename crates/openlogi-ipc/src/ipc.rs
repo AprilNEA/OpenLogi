@@ -16,6 +16,7 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
 use openlogi_core::config::{
     ConfigRevision, FlowPeerName, FlowPublicKey, KeyDisplayBrightness, Lighting,
+    MicrophoneIndicatorAppearance,
 };
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -38,7 +39,10 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v48: `DeviceKind::Dialpad` appended, and `ButtonId` gains the
+/// v48: `Action::MuteMicrophone` and `Agent::microphone_indicator` appended for
+///      the default input mute action and indicator, including its display
+///      options.
+///      `DeviceKind::Dialpad` appended, and `ButtonId` gains the
 ///      `DialLeft`/`DialRight`/`RollerUp`/`RollerDown` names — the MX
 ///      Creative Dialpad's dial and roller. `HidppOperation::WriteKeyBrightness`
 ///      appended — the MX Creative Keypad's LCD brightness.
@@ -668,6 +672,29 @@ pub struct BacklightObservation {
     pub visible: bool,
 }
 
+/// Observed mute state of the default microphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MicrophoneMuteState {
+    /// The indicator is disabled or the input mute state cannot be read.
+    #[default]
+    Unavailable,
+    /// The default input reports that it is not muted.
+    Unmuted,
+    /// The default input reports that it is muted.
+    Muted,
+}
+
+/// The mute state and presentation the overlay should currently show.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrophoneIndicatorObservation {
+    /// Current input state.
+    pub state: MicrophoneMuteState,
+    /// Configured locale, or the system locale.
+    pub language: Option<String>,
+    /// Display options.
+    pub appearance: MicrophoneIndicatorAppearance,
+}
+
 /// The agent owns how long the indicator shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockKeyObservation {
@@ -1008,6 +1035,12 @@ pub trait Agent {
     /// Releasing the held trigger then cancels instead of choosing the slot last
     /// reported by [`Agent::action_ring_hover`].
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    /// Wait for the microphone state or presentation to differ from `previous`.
+    /// Returns the current observation after a bounded reconciliation interval.
+    /// `Unavailable` means disabled or unreadable and must hide the badge.
+    async fn microphone_indicator(
+        previous: MicrophoneIndicatorObservation,
+    ) -> MicrophoneIndicatorObservation;
     /// Read the brightness of the display keys on `route` (HID++ `0x8040`),
     /// as a percentage of the range the device reports.
     async fn read_key_brightness(route: DeviceRoute) -> Result<KeyDisplayBrightness, WriteError>;
