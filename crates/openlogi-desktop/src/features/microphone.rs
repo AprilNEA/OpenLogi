@@ -15,8 +15,8 @@ use openlogi_core::microphone::{
     GainStage, Microphone, MicrophoneChange, MicrophoneError, MilliDecibels,
 };
 
-use crate::state::{AppState, StateEvent};
-use crate::ui::commit_slider::{CommitSlider, SliderRange, SliderUnit};
+use crate::state::{AppState, DeviceKey, StateEvent};
+use crate::ui::commit_slider::{DeviceSlider, SliderRange, SliderUnit};
 use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -68,19 +68,11 @@ impl Level {
     }
 }
 
-/// One level slider and the microphone and range it was shaped for.
-struct LevelSlider {
-    id: String,
-    min: MilliDecibels,
-    max: MilliDecibels,
-    slider: CommitSlider<MilliDecibels>,
-}
-
 /// The microphone panel of the device-detail screen.
 pub struct MicrophonePanel {
-    gain: Option<LevelSlider>,
-    headphones: Option<LevelSlider>,
-    monitoring: Option<LevelSlider>,
+    gain: Option<DeviceSlider<MilliDecibels>>,
+    headphones: Option<DeviceSlider<MilliDecibels>>,
+    monitoring: Option<DeviceSlider<MilliDecibels>>,
     _state_obs: Subscription,
 }
 
@@ -97,7 +89,7 @@ impl MicrophonePanel {
         }
     }
 
-    fn slot(&mut self, level: Level) -> &mut Option<LevelSlider> {
+    fn slot(&mut self, level: Level) -> &mut Option<DeviceSlider<MilliDecibels>> {
         match level {
             Level::Gain => &mut self.gain,
             Level::Headphones => &mut self.headphones,
@@ -105,40 +97,31 @@ impl MicrophonePanel {
         }
     }
 
-    /// Shape `level`'s slider for `microphone`, keeping the one already built
-    /// for the same microphone and range, then seat it on the reading.
+    /// Seat `level`'s slider on what `microphone`, shown as `key`, reads.
     fn sync_slider(
         &mut self,
         level: Level,
+        key: &DeviceKey,
         microphone: &Microphone,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(stage) = level.stage(microphone) else {
-            *self.slot(level) = None;
-            return;
-        };
-        let current = self.slot(level).as_ref().is_some_and(|slider| {
-            slider.id == microphone.id && slider.min == stage.min && slider.max == stage.max
-        });
-        if !current {
-            let id = microphone.id.clone();
+        let reading = level.stage(microphone).map(|stage| {
             let range = SliderRange::new(stage.min, stage.max).step(SLIDER_STEP_DB);
-            let slider = CommitSlider::new(range, stage.level, cx, move |_, value, cx| {
+            (key, range, stage.level)
+        });
+        let id = microphone.id.clone();
+        DeviceSlider::sync_for_device(
+            self.slot(level),
+            reading,
+            window,
+            cx,
+            move |_, value, cx| {
                 AppState::apply(cx, |state| {
                     state.change_microphone(&id, level.change(value))
                 });
-            });
-            *self.slot(level) = Some(LevelSlider {
-                id: microphone.id.clone(),
-                min: stage.min,
-                max: stage.max,
-                slider,
-            });
-        }
-        if let Some(slider) = self.slot(level) {
-            slider.slider.sync(stage.level, window, cx);
-        }
+            },
+        );
     }
 }
 
@@ -146,15 +129,14 @@ impl Render for MicrophonePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = theme::palette(cx);
         let state = AppState::try_read(cx);
-        let microphone = state.and_then(|state| {
-            state
-                .current_record()
-                .and_then(|record| state.microphone_for(record))
+        let shown = state.and_then(|state| {
+            let record = state.current_record()?;
+            Some((record.device_key(), state.microphone_for(record)?))
         });
-        let failure = microphone.as_ref().and_then(|microphone| {
+        let failure = shown.as_ref().and_then(|(_, microphone)| {
             state.and_then(|state| state.microphone_failure(&microphone.id))
         });
-        let Some(microphone) = microphone else {
+        let Some((key, microphone)) = shown else {
             self.gain = None;
             self.headphones = None;
             self.monitoring = None;
@@ -166,7 +148,7 @@ impl Render for MicrophonePanel {
             );
         };
         for level in [Level::Gain, Level::Headphones, Level::Monitoring] {
-            self.sync_slider(level, &microphone, window, cx);
+            self.sync_slider(level, &key, &microphone, window, cx);
         }
         self.column(&microphone, failure, pal)
     }
@@ -286,7 +268,7 @@ fn switch_row(
 fn level_row(
     selector: &'static str,
     title: SharedString,
-    slider: Option<&LevelSlider>,
+    slider: Option<&DeviceSlider<MilliDecibels>>,
     stage: Option<GainStage>,
 ) -> Option<SliderRow> {
     let (slider, stage) = (slider?, stage?);
