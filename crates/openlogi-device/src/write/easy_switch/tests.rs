@@ -185,7 +185,7 @@ async fn keyboard_channel(keyboard: &Arc<Mutex<Keyboard>>) -> SharedChannel {
     SharedChannel::new(
         scripted_channel(raw).await,
         DeviceRoute::Bolt {
-            receiver_uid: "BOLT".to_string(),
+            receiver_uid: "BOLT".into(),
             slot: 1,
         },
     )

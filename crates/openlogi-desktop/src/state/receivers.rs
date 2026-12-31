@@ -151,7 +151,7 @@ pub(super) fn build_receivers(
 fn route_belongs_to_receiver(receiver: &ReceiverInfo, route: &DeviceRoute) -> bool {
     match route {
         DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. } => {
-            receiver.unique_id.as_deref() == Some(receiver_uid.as_str())
+            receiver.unique_id.as_ref() == Some(receiver_uid)
         }
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => false,
     }

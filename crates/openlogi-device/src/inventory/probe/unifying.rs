@@ -13,11 +13,12 @@ use std::{
 use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::{HidppChannel, SEND_RESPONSE_TIMEOUT},
+    protocol::DeviceIndex,
     receiver::unifying::{
         DeviceConnection as UnifyingDeviceConnection, Receiver as UnifyingReceiver,
     },
 };
-use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo, ReceiverUid};
 use tokio::time::timeout;
 use tracing::debug;
 
@@ -91,7 +92,8 @@ pub(super) async fn probe_unifying_receiver(
     let unique_id = timeout(RECEIVER_UID_TIMEOUT, unifying.get_unique_id())
         .await
         .ok()
-        .and_then(Result::ok);
+        .and_then(Result::ok)
+        .map(ReceiverUid::from);
 
     // The Unifying `0xB5/0x5N` pairing-info register uses a different
     // sub-register base than Bolt, so paired slots are not polled directly.
@@ -134,14 +136,14 @@ pub(super) async fn probe_unifying_receiver(
     // scopes each slot's cache key: two Unifying receivers sharing a slot number
     // must not share a cache entry (different devices, different capabilities).
     let receiver_uid_fallback;
-    let receiver_uid = if let Some(uid) = unique_id.as_deref() {
+    let receiver_uid = if let Some(uid) = unique_id.as_ref() {
         uid
     } else {
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
         log_missing_receiver_uid(info.product_id);
-        receiver_uid_fallback = format!("pid:{:04x}", info.product_id);
+        receiver_uid_fallback = format!("pid:{:04x}", info.product_id).into();
         &receiver_uid_fallback
     };
     let slot_results = connections
@@ -307,13 +309,13 @@ where
 pub(in crate::inventory) async fn probe_unifying_slot(
     channel: &Arc<HidppChannel>,
     event: &UnifyingDeviceConnection,
-    receiver_uid: &str,
+    receiver_uid: &ReceiverUid,
     registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
 ) -> (PairedDevice, CacheOutcome) {
     let slot = event.index;
     let id = CacheKey::UnifyingSlot {
-        receiver_uid: receiver_uid.to_string(),
+        receiver_uid: receiver_uid.clone(),
         slot,
     };
     let cached = pass.cache.get(&id);
@@ -344,7 +346,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
     let (probe, outcome) = if let Ok(result) = probe_result {
         result
     } else {
-        debug!(slot, budget = ?probe_budget,
+        debug!(slot = slot.get(), budget = ?probe_budget,
             "Unifying slot probe timed out; using cached data if available");
         let probe = cached.map_or_else(ProbedFeatures::default, |entry| entry.probe.clone());
         (probe, CacheOutcome::Seen(id))
@@ -369,7 +371,7 @@ pub(in crate::inventory) async fn probe_unifying_slot(
         None
     };
     debug!(
-        slot,
+        slot = slot.get(),
         online = event.online,
         wpid = format_args!("{:04x}", event.wpid),
         kind = ?event.kind,
@@ -404,7 +406,7 @@ pub(in crate::inventory) fn unifying_probe_budget(
 }
 
 pub(in crate::inventory) fn assemble_unifying_device(
-    slot: u8,
+    slot: DeviceIndex,
     codename: Option<String>,
     wpid: u16,
     register_kind: DeviceKind,
@@ -415,7 +417,7 @@ pub(in crate::inventory) fn assemble_unifying_device(
     let capabilities = probe.capabilities();
     let hidpp10 = probe.is_hidpp10();
     PairedDevice {
-        slot,
+        slot: slot.get(),
         codename,
         wpid: Some(wpid),
         kind: resolve_device_kind(probe.kind, register_kind),
@@ -439,14 +441,14 @@ pub(in crate::inventory) fn assemble_unifying_device(
 /// budget, not a full request timeout under the register phase.
 async fn read_codename(
     channel: &HidppChannel,
-    slot: u8,
+    slot: DeviceIndex,
     reply_timeout: Duration,
 ) -> Option<String> {
     let response = channel
         .read_long_sub_register_with_timeout(
-            0xFF,
+            DeviceIndex::RECEIVER,
             0xB5,
-            0x40 + slot - 1,
+            0x40 + slot.get() - 1,
             [0x00, 0x00],
             reply_timeout,
         )

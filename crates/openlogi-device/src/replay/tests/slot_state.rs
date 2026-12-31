@@ -1,5 +1,8 @@
 use hidpp::channel::HidppChannel;
-use hidpp::protocol::v10::{ErrorType, Hidpp10Error};
+use hidpp::protocol::{
+    DeviceIndex,
+    v10::{ErrorType, Hidpp10Error},
+};
 use hidpp::receiver::bolt;
 
 use super::*;
@@ -66,7 +69,7 @@ async fn dpi_rejects_unavailable_slot_without_consuming_success_and_recovers() {
         );
 
         let other_route = DeviceRoute::Bolt {
-            receiver_uid: RECEIVER_UID.to_string(),
+            receiver_uid: RECEIVER_UID.into(),
             slot: 2,
         };
         assert_eq!(
@@ -122,7 +125,7 @@ async fn slot_state_applies_to_existing_channels_and_optional_write_successes() 
         .set_receiver_slot_state(&fixture.node_id, 1, OFFLINE)
         .unwrap();
     channel
-        .write_register(1, 0x10, [1, 2, 3])
+        .write_register(DeviceIndex::new(1), 0x10, [1, 2, 3])
         .await
         .expect_err("existing channel observes changed liveness");
     assert!(
@@ -138,7 +141,10 @@ async fn slot_state_applies_to_existing_channels_and_optional_write_successes() 
     backend
         .set_receiver_slot_state(&fixture.node_id, 1, ONLINE)
         .unwrap();
-    channel.write_register(1, 0x10, [1, 2, 3]).await.unwrap();
+    channel
+        .write_register(DeviceIndex::new(1), 0x10, [1, 2, 3])
+        .await
+        .unwrap();
     let completed = backend.channel_completion(RECEIVER_CHANNEL).unwrap();
     assert_eq!(
         (completed.consumed_optional, completed.unused_optional),
@@ -173,10 +179,10 @@ async fn recorded_slot_errors_and_silence_remain_consumable_without_emulation() 
         let backend = ReplayBackend::new(fixture.topology, vec![fixture.cassette]).unwrap();
         let channel = backend.open_hidpp(&node).await.unwrap().unwrap();
         assert!(
-            matches!(channel.read_register(1, 0, [0; 3]).await, Err(Hidpp10Error::RegisterAccess(actual)) if actual == error)
+            matches!(channel.read_register(DeviceIndex::new(1), 0, [0; 3]).await, Err(Hidpp10Error::RegisterAccess(actual)) if actual == error)
         );
         channel
-            .read_register(1, 0, [0; 3])
+            .read_register(DeviceIndex::new(1), 0, [0; 3])
             .await
             .expect_err("recorded silence times out, never invents success");
         backend.require_complete().unwrap();
@@ -193,7 +199,9 @@ async fn receiver_pairing_evidence_checks_presence_and_reported_liveness() {
         (ReceiverSlotState::Empty, 0x02, false),
     ] {
         let (backend, receiver, node) = pairing_backend(state, status).await;
-        let result = receiver.get_device_pairing_information(1).await;
+        let result = receiver
+            .get_device_pairing_information(DeviceIndex::new(1))
+            .await;
         if valid {
             let info = result.unwrap();
             assert!(!info.online);
@@ -213,7 +221,7 @@ async fn receiver_pairing_evidence_checks_presence_and_reported_liveness() {
             backend.set_receiver_slot_state(&node, 1, reported).unwrap();
             assert_eq!(
                 receiver
-                    .get_device_pairing_information(1)
+                    .get_device_pairing_information(DeviceIndex::new(1))
                     .await
                     .unwrap()
                     .online,
@@ -263,14 +271,14 @@ async fn receiver_names_remain_readable_offline_but_not_when_empty() {
         let backend = ReplayBackend::new(fixture.topology, vec![fixture.cassette]).unwrap();
         let channel = backend.open_hidpp(&node).await.unwrap().unwrap();
         channel
-            .read_long_register(0xff, 0xb5, parameters)
+            .read_long_register(DeviceIndex::RECEIVER, 0xb5, parameters)
             .await
             .expect_err("empty slot cannot expose a paired codename");
         backend
             .set_receiver_slot_state(&fixture.node_id, 1, OFFLINE)
             .unwrap();
         let response = channel
-            .read_long_register(0xff, 0xb5, parameters)
+            .read_long_register(DeviceIndex::RECEIVER, 0xb5, parameters)
             .await
             .unwrap();
         assert_eq!(&response[..payload.len()], payload);
@@ -299,7 +307,10 @@ fn register_reply(sub: u8, payload: &[u8]) -> CassetteExchange {
 #[tokio::test]
 async fn arrival_notifications_require_matching_state_and_do_not_change_it() {
     let (backend, receiver, node) = pairing_backend(OFFLINE, 0x42).await;
-    receiver.get_device_pairing_information(1).await.unwrap();
+    receiver
+        .get_device_pairing_information(DeviceIndex::new(1))
+        .await
+        .unwrap();
     let events = receiver.listen();
     let online = short(1, 0x41, 0, [0x02, 0x5b, 0xb3]);
     let offline = short(1, 0x41, 0, [0x42, 0x5b, 0xb3]);
@@ -447,7 +458,7 @@ async fn shared_channel_aliases_observe_one_slot_state_owner() {
         .set_receiver_slot_state(&fixture.node_id, 1, OFFLINE)
         .unwrap();
     // Use a production operation on the already-open alias; no getter-only proof.
-    let device = hidpp::device::Device::new(channel, 1).await;
+    let device = hidpp::device::Device::new(channel, DeviceIndex::new(1)).await;
     assert!(
         device.is_err(),
         "alias must not retain its initial online declaration"

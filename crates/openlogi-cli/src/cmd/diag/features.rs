@@ -79,7 +79,7 @@ async fn dump_tables(route: &DeviceRoute) {
             for entry in &entries {
                 println!(
                     "  {:>4}  0x{:04x}  v{:<3}  {}",
-                    entry.index,
+                    entry.index.get(),
                     entry.id,
                     entry.version,
                     FeatureFlagsDisplay(entry.typ)

@@ -89,7 +89,7 @@ fn a_save_while_the_device_sleeps_reaches_its_online_settings() {
     let path = dir.path().join("config.toml");
     Config::default().save_to_path(&path).expect("save");
     let stable = DeviceStableId::Bolt {
-        receiver_uid: "82839805".to_owned(),
+        receiver_uid: "82839805".into(),
         slot: 1,
     };
     let identity = DeviceIdentity::Unit([0x6b, 0xe9, 0xd3, 0x00].into());

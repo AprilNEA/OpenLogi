@@ -13,7 +13,7 @@ pub(super) fn inventory(inventory: &mut DeviceInventory) -> Result<()> {
         } else {
             SyntheticIdentityKind::BoltReceiverUid
         };
-        inventory.receiver.unique_id = Some(profile_identity(kind, ordinal(0)?)?);
+        inventory.receiver.unique_id = Some(profile_identity(kind, ordinal(0)?)?.into());
     }
     for (index, device) in inventory.paired.iter_mut().enumerate() {
         let Some(model) = device.model_info.as_mut() else {

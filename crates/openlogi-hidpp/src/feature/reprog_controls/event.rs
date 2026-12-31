@@ -1,6 +1,13 @@
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
-use crate::{feature::DecodeEvent, nibble::U4, protocol::v20};
+use crate::{
+    feature::DecodeEvent,
+    nibble::U4,
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex},
+    },
+};
 
 use super::{CidReportingChangeEcho, ControlId};
 
@@ -94,8 +101,8 @@ impl ReprogControlsEvent {
 #[must_use]
 pub fn decode_event(
     msg: &v20::Message,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> Option<ReprogControlsEvent> {
     let header = msg.header();
     if header.device_index != device_index

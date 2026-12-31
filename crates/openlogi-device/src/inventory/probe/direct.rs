@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
 use tracing::debug;
 
@@ -89,7 +89,7 @@ pub(super) async fn probe_direct(
     let (mut probe, mut outcome) = probe_or_reuse(
         &channel,
         ProbeTarget {
-            index: DIRECT_DEVICE_INDEX,
+            index: DeviceIndex::DIRECT,
             registers: None,
         },
         Some(id),
@@ -185,7 +185,7 @@ pub(super) async fn probe_direct(
             battery: probe.battery.into(),
             model_info: probe.model_info,
             capabilities,
-            settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
+            settings_revision: pass.settings_revision(DeviceIndex::DIRECT),
             hidpp10: false,
         }],
     };

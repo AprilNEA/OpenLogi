@@ -10,7 +10,7 @@ use super::{
 
 fn route(slot: u8) -> DeviceRoute {
     DeviceRoute::Unifying {
-        receiver_uid: "UNIFYING".to_string(),
+        receiver_uid: "UNIFYING".into(),
         slot,
     }
 }

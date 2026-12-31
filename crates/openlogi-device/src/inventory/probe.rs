@@ -8,6 +8,7 @@ use std::{
 use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
     channel::HidppChannel,
+    protocol::DeviceIndex,
     receiver::{self, Receiver},
 };
 use openlogi_core::device::DeviceInventory;
@@ -257,7 +258,7 @@ pub(super) struct PassContext<'a> {
 }
 
 impl PassContext<'_> {
-    pub(super) fn settings_revision(&self, device_index: u8) -> u64 {
+    pub(super) fn settings_revision(&self, device_index: DeviceIndex) -> u64 {
         self.subscriptions.map_or(0, |subscriptions| {
             subscriptions.settings_revision(device_index)
         })

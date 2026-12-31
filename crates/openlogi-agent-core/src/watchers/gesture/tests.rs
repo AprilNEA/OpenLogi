@@ -585,7 +585,7 @@ fn receiver_route_change_requests_a_firmware_handoff() {
     let old_plan = plan();
     let mut new_plan = old_plan.clone();
     let successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     new_plan.target.route.clone_from(&successor_route);
@@ -903,11 +903,11 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     use std::collections::BTreeMap;
 
     let stale = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let latest = DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
@@ -1077,7 +1077,7 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
     const WAIT: Duration = Duration::from_secs(2);
 
     let next = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();

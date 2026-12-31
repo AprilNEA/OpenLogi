@@ -72,7 +72,7 @@ fn only_the_known_keypad_is_a_keypad() {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("BOLT-0001".to_string()),
+            unique_id: Some("BOLT-0001".into()),
         },
         1,
     );

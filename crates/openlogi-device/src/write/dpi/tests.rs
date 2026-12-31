@@ -648,7 +648,7 @@ async fn dpi_cache_rejects_replaced_slot_identity() -> Result<(), WriteError> {
     let shared = SharedChannel::new(
         scripted_channel(raw).await,
         DeviceRoute::Bolt {
-            receiver_uid: "receiver-slot-identity".to_owned(),
+            receiver_uid: "receiver-slot-identity".into(),
             slot: SLOT,
         },
     );
@@ -866,7 +866,7 @@ async fn dpi_write_survives_silent_cache_identity_probe() -> Result<(), WriteErr
         let shared = SharedChannel::new(
             scripted_channel(raw).await,
             DeviceRoute::Bolt {
-                receiver_uid: "rx-silent-0003".to_owned(),
+                receiver_uid: "rx-silent-0003".into(),
                 slot: 1,
             },
         );
@@ -956,7 +956,7 @@ async fn cached_dpi_write_survives_silent_identity_recheck() -> Result<(), Write
     let shared = SharedChannel::new(
         scripted_channel(raw).await,
         DeviceRoute::Bolt {
-            receiver_uid: "rx-silent-verify".to_owned(),
+            receiver_uid: "rx-silent-verify".into(),
             slot: 2,
         },
     );

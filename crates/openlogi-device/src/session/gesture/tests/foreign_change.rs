@@ -325,7 +325,7 @@ async fn missed_wake_write() -> (Session, ChannelRegistry, ReplayChannelHandle) 
     let incoming = raw.incoming_sender();
     let registry = ChannelRegistry::default();
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: 2,
     };
     let session = Session::on_route(raw, route, registry.clone()).await;
@@ -382,7 +382,7 @@ async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
         .await
         .expect("the native wheel and other volatile settings need another pass");
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: 2,
     };
     let successor = Session::on_published_route(route, registry);

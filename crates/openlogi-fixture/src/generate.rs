@@ -52,10 +52,11 @@ fn build_profile_ledger(profile: &DeviceProfile) -> Result<Vec<IdentityLedgerEnt
     let mut device_number = 0usize;
 
     for inventory in &profile.inventories {
-        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_deref() {
+        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_ref() {
             receiver_number = receiver_number.saturating_add(1);
             let id = format!("receiver-{receiver_number}");
-            let representation = receiver_representation(inventory.receiver.product_id, identity)?;
+            let representation =
+                receiver_representation(inventory.receiver.product_id, identity.as_str())?;
             ledger.push(IdentityLedgerEntry {
                 principal: FixturePrincipal::Receiver { id: id.clone() },
                 representations: vec![representation],
@@ -247,11 +248,11 @@ fn resolve_profile_route<'a>(
     let receiver = match route {
         DeviceRoute::Bolt { receiver_uid, .. } => Some((
             SyntheticIdentityKind::BoltReceiverUid,
-            receiver_uid.as_bytes(),
+            receiver_uid.as_str().as_bytes(),
         )),
         DeviceRoute::Unifying { receiver_uid, .. } => Some((
             SyntheticIdentityKind::UnifyingReceiverRoute,
-            receiver_uid.as_bytes(),
+            receiver_uid.as_str().as_bytes(),
         )),
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => None,
     };

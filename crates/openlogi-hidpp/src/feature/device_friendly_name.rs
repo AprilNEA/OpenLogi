@@ -170,7 +170,10 @@ mod tests {
         channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
         feature::CreatableFeature,
         nibble::U4,
-        protocol::v20::{Message, MessageHeader},
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Message, MessageHeader},
+        },
     };
 
     const DEVICE_INDEX: u8 = 2;
@@ -178,8 +181,8 @@ mod tests {
 
     fn reply(function: u8, head: &[u8]) -> Message {
         let header = MessageHeader {
-            device_index: DEVICE_INDEX,
-            feature_index: FEATURE_INDEX,
+            device_index: DeviceIndex::new(DEVICE_INDEX),
+            feature_index: FeatureIndex::new(FEATURE_INDEX),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         };
@@ -192,7 +195,11 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceFriendlyNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceFriendlyNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(0, &[4, max_len, 4]).into());
             for &echo in echoes {
                 handle.queue_response(reply(3, &[echo]).into());
@@ -265,7 +272,11 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceFriendlyNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceFriendlyNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(function, reply_head).into());
             let chunk = if function == 1 {
                 feature.get_friendly_name(index).await
@@ -296,7 +307,11 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceFriendlyNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceFriendlyNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(0, &[len, 32, len]).into());
             for chunk in chunks {
                 handle.queue_response(reply(function, chunk).into());

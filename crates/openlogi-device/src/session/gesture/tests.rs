@@ -13,7 +13,7 @@ use crate::session::capture_restore::{
     undivert_change, undivert_keyboard_key, wait_for_channel_change,
 };
 use crate::session::restore::rollback_start;
-use crate::{ChannelRegistry, DeviceRoute};
+use crate::{ChannelRegistry, DeviceIndex, DeviceRoute};
 
 mod accumulator;
 mod foreign_change;
@@ -48,7 +48,7 @@ async fn arm_controls_into(
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    let plan = plan_diverts(device, chan, slot, spec, armed).await?;
+    let plan = plan_diverts(device, chan, DeviceIndex::new(slot), spec, armed).await?;
     let route = if slot == 0xff {
         TEST_ROUTE
     } else {

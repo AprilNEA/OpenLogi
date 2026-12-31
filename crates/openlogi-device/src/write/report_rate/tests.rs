@@ -50,9 +50,15 @@ fn rate_lists_read_ascending() {
 
 #[test]
 fn the_connection_follows_the_hidpp_index() {
-    assert_eq!(connection_for(DIRECT_DEVICE_INDEX), ConnectionType::Wired);
-    assert_eq!(connection_for(1), ConnectionType::GamingWireless);
-    assert_eq!(connection_for(6), ConnectionType::GamingWireless);
+    assert_eq!(connection_for(DeviceIndex::DIRECT), ConnectionType::Wired);
+    assert_eq!(
+        connection_for(DeviceIndex::new(1)),
+        ConnectionType::GamingWireless
+    );
+    assert_eq!(
+        connection_for(DeviceIndex::new(6)),
+        ConnectionType::GamingWireless
+    );
 }
 
 const EXTENDED_INDEX: u8 = 0x0f;
@@ -175,7 +181,7 @@ fn direct() -> DeviceRoute {
 
 fn behind_receiver() -> DeviceRoute {
     DeviceRoute::Unifying {
-        receiver_uid: "LIGHTSPEED".to_string(),
+        receiver_uid: "LIGHTSPEED".into(),
         slot: 1,
     }
 }

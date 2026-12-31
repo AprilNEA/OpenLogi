@@ -1100,7 +1100,7 @@ mod tests {
             [crate::pointer_speed::SpeedMouse {
                 key: "ergo".to_string(),
                 route: openlogi_core::hid::DeviceRoute::Unifying {
-                    receiver_uid: "UNIFYING".to_string(),
+                    receiver_uid: "UNIFYING".into(),
                     slot: 1,
                 },
                 saved: crate::pointer_speed::SavedSpeed::Scaled(None),
@@ -1122,7 +1122,7 @@ mod tests {
     #[test]
     fn cycle_dpi_presets_prefers_precision_mode_over_saved_presets() {
         let route = openlogi_core::hid::DeviceRoute::Unifying {
-            receiver_uid: "UNIFYING".to_string(),
+            receiver_uid: "UNIFYING".into(),
             slot: 1,
         };
         let pointer_speeds = Arc::new(PointerSpeeds::default());
@@ -1164,7 +1164,7 @@ mod tests {
     #[test]
     fn a_dpi_mouse_cycles_its_presets_and_a_preset_ends_precision_mode() {
         let route = openlogi_core::hid::DeviceRoute::Unifying {
-            receiver_uid: "UNIFYING".to_string(),
+            receiver_uid: "UNIFYING".into(),
             slot: 2,
         };
         let pointer_speeds = Arc::new(PointerSpeeds::default());

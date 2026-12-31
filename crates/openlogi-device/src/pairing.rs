@@ -26,6 +26,7 @@ use hidpp::{
     channel::{HidppChannel, HidppMessage},
     receiver::{self, NotificationFlags},
 };
+use openlogi_core::device::ReceiverUid;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
@@ -130,7 +131,7 @@ pub struct PairingReceiver {
     /// The Bolt unique ID or the Unifying serial number, in the form
     /// [`ReceiverSelector::ReceiverUid`] matches. `None` when the read fails or
     /// another OpenLogi process holds the receiver's register phase.
-    pub uid: Option<String>,
+    pub uid: Option<ReceiverUid>,
     /// Receiver protocol family.
     pub family: ReceiverProtocol,
     /// USB product ID of the receiver.
@@ -222,17 +223,17 @@ pub async fn list_pairing_receivers(
     Ok(out)
 }
 
-async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<String> {
+async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<ReceiverUid> {
     let receiver = receiver::detect(Arc::clone(channel))?;
     let _registers = lock_receiver_registers(node, RECEIVER_REGISTER_TIMEOUT).await?;
-    receiver.get_unique_id().await.ok()
+    receiver.get_unique_id().await.ok().map(Into::into)
 }
 
 enum ReceiverTarget<'a> {
     Selector(&'a ReceiverSelector),
     Route {
         family: ReceiverProtocol,
-        uid: &'a str,
+        uid: &'a ReceiverUid,
     },
 }
 
@@ -274,15 +275,15 @@ impl ReceiverTarget<'_> {
         }
     }
 
-    fn matches_identity(&self, product_id: u16, uid: &str) -> bool {
+    fn matches_identity(&self, product_id: u16, uid: &ReceiverUid) -> bool {
         let wanted = match self {
             Self::Selector(ReceiverSelector::First) => return true,
             Self::Selector(
                 ReceiverSelector::ReceiverUid { uid, .. } | ReceiverSelector::BoltUid(uid),
-            ) => uid.as_str(),
+            ) => uid,
             Self::Route { uid, .. } => uid,
         };
-        self.matches_product(product_id) && uid.eq_ignore_ascii_case(wanted)
+        self.matches_product(product_id) && uid.same_receiver(wanted)
     }
 }
 
@@ -560,14 +561,14 @@ async fn drive(
                         return Err(PairingError::MalformedNotification("passkey digits"));
                     }
                     Notification::PairingSucceeded { slot } => {
-                        let _ = events.send(PairingEvent::Paired { slot });
+                        let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                         return Ok(());
                     }
                     Notification::PairingError(code) => return Err(PairingError::Device(code)),
                     Notification::Connected { slot, established }
                         if matches!(state, SessionState::UnifyingPairing) => {
                         if established {
-                            let _ = events.send(PairingEvent::Paired { slot });
+                            let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                             return Ok(());
                         }
                     }

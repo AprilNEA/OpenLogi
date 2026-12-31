@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
-use openlogi_core::device::ReceiverInfo;
+use openlogi_core::device::{ReceiverInfo, ReceiverUid};
 
 use crate::backend::NodeId;
 
@@ -11,7 +11,7 @@ use crate::backend::NodeId;
 /// before any pairing or unpairing write.
 #[derive(Clone, Default)]
 pub struct ReceiverIdentityCache {
-    entries: Arc<RwLock<HashMap<NodeId, (u16, String)>>>,
+    entries: Arc<RwLock<HashMap<NodeId, (u16, ReceiverUid)>>>,
 }
 
 impl ReceiverIdentityCache {
@@ -34,7 +34,7 @@ impl ReceiverIdentityCache {
         }
     }
 
-    pub(crate) fn identity(&self, node: &NodeId) -> Option<(u16, String)> {
+    pub(crate) fn identity(&self, node: &NodeId) -> Option<(u16, ReceiverUid)> {
         self.entries.read().ok()?.get(node).cloned()
     }
 }

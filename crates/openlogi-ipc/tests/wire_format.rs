@@ -44,8 +44,8 @@ use openlogi_core::config::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
-    UnitId,
+    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, ReceiverUid,
+    StandaloneDevice, UnitId,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
@@ -933,6 +933,8 @@ fn pairing_phases() {
 fn device_inventory() {
     assert_wire(&UnitId::UNKNOWN, "00000000");
     assert_wire(&UnitId::new([0, 0x80, 1, 0xff]), "008001ff");
+    assert_wire(&ReceiverUid::from(""), "00");
+    assert_wire(&ReceiverUid::from("00aF"), "0430306146");
     // `Light` was appended after `Unknown`; preserve every existing kind's
     // bincode discriminant.
     assert_wire(&DeviceKind::Light, "0d");

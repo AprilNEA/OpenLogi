@@ -451,7 +451,7 @@ async fn an_unknown_route_changes_nothing() {
     let agent = Agent::new(&path, true);
     let before = std::fs::read_to_string(&path).unwrap();
     let elsewhere = DeviceRoute::Bolt {
-        receiver_uid: "AA00".to_string(),
+        receiver_uid: "AA00".into(),
         slot: 2,
     };
 

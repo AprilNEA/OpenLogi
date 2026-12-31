@@ -15,9 +15,9 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
+use crate::{DeviceIndex, SharedChannel};
 use openlogi_core::hid::smartshift::{
     SmartShiftAutoDisengage, SmartShiftMode, SmartShiftStatus, TunableTorque,
 };
@@ -390,18 +390,18 @@ pub async fn toggle_smartshift_on(shared: &SharedChannel) -> Result<SmartShiftMo
     })
     .await?;
     retry_transient_toggle(index, async || smartshift.set_status(target).await).await?;
-    debug!(index, next = ?target.mode, "wrote SmartShift mode");
+    debug!(index = index.get(), next = ?target.mode, "wrote SmartShift mode");
     Ok(target.mode)
 }
 
 async fn retry_transient_toggle<T>(
-    index: u8,
+    index: DeviceIndex,
     mut step: impl AsyncFnMut() -> Result<T, WriteError>,
 ) -> Result<T, WriteError> {
     match step().await {
         Err(err) if is_transient_smartshift_error(&err) => {
             debug!(
-                index,
+                index = index.get(),
                 error = ?err,
                 "SmartShift toggle hit a transient error; retrying once"
             );
@@ -442,7 +442,7 @@ pub async fn set_smartshift_on(
     let current = smartshift.status().await.ok();
     if current.is_some_and(|current| status_matches_desired(current, desired)) {
         debug!(
-            index,
+            index = index.get(),
             status = ?desired,
             "SmartShift already matches config; skipping write"
         );
@@ -457,7 +457,7 @@ pub async fn set_smartshift_on(
     match smartshift.set_status(write).await {
         Ok(()) => {
             debug!(
-                index,
+                index = index.get(),
                 status = ?desired,
                 "wrote SmartShift config"
             );
@@ -465,7 +465,7 @@ pub async fn set_smartshift_on(
         }
         Err(err) if is_transient_smartshift_error(&err) => {
             debug!(
-                index,
+                index = index.get(),
                 error = ?err,
                 "SmartShift write hit a transient error; retrying once"
             );
@@ -475,7 +475,7 @@ pub async fn set_smartshift_on(
             let smartshift = SmartShift::open(&mut device).await?;
             smartshift.set_status(write).await?;
             debug!(
-                index,
+                index = index.get(),
                 status = ?desired,
                 "wrote SmartShift config"
             );

@@ -501,7 +501,7 @@ mod tests {
             .spawn_command(
                 SetFnLock {
                     route: DeviceRoute::Bolt {
-                        receiver_uid: "rx".to_owned(),
+                        receiver_uid: "rx".into(),
                         slot: 1,
                     },
                     fn_lock: true,

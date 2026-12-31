@@ -18,9 +18,6 @@
 //! runtime.
 
 use std::collections::HashSet;
-
-use openlogi_core::device::UnitId;
-
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -28,6 +25,7 @@ use std::time::Duration;
 
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
@@ -61,8 +59,8 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// though their device indices differ.
 #[derive(Clone, PartialEq, Eq)]
 enum TransportKey {
-    Bolt(String),
-    Unifying(String),
+    Bolt(ReceiverUid),
+    Unifying(ReceiverUid),
     Direct(u16, u16),
     RawHid(u16, u16, u16, u16, String),
 }

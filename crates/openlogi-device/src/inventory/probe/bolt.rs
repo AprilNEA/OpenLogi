@@ -7,6 +7,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use futures_concurrency::future::Join as _;
 use hidpp::{
     channel::HidppChannel,
+    protocol::DeviceIndex,
     receiver::{
         NotificationFlags,
         bolt::{DeviceConnection as BoltDeviceConnection, Receiver as BoltReceiver},
@@ -53,7 +54,8 @@ pub(super) async fn probe_bolt_receiver(
     let unique_id = timeout(RECEIVER_UID_TIMEOUT, bolt.get_unique_id())
         .await
         .ok()
-        .and_then(Result::ok);
+        .and_then(Result::ok)
+        .map(Into::into);
 
     let connections = drain_device_arrival(
         &bolt,
@@ -63,7 +65,7 @@ pub(super) async fn probe_bolt_receiver(
     )
     .await;
     debug!(events = connections.len(), "drained device-arrival events");
-    let by_slot: HashMap<u8, BoltDeviceConnection> =
+    let by_slot: HashMap<DeviceIndex, BoltDeviceConnection> =
         connections.into_iter().map(|c| (c.index, c)).collect();
 
     // Sequential: these reads all address the receiver (index 0xff), and the
@@ -73,6 +75,7 @@ pub(super) async fn probe_bolt_receiver(
     // serializing them costs little.
     let mut identities = Vec::new();
     for slot in 1u8..=MAX_BOLT_SLOTS {
+        let slot = DeviceIndex::new(slot);
         if let Some(identity) = read_bolt_slot_identity(&bolt, by_slot.get(&slot), slot).await {
             identities.push(identity);
         }
@@ -147,7 +150,7 @@ pub(in crate::inventory) fn assemble_bolt_probe(
 }
 
 struct BoltSlotIdentity {
-    slot: u8,
+    slot: DeviceIndex,
     codename: Option<String>,
     /// `None` = all-zero unit id (unidentifiable): don't cache; always probe
     /// when online.
@@ -162,12 +165,12 @@ struct BoltSlotIdentity {
 async fn read_bolt_slot_identity(
     bolt: &BoltReceiver,
     event: Option<&BoltDeviceConnection>,
-    slot: u8,
+    slot: DeviceIndex,
 ) -> Option<BoltSlotIdentity> {
     let pairing = match bolt.get_device_pairing_information(slot).await {
         Ok(p) => p,
         Err(e) => {
-            debug!(slot, error = ?e, "slot empty or unreadable");
+            debug!(slot = slot.get(), error = ?e, "slot empty or unreadable");
             return None;
         }
     };
@@ -178,7 +181,7 @@ async fn read_bolt_slot_identity(
     let bolt_kind = event.map_or(pairing.kind, |c| c.kind);
     let wpid = event.map_or(pairing.wpid, |c| c.wpid);
     debug!(
-        slot,
+        slot = slot.get(),
         online,
         wpid = format_args!("{wpid:04x}"),
         ?bolt_kind,
@@ -237,7 +240,7 @@ async fn walk_bolt_slot(
     let (probe, outcome) = if let Ok(r) = probe_result {
         r
     } else {
-        debug!(slot, budget = ?slot_budget,
+        debug!(slot = slot.get(), budget = ?slot_budget,
             "Bolt slot probe timed out; using cached data if available");
         let probe = cached.map_or_else(ProbedFeatures::default, |c| c.probe.clone());
         (probe, seen(id))
@@ -249,7 +252,7 @@ async fn walk_bolt_slot(
         && probed != register_kind
     {
         debug!(
-            slot,
+            slot = slot.get(),
             ?register_kind,
             ?probed,
             "device-kind sources disagree — trusting 0x0005"
@@ -258,7 +261,7 @@ async fn walk_bolt_slot(
 
     let capabilities = probe.capabilities();
     let device = PairedDevice {
-        slot,
+        slot: slot.get(),
         // The device's own `0x0005` name comes first, as on Unifying; the cache
         // keeps it for a slot that is asleep. The receiver register's name is
         // the fallback, and stays cut at 27 bytes (#1960).

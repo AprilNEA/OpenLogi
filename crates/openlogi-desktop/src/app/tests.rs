@@ -1710,7 +1710,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     rust_i18n::set_locale("en");
     let mut bolt = record(DeviceKind::Keyboard, None);
     bolt.route = Some(DeviceRoute::Bolt {
-        receiver_uid: "OL-BOLT-UID-0001".to_string(),
+        receiver_uid: "OL-BOLT-UID-0001".into(),
         slot: 4,
     });
     bolt.slot = 4;
@@ -1719,7 +1719,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
 
     let mut compatible = bolt.clone();
     compatible.route = Some(DeviceRoute::Unifying {
-        receiver_uid: "OL-RECEIVER-UID-0001".to_string(),
+        receiver_uid: "OL-RECEIVER-UID-0001".into(),
         slot: 4,
     });
     for (brand, label) in [

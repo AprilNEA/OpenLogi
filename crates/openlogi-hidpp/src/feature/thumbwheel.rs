@@ -5,7 +5,10 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{
     feature::{DecodeEvent, EventSource, FeatureEndpoint},
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 
 /// Implements the `Thumbwheel` / `0x2150` feature.
@@ -40,8 +43,8 @@ impl DecodeEvent for ThumbwheelEvent {
 #[must_use]
 pub fn decode_event(
     msg: &v20::Message,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> Option<ThumbwheelEvent> {
     let header = msg.header();
     if header.device_index != device_index
@@ -256,8 +259,8 @@ mod tests {
     fn event(device: u8, feature: u8, function: u8, software: u8, p: [u8; 16]) -> v20::Message {
         v20::Message::Long(
             v20::MessageHeader {
-                device_index: device,
-                feature_index: feature,
+                device_index: DeviceIndex::new(device),
+                feature_index: FeatureIndex::new(feature),
                 function_id: U4::from_lo(function),
                 software_id: U4::from_lo(software),
             },
@@ -281,9 +284,11 @@ mod tests {
             p[2..4].copy_from_slice(&513u16.to_be_bytes());
             p[4] = status;
             p[5] = 0x0a;
-            let Some(ThumbwheelEvent::StatusUpdate(decoded)) =
-                decode_event(&event(2, 6, 0, 0, p), 2, 6)
-            else {
+            let Some(ThumbwheelEvent::StatusUpdate(decoded)) = decode_event(
+                &event(2, 6, 0, 0, p),
+                DeviceIndex::new(2),
+                FeatureIndex::new(6),
+            ) else {
                 panic!("a thumbwheel event is decoded");
             };
             assert_eq!(decoded.rotation, -7);
@@ -301,7 +306,11 @@ mod tests {
             [(3, 6, 0, 0), (2, 9, 0, 0), (2, 6, 1, 0), (2, 6, 0, 5)]
         {
             assert_eq!(
-                decode_event(&event(device, feature, function, software, [0; 16]), 2, 6),
+                decode_event(
+                    &event(device, feature, function, software, [0; 16]),
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(6)
+                ),
                 None
             );
         }

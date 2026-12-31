@@ -218,7 +218,7 @@ pub async fn keep_os_layout_on(
         });
     }
     debug!(
-        index,
+        index = index.get(),
         ?before,
         target,
         "keyboard platform set to the host OS"

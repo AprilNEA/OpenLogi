@@ -88,7 +88,7 @@ fn derive_replay_route(
                 .map_err(|_| anyhow::anyhow!("sanitized Bolt receiver identity is not ASCII"))?
                 .to_string();
             Ok(DeviceRoute::Bolt {
-                receiver_uid,
+                receiver_uid: receiver_uid.into(),
                 slot: *slot,
             })
         }
@@ -98,7 +98,7 @@ fn derive_replay_route(
                 bail!("sanitized Unifying receiver identity is not four bytes");
             }
             Ok(DeviceRoute::Unifying {
-                receiver_uid: uppercase_hex(value),
+                receiver_uid: uppercase_hex(value).into(),
                 slot: *slot,
             })
         }
@@ -164,7 +164,7 @@ mod tests {
     fn derives_only_sanitized_bolt_unifying_and_direct_routes() {
         let bolt = derive_replay_route(
             &DeviceRoute::Bolt {
-                receiver_uid: "raw-bolt-id".to_string(),
+                receiver_uid: "raw-bolt-id".into(),
                 slot: 2,
             },
             &audit(SanitizedIdentityKind::ReceiverUniqueId, b"0000000000000001"),
@@ -173,14 +173,14 @@ mod tests {
         assert_eq!(
             bolt,
             DeviceRoute::Bolt {
-                receiver_uid: "0000000000000001".to_string(),
+                receiver_uid: "0000000000000001".into(),
                 slot: 2,
             }
         );
 
         let unifying = derive_replay_route(
             &DeviceRoute::Unifying {
-                receiver_uid: "raw-unifying-id".to_string(),
+                receiver_uid: "raw-unifying-id".into(),
                 slot: 3,
             },
             &audit(
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(
             unifying,
             DeviceRoute::Unifying {
-                receiver_uid: "A0000001".to_string(),
+                receiver_uid: "A0000001".into(),
                 slot: 3,
             }
         );
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn receiver_route_derivation_rejects_missing_or_ambiguous_audit_identity() {
         let route = DeviceRoute::Bolt {
-            receiver_uid: "raw".to_string(),
+            receiver_uid: "raw".into(),
             slot: 1,
         };
         derive_replay_route(&route, &HidCassetteAudit::default())
@@ -248,7 +248,7 @@ mod tests {
             return;
         };
         let bolt = DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0001".to_string(),
+            receiver_uid: "OL-BOLT-UID-0001".into(),
             slot: 2,
         };
         let direct = |product_id| DeviceRoute::Direct {
@@ -288,7 +288,7 @@ mod tests {
             audit: HidCassetteAudit::default(),
         };
         let captured = SemanticObservation::FeatureTable(Ok(vec![FeatureEntry {
-            index: 0,
+            index: openlogi_device::FeatureIndex::ROOT,
             id: 0,
             version: 0,
             typ: FeatureType::empty(),

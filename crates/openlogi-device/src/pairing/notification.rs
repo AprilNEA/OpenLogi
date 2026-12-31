@@ -1,4 +1,7 @@
-use hidpp::channel::{HidppChannel, HidppMessage, MessageListenerGuard};
+use hidpp::{
+    channel::{HidppChannel, HidppMessage, MessageListenerGuard},
+    protocol::DeviceIndex,
+};
 use tokio::sync::mpsc;
 
 pub(super) mod id {
@@ -23,7 +26,7 @@ pub(super) enum Notification {
         name: String,
     },
     PairingSucceeded {
-        slot: u8,
+        slot: DeviceIndex,
     },
     PairingError(u8),
     /// Validated ASCII digits plus their numeric value for click rendering.
@@ -34,7 +37,7 @@ pub(super) enum Notification {
     /// Pairing must fail rather than present a bogus authentication sequence.
     MalformedPasskey,
     Connected {
-        slot: u8,
+        slot: DeviceIndex,
         established: bool,
     },
     /// `error` is non-zero on failure.
@@ -46,23 +49,23 @@ pub(super) enum Notification {
 
 /// `payload[0]` is the HID++ 1.0 notification *address* byte and `payload[k]`
 /// for `k >= 1` is Solaar's `data[k - 1]`. Short payloads are zero-padded.
-pub(super) fn decode(msg: &HidppMessage) -> (u8, u8, [u8; 17]) {
+pub(super) fn decode(msg: &HidppMessage) -> (DeviceIndex, u8, [u8; 17]) {
     let mut payload = [0u8; 17];
     match msg {
         HidppMessage::Short(d) => {
             payload[..4].copy_from_slice(&d[2..6]);
-            (d[0], d[1], payload)
+            (DeviceIndex::new(d[0]), d[1], payload)
         }
         HidppMessage::Long(d) => {
             payload.copy_from_slice(&d[2..19]);
-            (d[0], d[1], payload)
+            (DeviceIndex::new(d[0]), d[1], payload)
         }
     }
 }
 
 pub(super) fn parse_notification(
     sub_id: u8,
-    device_index: u8,
+    device_index: DeviceIndex,
     p: [u8; 17],
 ) -> Option<Notification> {
     match sub_id {
@@ -106,7 +109,9 @@ pub(super) fn parse_notification(
                 Some(Notification::PairingError(error))
             } else if p[0] == 0x02 {
                 // address 0x02 with no error => paired; slot is data[7] = p[8].
-                Some(Notification::PairingSucceeded { slot: p[8] })
+                Some(Notification::PairingSucceeded {
+                    slot: DeviceIndex::new(p[8]),
+                })
             } else {
                 None
             }
@@ -169,7 +174,7 @@ mod tests {
             p
         });
         let (idx, sub, payload) = decode(&msg);
-        assert_eq!(idx, 0xff);
+        assert_eq!(idx, DeviceIndex::RECEIVER);
         assert_eq!(sub, id::DEVICE_DISCOVERY);
         assert_eq!(payload[0], 0x07);
         assert_eq!(payload[1], 0x00);
@@ -185,7 +190,7 @@ mod tests {
         p[7..13].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]);
         p[15] = 0x01; // auth: keyboard-typed bit
         assert_eq!(
-            parse_notification(id::DEVICE_DISCOVERY, 0xff, p),
+            parse_notification(id::DEVICE_DISCOVERY, DeviceIndex::RECEIVER, p),
             Some(Notification::DiscoveryInfo {
                 counter: 5,
                 kind: 0x02,
@@ -204,7 +209,7 @@ mod tests {
         p[3] = 0x03; // length
         p[4..7].copy_from_slice(b"MX3");
         assert_eq!(
-            parse_notification(id::DEVICE_DISCOVERY, 0xff, p),
+            parse_notification(id::DEVICE_DISCOVERY, DeviceIndex::RECEIVER, p),
             Some(Notification::DiscoveryName {
                 counter: 5,
                 name: "MX3".to_string(),
@@ -219,8 +224,10 @@ mod tests {
         p[1] = 0x00; // no error
         p[8] = 0x03; // slot = data[7]
         assert_eq!(
-            parse_notification(id::PAIRING_STATUS, 0xff, p),
-            Some(Notification::PairingSucceeded { slot: 3 })
+            parse_notification(id::PAIRING_STATUS, DeviceIndex::RECEIVER, p),
+            Some(Notification::PairingSucceeded {
+                slot: DeviceIndex::new(3)
+            })
         );
     }
 
@@ -230,7 +237,7 @@ mod tests {
         p[0] = 0x00;
         p[1] = 0x01; // BoltPairingError::DEVICE_TIMEOUT
         assert_eq!(
-            parse_notification(id::PAIRING_STATUS, 0xff, p),
+            parse_notification(id::PAIRING_STATUS, DeviceIndex::RECEIVER, p),
             Some(Notification::PairingError(0x01))
         );
     }
@@ -240,7 +247,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[1..7].copy_from_slice(b"123456");
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::Passkey {
                 digits: "123456".to_string(),
                 value: 123_456,
@@ -253,7 +260,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[1..4].copy_from_slice(b"042");
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::Passkey {
                 digits: "042".to_string(),
                 value: 42,
@@ -266,7 +273,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[1..7].copy_from_slice(b"12x456");
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::MalformedPasskey)
         );
     }
@@ -275,7 +282,7 @@ mod tests {
     fn empty_passkey_is_malformed() {
         let p = [0u8; 17];
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::MalformedPasskey)
         );
     }
@@ -285,7 +292,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[0] = 0x01; // lock open
         assert_eq!(
-            parse_notification(id::UNIFYING_LOCK, 0xff, p),
+            parse_notification(id::UNIFYING_LOCK, DeviceIndex::RECEIVER, p),
             Some(Notification::UnifyingLock {
                 open: true,
                 error: 0,

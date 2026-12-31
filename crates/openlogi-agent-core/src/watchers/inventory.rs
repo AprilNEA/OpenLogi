@@ -388,7 +388,7 @@ async fn forward_lock_keys(
             return;
         }
         debug!(
-            device_index = update.device_index,
+            device_index = update.device_index.get(),
             key = ?update.key,
             engaged = update.engaged,
             "lock key event forwarded"
@@ -419,7 +419,7 @@ async fn forward_backlights(
             return;
         }
         debug!(
-            device_index = update.device_index,
+            device_index = update.device_index.get(),
             current_level = %update.current_level,
             "backlight event forwarded"
         );
@@ -818,8 +818,8 @@ mod tests {
         use std::time::Duration;
 
         use openlogi_core::device::LockKey;
-        use openlogi_hid::device_io_channel;
         use openlogi_hid::inventory::events::LockKeyUpdate;
+        use openlogi_hid::{DeviceIndex, device_io_channel};
         use openlogi_ipc::LockKeyChange;
         use tokio::sync::mpsc;
 
@@ -829,7 +829,7 @@ mod tests {
 
         fn update(key: LockKey, engaged: bool) -> LockKeyUpdate {
             LockKeyUpdate {
-                device_index: 1,
+                device_index: DeviceIndex::new(1),
                 key,
                 engaged,
             }

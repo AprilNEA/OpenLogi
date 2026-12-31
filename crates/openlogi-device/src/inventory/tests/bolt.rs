@@ -256,8 +256,8 @@ async fn a_receiver_probe_that_waited_for_its_register_phase_keeps_its_whole_io_
     );
     let inventory = probe.result.inventory().expect("the receiver answered");
     assert_eq!(
-        inventory.receiver.unique_id.as_deref(),
-        Some("0000000012345678")
+        inventory.receiver.unique_id,
+        Some("0000000012345678".into())
     );
     assert_eq!(inventory.paired.len(), 1);
     let device = &inventory.paired[0];
