@@ -115,6 +115,14 @@ impl TestAgent {
     reason = "the in-process IPC service intentionally returns immediate scripted values"
 )]
 impl Agent for TestAgent {
+    async fn microphone_indicator(
+        self,
+        _: TarpcContext,
+        _previous: openlogi_ipc::MicrophoneIndicatorObservation,
+    ) -> openlogi_ipc::MicrophoneIndicatorObservation {
+        openlogi_ipc::MicrophoneIndicatorObservation::default()
+    }
+
     async fn protocol_version(self, _: TarpcContext) -> u32 {
         PROTOCOL_VERSION
     }

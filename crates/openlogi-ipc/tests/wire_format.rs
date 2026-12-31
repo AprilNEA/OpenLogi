@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 48);
+    assert_eq!(PROTOCOL_VERSION, 49);
 }
 
 #[test]
@@ -521,6 +521,12 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel1, "3e");
     assert_wire(&Action::EasySwitchChannel2, "3f");
     assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// The microphone action follows the existing action variants on the wire.
+#[test]
+fn microphone_mute_action() {
+    assert_wire(&openlogi_core::binding::Action::MuteMicrophone, "41");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
@@ -1513,5 +1519,37 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+/// The indicator query is appended to the service and carries the last state.
+#[test]
+fn microphone_indicator_request_and_response() {
+    assert_wire(
+        &AgentRequest::MicrophoneIndicator {
+            previous: openlogi_ipc::MicrophoneIndicatorObservation {
+                state: openlogi_ipc::MicrophoneMuteState::Muted,
+                ..Default::default()
+            },
+        },
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            ..Default::default()
+        }),
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            appearance: openlogi_core::config::MicrophoneIndicatorAppearance {
+                show_text: false,
+                position: openlogi_core::config::MicrophoneIndicatorPosition::BottomCenter,
+            },
+            language: None,
+        }),
+        "3a02000006",
     );
 }

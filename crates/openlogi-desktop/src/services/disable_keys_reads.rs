@@ -10,6 +10,7 @@ use swr_core::{QueryOptions, QueryState, Retry, RetryPolicy, Runtime, SwrClient}
 use swr_gpui::Query;
 use tokio::sync::mpsc;
 
+use super::device_reads::read_through;
 use super::ipc::{Command, ConfigReloadContext, ReadDisableKeys};
 use crate::state::{AppState, DeviceKey, DisableKeysError, DisableKeysLoad, Load};
 
@@ -102,6 +103,7 @@ impl DisableKeysReads {
         )
         .retry_if(|error| !matches!(error, WriteError::FeatureUnsupported { .. }));
         let handle = client.subscribe(query_key(&key), fetcher, QueryOptions::immutable());
+        read_through(&client, query_key(&key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx));
         let observed_key = key.clone();
@@ -242,8 +244,11 @@ impl DisableKeysReads {
         if let Some(read) = self.reads.remove(key) {
             drop(read);
             if let Some(client) = &self.client {
+                // Only clear and fence the old flight: a dropped Query unsubscribes
+                // when its watcher next runs, so invalidating here would read
+                // through the old route's fetcher. [`read_through`] reads once the
+                // next subscription has replaced it.
                 client.set::<_, Cached, WriteError>(query_key(key), None);
-                client.invalidate(query_key(key));
             }
         }
     }

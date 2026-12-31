@@ -6,6 +6,7 @@
 
 mod foreground;
 mod grant;
+mod hid_watch;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
@@ -158,6 +159,13 @@ impl HookBackend for Backend {
         }
     }
 
+    /// The tap thread exits on its own when it gives the tap up — the grant
+    /// was revoked, or the OS kept disabling the tap — and the tap goes with
+    /// it, so a finished thread is a hook that no longer captures anything.
+    fn is_running(inner: &HookInner) -> bool {
+        !inner.thread.is_finished()
+    }
+
     /// `AXIsProcessTrusted()` alone is not the answer: it keeps returning `true`
     /// after the user *deletes* the app's row from System Settings → Privacy &
     /// Security → Accessibility, so a hook that believes it would never learn it
@@ -282,10 +290,11 @@ fn hooked_event_types() -> Vec<CGEventType> {
     ]
 }
 
-/// Trackpad scrolling is excluded by contract — the setting reverses one mouse,
-/// not the system direction — and so is any source the hook would not remap
-/// buttons for, so a second vendor's mouse is left alone.
-fn wheel_scroll_to_invert(event: &HookEvent) -> bool {
+/// Only a source the published [`crate::ScrollInversion`] names is reversed,
+/// so the setting follows the mouse that scrolled. Trackpad scrolling is
+/// excluded by contract — the setting reverses one mouse, not the system
+/// direction — and so is any source the hook would not remap buttons for.
+fn wheel_scroll_to_invert(event: &HookEvent, native: &CGEvent) -> bool {
     matches!(
         event,
         HookEvent::Mouse(MouseEvent::Scroll {
@@ -295,9 +304,11 @@ fn wheel_scroll_to_invert(event: &HookEvent) -> bool {
             ..
         }) if delta.y() != 0.0
             && crate::source_is_remappable(device.as_ref())
+            && crate::inverts_scroll_from(device.as_ref())
             // A wheel the zoom gesture takes zooms the screen; reversing it
-            // here would reverse the zoom too, which Options+ never does.
-            && !openlogi_inject::zoom_gesture_engaged()
+            // here would reverse the zoom too, which Options+ never does. The
+            // event's own modifiers are the ones the zoom is judged by.
+            && !openlogi_inject::zoom_gesture_engaged_by(native.get_flags().bits())
     )
 }
 
@@ -345,7 +356,7 @@ fn run_tap_callback(
             return CallbackResult::Keep;
         };
         // Decided before the callback consumes the event.
-        let invert = crate::scroll_inversion() && wheel_scroll_to_invert(&hook_event);
+        let invert = wheel_scroll_to_invert(&hook_event, event);
         dispatch(cb, hook_event, invert, event)
     }));
     if let Ok(disposition) = result {

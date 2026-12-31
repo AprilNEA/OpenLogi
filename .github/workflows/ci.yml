@@ -25,11 +25,6 @@ env:
   # 10 GB allowance. Let PRs reuse master's compiler objects without filling
   # the cache with entries no other PR can read.
   SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && 'READ_WRITE' || 'READ_ONLY' }}
-  # Cargo never deletes a stale artifact, so a cached target/ only grows. The
-  # cache-volume jobs empty it past this size: the volume is the default
-  # 20 GB, and it also holds about 2 GB of registry and git sources plus up to
-  # 6 GB that one cold build adds.
-  CACHED_TARGET_LIMIT_MB: 10240
 
 # Runners: every job runs on Namespace (namespace.so), which sponsors
 # OpenLogi's CI. Labels pick the shape: 2x4 for jobs that compile nothing,
@@ -41,9 +36,9 @@ env:
 # - The Linux and macOS compile jobs (clippy, MSRV, tests, and Linux rustdoc)
 #   each attach their own Namespace cache volume, tagged per job because a
 #   shared one would be overwritten by whichever job finished last.
-#   nscloud-cache-action keeps Cargo's registry, git sources and target/ on it,
-#   so unchanged dependencies are fresh and never reach rustc. Only a push to
-#   master commits the volume: every other run gets
+#   .github/actions/cargo-volume keeps Cargo's registry, git sources and
+#   target/ on it, so unchanged dependencies are fresh and never reach rustc.
+#   Only a push to master commits the volume: every other run gets
 #   nscloud-cache-exp-do-not-commit, because a fork's PR branch can be called
 #   master too.
 # - rust-cache keeps Cargo's registry/git inputs only for the other jobs;
@@ -63,7 +58,7 @@ jobs:
     outputs:
       tests: ${{ steps.changes.outputs.tests }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Reuse this runner to select test jobs without another build or runner.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changes
@@ -87,6 +82,7 @@ jobs:
               - 'packaging/**'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+              - '.github/actions/cargo-volume/**'
               - 'rust-toolchain.toml'
               - 'rustfmt.toml'
               - '.rustfmt.toml'
@@ -97,8 +93,9 @@ jobs:
               - '.envrc'
               - 'flake.*'
               - '!**/*.md'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: rustfmt
       - run: cargo fmt --all -- --check
 
@@ -106,8 +103,8 @@ jobs:
     name: typos
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@v7
-      - uses: crate-ci/typos@8a48f81b6c64dcfea44b3633223084c4be58ac5f # v1.49.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
         with:
           config: .config/typos.toml
 
@@ -117,8 +114,8 @@ jobs:
     name: ast-grep
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@v7
-      - uses: ast-grep/action@370e627637505696e4365db4a149af9f2311afe8 # v1.4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ast-grep/action@cf62e780f0c88301228978d593a7784427a097a6 # v1.5.0
         with:
           version: 0.45.1
       # `ast-grep scan` skips hidden directories, so the guards over workflows
@@ -130,12 +127,14 @@ jobs:
     name: publish closure
     runs-on: nscloud-ubuntu-24.04-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: linux-stable-debug
@@ -152,8 +151,8 @@ jobs:
     name: shell
     runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: shellcheck,shfmt
       - name: List tracked shell scripts
@@ -171,24 +170,15 @@ jobs:
       - nscloud-cache-tag-openlogi-clippy
       - &commit_from_master ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - &cargo_volume
-        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
-        with:
-          cache: rust
-      # The trailing slash is load-bearing: on macOS the action links target/ to
-      # the volume, and without it `du` measures the link and `find` deletes
-      # nothing.
-      - &bound_target
-        name: Bound the cached target directory
-        shell: bash
-        run: if [ "$(du -sm target/ | cut -f1)" -gt "$CACHED_TARGET_LIMIT_MB" ]; then find target/ -mindepth 1 -delete; fi
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -212,7 +202,7 @@ jobs:
       # `rust-toolchain.toml` pins the channel to `stable`, and rustup honours
       # that file over whatever toolchain this job installs, so without
       # RUSTUP_TOOLCHAIN, which outranks the file, this check would silently
-      # run stable. Keep it in step with the version installed above and with
+      # run stable. The install step below reads it too; keep it in step with
       # `rust-version`.
       RUSTUP_TOOLCHAIN: "1.100"
     strategy:
@@ -231,11 +221,13 @@ jobs:
               - nscloud-cache-tag-openlogi-msrv-linux
               - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
+          version: "v0.23.0"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -244,8 +236,7 @@ jobs:
             gcc g++ clang libfontconfig-dev libwayland-dev \
             libxkbcommon-x11-dev libx11-xcb-dev \
             libssl-dev libzstd-dev pkg-config
-      - *cargo_volume
-      - *bound_target
+      - uses: ./.github/actions/cargo-volume
       - run: cargo check --workspace --all-targets
 
   # Stable Linux typecheck is covered by `clippy` above (clippy subsumes
@@ -259,13 +250,14 @@ jobs:
       - nscloud-cache-tag-openlogi-rustdoc
       - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - *cargo_volume
-      - *bound_target
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -294,13 +286,14 @@ jobs:
       - nscloud-cache-tag-openlogi-tests-linux
       - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - *cargo_volume
-      - *bound_target
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -333,15 +326,15 @@ jobs:
             cache: x64
             target: x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - *cargo_volume
-      - *bound_target
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       # Fails here, not halfway through the suite, when x86_64 code cannot run.
       - name: Ensure Rosetta 2
         if: ${{ matrix.target }}
@@ -364,12 +357,14 @@ jobs:
     name: tests (windows)
     runs-on: nscloud-windows-2022-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: windows-stable-debug
@@ -385,10 +380,10 @@ jobs:
       # This job deliberately skips the sccache setup used by compilation jobs.
       RUSTC_WRAPPER: ""
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Prebuilt binary install is faster than cargo-deny-action's bootstrap path
       # (~100s observed); advisory DB is still fetched by `cargo deny check`.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
         with:
           tool: cargo-deny
       # Global flags before subcommand (matches cargo-deny-action defaults).
@@ -404,14 +399,15 @@ jobs:
     name: clippy (windows)
     runs-on: nscloud-windows-2022-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           shared-key: windows-stable-debug
@@ -437,29 +433,30 @@ jobs:
       - nscloud-cache-tag-openlogi-clippy-macos
       - *commit_from_master
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - *cargo_volume
-      - *bound_target
+          version: "v0.23.0"
+      - uses: ./.github/actions/cargo-volume
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   wasm:
     name: wasm (portable crates)
     runs-on: nscloud-ubuntu-24.04-amd64-8x16
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: "v0.16.0"
-      - uses: Swatinem/rust-cache@v2
+          version: "v0.23.0"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-cargo
           # Only Cargo inputs are cached, so the host's stable registry/git

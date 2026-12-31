@@ -95,7 +95,7 @@ impl AppState {
         };
         self.pointer
             .reads
-            .ensure_smartshift(key.clone(), route, self.ipc_sender(), cx);
+            .ensure::<SmartShiftStatus>(key.clone(), route, self.ipc_sender(), cx);
         self.apply_smartshift_read(&key, None);
     }
 
@@ -134,7 +134,11 @@ impl AppState {
     #[must_use]
     pub fn current_smartshift_ready(&self) -> Option<SmartShiftStatus> {
         self.current_record()
-            .and_then(|record| self.pointer.reads.smartshift_load(&record.device_key()))
+            .and_then(|record| {
+                self.pointer
+                    .reads
+                    .load::<SmartShiftStatus>(&record.device_key())
+            })
             .and_then(|status| match status {
                 SmartShiftLoad::Ready(s) => Some(**s),
                 SmartShiftLoad::Unknown
@@ -147,7 +151,7 @@ impl AppState {
     pub(crate) fn smartshift_load_for(&self, key: &DeviceKey) -> SmartShiftLoad {
         self.pointer
             .reads
-            .smartshift_load(key)
+            .load::<SmartShiftStatus>(key)
             .cloned()
             .unwrap_or_default()
     }
@@ -167,7 +171,7 @@ impl AppState {
     /// Backs the "click to retry" affordance on a [`SmartShiftLoad::Failed`]
     /// device and on a failed write confirmation.
     pub fn retry_smartshift(&mut self, key: &DeviceKey) {
-        self.pointer.reads.retry_smartshift(key);
+        self.pointer.reads.retry::<SmartShiftStatus>(key);
         if let Some(entry) = self.devices.sessions.get_mut(key) {
             entry.smartshift.reset();
         }
@@ -196,7 +200,7 @@ impl AppState {
             return;
         };
         if let Some(outcome) =
-            smartshift_write_outcome(expected, self.pointer.reads.smartshift_load(key))
+            smartshift_write_outcome(expected, self.pointer.reads.load::<SmartShiftStatus>(key))
         {
             self.devices
                 .sessions
@@ -242,7 +246,7 @@ impl AppState {
         // rejected or timed it out would otherwise leave this optimistic value
         // showing as "applied" forever (Ready blocks any further read).
         let expected = status;
-        self.pointer.reads.set_smartshift_ready(&key, expected);
+        self.pointer.reads.set_ready(&key, expected);
         let write_id = can_confirm.then(|| {
             let write_id = self.pointer.next_smartshift_write_id;
             self.pointer.next_smartshift_write_id =

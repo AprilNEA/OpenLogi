@@ -198,6 +198,25 @@ pub(crate) struct MacRingWindow {
 
 #[cfg(target_os = "macos")]
 impl MacRingWindow {
+    /// Place a click-through microphone badge without activating the app.
+    pub(crate) fn show_microphone_badge(&self, frame: objc2_foundation::NSRect) {
+        use objc2_app_kit::{NSStatusWindowLevel, NSWindowCollectionBehavior};
+        configure_ns_window(&self.window);
+        self.window.setIgnoresMouseEvents(true);
+        self.window.setHidesOnDeactivate(false);
+        self.window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        self.window.setLevel(NSStatusWindowLevel);
+        self.window.setFrame_display(frame, false);
+        self.view.setNeedsDisplay(true);
+        self.view.display();
+        self.window.orderFrontRegardless();
+    }
+
     /// Draws once while ordered out so Metal pipelines and SVG assets are warm
     /// before the first invocation.
     pub(crate) fn warm_up(&self) {

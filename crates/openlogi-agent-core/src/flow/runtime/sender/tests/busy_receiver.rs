@@ -97,6 +97,7 @@ async fn start_unanswered_replay(
             ..VolatileMouseSettings::default()
         },
         &WriteOrder::default(),
+        &WriteOrder::default(),
         &watch::channel(Arc::default()).1,
     );
     wait_for_report(wire, "the replay's first request", |_| true).await;

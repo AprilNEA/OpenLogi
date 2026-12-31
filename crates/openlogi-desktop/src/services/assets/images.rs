@@ -13,7 +13,7 @@ use gpui::{
     canvas, img, point, px, size,
 };
 use image::imageops::FilterType;
-use openlogi_assets::DepotManifest;
+use openlogi_assets::{DepotManifest, FRONT_RENDER_FILES};
 use tracing::warn;
 
 mod height_device_image {
@@ -398,6 +398,22 @@ where
         }
     }
     None
+}
+
+/// The variant's front render, or the base model's when the manifest leaves the
+/// variant out and the depot ships no `front*.png` to draw instead. Logi's
+/// registry knows such variants: ext 9 of the PRO keyboard is one.
+pub(super) fn find_front_in_manifest(
+    manifest: &DepotManifest,
+    entry: &openlogi_assets::DeviceEntry,
+    depot: &str,
+    ext: u8,
+) -> Option<String> {
+    let front = |ext| find_variant_in_manifest(manifest, entry, depot, ext, variant_image_for);
+    match front(ext) {
+        None if entry.preferred_file(&FRONT_RENDER_FILES).is_none() => front(0),
+        found => found,
+    }
 }
 
 /// The stripped `_ext\d+` stem serves depots like `pro_keyboard_ext1`.
