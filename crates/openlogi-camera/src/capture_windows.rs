@@ -405,8 +405,8 @@ fn open_reader(
         // the device was in. A camera that lists no mode is left in that mode.
         if let Some(format) = mf_formats::choose(&formats, mode) {
             tracing::debug!(
-                width = format.width,
-                height = format.height,
+                width = format.size.width,
+                height = format.size.height,
                 fps = format.fps,
                 "camera preview mode"
             );
@@ -535,8 +535,7 @@ fn native_formats(
         // Both attributes pack two `u32`s, the high word first.
         formats.push(NativeFormat {
             index,
-            width: (size >> 32) as u32,
-            height: (size & 0xFFFF_FFFF) as u32,
+            size: crate::VideoSize::new((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32),
             fps: rate
                 .ok()
                 .and_then(|packed| whole_fps((packed >> 32) as u32, (packed & 0xFFFF_FFFF) as u32))

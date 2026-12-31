@@ -51,7 +51,7 @@ mod capture_types;
 pub use capture_types::{CaptureError, Frame};
 
 mod stream_mode;
-pub use stream_mode::{StreamMode, StreamModes};
+pub use stream_mode::{StreamMode, StreamModes, VideoSize};
 
 mod usb_link;
 pub use usb_link::{UsbLink, UsbSpeed, usb_link};
@@ -267,7 +267,7 @@ pub struct Camera {
     /// USB product id (e.g. `0x0893` for the StreamCam).
     pub product_id: u16,
     /// Read from metadata only — no capture, no permission.
-    pub max_resolution: Option<(u32, u32)>,
+    pub max_resolution: Option<VideoSize>,
     /// Highest supported frame rate (fps) across all formats, when known.
     pub max_fps: Option<u32>,
 }
@@ -372,9 +372,7 @@ fn enumerate_all() -> Vec<Camera> {
         .iter()
         .filter_map(|raw| {
             let mut camera = Camera::from_raw(&raw.name, raw.unique_id.clone(), &raw.model_id)?;
-            if raw.max_width > 0 && raw.max_height > 0 {
-                camera.max_resolution = Some((raw.max_width, raw.max_height));
-            }
+            camera.max_resolution = raw.max_resolution;
             if raw.max_fps > 0 {
                 camera.max_fps = Some(raw.max_fps);
             }

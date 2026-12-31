@@ -17,7 +17,7 @@ use v4l::video::Capture;
 use v4l::{Device, FourCC};
 
 use crate::stream_mode::whole_fps;
-use crate::{Camera, StreamMode, StreamModes};
+use crate::{Camera, StreamMode, StreamModes, VideoSize};
 
 const SYSFS_V4L: &str = "/sys/class/video4linux";
 
@@ -146,9 +146,7 @@ fn merge_by_usb_device(
                     std::cmp::Ordering::Less => false,
                     std::cmp::Ordering::Equal => {
                         match (camera.max_resolution, best.max_resolution) {
-                            (Some(candidate), Some(current)) => {
-                                resolution_area(candidate) > resolution_area(current)
-                            }
+                            (Some(candidate), Some(current)) => candidate.area() > current.area(),
                             _ => false,
                         }
                     }
@@ -189,11 +187,6 @@ fn is_monochrome_fourcc(fourcc: FourCC) -> bool {
         &fourcc.repr,
         b"GREY" | b"Y8  " | b"Y10 " | b"Y12 " | b"Y16 "
     )
-}
-
-fn resolution_area(resolution: (u32, u32)) -> u64 {
-    let (w, h) = resolution;
-    u64::from(w) * u64::from(h)
 }
 
 /// The `by-id` symlink embeds the USB serial, so it survives replugging into
@@ -246,7 +239,7 @@ fn is_capture_node(dev_path: &Path) -> bool {
 
 /// Both are `None` when the driver reports only stepwise or continuous ranges,
 /// which carry no single "max" worth showing.
-fn max_format(device: &Device) -> (Option<(u32, u32)>, Option<u32>) {
+fn max_format(device: &Device) -> (Option<VideoSize>, Option<u32>) {
     let Ok(formats) = device.enum_formats() else {
         return (None, None);
     };
@@ -261,20 +254,21 @@ fn max_format(device: &Device) -> (Option<(u32, u32)>, Option<u32>) {
 /// `rates` is empty when the driver reports only a stepwise or continuous
 /// interval range for the size.
 struct SizeRates {
-    size: (u32, u32),
+    size: VideoSize,
     rates: Vec<u32>,
 }
 
 /// The first of two equally large sizes wins, so enumeration order stays the
 /// tiebreak.
-fn summarize(sizes: &[SizeRates]) -> (Option<(u32, u32)>, Option<u32>) {
-    let max_resolution = sizes
-        .iter()
-        .map(|entry| entry.size)
-        .fold(None, |best, size| match best {
-            Some(current) if resolution_area(size) <= resolution_area(current) => Some(current),
-            _ => Some(size),
-        });
+fn summarize(sizes: &[SizeRates]) -> (Option<VideoSize>, Option<u32>) {
+    let max_resolution =
+        sizes
+            .iter()
+            .map(|entry| entry.size)
+            .fold(None::<VideoSize>, |best, size| match best {
+                Some(current) if size.area() <= current.area() => Some(current),
+                _ => Some(size),
+            });
     let max_fps = sizes
         .iter()
         .flat_map(|entry| entry.rates.iter().copied())
@@ -291,7 +285,7 @@ fn sizes_with_rates(device: &Device, fourcc: FourCC) -> Vec<SizeRates> {
         .flatten()
         .flat_map(|size| size.size.to_discrete())
         .map(|discrete| {
-            let size = (discrete.width, discrete.height);
+            let size = VideoSize::new(discrete.width, discrete.height);
             SizeRates {
                 size,
                 rates: discrete_rates(device, fourcc, size),
@@ -300,9 +294,9 @@ fn sizes_with_rates(device: &Device, fourcc: FourCC) -> Vec<SizeRates> {
         .collect()
 }
 
-fn discrete_rates(device: &Device, fourcc: FourCC, size: (u32, u32)) -> Vec<u32> {
+fn discrete_rates(device: &Device, fourcc: FourCC, size: VideoSize) -> Vec<u32> {
     device
-        .enum_frameintervals(fourcc, size.0, size.1)
+        .enum_frameintervals(fourcc, size.width, size.height)
         .into_iter()
         .flatten()
         .filter_map(|interval| match interval.interval {
@@ -316,14 +310,7 @@ fn discrete_rates(device: &Device, fourcc: FourCC, size: (u32, u32)) -> Vec<u32>
 /// for.
 pub(crate) fn stream_modes(device: &Device, fourcc: FourCC) -> StreamModes {
     StreamModes::new(sizes_with_rates(device, fourcc).into_iter().flat_map(
-        |SizeRates {
-             size: (width, height),
-             rates,
-         }| {
-            rates
-                .into_iter()
-                .map(move |fps| StreamMode { width, height, fps })
-        },
+        |SizeRates { size, rates }| rates.into_iter().map(move |fps| StreamMode { size, fps }),
     ))
 }
 
@@ -343,7 +330,7 @@ fn read_trimmed(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn camera(name: &str, max_resolution: Option<(u32, u32)>) -> Camera {
+    fn camera(name: &str, max_resolution: Option<VideoSize>) -> Camera {
         Camera {
             name: name.to_string(),
             unique_id: name.parse().unwrap(),
@@ -361,8 +348,8 @@ mod tests {
         // nodes (main sensor + IR sensor for Windows Hello) share one USB
         // device directory and must collapse to a single listing entry.
         let usb_device = PathBuf::from("/sys/devices/usb1/1-1");
-        let main = camera("Logitech BRIO", Some((4096, 2160)));
-        let ir = camera("Logitech BRIO", Some((340, 340)));
+        let main = camera("Logitech BRIO", Some(VideoSize::new(4096, 2160)));
+        let ir = camera("Logitech BRIO", Some(VideoSize::new(340, 340)));
 
         let cameras = merge_by_usb_device([
             (usb_device.clone(), main.clone(), ColorCapability::Color),
@@ -374,8 +361,8 @@ mod tests {
 
     #[test]
     fn distinct_usb_devices_stay_separate() {
-        let one = camera("Logitech BRIO", Some((4096, 2160)));
-        let two = camera("Logitech StreamCam", Some((1920, 1080)));
+        let one = camera("Logitech BRIO", Some(VideoSize::new(4096, 2160)));
+        let two = camera("Logitech StreamCam", Some(VideoSize::new(1920, 1080)));
 
         let cameras = merge_by_usb_device([
             (
@@ -394,12 +381,6 @@ mod tests {
     }
 
     #[test]
-    fn resolution_area_compares_pixel_counts() {
-        assert_eq!(resolution_area((340, 340)), 340 * 340);
-        assert!(resolution_area((4096, 2160)) > resolution_area((340, 340)));
-    }
-
-    #[test]
     fn unknown_resolution_does_not_lose_to_a_known_smaller_node() {
         // Reproduces the failure mode from the #1234 review: if the primary
         // node only reports stepwise/continuous frame sizes (or enumeration
@@ -408,7 +389,7 @@ mod tests {
         // happens to report a small discrete size.
         let usb_device = PathBuf::from("/sys/devices/usb1/1-1");
         let primary_unknown = camera("Logitech BRIO", None);
-        let ir = camera("Logitech BRIO", Some((340, 340)));
+        let ir = camera("Logitech BRIO", Some(VideoSize::new(340, 340)));
 
         let cameras = merge_by_usb_device([
             (
@@ -466,7 +447,7 @@ mod tests {
         // #1234 review: if the color node's format enumeration fails, a
         // known-mono IR node with a discrete size must not take over.
         let usb_device = PathBuf::from("/sys/devices/usb1/1-1");
-        let ir_seen_first = camera("video10-ir", Some((340, 340)));
+        let ir_seen_first = camera("video10-ir", Some(VideoSize::new(340, 340)));
         let color_unreadable = camera("video2-color", None);
 
         let cameras = merge_by_usb_device([
@@ -488,8 +469,8 @@ mod tests {
     #[test]
     fn color_node_beats_larger_ir_node() {
         let usb_device = PathBuf::from("/sys/devices/usb1/1-1");
-        let ir = camera("ir", Some((4096, 2160)));
-        let color = camera("color", Some((1920, 1080)));
+        let ir = camera("ir", Some(VideoSize::new(4096, 2160)));
+        let color = camera("color", Some(VideoSize::new(1920, 1080)));
 
         let cameras = merge_by_usb_device([
             (usb_device.clone(), ir, ColorCapability::Monochrome),
@@ -501,7 +482,7 @@ mod tests {
 
     fn size_rates(width: u32, height: u32, rates: &[u32]) -> SizeRates {
         SizeRates {
-            size: (width, height),
+            size: VideoSize::new(width, height),
             rates: rates.to_vec(),
         }
     }
@@ -555,23 +536,26 @@ mod tests {
         ];
 
         // The fastest rate is at 720p, not at the largest size.
-        assert_eq!(summarize(&sizes), (Some((1920, 1080)), Some(60)));
+        assert_eq!(
+            summarize(&sizes),
+            (Some(VideoSize::new(1920, 1080)), Some(60))
+        );
     }
 
     #[test]
     fn summarize_keeps_the_first_of_two_equally_large_sizes() {
         // 1280x720 and 960x960 are both 921 600 px.
         let sizes = [size_rates(1280, 720, &[30]), size_rates(960, 960, &[30])];
-        assert_eq!(summarize(&sizes).0, Some((1280, 720)));
+        assert_eq!(summarize(&sizes).0, Some(VideoSize::new(1280, 720)));
 
         let reversed = [size_rates(960, 960, &[30]), size_rates(1280, 720, &[30])];
-        assert_eq!(summarize(&reversed).0, Some((960, 960)));
+        assert_eq!(summarize(&reversed).0, Some(VideoSize::new(960, 960)));
     }
 
     #[test]
     fn summarize_reports_no_rate_when_no_size_has_a_discrete_one() {
         let sizes = [size_rates(1920, 1080, &[])];
-        assert_eq!(summarize(&sizes), (Some((1920, 1080)), None));
+        assert_eq!(summarize(&sizes), (Some(VideoSize::new(1920, 1080)), None));
     }
 
     #[test]
