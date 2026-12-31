@@ -552,6 +552,16 @@ fn resolves_depot_with_named_manifest_and_non_standard_render() {
         kda_asset.image_path.file_name().expect("filename"),
         "front_kda.png"
     );
+
+    // The registry knows ext 9, the manifest does not, and the depot ships no
+    // `front.png` to fall back to.
+    let unlisted = resolver
+        .load_files(depot, &entry, 9)
+        .expect("a variant the manifest leaves out should draw the base model");
+    assert_eq!(
+        unlisted.image_path.file_name().expect("filename"),
+        "front_mx.png"
+    );
 }
 
 #[test]

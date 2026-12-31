@@ -215,6 +215,9 @@ fn pick_variant_filename(
     let manifest = DepotManifest::load_from(manifest_path)
         .map_err(|e| warn!(error = %e, path = %manifest_path.display(), "manifest unreadable"))
         .ok()?;
+    if resource_key == "device_image" {
+        return super::images::find_front_in_manifest(&manifest, entry, depot, ext);
+    }
     let candidates = super::images::candidate_manifest_bases(entry, depot);
     for base in candidates {
         if let Some(src) = manifest.resource_for_variant(&base, ext, resource_key) {
@@ -371,6 +374,40 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// Without it the PRO keyboard's ext 9 downloads no render at all.
+    #[test]
+    fn a_variant_the_manifest_leaves_out_downloads_the_base_render() {
+        let root = tempfile::tempdir().expect("asset root");
+        let manifest = root.path().join("manifest.json");
+        std::fs::write(
+            &manifest,
+            r#"{"devices":[
+                {"modelId":"pro_keyboard_ext1","resources":[{"key":"device_image","src":"front_mx.png"}]},
+                {"modelId":"pro_keyboard_ext6","resources":[{"key":"device_image","src":"front_shroud.png"}]}
+            ]}"#,
+        )
+        .expect("write manifest");
+        let entry = openlogi_assets::DeviceEntry {
+            model_id: "c339".into(),
+            model_ids: Vec::new(),
+            display_name: "PRO".into(),
+            kind: "keyboard".into(),
+            asset_path: "assets/pro_keyboard_ext1/".into(),
+            files: Vec::new(),
+        };
+        let render = |ext| {
+            super::pick_variant_filename(
+                &manifest,
+                &entry,
+                "pro_keyboard_ext1",
+                ext,
+                "device_image",
+            )
+        };
+        assert_eq!(render(9).as_deref(), Some("front_mx.png"));
+        assert_eq!(render(6).as_deref(), Some("front_shroud.png"));
     }
 
     #[test]
