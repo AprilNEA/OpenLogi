@@ -115,6 +115,11 @@ pub(super) fn device_view_switcher(
 const GALLERY_GAP: Rems = rems(1.);
 const GALLERY_PAD: Rems = rems(1.5);
 const GALLERY_MAX_COLUMNS: u16 = 3;
+/// Devices that all fit in one row get larger cards in the middle of the page.
+const SHOWCASE_CARD_MAX_W: Rems = rems(28.);
+const SHOWCASE_PHOTO_H: f32 = 268.;
+/// A shorter window has no room left over to center in.
+const SHOWCASE_MIN_H: Rems = rems(38.);
 /// Three cards plus navigation fit the default window.
 const CAROUSEL_CARD_W: Rems = rems(21.25);
 
@@ -127,7 +132,7 @@ pub(in crate::app) fn device_gallery(window: &Window, cx: &mut Context<AppView>)
     match mode {
         DeviceViewMode::Grid => device_grid(window, cx).into_any_element(),
         DeviceViewMode::List => device_list(cx).into_any_element(),
-        DeviceViewMode::Carousel => device_carousel(cx).into_any_element(),
+        DeviceViewMode::Carousel => device_carousel(window, cx).into_any_element(),
     }
 }
 
@@ -159,16 +164,25 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
         window.viewport_size().width - GALLERY_PAD.to_pixels(rem) * 2.,
         rem,
     );
-    let max_w = rems(
-        f32::from(columns) * theme::GALLERY_CARD_MAX_W.0 + f32::from(columns - 1) * GALLERY_GAP.0,
-    );
+    let devices = AppState::try_read(cx).map_or(0, |state| state.devices().len());
+    let showcase = u16::try_from(devices)
+        .ok()
+        .filter(|&count| (1..=columns).contains(&count))
+        .filter(|_| columns > 1 && window.viewport_size().height >= SHOWCASE_MIN_H.to_pixels(rem));
+    let columns = showcase.unwrap_or(columns);
+    let (card_max, photo_h) = if showcase.is_some() {
+        (SHOWCASE_CARD_MAX_W, SHOWCASE_PHOTO_H)
+    } else {
+        (theme::GALLERY_CARD_MAX_W, theme::GALLERY_PHOTO_H)
+    };
+    let max_w = rems(f32::from(columns) * card_max.0 + f32::from(columns - 1) * GALLERY_GAP.0);
     let cards = AppState::try_read(cx).map_or_else(Vec::new, |state| {
         let active_idx = state.selected_device_index().unwrap_or(0);
         ordered_device_indices(state.devices())
             .into_iter()
             .enumerate()
             .map(|(position, idx)| {
-                device_card_element(state, idx, active_idx, view.clone(), pal)
+                device_card_element(state, idx, active_idx, px(photo_h), view.clone(), pal)
                     .debug_selector(move || format!("home-grid-card-{position}"))
                     .context_menu(device_menu(&state.devices()[idx]))
             })
@@ -182,6 +196,8 @@ fn device_grid(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
         .items_center()
         .overflow_y_scrollbar()
         .p(GALLERY_PAD)
+        // A little above the middle, where a lone row looks centred.
+        .when(showcase.is_some(), |grid| grid.justify_center().pb_16())
         .child(
             div()
                 .grid()
@@ -223,7 +239,7 @@ fn device_list(cx: &mut Context<AppView>) -> impl IntoElement {
         )
 }
 
-fn device_carousel(cx: &mut Context<AppView>) -> impl IntoElement {
+fn device_carousel(window: &Window, cx: &mut Context<AppView>) -> impl IntoElement {
     let view = cx.entity();
     let (order, selected) = AppState::try_read(cx).map_or_else(
         || (Vec::new(), 0),
@@ -237,40 +253,54 @@ fn device_carousel(cx: &mut Context<AppView>) -> impl IntoElement {
     let render_order = order.clone();
     let select_order = order.clone();
 
-    // Top-aligned like the grid: the row's own vertical padding brings the
-    // cards level with the grid's inset.
-    v_flex().flex_1().w_full().min_h_0().pt_2().child(
-        Carousel::new("device-carousel", CAROUSEL_CARD_W)
-            .len(order.len())
-            .selected(selected)
-            .gap(GALLERY_GAP)
-            .render_item(move |position, _, _, cx| {
-                let pal = theme::palette(cx);
-                let Some(state) = AppState::try_read(cx) else {
-                    return div().into_any_element();
-                };
-                let Some(&idx) = render_order.get(position) else {
-                    return div().into_any_element();
-                };
-                let active_idx = state.selected_device_index().unwrap_or(0);
-                device_card_element(state, idx, active_idx, view.clone(), pal)
+    let centered = window.viewport_size().height >= SHOWCASE_MIN_H.to_pixels(window.rem_size());
+
+    v_flex()
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .pt_2()
+        .when(centered, |page| page.justify_center().pb_16())
+        .child(
+            Carousel::new("device-carousel", CAROUSEL_CARD_W)
+                .len(order.len())
+                .selected(selected)
+                .gap(GALLERY_GAP)
+                .render_item(move |position, _, _, cx| {
+                    let pal = theme::palette(cx);
+                    let Some(state) = AppState::try_read(cx) else {
+                        return div().into_any_element();
+                    };
+                    let Some(&idx) = render_order.get(position) else {
+                        return div().into_any_element();
+                    };
+                    let active_idx = state.selected_device_index().unwrap_or(0);
+                    device_card_element(
+                        state,
+                        idx,
+                        active_idx,
+                        px(theme::GALLERY_PHOTO_H),
+                        view.clone(),
+                        pal,
+                    )
                     .context_menu(device_menu(&state.devices()[idx]))
                     .into_any_element()
-            })
-            .on_select(cx.listener(move |_, position: &usize, _, cx| {
-                let Some(&idx) = select_order.get(*position) else {
-                    return;
-                };
-                AppState::apply(cx, |state| state.select_device(idx));
-                AppState::load_current_device_reads(cx);
-            })),
-    )
+                })
+                .on_select(cx.listener(move |_, position: &usize, _, cx| {
+                    let Some(&idx) = select_order.get(*position) else {
+                        return;
+                    };
+                    AppState::apply(cx, |state| state.select_device(idx));
+                    AppState::load_current_device_reads(cx);
+                })),
+        )
 }
 
 fn device_card_element(
     state: &AppState,
     idx: usize,
     active_idx: usize,
+    photo_h: Pixels,
     view: gpui::Entity<AppView>,
     pal: Palette,
 ) -> BaseButton {
@@ -285,6 +315,7 @@ fn device_card_element(
         state.offline_connection(record),
         enabled,
         device_photo(state, record, pal),
+        photo_h,
         pal,
     );
     device_entry_interaction(card, record, connectivity, active, enabled, view, pal)

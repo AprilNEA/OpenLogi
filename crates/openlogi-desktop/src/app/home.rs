@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Context, Div, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, Svg,
-    Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, rems, rgb, svg,
+    IntoElement, ParentElement, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
+    Styled, Svg, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -41,7 +41,7 @@ use crate::services::assets::GlowGeometry;
 use crate::state::{AppState, DeviceRecord, ObservedConnection, RecordKey, SettingsKey};
 use crate::ui::battery::{BatteryIndicator, glance_hint};
 use crate::ui::components::{control_input, save_cancel_footer};
-use crate::ui::stage::stage;
+use crate::ui::stage::stage_light;
 use crate::ui::theme::{self, ContentWidth, Palette, Typography as _};
 use crate::windows::UNIFIED_TOOLBAR;
 
@@ -159,6 +159,7 @@ fn device_card(
     saved_transport: Option<ObservedConnection>,
     enabled: bool,
     photo: Div,
+    photo_h: Pixels,
     pal: Palette,
 ) -> BaseButton {
     BaseButton::new((ElementId::from("device-card"), record.record_key()))
@@ -175,12 +176,12 @@ fn device_card(
         .border_1()
         .border_color(device_ring(enabled, pal))
         .bg(pal.panel)
-        .child(card_stage(connectivity, pal))
+        .child(card_stage(connectivity, photo_h, pal))
         .child(
             div()
                 .relative()
                 .w_full()
-                .h(px(theme::GALLERY_PHOTO_H))
+                .h(photo_h)
                 .child(photo)
                 // Outside the dimmed render, so an offline card's status
                 // stays legible.
@@ -307,13 +308,13 @@ fn battery_reading(reading: BatteryIndicator, connectivity: Connectivity) -> Div
 }
 
 /// Lights up under the pointer. An offline device stands in dimmer light.
-fn card_stage(connectivity: Connectivity, pal: Palette) -> impl IntoElement {
+fn card_stage(connectivity: Connectivity, photo_h: Pixels, pal: Palette) -> impl IntoElement {
     div()
         .absolute()
         .top_0()
         .left_0()
         .w_full()
-        .h(px(theme::GALLERY_PHOTO_H + 32.))
+        .h(photo_h + px(32.))
         .overflow_hidden()
         .opacity(if connectivity == Connectivity::Offline {
             0.3
@@ -321,7 +322,7 @@ fn card_stage(connectivity: Connectivity, pal: Palette) -> impl IntoElement {
             0.65
         })
         .group_hover(DEVICE_CARD_GROUP, |style| style.opacity(1.))
-        .child(stage(pal))
+        .child(stage_light(pal))
 }
 
 fn device_ring(enabled: bool, pal: Palette) -> Hsla {
@@ -567,7 +568,8 @@ pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette
         .flex()
         .items_center()
         .justify_center()
-        .overflow_hidden()
+        // A light's glow reaches past its frame.
+        .when(record.kind != DeviceKind::Light, Styled::overflow_hidden)
         // The green hardware LED is baked into several product renders.
         // Dimming the complete render is the only truthful treatment available
         // for an offline device without generating a second asset that edits
@@ -609,20 +611,25 @@ fn device_image(
     {
         return crate::services::assets::ScaledImage::fill_stage(path).into_any_element();
     }
-    // Cameras carry no depot asset, so give them a recognisable glyph on their
-    // gallery card instead of the generic chip fallback.
-    let icon = if matches!(record.kind, DeviceKind::Camera) {
-        IconName::Eye
-    } else {
-        IconName::Cpu
-    };
     div()
         .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .child(Icon::new(icon).size_8().text_color(pal.text_muted))
+        .child(kind_glyph(record.kind).size_12().text_color(pal.text_muted))
         .into_any_element()
+}
+
+/// Stands in for a device without a picture, so it still reads as what it is.
+fn kind_glyph(kind: DeviceKind) -> Icon {
+    let path = match kind {
+        DeviceKind::Mouse | DeviceKind::Trackball => "action-icons/mouse.svg",
+        kind if kind.is_keyboard_family() => "action-icons/keyboard.svg",
+        DeviceKind::Headset => "action-icons/volume-2.svg",
+        DeviceKind::Camera => "action-icons/camera.svg",
+        _ => return Icon::new(IconName::Cpu),
+    };
+    Icon::empty().path(path)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -749,7 +756,7 @@ pub(super) fn device_empty_state(cx: &App) -> Div {
         .p_8()
         .relative()
         .overflow_hidden()
-        .child(stage(pal))
+        .child(stage_light(pal))
         .child(
             Icon::new(IconName::Search)
                 .size_8()
