@@ -4,11 +4,7 @@ use std::num::NonZeroU16;
 
 use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
-
-pub(super) fn be16(payload: &[u8; 16], offset: usize) -> u16 {
-    u16::from_be_bytes([payload[offset], payload[offset + 1]])
-}
+use crate::protocol::v20::{ErrorType, Hidpp20Error, be16};
 
 bitflags::bitflags! {
     /// Capabilities of an illumination control (brightness or color temperature).

@@ -598,7 +598,10 @@ fn zone_presence_bits_decode_lsb_first_from_the_page_base() {
 
     collect_present_zones(0, &bitfield, &mut zones);
 
-    assert_eq!(zones, [1, 2, 15]);
+    assert_eq!(
+        zones.iter().map(|zone| zone.get()).collect::<Vec<_>>(),
+        [1, 2, 15]
+    );
 }
 
 #[test]
@@ -609,7 +612,10 @@ fn zone_presence_pages_are_offset_by_their_base() {
 
     collect_present_zones(112, &bitfield, &mut zones);
 
-    assert_eq!(zones, [112]);
+    assert_eq!(
+        zones.iter().map(|zone| zone.get()).collect::<Vec<_>>(),
+        [112]
+    );
 }
 
 #[test]
@@ -619,7 +625,10 @@ fn zone_presence_skips_sentinels_and_padding_past_255() {
     // 0xff are the feature's own end-of-list sentinels.
     let mut zones = Vec::new();
     collect_present_zones(0, &[0b0000_0001; 14], &mut zones);
-    assert!(!zones.contains(&0), "zone 0 is an end-of-list sentinel");
+    assert!(
+        !zones.iter().any(|zone| zone.get() == 0),
+        "zone 0 is an end-of-list sentinel"
+    );
 
     let mut last_page = [0u8; 14];
     last_page[3] = 0b1000_0000; // id 255 — the other sentinel

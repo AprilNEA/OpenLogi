@@ -11,6 +11,10 @@ use crate::{
     nibble::{self, U4},
 };
 
+pub(crate) fn be16(payload: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes([payload[offset], payload[offset + 1]])
+}
+
 /// Represents the header that every [`HidppMessage`] of HID++2.0 starts with.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]

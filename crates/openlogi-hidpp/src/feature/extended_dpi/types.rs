@@ -2,7 +2,7 @@
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
+use crate::protocol::v20::{ErrorType, Hidpp20Error, be16};
 
 /// The axis a DPI value or calibration applies to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
@@ -271,7 +271,7 @@ const HYPHEN_TAG: u16 = 0b111 << 13;
 pub(super) fn terminated_word_len(stream: &[u8]) -> Option<usize> {
     let mut offset = 0;
     while offset + 1 < stream.len() {
-        if u16::from_be_bytes([stream[offset], stream[offset + 1]]) == 0 {
+        if be16(stream, offset) == 0 {
             return Some(offset);
         }
         offset += 2;
@@ -292,7 +292,6 @@ pub(super) fn parse_dpi_ranges(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Er
 /// terminator; x2201 also permits a full response without one.
 pub(crate) fn parse_range_words(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Error> {
     let len = terminated_word_len(stream).unwrap_or(stream.len() & !1);
-    let word = |offset: usize| u16::from_be_bytes([stream[offset], stream[offset + 1]]);
 
     let mut ranges = Vec::new();
     // A literal already emitted as a range endpoint must not also be emitted as
@@ -302,14 +301,14 @@ pub(crate) fn parse_range_words(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20E
     let mut offset = 0;
 
     while offset < len {
-        let value = word(offset);
+        let value = be16(stream, offset);
         if value >= HYPHEN_TAG {
             let step = value & !HYPHEN_TAG;
             let from = pending.ok_or(Hidpp20Error::UnsupportedResponse)?;
             if step == 0 || offset + 3 >= len {
                 return Err(Hidpp20Error::UnsupportedResponse);
             }
-            let to = word(offset + 2);
+            let to = be16(stream, offset + 2);
             if to >= HYPHEN_TAG || to < from {
                 return Err(Hidpp20Error::UnsupportedResponse);
             }
@@ -345,7 +344,7 @@ pub(super) fn parse_dpi_list(bytes: &[u8]) -> Vec<u16> {
     let mut values = Vec::new();
     let mut offset = 0;
     while offset + 1 < bytes.len() {
-        let value = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+        let value = be16(bytes, offset);
         if value == 0 {
             break;
         }

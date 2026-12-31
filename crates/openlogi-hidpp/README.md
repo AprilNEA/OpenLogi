@@ -40,6 +40,11 @@ Each wrapper encodes/decodes the official wire format, models domain values with
 enums/bitflags/newtypes, returns `Hidpp20Error::UnsupportedResponse` for unknown
 wire values rather than guessing, and is unit-tested against the published spec.
 
+Lighting wrappers share `feature::{Rgb, LedBinIndex}`; touch wrappers share
+`feature::Origin`. Per-key lighting accepts `ZoneId`, which excludes reserved
+terminators. SmartShift reads return validated current levels, and both DPI
+features use the same range grammar and `DpiRange::expand` implementation.
+
 ### Disable Keys integration
 
 `DisableKeys` (`0x4521`) is used beyond this protocol wrapper: OpenLogi's device

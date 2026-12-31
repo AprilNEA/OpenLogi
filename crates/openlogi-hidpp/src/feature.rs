@@ -2,6 +2,8 @@
 
 use std::{any::Any, sync::Arc};
 
+use num_enum::{IntoPrimitive, TryFromPrimitive};
+
 use crate::{
     channel::{
         AbandonedReply, HidppChannel, HidppMessage, LONG_REPORT_LENGTH, MessageListenerGuard,
@@ -66,6 +68,54 @@ pub mod touchpad_raw_xy;
 pub mod unified_battery;
 pub mod vertical_scrolling;
 pub mod wireless_device_status;
+
+/// An 8-bit-per-channel RGB color shared by lighting features.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Rgb {
+    /// Red channel.
+    pub red: u8,
+    /// Green channel.
+    pub green: u8,
+    /// Blue channel.
+    pub blue: u8,
+}
+
+/// Selects the LED bin parameter addressed by lighting features.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum LedBinIndex {
+    /// Bin value: brightness.
+    BinValueBrightness = 0,
+    /// Bin value: color.
+    BinValueColor = 1,
+    /// Calibration factors.
+    CalibrationFactors = 2,
+    /// Brightness.
+    Brightness = 3,
+    /// Colorimetric X.
+    ColorimetricX = 4,
+    /// Colorimetric Y.
+    ColorimetricY = 5,
+}
+
+/// The position of a touch surface's coordinate origin, viewed from above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum Origin {
+    /// Lower-left corner.
+    LowerLeft = 1,
+    /// Lower-right corner.
+    LowerRight = 2,
+    /// Upper-left corner.
+    UpperLeft = 3,
+    /// Upper-right corner.
+    UpperRight = 4,
+}
 
 /// Represents a concrete implementation of a HID++2.0 device feature.
 pub trait Feature: Any + Send + Sync {}
@@ -185,20 +235,14 @@ impl FeatureEndpoint {
         }
     }
 
-    /// `function` is a HID++2.0 function id, which is 4-bit; only the low nibble
-    /// is sent. The assert keeps a stray out-of-range id from silently routing
-    /// to a different function in debug builds.
-    fn header(&self, function: u8) -> v20::MessageHeader {
-        debug_assert!(
-            function < 16,
-            "HID++2.0 function id {function} exceeds 4 bits"
-        );
-        v20::MessageHeader {
+    fn header(&self, function: u8) -> Result<v20::MessageHeader, Hidpp20Error> {
+        Ok(v20::MessageHeader {
             device_index: self.device_index,
             feature_index: self.feature_index,
-            function_id: U4::from_lo(function),
+            function_id: U4::new(function)
+                .ok_or(Hidpp20Error::Feature(v20::ErrorType::InvalidFunctionId))?,
             software_id: self.chan.get_sw_id(),
-        }
+        })
     }
 
     pub(crate) async fn call(
@@ -219,7 +263,7 @@ impl FeatureEndpoint {
         args: [u8; 3],
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(v20::Message::Short(self.header(function), args), |_| true)
+            .send_v20_write_through(v20::Message::Short(self.header(function)?, args), |_| true)
             .await
     }
 
@@ -232,7 +276,7 @@ impl FeatureEndpoint {
         abandoned: AbandonedReply,
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_with(v20::Message::Short(self.header(function), args), abandoned)
+            .send_v20_with(v20::Message::Short(self.header(function)?, args), abandoned)
             .await
     }
 
@@ -242,7 +286,7 @@ impl FeatureEndpoint {
         args: [u8; 16],
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20(v20::Message::Long(self.header(function), args))
+            .send_v20(v20::Message::Long(self.header(function)?, args))
             .await
     }
 
@@ -258,7 +302,7 @@ impl FeatureEndpoint {
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
             .send_v20_write_through(
-                v20::Message::Short(self.header(function), args),
+                v20::Message::Short(self.header(function)?, args),
                 move |response| response.extend_payload()[..3] == args,
             )
             .await
@@ -272,7 +316,7 @@ impl FeatureEndpoint {
         args: [u8; 16],
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(v20::Message::Long(self.header(function), args), |_| true)
+            .send_v20_write_through(v20::Message::Long(self.header(function)?, args), |_| true)
             .await
     }
 
@@ -280,7 +324,7 @@ impl FeatureEndpoint {
     /// the device) prevents a response from ever arriving.
     pub(crate) async fn notify(&self, function: u8, args: [u8; 3]) -> Result<(), Hidpp20Error> {
         self.chan
-            .send_and_forget(v20::Message::Short(self.header(function), args).into())
+            .send_and_forget(v20::Message::Short(self.header(function)?, args).into())
             .await?;
         Ok(())
     }

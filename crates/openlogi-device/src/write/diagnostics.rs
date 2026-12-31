@@ -174,11 +174,8 @@ impl RawFeatureCall {
     /// larger one would go out as a different function.
     #[must_use]
     pub fn new(function: u8, params: [u8; RAW_FEATURE_PARAMS]) -> Option<Self> {
-        if function > 0x0f {
-            return None;
-        }
         Some(Self {
-            function: U4::from_lo(function),
+            function: U4::new(function)?,
             params,
         })
     }
