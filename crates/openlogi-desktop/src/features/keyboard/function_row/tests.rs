@@ -899,7 +899,7 @@ fn install_state(cx: &mut gpui::TestAppContext) {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let state = cx.new(|_| {
             AppState::new(crate::state::Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ))
@@ -964,7 +964,7 @@ fn changing_devices_drops_selection_even_when_the_key_still_exists(cx: &mut gpui
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (view, cx) = keys_tab(cx);
     let (first, _commands) = crate::state::tests::state_with_inventory(
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
         &[crate::state::tests::direct_inventory([1, 2, 3, 4])],
     );
     cx.update(|_, cx| {
@@ -982,7 +982,7 @@ fn changing_devices_drops_selection_even_when_the_key_still_exists(cx: &mut gpui
     assert!(cx.debug_bounds("key-editor-text-input").is_some());
 
     let (second, _commands) = crate::state::tests::state_with_inventory(
-        openlogi_core::config::Config::ephemeral(),
+        openlogi_core::config::Config::default(),
         &[crate::state::tests::direct_inventory([5, 6, 7, 8])],
     );
     cx.update(|_, cx| {

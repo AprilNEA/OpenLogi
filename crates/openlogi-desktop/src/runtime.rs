@@ -794,7 +794,7 @@ mod tests {
     fn camera(product_id: u16, unique_id: &str) -> Camera {
         Camera {
             name: "MX Brio".into(),
-            unique_id: unique_id.into(),
+            unique_id: unique_id.parse().unwrap(),
             serial_number: None,
             vendor_id: 0x046d,
             product_id,

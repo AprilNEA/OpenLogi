@@ -20,8 +20,8 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_ipc::MicrophoneIndicatorObservation;
 use openlogi_ipc::client::{self, ConnectError, Observer, Stamped};
 use openlogi_ipc::{
-    ActionRingInvocation, AgentClient, BacklightObservation, ClientKind, LockKeyObservation,
-    NoticeObservation, RingObservation,
+    ActionRingInvocation, ActionRingSessionId, AgentClient, BacklightObservation, ClientKind,
+    LockKeyObservation, NoticeObservation, RingObservation,
 };
 use succession::Standing;
 use tarpc::context;
@@ -34,15 +34,15 @@ use crate::session::allegiance;
 pub(crate) enum OverlayCommand {
     /// `None` is off every slot.
     Hover {
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: Option<ActionRingSlot>,
     },
     Activate {
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     },
     Cancel {
-        session_id: u64,
+        session_id: ActionRingSessionId,
     },
 }
 

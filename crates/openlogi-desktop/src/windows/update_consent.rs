@@ -173,7 +173,7 @@ mod tests {
         ] {
             rust_i18n::set_locale(locale);
             cx.update(|cx| {
-                let mut config = Config::ephemeral();
+                let mut config = Config::default();
                 config.app_settings.ui_scale = scale;
                 let (commands, _) = tokio::sync::mpsc::unbounded_channel();
                 let state = cx.new(|_| {
@@ -247,7 +247,7 @@ mod tests {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
                 AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
+                    Config::default(),
                     &AssetResolver::new(),
                     commands,
                 ))

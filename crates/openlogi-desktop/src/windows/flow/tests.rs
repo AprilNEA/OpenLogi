@@ -38,8 +38,7 @@ fn public_key(byte: u8) -> FlowPublicKey {
 }
 
 fn config() -> Config {
-    let mut config = Config::ephemeral();
-    config.flow = FlowConfig::try_from(FlowConfigParts {
+    let flow = FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
         clipboard: true,
@@ -62,7 +61,10 @@ fn config() -> Config {
         devices: Vec::new(),
     })
     .unwrap();
-    config
+    Config {
+        flow,
+        ..Config::default()
+    }
 }
 
 fn snapshot() -> AgentSnapshot {

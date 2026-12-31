@@ -7,7 +7,7 @@ fn keyboard_state(os_layout: bool) -> (AppState, tokio::sync::mpsc::UnboundedRec
     if let Some(capabilities) = inventory.paired[0].capabilities.as_mut() {
         capabilities.os_layout = os_layout;
     }
-    state_with_inventory(Config::ephemeral(), &[inventory])
+    state_with_inventory(Config::default(), &[inventory])
 }
 
 #[test]

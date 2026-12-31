@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
+use openlogi_hid::session::gesture::CaptureRole;
 
 use super::*;
 use crate::runtime::PointerSelection;
@@ -313,7 +314,7 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     orch.devices = vec![dev("a", 1, true), keyboard];
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
     let window = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     assert!(orch.set_pointer_context(PointerContext {
@@ -408,7 +409,7 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     orch.set_pointer_context(PointerContext {
         app: Some(ForegroundApp::unnamed("browser".into())),
         target: PointerTarget::Window {
-            process_id: 41,
+            process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
             window_id: 7,
         },
     });
@@ -619,9 +620,9 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         orch.shared.capture_plans.borrow().plans()[0]
             .target
             .spec
-            .divert_gesture_buttons
+            .controls
             .iter()
-            .any(|&(_, b)| b == button)
+            .any(|control| control.role == CaptureRole::Gesture && control.button == button)
     };
     assert!(
         !side_gesture_is_requested(&orch),
@@ -737,14 +738,18 @@ fn keyboard_control_bindings_never_enter_the_mouse_capture_plan() {
     let plan = published.plans().first().expect("keyboard plan");
     let spec = &plan.target.spec;
     let diverted_controls: Vec<u16> = spec
-        .divert_buttons
+        .controls
         .iter()
-        .chain(&spec.divert_gesture_buttons)
-        .filter(|(_, button)| button.cid().is_some())
-        .map(|(cid, _)| *cid)
+        .filter(|control| control.button.cid().is_some())
+        .map(|control| control.cid.0)
         .collect();
     assert!(diverted_controls.is_empty(), "{diverted_controls:#06x?}");
-    assert!(!spec.divert_gesture_sources.contains(&0x010a));
+    assert!(
+        !spec
+            .controls
+            .iter()
+            .any(|control| control.cid == ControlId(0x010a))
+    );
     assert_eq!(
         plan.dispatch.bindings[&ButtonId::control(0x010a)].click_action(),
         Action::Screenshot,
@@ -785,9 +790,10 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
     let diverted: Vec<u16> = published.plans()[0]
         .target
         .spec
-        .divert_buttons
+        .controls
         .iter()
-        .map(|(cid, _)| *cid)
+        .filter(|control| control.role == CaptureRole::Press)
+        .map(|control| control.cid.0)
         .collect();
     assert!(
         !diverted.contains(&multiplatform_back),
@@ -817,9 +823,10 @@ fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
     let diverted: Vec<u16> = published.plans()[0]
         .target
         .spec
-        .divert_buttons
+        .controls
         .iter()
-        .map(|(cid, _)| *cid)
+        .filter(|control| control.role == CaptureRole::Press)
+        .map(|control| control.cid.0)
         .collect();
     for cid in BACK_CIDS {
         assert!(diverted.contains(&cid), "{cid:#06x}");

@@ -15,7 +15,9 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
+use openlogi_core::app::ProcessId;
 use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
+use openlogi_core::config::FunctionKey;
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -139,7 +141,7 @@ pub enum ActionRequest {
 /// dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActionDispatchTarget {
-    SafariProcess(i32),
+    SafariProcess(ProcessId),
     /// The ordinary browser-navigation shortcut, outside Safari.
     Keyboard,
     /// Validated off the tap before output. Keystrokes from a binding that the
@@ -150,7 +152,7 @@ pub(crate) enum ActionDispatchTarget {
     Pointer {
         target: openlogi_hook::PointerTarget,
         focus: FocusBinding,
-        fallback_safari_pid: Option<i32>,
+        fallback_safari_pid: Option<ProcessId>,
     },
 }
 
@@ -161,7 +163,7 @@ impl ActionDispatchTarget {
 
     fn for_pointer(
         press: Option<PointerPress>,
-        capture_safari_pid: impl FnOnce() -> Option<i32>,
+        capture_safari_pid: impl FnOnce() -> Option<ProcessId>,
     ) -> Self {
         let safari_pid = press
             .is_none_or(|press| {
@@ -558,8 +560,8 @@ fn log_bound_action(control: &PressControl, action: &Action) {
         PressControl::Button(button) => {
             info!(button = %button, action = %action.label(), "button → executing bound action");
         }
-        PressControl::Key(keycode) => {
-            info!(keycode, action = %action.label(), "key → executing bound action");
+        PressControl::Key(key) => {
+            info!(keycode = key.keycode(), action = %action.label(), "key → executing bound action");
         }
     }
 }
@@ -734,8 +736,8 @@ impl ButtonEventHandler {
                         PressControl::Button(button) => {
                             info!(button = %button, ?reason, "button lifecycle canceled");
                         }
-                        PressControl::Key(keycode) => {
-                            info!(keycode, ?reason, "key lifecycle canceled");
+                        PressControl::Key(key) => {
+                            info!(keycode = key.keycode(), ?reason, "key lifecycle canceled");
                         }
                     }
                 }
@@ -866,17 +868,17 @@ impl ActionDispatcher {
 
     pub(crate) fn try_hook_key_down(
         &self,
-        keycode: u16,
+        key: FunctionKey,
         action: &Action,
         target: ActionDispatchTarget,
     ) -> bool {
         self.buttons
-            .try_hook_key_down(keycode, action, target)
+            .try_hook_key_down(key, action, target)
             .is_some()
     }
 
-    pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
-        self.buttons.try_hook_key_up(keycode)
+    pub(crate) fn try_hook_key_up(&self, key: FunctionKey) -> bool {
+        self.buttons.try_hook_key_up(key)
     }
 
     pub(crate) fn try_dispatch_while_pressed(&self, press: &PressToken, action: &Action) -> bool {
@@ -1053,14 +1055,14 @@ fn browser_nav_debounce_begin(action: &Action) -> Option<BrowserNavDebounceReser
 fn dispatch_browser_navigation(
     action: &Action,
     target: ActionDispatchTarget,
-    ax_navigate: impl FnOnce(i32, bool) -> bool,
+    ax_navigate: impl FnOnce(ProcessId, bool) -> bool,
     keyboard: impl FnOnce(),
 ) -> bool {
     match target {
         ActionDispatchTarget::SafariProcess(pid) => {
             let navigated = ax_navigate(pid, matches!(action, Action::BrowserForward));
             if !navigated {
-                info!(pid, action = %action.label(), "captured Safari navigation unavailable — keyboard fallback suppressed");
+                info!(%pid, action = %action.label(), "captured Safari navigation unavailable — keyboard fallback suppressed");
             }
             navigated
         }
@@ -1091,11 +1093,8 @@ mod tests {
             dpi_cycle: Arc::default(),
             pointer_speeds,
             access: DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         }
@@ -1229,11 +1228,8 @@ mod tests {
             dpi_cycle: Arc::default(),
             pointer_speeds: Arc::default(),
             access: DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         };
@@ -1265,11 +1261,8 @@ mod tests {
             Arc::default(),
             Arc::default(),
             DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         )
@@ -1308,11 +1301,8 @@ mod tests {
             dpi_cycle: Arc::default(),
             pointer_speeds: Arc::default(),
             access: DeviceAccess {
-                channel: openlogi_hid::CaptureChannelSlot::default(),
-                registry: openlogi_hid::ChannelRegistry::default(),
-                receiver_access: crate::receiver_access::ReceiverAccess::default(),
                 device_io,
-                transport_turns: crate::hardware::TransportTurns::default(),
+                ..crate::test_support::device_access()
             },
             requests,
         };
@@ -1809,7 +1799,7 @@ mod tests {
                 assert_eq!(
                     dispatch_browser_navigation(
                         &action,
-                        ActionDispatchTarget::SafariProcess(417),
+                        ActionDispatchTarget::SafariProcess(ProcessId::new(417).unwrap()),
                         |pid, direction| {
                             pid_and_direction = Some((pid, direction));
                             navigated
@@ -1818,7 +1808,10 @@ mod tests {
                     ),
                     navigated
                 );
-                assert_eq!(pid_and_direction, Some((417, forward)));
+                assert_eq!(
+                    pid_and_direction,
+                    Some((ProcessId::new(417).unwrap(), forward))
+                );
                 assert!(!keyboard);
             }
         }
@@ -1908,7 +1901,7 @@ mod tests {
 
         assert!(!dispatch_browser_navigation(
             &Action::BrowserBack,
-            ActionDispatchTarget::SafariProcess(417),
+            ActionDispatchTarget::SafariProcess(ProcessId::new(417).unwrap()),
             |_, _| false,
             || panic!("stale Safari targets must not fall back"),
         ));

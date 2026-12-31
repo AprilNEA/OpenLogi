@@ -102,7 +102,7 @@ fn saved_and_reloaded(commands: &[Command]) -> bool {
 #[test]
 fn a_change_on_a_saved_light_replaces_only_that_value_and_reloads_once() {
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     state
         .config
@@ -132,7 +132,7 @@ fn a_change_on_a_saved_light_replaces_only_that_value_and_reloads_once() {
 #[test]
 fn a_light_never_saved_keeps_what_it_reads_back_for_the_other_controls() {
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     assert_eq!(state.config.light(key.as_str()), None);
 
@@ -155,7 +155,7 @@ fn a_light_never_saved_keeps_what_it_reads_back_for_the_other_controls() {
 #[test]
 fn a_light_with_a_gui_write_in_flight_keeps_its_change_until_the_write_settles() {
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let requested = LightSettings::new(true, 80, None);
     let _ = state.commit_light(requested);
@@ -200,7 +200,7 @@ fn a_light_with_a_gui_write_in_flight_keeps_its_change_until_the_write_settles()
 #[test]
 fn a_write_the_ipc_client_can_no_longer_answer_stops_holding_back_changes_on_the_light() {
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let _ = state.commit_light(LightSettings::new(false, 80, None));
     let sent: Vec<_> = drain(&mut receiver)
@@ -252,7 +252,7 @@ fn a_write_the_ipc_client_can_no_longer_answer_stops_holding_back_changes_on_the
 #[test]
 fn a_light_saved_after_keeping_a_session_value_shows_the_change_it_saves() {
     let light = glow("id:saved-later", None, true);
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let session = [observed(
         &light,
@@ -299,7 +299,7 @@ fn a_light_saved_after_keeping_a_session_value_shows_the_change_it_saves() {
 #[test]
 fn a_session_only_light_keeps_the_change_in_memory() {
     let light = glow("id:session-node", None, true);
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let changed = ChangedOnLight {
         enabled: Some(false),
@@ -323,7 +323,7 @@ fn a_session_only_light_keeps_the_change_in_memory() {
 #[test]
 fn only_an_online_light_on_the_reported_route_is_changed() {
     let offline = glow("serial:glow-1", Some("glow-1"), false);
-    let (mut state, mut receiver) = state_with(&offline, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&offline, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let change = brightness_changed_to(50);
     assert_eq!(
@@ -331,7 +331,7 @@ fn only_an_online_light_on_the_reported_route_is_changed() {
         []
     );
 
-    let (mut state, _receiver) = state_with(&saved_glow(), Config::ephemeral());
+    let (mut state, _receiver) = state_with(&saved_glow(), Config::default());
     let other = glow("serial:glow-2", Some("glow-2"), true);
     assert_eq!(
         state.adopt_changes_on_lights(&[observed(&other, (true, 135, 4000), change)]),
@@ -344,7 +344,7 @@ fn only_an_online_light_on_the_reported_route_is_changed() {
 #[test]
 fn a_light_with_nothing_changed_on_it_is_left_alone() {
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let lights = [observed(
         &light,
@@ -359,7 +359,7 @@ fn a_light_with_nothing_changed_on_it_is_left_alone() {
 #[test]
 fn an_agent_snapshot_keeps_the_changes_it_reports() {
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let snapshot = AgentSnapshot {
         status: AgentStatus {
@@ -417,7 +417,7 @@ fn offline_saved_glow() -> (
     String,
 ) {
     let light = glow("serial:glow-1", Some("glow-1"), false);
-    let (mut state, receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     state.config.edit(|config| {
         config.set_light(key.as_str(), LightSettings::new(true, 80, Some(4000)));
@@ -486,7 +486,7 @@ fn a_manual_power_saved_without_a_write_chooses_the_power() {
 fn a_save_after_a_write_chooses_nothing() {
     // The write took the change made on the light before it started.
     let light = saved_glow();
-    let (mut state, mut receiver) = state_with(&light, Config::ephemeral());
+    let (mut state, mut receiver) = state_with(&light, Config::default());
     let key = state.current_record().expect("light record").device_key();
     let _ = state.commit_light(LightSettings::new(true, 60, Some(4000)));
     let writes: Vec<_> = drain(&mut receiver)

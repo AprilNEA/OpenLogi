@@ -94,7 +94,7 @@ fn permissions_page(
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, sender)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, sender)));
         AppState::set_global(state, cx);
         AppState::update(cx, |state, cx| {
             state

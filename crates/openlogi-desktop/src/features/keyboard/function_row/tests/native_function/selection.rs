@@ -140,7 +140,7 @@ fn keyboard_native_inspector_distinguishes_inherited_and_explicit_actions() {
         Action::None,
         Action::TypeText("example".into()),
     ] {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_binding(KEY, CALCULATOR, Binding::Single(action.clone()));
         let (mut state, _) = keyboard_state(config, ConfigPersistence::MemoryOnly);
         let target = KeyTarget::Control(CALCULATOR);

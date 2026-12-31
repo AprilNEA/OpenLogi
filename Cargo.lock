@@ -6457,6 +6457,7 @@ version = "0.9.1"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
+ "nutype",
  "objc2 0.6.4",
  "objc2-av-foundation",
  "objc2-core-foundation",

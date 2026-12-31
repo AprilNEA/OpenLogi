@@ -34,6 +34,7 @@ use thiserror::Error;
 
 pub use openlogi_core::app::ForegroundApp;
 pub use openlogi_core::binding::ButtonId;
+use openlogi_core::config::FunctionKey;
 /// The same type a [`KeyTrigger`](openlogi_core::config::KeyTrigger) is written
 /// with, so an event's modifiers compare against a binding's without a
 /// conversion.
@@ -305,8 +306,8 @@ pub fn source_is_remappable(device: Option<&EventDevice>) -> bool {
 /// A keyboard event observed by the hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
-    /// macOS `kVK_*` on every platform, e.g. 122 = F1, 53 = Escape.
-    pub keycode: u16,
+    /// The programmable function-row key, independent of platform keycodes.
+    pub key: FunctionKey,
     /// `true` = key down; `false` = key up.
     pub pressed: bool,
     /// Which modifiers were held.
@@ -425,11 +426,11 @@ pub struct EventTapInfo {
     /// Whether the tap is currently enabled (servicing events).
     pub enabled: bool,
     /// PID of the process that installed the tap.
-    pub owner_pid: i32,
+    pub owner_pid: openlogi_core::app::ProcessId,
     /// `None` if the process has exited or its path is unreadable.
     pub owner_name: Option<String>,
     /// `None` for a global tap (one that sees every process's events).
-    pub target_pid: Option<i32>,
+    pub target_pid: Option<openlogi_core::app::ProcessId>,
 }
 
 impl EventTapInfo {
@@ -664,7 +665,7 @@ pub fn frontmost_application() -> Option<ForegroundApp> {
 /// A nonblocking atomic snapshot for input callbacks: it does not query AppKit
 /// on the caller's thread.
 #[must_use]
-pub fn frontmost_safari_pid() -> Option<i32> {
+pub fn frontmost_safari_pid() -> Option<openlogi_core::app::ProcessId> {
     #[cfg(target_os = "macos")]
     {
         macos::frontmost_safari_pid()

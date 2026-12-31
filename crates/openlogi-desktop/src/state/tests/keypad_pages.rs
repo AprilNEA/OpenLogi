@@ -90,7 +90,7 @@ fn numpad_state_with(
             hidpp10: false,
         }],
     };
-    state_with_inventory(Config::ephemeral(), &[inventory])
+    state_with_inventory(Config::default(), &[inventory])
 }
 
 fn page(number: u8) -> KeypadPage {
@@ -129,7 +129,7 @@ fn only_the_known_keypad_is_a_keypad() {
 }
 
 fn offline_numpad_state(route_key: &str) -> AppState {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(
         "serial:keypad-0001",
         DeviceIdentity {

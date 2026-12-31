@@ -167,7 +167,7 @@ fn keyboard_native_does_not_disguise_explicit_suppression() {
 #[test]
 fn keyboard_native_reselecting_the_current_action_clears_it() {
     let (mut state, mut receiver) =
-        keyboard_state(Config::ephemeral(), ConfigPersistence::MemoryOnly);
+        keyboard_state(Config::default(), ConfigPersistence::MemoryOnly);
     let target = KeyTarget::Control(CALCULATOR);
     for action in [Action::Copy, Action::None] {
         let _ = commit_key_action(&mut state, &target, Some(action.clone()));
@@ -262,7 +262,7 @@ fn keyboard_native_in_app_scope_inherits_default_without_clearing_other_scopes()
 #[test]
 fn keyboard_native_failed_save_keeps_assignment_and_does_not_reload() {
     for app in [None, Some("com.example.Editor")] {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
         if let Some(app) = app {
             config.set_per_app_binding(KEY, app, CALCULATOR, Some(Action::Paste));

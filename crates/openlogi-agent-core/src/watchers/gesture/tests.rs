@@ -4,6 +4,8 @@ use super::*;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
+use openlogi_hid::reprog_controls::ControlId;
+use openlogi_hid::session::gesture::{CaptureRole, CapturedControl};
 use openlogi_hid::{CaptureChannelSlot, DeviceRoute};
 
 fn route() -> DeviceRoute {
@@ -180,7 +182,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             registry,
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let mut actions = crate::runtime::ActionRuntime::new(
             Arc::default(),
@@ -466,11 +468,11 @@ fn an_active_session_refreshes_bindings_without_rearming_hardware() {
         ButtonId::Forward,
         [(GestureDirection::Click, Action::MissionControl)].into(),
     );
-    old_plan
-        .target
-        .spec
-        .divert_gesture_buttons
-        .push((0x0056, ButtonId::Forward));
+    old_plan.target.spec.controls.push(CapturedControl {
+        cid: ControlId(0x0056),
+        button: ButtonId::Forward,
+        role: CaptureRole::Gesture,
+    });
     let mut session = live_session_from_plan(7, old_plan.clone());
 
     let mut new_plan = old_plan;
@@ -504,11 +506,11 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
         ButtonId::Forward,
         [(GestureDirection::Click, Action::MissionControl)].into(),
     );
-    old_plan
-        .target
-        .spec
-        .divert_gesture_buttons
-        .push((0x0056, ButtonId::Forward));
+    old_plan.target.spec.controls.push(CapturedControl {
+        cid: ControlId(0x0056),
+        button: ButtonId::Forward,
+        role: CaptureRole::Gesture,
+    });
     let mut session = live_session_from_plan(7, old_plan.clone());
 
     let mut published_without_hook = old_plan;
@@ -519,8 +521,8 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
     published_without_hook
         .target
         .spec
-        .divert_gesture_buttons
-        .clear();
+        .controls
+        .retain(|control| control.role != CaptureRole::Gesture);
     assert_ne!(session.target(), &published_without_hook.target);
     assert_eq!(
         session.reconcile_with(
@@ -545,9 +547,10 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
         session
             .target()
             .spec
-            .divert_gesture_buttons
+            .controls
             .iter()
-            .any(|&(_, button)| button == ButtonId::Forward),
+            .any(|control| control.role == CaptureRole::Gesture
+                && control.button == ButtonId::Forward),
         "the retiring target must stay frozen while firmware diversion remains active"
     );
 }
@@ -870,7 +873,7 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     assert!(session.is_active());
 
-    config.set_device_thumbwheel_sensitivity("mouse-a", Some(ThumbwheelSensitivity::MIN));
+    config.set_device_thumbwheel_sensitivity("mouse-a", ThumbwheelSensitivity::MIN);
     let rescaled = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
@@ -909,11 +912,8 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let key = physical_key();
     let recovering = |route: DeviceRoute| {
@@ -972,11 +972,8 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let mut actions =
         crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
@@ -1085,11 +1082,8 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let registry = &access.registry;
     let mouse = |request: &[u8]| Some(middle_button_mouse(request));
@@ -1107,7 +1101,11 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
         hook_maps: SharedHookMaps::default(),
     };
     let mut plan = plan();
-    plan.target.spec.divert_buttons = vec![(MIDDLE_BUTTON, ButtonId::MiddleClick)];
+    plan.target.spec.controls = vec![CapturedControl {
+        cid: ControlId(MIDDLE_BUTTON),
+        button: ButtonId::MiddleClick,
+        role: CaptureRole::Press,
+    }];
     let mut moved = plan.clone();
     moved.target.route.clone_from(&next);
     let lease = access

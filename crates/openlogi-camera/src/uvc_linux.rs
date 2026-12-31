@@ -73,14 +73,14 @@ fn auto_id(toggle: AutoToggle) -> u32 {
     }
 }
 
-fn open(unique_id: &str) -> Result<Device, ControlError> {
+fn open(unique_id: &crate::CameraId) -> Result<Device, ControlError> {
     let path = linux::node_for_unique_id(unique_id).ok_or(ControlError::NotFound)?;
     Device::with_path(&path).map_err(|error| ControlError::Io(error.to_string()))
 }
 
 /// # Errors
 /// [`ControlError::NotFound`] when no node matches `unique_id`.
-pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
+pub fn read_camera_state(unique_id: &crate::CameraId) -> Result<CameraState, ControlError> {
     let device = open(unique_id)?;
     let descriptions = query(&device)?;
 
@@ -115,7 +115,7 @@ pub fn read_camera_state(unique_id: &str) -> Result<CameraState, ControlError> {
 /// [`ControlError::Unsupported`] when the camera doesn't expose the control, or
 /// rejects the write because an auto mode currently owns it.
 pub fn set_control(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     control: CameraControl,
     value: i32,
 ) -> Result<(), ControlError> {
@@ -125,7 +125,11 @@ pub fn set_control(
 
 /// # Errors
 /// [`ControlError::Unsupported`] when the camera has no such toggle.
-pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), ControlError> {
+pub fn set_auto(
+    unique_id: &crate::CameraId,
+    toggle: AutoToggle,
+    on: bool,
+) -> Result<(), ControlError> {
     let device = open(unique_id)?;
     write_auto(&device, toggle, on)
 }
@@ -142,7 +146,7 @@ pub fn set_auto(unique_id: &str, toggle: AutoToggle, on: bool) -> Result<(), Con
 /// [`ControlError::NotFound`] when no node matches `unique_id`; the first I/O
 /// error otherwise.
 pub fn apply_settings(
-    unique_id: &str,
+    unique_id: &crate::CameraId,
     autos: &[(AutoToggle, bool)],
     values: &[(CameraControl, i32)],
 ) -> Result<(), ControlError> {
@@ -228,17 +232,16 @@ fn range_of(device: &Device, description: &Description) -> Option<ControlRange> 
         return None;
     }
     let current = read_int(device, description.id).unwrap_or(description.default);
-    Some(ControlRange {
-        min: clamp_i32(description.minimum),
-        max: clamp_i32(description.maximum),
-        default: clamp_i32(description.default),
-        current: clamp_i32(current),
-        value_mask: description.items.as_ref().and_then(|items| {
+    Some(ControlRange::new(
+        clamp_i32(description.minimum)..=clamp_i32(description.maximum),
+        clamp_i32(description.default),
+        clamp_i32(current),
+        description.items.as_ref().and_then(|items| {
             items.iter().try_fold(0u32, |mask, (value, _)| {
                 (*value < u32::BITS).then_some(mask | (1u32 << *value))
             })
         }),
-    })
+    ))
 }
 
 fn read_int(device: &Device, id: u32) -> Option<i64> {

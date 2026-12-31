@@ -729,8 +729,11 @@ mod tests {
             assert_eq!(pending, forwarded);
             assert_matches!(
                 seen.borrow().as_slice(),
-                [HookEvent::Key(crate::KeyEvent { keycode, pressed: true, .. })]
-                    if *keycode == openlogi_core::config::FunctionKey::F1.keycode()
+                [HookEvent::Key(crate::KeyEvent {
+                    key: openlogi_core::config::FunctionKey::F1,
+                    pressed: true,
+                    ..
+                })]
             );
         }
     }

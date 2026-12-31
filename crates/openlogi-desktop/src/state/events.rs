@@ -278,7 +278,7 @@ mod tests {
     fn state_without_devices() -> AppState {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         AppState::new(Sources::in_memory(
-            Config::ephemeral(),
+            Config::default(),
             &AssetResolver::new(),
             commands,
         ))

@@ -2,7 +2,7 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{
-    Config, ConfigRevision, FlowPeerName, FlowPublicKey, KeyModifiers, KeyTrigger,
+    Config, ConfigRevision, FlowPeerName, FlowPublicKey, FunctionKey, KeyModifiers, KeyTrigger,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, ChangedOnLight, DeviceInventory, DeviceKind,
@@ -172,7 +172,7 @@ fn secure_input_is_an_issue_only_while_it_pauses_a_key_binding() {
 
     config.set_keyboard_binding(
         KeyTrigger {
-            keycode: 122,
+            key: FunctionKey::F1,
             modifiers: KeyModifiers::default(),
         },
         Some(Action::Copy),

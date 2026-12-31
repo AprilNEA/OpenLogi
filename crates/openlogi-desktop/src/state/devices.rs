@@ -1,7 +1,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
-use openlogi_camera::{Camera, PanTilt};
+use openlogi_camera::{Camera, CameraId, PanTilt};
 use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
@@ -53,7 +53,7 @@ impl SettingsKey {
 #[non_exhaustive]
 pub struct CameraRecord {
     /// OS capture identifier, distinct from the port-stable settings key.
-    pub capture_id: String,
+    pub capture_id: CameraId,
     /// How pan and tilt move the camera picture.
     pub pan_tilt: PanTilt,
 }
@@ -182,10 +182,7 @@ impl DeviceRecord {
     /// persist under `config_key`.
     pub(super) fn inventory_key(&self) -> String {
         if self.kind == DeviceKind::Camera
-            && let Some(camera) = self
-                .camera
-                .as_ref()
-                .filter(|camera| !camera.capture_id.is_empty())
+            && let Some(camera) = self.camera.as_ref()
         {
             return format!("cam-live:{}", camera.capture_id);
         }

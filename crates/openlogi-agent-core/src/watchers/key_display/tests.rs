@@ -340,11 +340,8 @@ fn the_tile_cache_stays_bounded_as_live_values_change() {
 fn device_access() -> (impl Sized, DeviceAccess) {
     let (io, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: Arc::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: crate::receiver_access::ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     (io, access)
 }

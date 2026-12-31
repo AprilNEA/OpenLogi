@@ -38,6 +38,10 @@ Control sessions keep the protocol's `CidInfo`, `ControlId`, and `TaskId`
 types through capability checks and reporting writes. `ReprogControlsV4` adds
 the reporting-change subscription policy to the protocol feature.
 
+`CaptureSpec::controls` names each captured control's `ControlId`, `ButtonId`,
+and `CaptureRole`. Arming applies capability fallbacks and orders firmware
+writes by role; implicit DPI/ModeShift aliases share one press lifecycle.
+
 For scripted or non-native backends, call `openlogi_device::write` with an
 explicit backend. The CLI uses that layer directly for `get_backlight` and
 `dump_reprog_controls`.

@@ -16,7 +16,7 @@ use crate::Camera;
 use crate::usb_link::{UsbLink, UsbSpeed, declared_speed};
 
 struct Attached {
-    unique_id: String,
+    unique_id: crate::CameraId,
     location: u32,
     speed: UsbSpeed,
 }
@@ -26,7 +26,7 @@ struct Observed {
     /// By `unique_id`. `None` is an answer — the camera declares nothing beyond
     /// high speed — so it is not asked again; a camera that could not be asked has
     /// no entry and is.
-    declared: HashMap<String, Option<UsbSpeed>>,
+    declared: HashMap<crate::CameraId, Option<UsbSpeed>>,
 }
 
 impl Observed {
@@ -42,8 +42,8 @@ impl Observed {
     fn links(
         &mut self,
         attached: Vec<Attached>,
-        learned: impl IntoIterator<Item = (String, Option<UsbSpeed>)>,
-    ) -> HashMap<String, UsbLink> {
+        learned: impl IntoIterator<Item = (crate::CameraId, Option<UsbSpeed>)>,
+    ) -> HashMap<crate::CameraId, UsbLink> {
         self.declared.extend(learned);
         attached
             .into_iter()
@@ -148,14 +148,14 @@ mod tests {
 
     fn attached(unique_id: &str, speed: UsbSpeed) -> Attached {
         Attached {
-            unique_id: unique_id.to_owned(),
+            unique_id: unique_id.parse().unwrap(),
             location: 0x0117_1000,
             speed,
         }
     }
 
-    fn learned(unique_id: &str, declared: Option<UsbSpeed>) -> (String, Option<UsbSpeed>) {
-        (unique_id.to_owned(), declared)
+    fn learned(unique_id: &str, declared: Option<UsbSpeed>) -> (crate::CameraId, Option<UsbSpeed>) {
+        (unique_id.parse().unwrap(), declared)
     }
 
     #[test]
@@ -188,7 +188,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            links["c920"],
+            links[&"c920".parse::<crate::CameraId>().unwrap()],
             UsbLink {
                 speed: UsbSpeed::High,
                 capable: None
@@ -204,16 +204,17 @@ mod tests {
             [learned("a", Some(UsbSpeed::Super))],
         );
         assert_eq!(
-            links["a"].faster_available(),
+            links[&"a".parse::<crate::CameraId>().unwrap()].faster_available(),
             Some(UsbSpeed::Super),
             "on a USB 2.0 port the camera could do more"
         );
 
         // Moved to a faster port; nothing is asked again.
         let links = observed.links(vec![attached("a", UsbSpeed::Super)], []);
-        assert_eq!(links["a"].speed, UsbSpeed::Super);
-        assert_eq!(links["a"].capable, Some(UsbSpeed::Super));
-        assert_eq!(links["a"].faster_available(), None);
+        let id: crate::CameraId = "a".parse().unwrap();
+        assert_eq!(links[&id].speed, UsbSpeed::Super);
+        assert_eq!(links[&id].capable, Some(UsbSpeed::Super));
+        assert_eq!(links[&id].faster_available(), None);
     }
 
     #[test]
@@ -228,7 +229,7 @@ mod tests {
         );
         let links = observed.links(vec![attached("b", UsbSpeed::Super)], []);
 
-        assert!(!links.contains_key("a"));
-        assert!(links.contains_key("b"));
+        assert!(!links.contains_key(&"a".parse::<crate::CameraId>().unwrap()));
+        assert!(links.contains_key(&"b".parse::<crate::CameraId>().unwrap()));
     }
 }

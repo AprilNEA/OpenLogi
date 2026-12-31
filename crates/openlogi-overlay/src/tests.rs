@@ -122,7 +122,7 @@ fn close_all_windows(cx: &mut gpui::TestAppContext) {
 
 fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
     openlogi_ipc::ActionRingInvocation {
-        session_id: 7,
+        session_id: openlogi_ipc::ActionRingSessionId::new(7),
         slots: [(
             openlogi_core::binding::ActionRingSlot::Top,
             openlogi_ipc::ActionRingPresentation {

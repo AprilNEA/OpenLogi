@@ -208,7 +208,7 @@ fn is_frequency_choice(slider: &ControlSlider) -> bool {
 }
 
 fn is_binary(slider: &ControlSlider) -> bool {
-    slider.range.min == 0 && slider.range.max == 1
+    slider.range.min() == 0 && slider.range.max() == 1
 }
 
 fn control_row(

@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn failed_profile_reset_or_removal_keeps_both_profiles_and_editors() {
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_per_app_binding(
         KNOWN_MOUSE_KEY,
         "com.apple.Safari",
@@ -287,7 +287,7 @@ fn profile_commands_keep_the_named_target_after_selection_changes() {
             direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
             second_mouse_inventory(),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let known = state
         .devices()
@@ -354,7 +354,7 @@ fn a_profile_belongs_to_the_device_it_was_opened_on() {
             direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
             second_mouse_inventory(),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let other = state
         .devices()

@@ -703,7 +703,7 @@ mod tests {
     ) {
         let config = match &persistence {
             ConfigPersistence::UserFile(file) => file.reload().expect("tracked config").0,
-            ConfigPersistence::ReadOnly(_) | ConfigPersistence::MemoryOnly => Config::ephemeral(),
+            ConfigPersistence::ReadOnly(_) | ConfigPersistence::MemoryOnly => Config::default(),
         };
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(super::super::Sources {

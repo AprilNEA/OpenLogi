@@ -55,9 +55,9 @@ use openlogi_core::hid::{
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
+    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight,
+    ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
     FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
     FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
     LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
@@ -190,19 +190,24 @@ fn request_variant_order() {
     assert_wire(&AgentRequest::NextActionRing {}, "12");
     assert_wire(
         &AgentRequest::ActionRingHover {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slot: ActionRingSlot::TopRight,
         },
         "132a01",
     );
     assert_wire(
         &AgentRequest::ActionRingActivate {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slot: ActionRingSlot::TopRight,
         },
         "142a01",
     );
-    assert_wire(&AgentRequest::ActionRingCancel { session_id: 42 }, "152a");
+    assert_wire(
+        &AgentRequest::ActionRingCancel {
+            session_id: ActionRingSessionId::new(42),
+        },
+        "152a",
+    );
     assert_wire(&AgentRequest::Identity {}, "16");
     assert_wire(&AgentRequest::Observe { since: 7 }, "1707");
     assert_wire(&AgentRequest::ObserveActionRing { since: 7 }, "1807");
@@ -518,6 +523,19 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("PrintScreen"), "0046");
 }
 
+#[test]
+fn key_triggers_keep_their_text_encoding_and_map_order() {
+    use openlogi_core::config::KeyTrigger;
+
+    let trigger: KeyTrigger = "shift+command+f17".parse().unwrap();
+    assert_wire(&trigger, "1173686966742b636f6d6d616e642b663137");
+    let bindings: BTreeMap<KeyTrigger, bool> = BTreeMap::from([
+        ("f1".parse().unwrap(), true),
+        ("f17".parse().unwrap(), false),
+    ]);
+    assert_wire(&bindings, "02036631370002663101");
+}
+
 /// A bare-modifier hold crosses the wire as its variant index and one byte of
 /// modifier bits. Appended at the end of `Action`, so every earlier index is
 /// unchanged.
@@ -581,7 +599,7 @@ fn agent_identity_is_two_plain_integers() {
 fn action_ring_types() {
     assert_wire(
         &ActionRingInvocation {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slots: BTreeMap::from([(
                 ActionRingSlot::Top,
                 ActionRingPresentation {
@@ -629,7 +647,12 @@ fn action_ring_types() {
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
     // Appended after the Flow pairing methods.
-    assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
+    assert_wire(
+        &AgentRequest::ActionRingUnhover {
+            session_id: ActionRingSessionId::new(7),
+        },
+        "3907",
+    );
     assert_wire(&HidppOperation::WriteFnLock, "0c");
     assert_wire(&HidppOperation::PlayHaptic, "0e");
     assert_wire(&HidppOperation::ReadFnLock, "0f");

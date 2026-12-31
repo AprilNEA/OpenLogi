@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
+use openlogi_core::config::FunctionKey;
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
@@ -115,8 +116,7 @@ impl ButtonSource {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PressControl {
     Button(ButtonId),
-    /// Platform-neutral macOS keycode.
-    Key(u16),
+    Key(FunctionKey),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -133,10 +133,10 @@ impl PressKey {
         }
     }
 
-    fn for_key(source: ButtonSource, keycode: u16) -> Self {
+    fn for_key(source: ButtonSource, key: FunctionKey) -> Self {
         Self {
             source,
-            control: PressControl::Key(keycode),
+            control: PressControl::Key(key),
         }
     }
 }
@@ -525,20 +525,20 @@ impl ButtonInputHandle {
 
     pub(crate) fn try_hook_key_down(
         &self,
-        keycode: u16,
+        key: FunctionKey,
         action: &Action,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.try_press(
-            PressKey::for_key(ButtonSource::current_hook(), keycode),
+            PressKey::for_key(ButtonSource::current_hook(), key),
             PressBehavior::Immediate(action.clone()),
             target,
             ButtonInput::Down,
         )
     }
 
-    pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
-        self.try_up(PressKey::for_key(ButtonSource::current_hook(), keycode))
+    pub(crate) fn try_hook_key_up(&self, key: FunctionKey) -> bool {
+        self.try_up(PressKey::for_key(ButtonSource::current_hook(), key))
     }
 
     pub(crate) fn cancel_hook_thread(&self) {

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 use std::sync::{Arc, RwLock};
 
-use openlogi_core::binding::Rotary;
+use openlogi_core::binding::{ButtonId, Rotary};
 use openlogi_core::hid::PairingError;
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
@@ -14,7 +14,7 @@ use super::{
     ReplayChannel, ReplayNode, ReplayResponseBarrier, ReplayTopology,
 };
 use crate::channel::scripted::feature_error;
-use crate::session::gesture::CaptureSpec;
+use crate::session::gesture::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::{
     CaptureChannelSlot, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, CapturedInput, ChannelRegistry, DeviceIoGate, DeviceIoSignal, DeviceRoute,
@@ -64,7 +64,11 @@ async fn gesture_capture_replay_restores_original_reporting_on_normal_shutdown()
     let capture = run_capture_session(
         replay.route.clone(),
         CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
+            controls: vec![CapturedControl {
+                cid: reprog_controls::ControlId(GESTURE_CID),
+                button: ButtonId::GestureButton,
+                role: CaptureRole::Source,
+            }],
             ..CaptureSpec::default()
         },
         host,
@@ -732,7 +736,11 @@ async fn capture_replay_failed_wake_discovery_restores_before_retry() {
                     run_capture_session(
                         replay.route.clone(),
                         CaptureSpec {
-                            divert_gesture_sources: vec![cid],
+                            controls: vec![CapturedControl {
+                                cid: reprog_controls::ControlId(cid),
+                                button: ButtonId::GestureButton,
+                                role: CaptureRole::Source,
+                            }],
                             ..CaptureSpec::default()
                         },
                         host,
@@ -764,7 +772,11 @@ async fn capture_replay_without_wake_feature_stays_active_until_shutdown() {
     let capture = run_capture_session(
         replay.route.clone(),
         CaptureSpec {
-            divert_gesture_sources: vec![GESTURE_CID],
+            controls: vec![CapturedControl {
+                cid: reprog_controls::ControlId(GESTURE_CID),
+                button: ButtonId::GestureButton,
+                role: CaptureRole::Source,
+            }],
             ..CaptureSpec::default()
         },
         host,

@@ -186,10 +186,7 @@ fn momentum_scrolling_diverts_the_wheel_in_high_resolution() {
     assert!(!divert(&config));
     config.app_settings.momentum_scrolling.enabled = true;
     assert!(divert(&config));
-    config.set_device_momentum_scrolling(
-        "a",
-        Some(openlogi_core::config::MomentumScrolling::default()),
-    );
+    config.set_device_momentum_scrolling("a", openlogi_core::config::MomentumScrolling::default());
     assert!(!divert(&config), "this mouse turned it off for itself");
 }
 

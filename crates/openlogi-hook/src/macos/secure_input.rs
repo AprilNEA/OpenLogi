@@ -9,6 +9,7 @@
 
 use objc2_core_foundation::{CFNumber, CFString, CFType};
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
+use openlogi_core::app::ProcessId;
 
 use super::foreground::application_for_process;
 use crate::ForegroundApp;
@@ -38,7 +39,7 @@ pub(crate) fn secure_input_app() -> Option<ForegroundApp> {
     application_for_process(secure_input_pid()?)
 }
 
-fn secure_input_pid() -> Option<i32> {
+fn secure_input_pid() -> Option<ProcessId> {
     let session = CGSessionCopyCurrentDictionary()?;
     // SAFETY: `CGSession.h` documents the dictionary as keyed by CFStrings
     // with CoreFoundation values; each value is downcast before use.
@@ -47,5 +48,5 @@ fn secure_input_pid() -> Option<i32> {
         .get(&CFString::from_static_str(SECURE_INPUT_PID_KEY))?
         .downcast_ref::<CFNumber>()?
         .as_i32()?;
-    (pid > 0).then_some(pid)
+    ProcessId::try_from(pid).ok()
 }

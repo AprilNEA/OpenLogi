@@ -13,6 +13,7 @@ use objc2_core_graphics::{
     CGWindowLevelForKey, CGWindowLevelKey, CGWindowListCopyWindowInfo, CGWindowListCreate,
     CGWindowListOption, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
+use openlogi_core::app::ProcessId;
 
 use super::foreground::application_for_process;
 use crate::{ForegroundApp, PointerContext, PointerTarget};
@@ -44,7 +45,7 @@ const SYSTEM_OVERLAY_OWNERS: [&str; 2] = ["com.apple.dock", "com.apple.WindowMan
 struct Resolved {
     window_id: u32,
     layer: i32,
-    process_id: Option<i32>,
+    process_id: Option<ProcessId>,
     context: PointerContext,
 }
 
@@ -56,7 +57,7 @@ static LAST_RESOLVED: Mutex<Option<Resolved>> = Mutex::new(None);
 fn classify(
     layer: i32,
     owner: Option<&ForegroundApp>,
-    process_id: Option<i32>,
+    process_id: Option<ProcessId>,
     window_id: Option<i64>,
 ) -> Option<PointerTarget> {
     if layer == CGWindowLevelForKey(CGWindowLevelKey::DesktopWindowLevelKey)
@@ -78,10 +79,10 @@ fn classify(
     })
 }
 
-fn owner_pid(info: &Dictionary) -> Option<i32> {
+fn owner_pid(info: &Dictionary) -> Option<ProcessId> {
     // SAFETY: immutable Core Graphics string constant.
     let pid = number(info, unsafe { kCGWindowOwnerPID })?.as_i32()?;
-    (pid > 0).then_some(pid)
+    ProcessId::try_from(pid).ok()
 }
 
 /// AppKit's hit test skips click-through overlays that a `CGWindowList` scan
@@ -183,7 +184,8 @@ pub(crate) fn pointer_target_is_focused(target: PointerTarget) -> bool {
     focused_window_id(process_id) == Some(window_id)
 }
 
-fn focused_window_id(pid: i32) -> Option<u64> {
+fn focused_window_id(pid: ProcessId) -> Option<u64> {
+    let pid = i32::try_from(pid.get()).ok()?;
     let get_window_id = (*WINDOW_ID)?;
     objc2::rc::autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
@@ -260,11 +262,11 @@ mod tests {
             classify(
                 level(CGWindowLevelKey::NormalWindowLevelKey),
                 None,
-                Some(41),
+                ProcessId::new(41),
                 Some(7)
             ),
             Some(PointerTarget::Window {
-                process_id: 41,
+                process_id: ProcessId::new(41).unwrap(),
                 window_id: 7
             })
         );
@@ -275,9 +277,9 @@ mod tests {
         let normal = level(CGWindowLevelKey::NormalWindowLevelKey);
         for (pid, window) in [
             (None, Some(7)),
-            (Some(41), None),
-            (Some(41), Some(0)),
-            (Some(41), Some(-3)),
+            (ProcessId::new(41), None),
+            (ProcessId::new(41), Some(0)),
+            (ProcessId::new(41), Some(-3)),
         ] {
             assert_eq!(classify(normal, None, pid, window), None);
         }
@@ -288,7 +290,7 @@ mod tests {
         let dock = level(CGWindowLevelKey::DockWindowLevelKey);
         for owner in SYSTEM_OVERLAY_OWNERS {
             assert_eq!(
-                classify(dock, Some(&app(owner)), Some(41), Some(7)),
+                classify(dock, Some(&app(owner)), ProcessId::new(41), Some(7)),
                 Some(PointerTarget::Desktop)
             );
         }
@@ -301,7 +303,7 @@ mod tests {
             classify(
                 floating,
                 Some(&app("com.apple.notificationcenterui")),
-                Some(41),
+                ProcessId::new(41),
                 Some(7)
             ),
             Some(PointerTarget::Unavailable)

@@ -57,7 +57,7 @@ fn dialpad_state_on(
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     (state, receiver)
 }
@@ -124,7 +124,7 @@ fn a_dialpad_on_a_bolt_receiver_is_the_dialpad() {
 #[test]
 fn an_offline_dialpad_is_still_the_dialpad() {
     let offline = |route_key: &str| {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.set_device_identity(
             "serial:dialpad-0001",
             DeviceIdentity {

@@ -12,6 +12,7 @@ use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use openlogi_core::app::ProcessId;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::KeyboardUsage;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -879,7 +880,7 @@ pub fn prepare_menu_shortcuts(mtm: objc2::MainThreadMarker) {
 /// returns `false` if that process is no longer frontmost or the frontmost app
 /// is not Safari.
 #[must_use]
-pub fn ax_navigate_browser(pid: i32, forward: bool) -> bool {
+pub fn ax_navigate_browser(pid: ProcessId, forward: bool) -> bool {
     #[cfg(target_os = "macos")]
     {
         macos::ax_browser_navigate(forward, pid)

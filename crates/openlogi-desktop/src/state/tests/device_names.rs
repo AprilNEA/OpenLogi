@@ -37,7 +37,7 @@ fn product_identity(inventory: &DeviceInventory) -> DeviceIdentity {
 fn serial_less_same_model_cameras() -> [Camera; 2] {
     let first = Camera {
         name: "Logitech StreamCam".to_string(),
-        unique_id: CAMERA_A_ID.to_string(),
+        unique_id: CAMERA_A_ID.parse().unwrap(),
         serial_number: None,
         vendor_id: 0x046d,
         product_id: 0x0893,
@@ -45,7 +45,7 @@ fn serial_less_same_model_cameras() -> [Camera; 2] {
         max_fps: None,
     };
     let second = Camera {
-        unique_id: CAMERA_B_ID.to_string(),
+        unique_id: CAMERA_B_ID.parse().unwrap(),
         ..first.clone()
     };
     [first, second]
@@ -68,7 +68,7 @@ fn camera_record<'a>(state: &'a AppState, capture_id: &str) -> &'a DeviceRecord 
             record
                 .camera
                 .as_ref()
-                .is_some_and(|camera| camera.capture_id == capture_id)
+                .is_some_and(|camera| camera.capture_id.as_ref() == capture_id)
         })
         .expect("camera record")
 }
@@ -110,7 +110,7 @@ fn custom_device_name_updates_the_ui_and_can_restore_the_model_name() {
 
 #[test]
 fn same_model_serial_less_cameras_keep_independent_names() {
-    let mut state = state_with_same_model_cameras(Config::ephemeral());
+    let mut state = state_with_same_model_cameras(Config::default());
     let second_key = camera_record(&state, CAMERA_B_ID).settings_key().unwrap();
     let record_key = camera_record(&state, CAMERA_B_ID).record_identity();
 
@@ -139,7 +139,7 @@ fn same_model_serial_less_cameras_keep_independent_names() {
 #[test]
 fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
     let inventory = synthetic_mouse_inventory();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(SYNTHETIC_MOUSE_KEY, product_identity(&inventory));
     let resolver = AssetResolver::empty();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -163,7 +163,7 @@ fn gallery_keeps_persisted_product_name_while_asset_lookup_misses() {
 #[test]
 fn persist_identities_keeps_persisted_product_name_without_resolved_asset() {
     let inventory = synthetic_mouse_inventory();
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_device_identity(SYNTHETIC_MOUSE_KEY, product_identity(&inventory));
     let resolver = AssetResolver::empty();
 

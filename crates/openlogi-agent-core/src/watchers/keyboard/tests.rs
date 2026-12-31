@@ -177,11 +177,9 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
         Arc::default(),
         Arc::default(),
         DeviceAccess {
-            channel: CaptureChannelSlot::default(),
-            registry: ChannelRegistry::default(),
             receiver_access: access,
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         },
         ring,
     )
@@ -386,7 +384,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             registry,
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let mut actions = crate::runtime::ActionRuntime::new(
             Arc::default(),
@@ -430,11 +428,9 @@ async fn each_published_keyboard_runs_its_own_session() {
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: ChannelRegistry::default(),
         receiver_access: access.clone(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let mut actions = crate::runtime::ActionRuntime::new(
@@ -567,11 +563,10 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     let access = ReceiverAccess::default();
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
         registry: registry.clone(),
         receiver_access: access.clone(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let mut actions = crate::runtime::ActionRuntime::new(
@@ -784,11 +779,9 @@ impl UnreachableKeyboard {
         let access = ReceiverAccess::default();
         let (_signal, device_io) = openlogi_hid::device_io_channel();
         let device_access = DeviceAccess {
-            channel: CaptureChannelSlot::default(),
-            registry: ChannelRegistry::default(),
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let (ring, _ring_rx) = mpsc::unbounded_channel();
         let actions = crate::runtime::ActionRuntime::new(

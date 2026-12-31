@@ -23,7 +23,7 @@ fn install_app_state(cx: &mut TestAppContext) {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
 }
@@ -399,7 +399,7 @@ fn recording_forward(
         let state = cx.new(|_| {
             AppState::new(Sources {
                 inventories: &mice,
-                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                ..Sources::in_memory(Config::default(), &resolver, commands)
             })
         });
         AppState::set_global(state, cx);
@@ -945,7 +945,7 @@ fn drag_hold_of(
 fn the_mode_list_turns_holding_back_into_sideways_scrolling(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
+    let (view, cx) = wheel_hold_view(cx, true, Config::default(), ButtonId::Back);
     assert!(
         cx.debug_bounds("inspector-mode-scroll-sideways").is_some(),
         "Back offers sideways scrolling on a mouse that reports raw wheel"
@@ -979,7 +979,7 @@ fn the_mode_list_turns_holding_back_into_sideways_scrolling(cx: &mut TestAppCont
 fn a_mouse_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::Forward);
+    let (view, cx) = wheel_hold_view(cx, false, Config::default(), ButtonId::Forward);
     assert!(
         cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
         "no sideways mode where holding cannot scroll"
@@ -993,7 +993,7 @@ fn a_mouse_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
 fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_wheel_hold(
         crate::state::tests::KNOWN_MOUSE_KEY,
         ButtonId::Forward,
@@ -1021,7 +1021,7 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
 fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
@@ -1080,7 +1080,7 @@ fn in_gesture_mode(cx: &mut VisualTestContext, button: ButtonId) -> bool {
 fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     view.update(cx, |view, _| {
@@ -1119,7 +1119,7 @@ fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAp
 fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_gesture_mode(
         crate::state::tests::KNOWN_MOUSE_KEY,
         ButtonId::Forward,
@@ -1142,7 +1142,7 @@ fn a_carried_over_swipe_can_be_left_but_not_changed(cx: &mut TestAppContext) {
 
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_drag_hold(
         crate::state::tests::KNOWN_MOUSE_KEY,
         ButtonId::Back,
@@ -1177,7 +1177,7 @@ fn the_mode_list_moves_between_hold_and_drag_and_sideways_scrolling(cx: &mut Tes
 
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = held_mode_view(cx, true, true, Config::ephemeral(), ButtonId::Back);
+    let (view, cx) = held_mode_view(cx, true, true, Config::default(), ButtonId::Back);
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
             state.commit_binding(ButtonId::Back, Action::Copy)
@@ -1232,7 +1232,7 @@ fn the_mode_list_moves_between_hold_and_drag_and_sideways_scrolling(cx: &mut Tes
 fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     cx.update(|_, cx| {
@@ -1556,7 +1556,7 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     // Tall enough for the presets, the Custom section and the Copy row.
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(1200.), px(4000.)));
+    let (view, cx) = thumbwheel_view(cx, Config::default(), size(px(1200.), px(4000.)));
     let up = thumbwheel_binding(cx, ButtonId::ThumbwheelScrollUp);
 
     pick_copy_for(cx, "inspector-thumbwheel-direction-down");
@@ -1603,7 +1603,7 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
 fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(1200.), px(1000.)));
+    let (view, cx) = thumbwheel_view(cx, Config::default(), size(px(1200.), px(1000.)));
 
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     assert!(
@@ -1638,7 +1638,7 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
 fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(720.), px(680.)));
+    let (view, cx) = thumbwheel_view(cx, Config::default(), size(px(720.), px(680.)));
     cx.update(|window, cx| {
         crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
         window.draw(cx).clear(cx);

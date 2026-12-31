@@ -2,13 +2,12 @@ use super::*;
 
 #[test]
 fn key_trigger_parses_bare_and_modified() {
-    // F1 is macOS keycode 0x7A.
     let t: KeyTrigger = "f1".parse().expect("parse key trigger");
-    assert_eq!(t.keycode, 0x7A);
+    assert_eq!(t.key, FunctionKey::F1);
     assert!(t.modifiers.is_empty());
 
     let t: KeyTrigger = "shift+cmd+f5".parse().expect("parse key trigger");
-    assert_eq!(t.keycode, 0x60); // F5
+    assert_eq!(t.key, FunctionKey::F5);
     assert!(t.modifiers.shift && t.modifiers.command);
     assert!(!t.modifiers.control && !t.modifiers.option);
 
@@ -16,11 +15,8 @@ fn key_trigger_parses_bare_and_modified() {
     assert!(t.modifiers.control && t.modifiers.option);
 
     assert_eq!(
-        "esc"
-            .parse::<KeyTrigger>()
-            .expect("parse key trigger")
-            .keycode,
-        0x35
+        "esc".parse::<KeyTrigger>().expect("parse key trigger").key,
+        FunctionKey::Esc
     );
 }
 
@@ -30,10 +26,10 @@ fn key_trigger_parses_and_displays_extended_function_keys() {
     let f17: KeyTrigger = "command+f17".parse().expect("parse key trigger");
     let f19: KeyTrigger = "f19".parse().expect("parse key trigger");
 
-    assert_eq!(f13.keycode, 0x69);
-    assert_eq!(f17.keycode, 0x40);
+    assert_eq!(f13.key, FunctionKey::F13);
+    assert_eq!(f17.key, FunctionKey::F17);
     assert_eq!(f17.to_string(), "command+f17");
-    assert_eq!(f19.keycode, 0x50);
+    assert_eq!(f19.key, FunctionKey::F19);
     assert_eq!(f19.to_string(), "f19");
 }
 
@@ -47,6 +43,40 @@ fn key_trigger_rejects_unknown() {
         .expect_err("a modifier with no key must be rejected");
     "".parse::<KeyTrigger>()
         .expect_err("an empty trigger must be rejected");
+}
+
+#[test]
+fn keyboard_binding_serialization_keeps_virtual_keycode_order() {
+    let text = "\
+[bindings]
+esc = \"VolumeUp\"
+f17 = \"VolumeUp\"
+f18 = \"VolumeUp\"
+f19 = \"VolumeUp\"
+f5 = \"VolumeUp\"
+f6 = \"VolumeUp\"
+f7 = \"VolumeUp\"
+f3 = \"VolumeUp\"
+f8 = \"VolumeUp\"
+f9 = \"VolumeUp\"
+f11 = \"VolumeUp\"
+f13 = \"VolumeUp\"
+f16 = \"VolumeUp\"
+f14 = \"VolumeUp\"
+f10 = \"VolumeUp\"
+f12 = \"VolumeUp\"
+f15 = \"VolumeUp\"
+f4 = \"VolumeUp\"
+f2 = \"VolumeUp\"
+f1 = \"VolumeUp\"
+\"command+f1\" = \"VolumeUp\"
+\"option+f1\" = \"VolumeUp\"
+\"control+f1\" = \"VolumeUp\"
+\"shift+f1\" = \"VolumeUp\"
+\"shift+control+option+command+f1\" = \"VolumeUp\"
+";
+    let keyboard: KeyboardConfig = toml::from_str(text).unwrap();
+    assert_eq!(toml::to_string(&keyboard).unwrap(), text);
 }
 
 #[test]

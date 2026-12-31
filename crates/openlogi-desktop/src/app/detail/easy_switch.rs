@@ -551,9 +551,8 @@ mod tests {
             cx.set_reduce_motion(true);
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let resolver = AssetResolver::new();
-            let state = cx.new(|_| {
-                AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands))
-            });
+            let state = cx
+                .new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
             AppState::set_global(state, cx);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
