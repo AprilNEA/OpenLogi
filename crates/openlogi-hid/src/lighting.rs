@@ -2,11 +2,10 @@
 //! requester runtime. Cancellation signals the worker; it never aborts I/O.
 
 use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, warn};
 
 use crate::{DeviceRoute, HidppOperation, RouteLocks, WriteError};
@@ -17,22 +16,11 @@ static LIGHTING_LOCKS: RouteLocks = RouteLocks::new();
 #[cfg(test)]
 mod tests;
 
-/// Cancellation read by the transaction owner between native requests.
-pub struct LightingCancellation(Arc<AtomicBool>);
-
-impl LightingCancellation {
-    /// Whether the foreground caller stopped waiting for this transaction.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
 /// Owns its runtime and route lock until compensation finishes. Dropping this
 /// handle requests cancellation, without blocking or destroying the worker.
 #[must_use = "wait for lighting or explicitly detach it"]
 pub struct LightingJob {
-    cancel: Option<Arc<AtomicBool>>,
+    cancel: DropGuard,
     result: oneshot::Receiver<Result<(), WriteError>>,
 }
 
@@ -43,12 +31,12 @@ impl LightingJob {
     /// [`openlogi_device::write::LightingWrite::apply_on`] does.
     pub fn spawn<F, Fut>(route: &DeviceRoute, operation: F) -> Result<Self, WriteError>
     where
-        F: FnOnce(LightingCancellation) -> Fut + Send + 'static,
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), WriteError>>,
     {
         let lock = LIGHTING_LOCKS.get(route);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancellation = LightingCancellation(Arc::clone(&cancel));
+        let cancellation = CancellationToken::new();
+        let cancel = cancellation.clone().drop_guard();
         let (sender, result) = oneshot::channel();
         let route = route.clone();
         std::thread::Builder::new()
@@ -79,10 +67,7 @@ impl LightingJob {
             .map_err(|error| {
                 WriteError::Hid(format!("could not start lighting worker: {error}"))
             })?;
-        Ok(Self {
-            cancel: Some(cancel),
-            result,
-        })
+        Ok(Self { cancel, result })
     }
 
     /// Wait up to five seconds. On elapse the worker is signalled but retains
@@ -107,16 +92,8 @@ impl LightingJob {
 
     /// Continue in the background rather than cancelling when the requester
     /// returns.
-    pub fn detach(mut self) {
-        self.cancel = None;
-    }
-}
-
-impl Drop for LightingJob {
-    fn drop(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::Release);
-        }
+    pub fn detach(self) {
+        self.cancel.disarm();
     }
 }
 

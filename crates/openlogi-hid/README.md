@@ -29,6 +29,11 @@ Public entry points include:
 Use `RouteLocks` for an independent per-route transaction domain. Its typed
 `DeviceRoute` keys distinguish receiver protocols even when their display text matches.
 
+`lighting::LightingJob::spawn` passes a `CancellationToken` to the transaction.
+Check cancellation between native requests; the worker retains its route lock
+until any in-flight write and cleanup finish. Dropping the job cancels the token;
+`detach` leaves the transaction running.
+
 For scripted or non-native backends, call `openlogi_device::write` with an
 explicit backend. The CLI uses that layer directly for `get_backlight` and
 `dump_reprog_controls`.
