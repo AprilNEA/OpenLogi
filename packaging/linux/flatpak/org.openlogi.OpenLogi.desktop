@@ -2,6 +2,7 @@
 Type=Application
 Name=OpenLogi
 Comment=Logitech HID++ device control: remap buttons, DPI, SmartShift
+Comment[zh_TW]=Logitech HID++ 裝置控制：重新對應按鍵、DPI 與 SmartShift
 Exec=openlogi-desktop
 Icon=org.openlogi.OpenLogi
 Terminal=false
@@ -12,4 +13,5 @@ Terminal=false
 StartupWMClass=org.openlogi.openlogi
 Categories=Settings;HardwareSettings;
 Keywords=logitech;mouse;hid;remap;dpi;
+Keywords[zh_TW]=logitech;mouse;hid;remap;dpi;羅技;滑鼠;鍵盤;重新對應;
 StartupNotify=true
