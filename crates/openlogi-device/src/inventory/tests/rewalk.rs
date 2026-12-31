@@ -259,3 +259,55 @@ async fn a_reused_direct_node_drops_a_borrowed_serial_at_the_next_refresh() {
         "the next refresh must read B's serial"
     );
 }
+
+/// A HID++ 2.0 receiver slot can be paired again with another device, and its
+/// cache key would not change. Trusting the first device's walk would list the
+/// second one under its identity until [`REWALK_INTERVAL`] passed.
+#[tokio::test]
+async fn a_due_refresh_of_a_hidpp20_slot_identifies_its_device_again() {
+    const DEADLINE: Duration = Duration::from_secs(30);
+
+    let paired_unit = Arc::new(Mutex::new(UNIT_ID));
+    let (raw, _) = ScriptedRawHidChannel::with_dynamic_responder({
+        let paired_unit = Arc::clone(&paired_unit);
+        move |request| {
+            let mut response = mouse(request, None);
+            // `getDeviceInfo` on feature 0x0003, the table's second entry.
+            if request[2] == 2 && request[3] >> 4 == 0 {
+                response[5..9].copy_from_slice(paired_unit.lock().unwrap().as_bytes());
+            }
+            Some(response)
+        }
+    });
+    let channel = tokio::time::timeout(DEADLINE, scripted_channel(raw))
+        .await
+        .expect("the scripted channel opens before the test deadline");
+
+    let mut cache = HashMap::new();
+    let mut now = Instant::now();
+    for unit in [UNIT_ID, UnitId::new([5, 6, 7, 8])] {
+        *paired_unit.lock().unwrap() = unit;
+        let pass = PassContext {
+            cache: &cache,
+            now,
+            subscriptions: None,
+            timeouts: &ProbeTimeouts::DEFAULT,
+        };
+        let (device, outcome) = tokio::time::timeout(
+            DEADLINE,
+            probe_hidpp20_slot(&channel, &"695A8298".into(), 1, true, pass),
+        )
+        .await
+        .expect("the slot probe finishes before the test deadline")
+        .expect("an online slot is listed");
+        assert_eq!(
+            device.model_info.map(|model| model.unit_id),
+            Some(unit),
+            "a due probe must read the identity of the device paired now"
+        );
+        if let CacheOutcome::Fresh(key, entry) | CacheOutcome::Update(key, entry) = outcome {
+            cache.insert(key, entry);
+        }
+        now += REFRESH_INTERVAL + Duration::from_nanos(1);
+    }
+}

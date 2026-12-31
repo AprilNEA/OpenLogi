@@ -55,7 +55,7 @@ pub(super) async fn probe_hidpp20_receiver(
                     timeout(SLOT_PING_TIMEOUT, receiver.ping_slot(slot)).await,
                     Ok(Ok(()))
                 );
-                probe_slot(channel, unique_id, slot, online, pass).await
+                probe_hidpp20_slot(channel, unique_id, slot, online, pass).await
             }
         })
         .collect::<Vec<_>>()
@@ -87,7 +87,7 @@ pub(super) async fn probe_hidpp20_receiver(
 /// answering mid-walk must not run out the whole receiver budget, which
 /// would fail the receiver probe and in time retire a working channel. On a
 /// timeout the slot keeps its last-known data.
-async fn probe_slot(
+pub(in crate::inventory) async fn probe_hidpp20_slot(
     channel: &Arc<HidppChannel>,
     receiver_uid: &ReceiverUid,
     slot: u8,

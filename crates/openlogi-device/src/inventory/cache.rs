@@ -68,6 +68,13 @@ pub(super) enum CacheKey {
     Direct(NodeId),
 }
 
+impl CacheKey {
+    /// Whether another device can be paired in under the same key.
+    fn is_reusable_slot(&self) -> bool {
+        matches!(self, Self::UnifyingSlot { .. } | Self::Hidpp20Slot { .. })
+    }
+}
+
 /// In enumeration ticks. A small grace rides out a transient receiver timeout
 /// without dropping the device's memoized data.
 pub(super) const CACHE_MISS_GRACE: u8 = 3;
@@ -88,7 +95,8 @@ pub(super) struct Cached {
     /// - the entry was restored from disk, so its walk is as old as the file;
     /// - the walk lost an identity or marketing read, so what the cache filled
     ///   in for it is unverified;
-    /// - the key is a Unifying slot, which another device can be paired into;
+    /// - the key is a Unifying or HID++ 2.0 receiver slot, which another device
+    ///   can be paired into;
     /// - the key is a direct node whose channel was opened after the walk,
     ///   possibly to another device that took over the node id.
     pub(super) walked_at: Option<Instant>,
@@ -329,7 +337,7 @@ async fn probe_or_reuse_registered(
             }
             return match id {
                 Some(key) => {
-                    let trusted = !lost_a_read && !matches!(key, CacheKey::UnifyingSlot { .. });
+                    let trusted = !lost_a_read && !key.is_reusable_slot();
                     let value = Cached {
                         probe: fresh.clone(),
                         battery,

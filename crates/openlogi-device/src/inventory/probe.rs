@@ -33,6 +33,8 @@ use bolt::probe_bolt_receiver;
 pub(super) use direct::preferred_direct_codename;
 use direct::probe_direct;
 use hidpp20::probe_hidpp20_receiver;
+#[cfg(test)]
+pub(super) use hidpp20::probe_hidpp20_slot;
 use unifying::probe_unifying_receiver;
 #[cfg(test)]
 pub(super) use unifying::{
