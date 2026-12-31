@@ -217,6 +217,167 @@ fn a_microphone_listed_without_an_inventory_keeps_the_other_devices() {
     );
 }
 
+/// The window opens before the agent and the camera scan report anything, so
+/// the saved device is not listed yet, and another device can come first.
+#[test]
+fn the_saved_microphone_is_selected_once_it_is_listed() {
+    let mouse_first = AgentSnapshot {
+        inventory: vec![direct_inventory([1, 2, 3, 4].into())],
+        ..snapshot(Vec::new())
+    };
+    let other_microphone_first =
+        with_inventory(InventoryHealth::Scanning, vec![yeti_called("yeti-1")]);
+    for earlier in [mouse_first, other_microphone_first] {
+        let (mut state, _rx) = state_with_saved("microphone:yeti-2");
+        apply(&mut state, &earlier);
+        assert!(state.current_record().is_some(), "a fallback is shown");
+
+        let mut later = earlier.clone();
+        later.microphones.push(yeti_called("yeti-2"));
+        apply(&mut state, &later);
+
+        assert_eq!(current_key(&state), "microphone:yeti-2");
+    }
+}
+
+/// A mouse behind a receiver has no card until the receiver answers. This one
+/// was saved under a key that its first full read replaces.
+#[test]
+fn the_saved_mouse_is_selected_once_it_is_listed_after_a_microphone() {
+    let slot_key = ConfigKey::legacy_model("receiver:82839805:slot:1");
+    let mut config = Config::default();
+    config.edit_device(&slot_key, |device| device.dpi = Some(Dpi::new(3200)));
+    config.set_selected_device(Some(slot_key));
+    let (mut state, _rx) = state_over(config);
+    let mut reported = with_inventory(InventoryHealth::Scanning, vec![yeti(false)]);
+    apply(&mut state, &reported);
+    assert_eq!(current_key(&state), "microphone:yeti-1");
+
+    reported.status.inventory = InventoryHealth::Ready;
+    reported.inventory = vec![super::device_list::receiver_inventory()];
+    apply(&mut state, &reported);
+
+    assert_eq!(current_key(&state), "unit:6be9d300");
+    assert_eq!(
+        state.dpi(),
+        Dpi::new(3200),
+        "the panels follow the selection"
+    );
+}
+
+#[test]
+fn a_device_picked_before_the_saved_one_is_listed_stays_selected() {
+    for (picked, already_shown) in [("yeti-1", true), ("yeti-3", false)] {
+        let (mut state, mut rx) = state_with_saved("microphone:yeti-2");
+        let mut microphones = vec![yeti_called("yeti-1"), yeti_called("yeti-3")];
+        apply(&mut state, &snapshot(microphones.clone()));
+        let key = format!("microphone:{picked}");
+        assert_eq!(current_key(&state) == key, already_shown);
+
+        for _ in 0..2 {
+            let index = index_of(&state, &key);
+            let _ = state.select_device(index);
+        }
+        microphones.push(yeti_called("yeti-2"));
+        apply(&mut state, &snapshot(microphones));
+
+        assert_eq!(current_key(&state), key);
+        assert_eq!(
+            state.config.selected_device().map(ConfigKey::as_str),
+            Some(key.as_str()),
+            "the next launch opens on the choice"
+        );
+        assert!(matches!(rx.try_recv(), Ok(Command::ReloadConfig(_))));
+        assert!(rx.try_recv().is_err(), "the choice is saved once");
+    }
+}
+
+#[test]
+fn a_reconnected_microphone_does_not_take_the_selection_back() {
+    let (mut state, _rx) = state_with_saved("microphone:yeti-2");
+    let both = snapshot(vec![yeti_called("yeti-1"), yeti_called("yeti-2")]);
+    apply(&mut state, &both);
+    assert_eq!(current_key(&state), "microphone:yeti-2");
+
+    apply(&mut state, &snapshot(vec![yeti_called("yeti-1")]));
+    apply(&mut state, &both);
+
+    assert_eq!(current_key(&state), "microphone:yeti-1");
+}
+
+#[test]
+fn a_saved_device_that_is_never_listed_leaves_the_selection_alone() {
+    let (mut state, mut rx) = state_with_saved("microphone:yeti-9");
+    apply(&mut state, &snapshot(vec![yeti_called("yeti-2")]));
+
+    apply(
+        &mut state,
+        &snapshot(vec![yeti_called("yeti-1"), yeti_called("yeti-2")]),
+    );
+
+    assert_eq!(current_key(&state), "microphone:yeti-2");
+    assert_eq!(
+        state.config.selected_device().map(ConfigKey::as_str),
+        Some("microphone:yeti-9")
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn restoring_the_saved_microphone_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let saved = "# my notes\nschema_version = 6\nselected_device = \"microphone:yeti-2\"\n";
+    std::fs::write(&path, saved).unwrap();
+    let (config, file) = openlogi_core::config::ConfigFile::load_from_path(&path).unwrap();
+    let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &AssetResolver::new(), commands)
+    });
+    assert!(matches!(rx.try_recv(), Ok(Command::LoadConfig(_))));
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mut reported = snapshot(vec![yeti_called("yeti-1"), yeti_called("yeti-2")]);
+    reported.config_revision = openlogi_core::config::ConfigRevision::of(&before);
+
+    apply(&mut state, &reported);
+
+    assert_eq!(current_key(&state), "microphone:yeti-2");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(rx.try_recv().is_err());
+}
+
+/// An app that starts with nothing listed, over a config that names `key` as
+/// the last selected device.
+fn state_with_saved(key: &str) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    let mut config = Config::default();
+    config.set_selected_device(Some(ConfigKey::legacy_model(key)));
+    state_over(config)
+}
+
+fn yeti_called(id: &str) -> Microphone {
+    Microphone {
+        id: id.into(),
+        ..yeti(false)
+    }
+}
+
+fn apply(state: &mut AppState, snapshot: &AgentSnapshot) {
+    let _ = state.apply_agent_snapshot(snapshot, &AssetResolver::new(), &[]);
+}
+
+fn current_key(state: &AppState) -> &str {
+    let record = state.current_record().expect("a selected device");
+    record.config_key.as_str()
+}
+
+fn index_of(state: &AppState, key: &str) -> usize {
+    let mut records = state.devices().iter();
+    records
+        .position(|record| record.config_key.as_str() == key)
+        .expect("a listed device")
+}
+
 /// A Yeti X is a microphone too, but HID finds it and the audio stack does
 /// not, so a microphone list without it says nothing about it.
 #[test]
