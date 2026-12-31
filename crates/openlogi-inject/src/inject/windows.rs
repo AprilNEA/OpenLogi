@@ -490,23 +490,12 @@ fn combo_inputs(
 }
 
 fn combo_modifiers(combo: &KeyCombo) -> Vec<u16> {
-    let mut modifiers = Vec::new();
-    if combo.has_command() {
-        modifiers.push(VK_LCONTROL);
+    let mut keys = super::held_keys_for_modifiers(combo.modifiers());
+    // Taps without Cmd press Shift before Control; held chords press Control first.
+    if !combo.has_command() && keys.starts_with(&[HeldKey::Control, HeldKey::Shift]) {
+        keys.swap(0, 1);
     }
-    if combo.has_shift() {
-        modifiers.push(VK_LSHIFT);
-    }
-    if combo.has_control() && !modifiers.contains(&VK_LCONTROL) {
-        modifiers.push(VK_LCONTROL);
-    }
-    if combo.has_option() {
-        modifiers.push(VK_LMENU);
-    }
-    if combo.has_super() {
-        modifiers.push(VK_LWIN);
-    }
-    modifiers
+    keys.into_iter().filter_map(modifier_vk).collect()
 }
 
 pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
@@ -953,6 +942,14 @@ mod tests {
             combo_modifiers(&all),
             [VK_LSHIFT, VK_LCONTROL, VK_LMENU, VK_LWIN]
         );
+        for chord in ["Cmd+Shift+Alt+Super+A", "Cmd+Ctrl+Shift+Alt+Super+A"] {
+            let combo = chord.parse::<KeyCombo>().expect("valid chord");
+            assert_eq!(
+                combo_modifiers(&combo),
+                [VK_LCONTROL, VK_LSHIFT, VK_LMENU, VK_LWIN],
+                "{chord}"
+            );
+        }
         let cmd = "Cmd+C".parse::<KeyCombo>().expect("valid chord");
         assert_eq!(combo_modifiers(&cmd), [VK_LCONTROL]);
         let rdp = "Ctrl+Alt+Home".parse::<KeyCombo>().expect("valid chord");
