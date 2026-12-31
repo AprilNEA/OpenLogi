@@ -653,25 +653,19 @@ pub(super) fn post_dock_drag(
         }
         DockSwipeLayout::Fields => drag_field_event(axis, phase, progress, exit, natural),
     };
-    let Some(event) = event else {
-        tracing::debug!(
-            ?axis,
-            phase,
-            "three-finger drag: Dock swipe event unavailable"
-        );
-        return;
-    };
-    super::drag::post(&event);
-    if let Some(gesture) = CGEvent::new(None) {
-        CGEvent::set_type(Some(&gesture), CGEventType(29));
-        CGEvent::set_double_value_field(Some(&gesture), CGEventField(41), 33_231.0);
-        CGEvent::set_integer_value_field(
-            Some(&gesture),
-            CGEventField::EventSourceUserData,
-            super::super::SYNTHETIC_EVENT_USER_DATA,
-        );
-        super::drag::post(&gesture);
-    }
+    super::drag::post_frame([event, dock_companion_event()]);
+}
+
+fn dock_companion_event() -> Option<CFRetained<CGEvent>> {
+    let gesture = CGEvent::new(None)?;
+    CGEvent::set_type(Some(&gesture), CGEventType(29));
+    CGEvent::set_double_value_field(Some(&gesture), CGEventField(41), 33_231.0);
+    CGEvent::set_integer_value_field(
+        Some(&gesture),
+        CGEventField::EventSourceUserData,
+        super::super::SYNTHETIC_EVENT_USER_DATA,
+    );
+    Some(gesture)
 }
 
 /// One drag frame in the private type-30 fields, through macOS 26.

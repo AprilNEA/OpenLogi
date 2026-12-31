@@ -419,9 +419,21 @@ impl SubPixel {
 /// content right and down, with the hand.
 /// `natural` is the natural-scrolling flag a trackpad stamps on its events.
 fn post_scroll_frame(px: f64, py: f64, phase: ScrollPhase, natural: bool) {
-    let Some(scroll) = CGEvent::new(None) else {
-        return;
-    };
+    let scroll = scroll_event(px, py, phase, natural);
+    if matches!(phase, ScrollPhase::Momentum(_)) {
+        post_frame([scroll]);
+    } else {
+        post_frame([scroll, gesture_event(px, py, phase)]);
+    }
+}
+
+fn scroll_event(
+    px: f64,
+    py: f64,
+    phase: ScrollPhase,
+    natural: bool,
+) -> Option<CFRetained<CGEvent>> {
+    let scroll = CGEvent::new(None)?;
     CGEvent::set_type(Some(&scroll), CGEventType::ScrollWheel);
     let line = |points: f64| points / POINTS_PER_LINE;
     // Native continuous events report a sub-line delta as one line.
@@ -461,13 +473,11 @@ fn post_scroll_frame(px: f64, py: f64, phase: ScrollPhase, natural: bool) {
         CGEvent::set_integer_value_field(Some(&scroll), CGEventField(field), value);
     }
     tag(&scroll);
-    post(&scroll);
-    if matches!(phase, ScrollPhase::Momentum(_)) {
-        return;
-    }
-    let Some(gesture) = CGEvent::new(None) else {
-        return;
-    };
+    Some(scroll)
+}
+
+fn gesture_event(px: f64, py: f64, phase: ScrollPhase) -> Option<CFRetained<CGEvent>> {
+    let gesture = CGEvent::new(None)?;
     CGEvent::set_type(Some(&gesture), CGEventType(29));
     CGEvent::set_integer_value_field(Some(&gesture), CGEventField(110), 6); // kIOHIDEventTypeScroll
     // Native events carry -0.0 on a still axis.
@@ -480,14 +490,26 @@ fn post_scroll_frame(px: f64, py: f64, phase: ScrollPhase, natural: bool) {
     };
     CGEvent::set_double_value_field(Some(&gesture), CGEventField(116), gesture_delta(px));
     CGEvent::set_double_value_field(Some(&gesture), CGEventField(119), gesture_delta(py));
-    CGEvent::set_integer_value_field(Some(&gesture), CGEventField(132), scroll_phase);
+    CGEvent::set_integer_value_field(Some(&gesture), CGEventField(132), phase.fields().0);
     tag(&gesture);
-    post(&gesture);
+    Some(gesture)
 }
 
-/// Post one drag event at the session tap: the single exit for every event a
-/// drag sends, so tests can record what a drag would post instead.
-pub(super) fn post(event: &CFRetained<CGEvent>) {
+/// Post the events of one drag frame at the session tap, or none of them when
+/// one could not be created: half a frame is not what a trackpad sends. The
+/// single exit for every event a drag sends.
+pub(super) fn post_frame<const N: usize>(events: [Option<CFRetained<CGEvent>>; N]) {
+    if events.iter().any(Option::is_none) {
+        tracing::debug!("drag frame not posted: an event could not be created");
+        return;
+    }
+    for event in events.into_iter().flatten() {
+        post(&event);
+    }
+}
+
+fn post(event: &CFRetained<CGEvent>) {
+    // Recorded instead while a test asks for it, so no test scrolls the host.
     #[cfg(test)]
     if recording::capture(event) {
         return;
@@ -785,6 +807,21 @@ mod tests {
             phases[ended + 1..],
             [Touch::Began, Touch::Cancelled].map(|touch| ScrollPhase::Touch(touch).fields())
         );
+    }
+
+    /// No input makes Core Graphics refuse an event, so the missing one is
+    /// given here.
+    #[test]
+    fn a_frame_missing_one_event_is_not_posted() {
+        let phase = ScrollPhase::Touch(Touch::Began);
+        let scroll = || scroll_event(20.0, 0.0, phase, true);
+        let gesture = || gesture_event(20.0, 0.0, phase);
+        let recording = recording::Recording::start();
+        post_frame([scroll(), None]);
+        post_frame([None, gesture()]);
+        assert!(recording.types().is_empty());
+        post_frame([scroll(), gesture()]);
+        assert_eq!(recording.types(), [22, 29]);
     }
 
     #[test]
