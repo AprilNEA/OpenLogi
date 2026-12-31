@@ -51,7 +51,12 @@ const WASM_PORTABLE_CRATES: [&str; 3] = [
 const WASM_PORTABLE_NO_DEFAULT_CRATES: [&str; 1] = ["openlogi-core"];
 
 /// What CI runs in `proofs/` once Lean and Mathlib are there.
-pub(super) const LAKE_CHECKS: [&[&str]; 3] = [&["build", "--wfail"], &["lint"], &["check"]];
+pub(super) const LAKE_CHECKS: [&[&str]; 4] = [
+    &["exe", "mk_all", "--check"],
+    &["build", "--wfail"],
+    &["lint"],
+    &["check"],
+];
 
 #[cfg(test)]
 pub(super) fn wasm_portable_crates() -> impl Iterator<Item = &'static str> {
