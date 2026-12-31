@@ -591,7 +591,7 @@ impl Agent for AgentServer {
     ) -> Result<(), ActionRingCommandError> {
         if let Some(hover) = self.action_ring.hover(session_id, slot)? {
             self.ring_haptics
-                .play(hover.haptic_route, HapticWaveform::SubtleCollision, "hover");
+                .play(hover.haptic_route, RingFeedback::Hover);
         }
         Ok(())
     }
@@ -656,11 +656,7 @@ pub(crate) fn run_ring_activation(
     activation: ActionRingActivation,
 ) {
     dispatcher.dispatch(&activation.action, Some(&activation.device_key));
-    haptics.play(
-        activation.haptic_route,
-        HapticWaveform::DampStateChange,
-        "activation",
-    );
+    haptics.play(activation.haptic_route, RingFeedback::Activation);
     // After the confirmation buzz, so it plays before the engine is handed
     // back.
     haptics.end_session(session_id);
@@ -674,11 +670,33 @@ pub(crate) fn run_ring_activation(
 /// queueing them.
 #[derive(Clone)]
 pub struct RingHapticPlayer {
-    tx: tokio::sync::watch::Sender<Option<(DeviceRoute, HapticWaveform, &'static str)>>,
+    tx: tokio::sync::watch::Sender<Option<(DeviceRoute, RingFeedback)>>,
     sessions: Arc<std::sync::Mutex<Sessions>>,
     /// Does not touch the play slot: an activation buzz queued just before must
     /// still play first, and a buzz that already played must not play again.
     closed: tokio::sync::watch::Sender<()>,
+}
+
+#[derive(Clone, Copy)]
+enum RingFeedback {
+    Hover,
+    Activation,
+}
+
+impl RingFeedback {
+    fn waveform(self) -> HapticWaveform {
+        match self {
+            Self::Hover => HapticWaveform::SubtleCollision,
+            Self::Activation => HapticWaveform::DampStateChange,
+        }
+    }
+
+    fn interaction(self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Activation => "activation",
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -822,11 +840,11 @@ async fn restore_firmware_haptics(
 /// single-flight.
 async fn play_within_budget(
     shared: &SharedHandles,
-    rx: &tokio::sync::watch::Receiver<Option<(DeviceRoute, HapticWaveform, &'static str)>>,
+    rx: &tokio::sync::watch::Receiver<Option<(DeviceRoute, RingFeedback)>>,
     route: &DeviceRoute,
-    waveform: HapticWaveform,
-    interaction: &'static str,
+    feedback: RingFeedback,
 ) -> PlayOutcome {
+    let interaction = feedback.interaction();
     let budget = Budget::starting_at(Instant::now(), PLAY_BUDGET);
     for attempt in 1..=3u8 {
         let Some(remaining) = budget.remaining(Instant::now()) else {
@@ -841,7 +859,7 @@ async fn play_within_budget(
             shared
                 .device(route)
                 .run(HidppOperation::PlayHaptic, |c| async move {
-                    openlogi_hid::play_haptic_on(&c, waveform).await
+                    openlogi_hid::play_haptic_on(&c, feedback.waveform()).await
                 }),
         )
         .await
@@ -961,9 +979,7 @@ impl Budget {
 impl RingHapticPlayer {
     /// Must be called from a tokio runtime.
     pub fn spawn(shared: SharedHandles) -> Self {
-        let (tx, mut rx) = tokio::sync::watch::channel::<
-            Option<(DeviceRoute, HapticWaveform, &'static str)>,
-        >(None);
+        let (tx, mut rx) = tokio::sync::watch::channel::<Option<(DeviceRoute, RingFeedback)>>(None);
         let (closed, mut closed_rx) = tokio::sync::watch::channel(());
         let sessions = Arc::new(std::sync::Mutex::new(Sessions::default()));
         let worker_sessions = Arc::clone(&sessions);
@@ -1014,14 +1030,13 @@ impl RingHapticPlayer {
                 // its close, so it plays before the engine is handed back.
                 if woke_for_play || rx.has_changed().unwrap_or(false) {
                     let request = rx.borrow_and_update().clone();
-                    if let Some((route, waveform, interaction)) = request
+                    if let Some((route, feedback)) = request
                         && breaker.allows(Instant::now())
                     {
-                        let outcome =
-                            play_within_budget(&shared, &rx, &route, waveform, interaction).await;
+                        let outcome = play_within_budget(&shared, &rx, &route, feedback).await;
                         if breaker.record(outcome, Instant::now()) {
                             info!(
-                                interaction,
+                                interaction = feedback.interaction(),
                                 "ring haptics cooling down after repeated HID++ loss"
                             );
                         }
@@ -1099,16 +1114,11 @@ impl RingHapticPlayer {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn play(
-        &self,
-        route: Option<DeviceRoute>,
-        waveform: HapticWaveform,
-        interaction: &'static str,
-    ) {
+    fn play(&self, route: Option<DeviceRoute>, feedback: RingFeedback) {
         let Some(route) = route else {
             return;
         };
-        let _ = self.tx.send(Some((route, waveform, interaction)));
+        let _ = self.tx.send(Some((route, feedback)));
     }
 }
 
