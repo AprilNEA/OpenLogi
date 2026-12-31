@@ -44,6 +44,13 @@ use std::process::{Command, Stdio};
 /// The rules every package installs, byte for byte.
 const RULES: &str = include_str!("../../../packaging/linux/udev/70-openlogi.rules");
 
+/// The only rule lines an older release installed (v0.6.8 to v0.6.23). An
+/// unmodified copy of that file is ours, so [`place_rules`] replaces it.
+const FIRST_RELEASE_RULES: &str = r#"SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:046D:*", TAG+="uaccess"
+KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"
+"#;
+
 /// Where the packages and `install.sh` put [`RULES`].
 const PACKAGED_RULES_DIR: &str = "/usr/lib/udev/rules.d";
 
@@ -207,8 +214,8 @@ pub enum InstallError {
         /// What the filesystem reported.
         error: io::Error,
     },
-    /// The administrator's own copy differs from the bundled rules and takes
-    /// precedence over them.
+    /// The administrator's own copy has rules other than the bundled ones (or
+    /// cannot be read) and takes precedence over them.
     #[error(
         "{} differs from the bundled udev rules and takes precedence over them; remove it and try again to use the bundled rules",
         path.display()
@@ -229,8 +236,8 @@ pub enum InstallError {
 
 /// Needs root. Writes nothing when the installed file already matches, so a
 /// package's copy is left untouched and the run only re-applies it. Refuses
-/// with [`InstallError::Overridden`] when `/etc/udev/rules.d` holds a
-/// different copy, which would take precedence over the bundled rules.
+/// with [`InstallError::Overridden`] when `/etc/udev/rules.d` holds a copy
+/// with other rules, which would take precedence over the bundled rules.
 pub fn install_rules() -> Result<(), InstallError> {
     if let Some(manager) = rules_manager() {
         return Err(InstallError::Managed(manager));
@@ -246,22 +253,40 @@ pub fn install_rules() -> Result<(), InstallError> {
 }
 
 /// Write [`RULES`] into `admin_dir` unless `packaged_dir` already holds them.
-/// An identical copy in `admin_dir` is left alone; a different one, or one
-/// that cannot be read, belongs to the administrator and is never overwritten.
-/// A dangling symlink counts as no copy.
+/// A copy in `admin_dir` with the same rule lines is left alone, whatever its
+/// comments. One with the first release's rule lines is replaced. Any other
+/// copy, or one that cannot be read, belongs to the administrator and is never
+/// overwritten. A dangling symlink counts as no copy.
 fn place_rules(packaged_dir: &Path, admin_dir: &Path) -> Result<(), InstallError> {
     let path = admin_dir.join(RULES_FILE);
+    let overridden = || InstallError::Overridden { path: path.clone() };
     match fs::read(&path) {
-        Ok(current) if current == RULES.as_bytes() => Ok(()),
+        Ok(current) => {
+            let current = std::str::from_utf8(&current).map_err(|_| overridden())?;
+            if rule_lines(current).eq(rule_lines(RULES)) {
+                Ok(())
+            } else if rule_lines(current).eq(rule_lines(FIRST_RELEASE_RULES)) {
+                write_rules(admin_dir)
+            } else {
+                Err(overridden())
+            }
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             if holds_rules(packaged_dir) {
                 return Ok(());
             }
             write_rules(admin_dir)
         }
-        // A differing or unreadable copy is the administrator's.
-        Ok(_) | Err(_) => Err(InstallError::Overridden { path }),
+        Err(_) => Err(overridden()),
     }
+}
+
+/// The lines udev acts on: not blank and not comments. Compared exactly.
+fn rule_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with('#')
+    })
 }
 
 /// Whether `dir` holds a `70-openlogi.rules` identical to [`RULES`].

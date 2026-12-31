@@ -2,7 +2,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
-use super::{GrantError, RULES, RULES_FILE, STAGING_FILE, grant_outcome, is_install_request};
+use super::{
+    FIRST_RELEASE_RULES, GrantError, RULES, RULES_FILE, STAGING_FILE, grant_outcome,
+    is_install_request,
+};
 
 /// The root half must never write through a link into some other file. A
 /// staging file left by a killed run does not block the next one.
@@ -109,6 +112,68 @@ fn placing_refuses_to_overwrite_a_differing_admin_copy() {
     assert!(
         metadata.file_type().is_symlink(),
         "the mask is left in place"
+    );
+}
+
+/// Only the rule lines decide: the same rules under other comments grant the
+/// same access, so the copy is left byte for byte alone.
+#[test]
+fn placing_leaves_a_copy_with_the_same_rules_and_other_comments_alone() {
+    let packaged = tempfile::tempdir().expect("packaged dir");
+    let admin = tempfile::tempdir().expect("admin dir");
+    let admin_rules = admin.path().join(RULES_FILE);
+    let copy = format!("# Annotated by hand.\n{RULES}");
+    fs::write(&admin_rules, &copy).expect("admin copy");
+
+    super::place_rules(packaged.path(), admin.path()).expect("same rules accepted");
+    assert_eq!(fs::read_to_string(&admin_rules).expect("admin copy"), copy);
+}
+
+/// The first release's file is ours, so it is replaced with the current rules,
+/// with or without a packaged copy.
+#[test]
+fn placing_replaces_the_first_release_copy() {
+    let first_release = format!(
+        "# OpenLogi udev rules\n#\n# Grants access to Logitech devices.\n{FIRST_RELEASE_RULES}"
+    );
+    for packaged_copy in [false, true] {
+        let packaged = tempfile::tempdir().expect("packaged dir");
+        let admin = tempfile::tempdir().expect("admin dir");
+        let admin_rules = admin.path().join(RULES_FILE);
+        fs::write(&admin_rules, &first_release).expect("first release copy");
+        if packaged_copy {
+            fs::write(packaged.path().join(RULES_FILE), RULES).expect("packaged rules");
+        }
+
+        super::place_rules(packaged.path(), admin.path()).expect("first release replaced");
+        assert_eq!(fs::read_to_string(&admin_rules).expect("rules"), RULES);
+    }
+}
+
+/// A first-release copy that lost one of its rules was edited by someone:
+/// refused, and left alone.
+#[test]
+fn placing_refuses_a_customised_first_release_copy() {
+    let packaged = tempfile::tempdir().expect("packaged dir");
+    let admin = tempfile::tempdir().expect("admin dir");
+    let admin_rules = admin.path().join(RULES_FILE);
+    let customised = format!(
+        "# OpenLogi udev rules\n{}\n",
+        FIRST_RELEASE_RULES
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    fs::write(&admin_rules, &customised).expect("customised copy");
+
+    assert!(matches!(
+        super::place_rules(packaged.path(), admin.path()),
+        Err(super::InstallError::Overridden { .. })
+    ));
+    assert_eq!(
+        fs::read_to_string(&admin_rules).expect("admin copy"),
+        customised
     );
 }
 

@@ -248,8 +248,10 @@ rules are installed as described in those sections.
 
 The packages and `install.sh` put the rules in `/usr/lib/udev/rules.d`. A file
 with the same name in `/etc/udev/rules.d` takes precedence over that copy. If
-the one in `/etc` differs from the bundled rules, **Grant access…** leaves it
-alone and names it: remove that file and try again to use the bundled rules.
+the one in `/etc` has rules of its own, **Grant access…** leaves it alone and
+names it: remove that file and try again to use the bundled rules. A copy with
+the same rules, or an unmodified copy from an older OpenLogi, does not get in
+the way.
 
 Verify access (should open without error):
 

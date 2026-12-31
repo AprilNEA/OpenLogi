@@ -603,8 +603,9 @@ window names the reason:
   Settings. On Windows, quit OpenLogi from its icon in the taskbar notification
   area and open it again.
 - On Linux, your own `/etc/udev/rules.d/70-openlogi.rules` replaces the packaged
-  copy in `/usr/lib/udev/rules.d`. **Grant access…** does not overwrite a copy that
-  differs from the bundled rules, so remove it if you want those back.
+  copy in `/usr/lib/udev/rules.d`. **Grant access…** does not overwrite a copy
+  with your own changes, so remove it if you want the bundled rules back. An
+  unmodified copy from an older OpenLogi does not get in the way.
 
 The config stops loading when a peer name is empty, `self`, or has surrounding
 whitespace or control characters, two peers share a name or public key, two
