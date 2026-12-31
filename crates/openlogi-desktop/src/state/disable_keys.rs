@@ -370,7 +370,7 @@ impl AppState {
         let known = confirmed_known_set(confirmed);
         self.config
             .edit(|config| config.set_disabled_keys(key.as_str(), known));
-        if let Err(error) = self.config.persist_feature("disabled keys") {
+        if let Err(error) = self.config.try_persist("disabled keys") {
             warn!(%error, %key, "could not save disabled keys");
             self.disable_keys_phase(&key).save_failed(
                 context.into(),
@@ -484,7 +484,7 @@ impl AppState {
         let known = confirmed_known_set(confirmed);
         self.config
             .edit(|config| config.set_disabled_keys(recovery.key.as_str(), known));
-        if let Err(error) = self.config.persist_feature("disabled keys recovery") {
+        if let Err(error) = self.config.try_persist("disabled keys recovery") {
             warn!(%error, %key, "could not save disabled keys recovery");
             self.disable_keys_phase(key).save_failed(
                 recovery,

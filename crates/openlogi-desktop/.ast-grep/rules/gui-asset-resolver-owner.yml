@@ -127,3 +127,20 @@ files:
   - crates/openlogi-desktop/src/**/*.rs
 rule:
   pattern: AppState::try_global($CX).map(|$STATE| $STATE.read($CX))
+---
+id: gui-config-save-owner
+language: rust
+severity: error
+message: ConfigState::try_persist owns saving and rollback; callers must reuse that boundary.
+files:
+  - crates/openlogi-desktop/src/state/config.rs
+rule:
+  all:
+    - pattern: $FILE.save(&self.current)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^try_persist$'
