@@ -9,10 +9,12 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::pending;
+use std::panic::AssertUnwindSafe;
 use std::time::{Instant, SystemTime};
 
-use futures_lite::StreamExt as _;
+use futures_lite::{FutureExt as _, StreamExt as _};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_hid::HotplugStream;
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
@@ -20,8 +22,8 @@ use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 use schedule::{
-    DeadlinePurpose, HID_EVENT_SETTLE, HOTPLUG_SETTLE, ReconcileTrigger, SYSTEM_RESUME_SETTLE,
-    ScanClock, ScanOutcome, Schedule, WakeDetector,
+    DeadlinePurpose, FAST_RETRY_DELAY, HID_EVENT_SETTLE, HOTPLUG_SETTLE, ReconcileTrigger,
+    SYSTEM_RESUME_SETTLE, ScanClock, ScanOutcome, Schedule, WakeDetector,
 };
 
 use crate::hardware::HardwareContext;
@@ -61,9 +63,8 @@ pub enum InventoryEvent {
         /// orchestrator may consume one bounded settings retry.
         confirms_volatile_settings: bool,
     },
-    /// Enumeration has never succeeded and won't be treated as "still
-    /// starting" any longer; without this the GUI would show its scanning
-    /// state forever on a broken HID backend.
+    /// Inventory is temporarily unavailable after repeated initial failures or
+    /// a worker panic. Consumers retain the last successful snapshot, if any.
     Unavailable,
     /// A native resume notification or wall/monotonic clock gap says the
     /// system slept and woke. Devices may have power-cycled while their
@@ -354,16 +355,7 @@ async fn run_watcher(
     if let Some(registry) = registry {
         enumerator = enumerator.with_registry(registry);
     }
-    let hotplug = match hardware.watch_hotplug() {
-        Ok(stream) => Some(stream),
-        Err(error) => {
-            warn!(
-                ?error,
-                "hotplug watch unavailable — recovery scan remains active"
-            );
-            None
-        }
-    };
+    let hotplug = watch_hotplug(&hardware);
     let now = Instant::now();
     let device_io = hardware.device_io();
     let backlight_io = device_io.clone();
@@ -389,6 +381,19 @@ async fn run_watcher(
         () = worker.run() => {}
         () = forward_backlights(backlight_events, backlight_tx, backlight_io) => {}
         () = forward_lock_keys(lock_key_events, lock_key_tx, lock_key_io) => {}
+    }
+}
+
+fn watch_hotplug(hardware: &HardwareContext) -> Option<HotplugStream> {
+    match hardware.watch_hotplug() {
+        Ok(stream) => Some(stream),
+        Err(error) => {
+            warn!(
+                ?error,
+                "hotplug watch unavailable — recovery scan remains active"
+            );
+            None
+        }
     }
 }
 
@@ -462,7 +467,7 @@ struct InventoryWorker {
     enumerator: openlogi_hid::inventory::Enumerator,
     hardware: HardwareContext,
     state: WatchState,
-    hotplug: Option<openlogi_hid::backend::HotplugStream>,
+    hotplug: Option<HotplugStream>,
     hid_events: openlogi_hid::inventory::events::EventReceiver,
     schedule: Schedule,
     wake_detector: WakeDetector,
@@ -473,6 +478,33 @@ struct InventoryWorker {
 
 impl InventoryWorker {
     async fn run(&mut self) {
+        let events = self.events.clone();
+        loop {
+            // Polling a transport can panic. Drop that scan before retiring its
+            // channels, keeping the enumerator's drain bookkeeping and the
+            // agent's existing refresh and event handles alive.
+            let result = tokio::select! {
+                () = events.closed() => return,
+                result = AssertUnwindSafe(self.watch()).catch_unwind() => result,
+            };
+            if result.is_ok() {
+                return;
+            }
+            warn!("inventory watcher panicked — retiring channels and retrying");
+            self.enumerator.retire_active_channels();
+            self.hotplug = None;
+            if events.send(InventoryEvent::Unavailable).is_err() {
+                return;
+            }
+            tokio::select! {
+                () = events.closed() => return,
+                () = tokio::time::sleep(FAST_RETRY_DELAY) => {}
+            }
+            self.hotplug = watch_hotplug(&self.hardware);
+        }
+    }
+
+    async fn watch(&mut self) {
         let mut trigger = ReconcileTrigger::Initial;
         loop {
             if !self.device_io.allows_io() {

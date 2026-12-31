@@ -467,6 +467,84 @@ fn direct_route() -> DeviceRoute {
 }
 
 #[tokio::test]
+async fn inventory_restarts_after_a_hotplug_panic() {
+    use std::task::Poll;
+    use std::time::{Instant, SystemTime};
+
+    use super::schedule::{Schedule, WakeDetector};
+
+    let mouse = SleepingMouse::new();
+    let (_signal, device_io) = device_io_channel();
+    let hardware = HardwareContext::injected(mouse.backend.clone(), device_io.clone());
+    let registry = ChannelRegistry::default();
+    let (events, published_events) = tokio::sync::mpsc::unbounded_channel();
+    let (confirmation, refresh_requests) = tokio::sync::mpsc::channel(1);
+    let (rescan, rescans) = tokio::sync::mpsc::channel(1);
+    let (notifier, hid_events) = openlogi_hid::inventory::events::event_channel();
+    let (fail, mut fault) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let hotplug = futures_lite::stream::poll_fn(move |cx| match fault.poll_recv(cx) {
+        Poll::Ready(Some(())) => panic!("injected inventory watcher panic"),
+        Poll::Ready(None) => Poll::Ready(None),
+        Poll::Pending => Poll::Pending,
+    });
+    let now = Instant::now();
+    let mut worker = super::InventoryWorker {
+        events,
+        refresh_requests,
+        rescans,
+        enumerator: hardware.enumerator().with_registry(registry.clone()),
+        hardware,
+        state: super::WatchState::default(),
+        hotplug: Some(Box::new(hotplug)),
+        hid_events,
+        schedule: Schedule::new(now),
+        wake_detector: WakeDetector::new(SystemTime::now(), now),
+        device_io,
+        refresh_open: true,
+        rescans_open: true,
+    };
+    let task = tokio::spawn(async move { worker.run().await });
+    let mut watcher = InventoryWatcher {
+        events: published_events,
+        refresh: super::InventoryRefresh {
+            sender: confirmation,
+            rescan,
+        },
+    };
+    let first = published(&mut watcher, has_devices).await;
+    let capture = registry.lookup(&direct_route()).expect("published channel");
+
+    fail.send(()).expect("worker is listening for hotplug");
+    assert!(
+        matches!(
+            tokio::time::timeout(PUBLISH_WINDOW, watcher.events.recv()).await,
+            Ok(Some(InventoryEvent::Unavailable))
+        ),
+        "the worker must report its failure and keep the event stream open"
+    );
+    assert!(!registry.is_current(&capture));
+    // The first recovery scan still sees the old node. Let that pass finish
+    // while capture holds the old channel to verify the drain ordering.
+    assert_eq!(published(&mut watcher, has_devices).await, first);
+    assert!(registry.lookup(&direct_route()).is_none());
+    assert_eq!(mouse.backend.open_count(&mouse.before_sleep).unwrap(), 1);
+    drop(capture);
+
+    let recovered = published(&mut watcher, |inventories| {
+        has_devices(inventories) && registry.lookup(&direct_route()).is_some()
+    })
+    .await;
+    assert_eq!(recovered, first);
+    assert_eq!(mouse.backend.open_count(&mouse.before_sleep).unwrap(), 2);
+    drop(watcher);
+    tokio::time::timeout(PUBLISH_WINDOW, task)
+        .await
+        .expect("closing the event receiver stops the supervisor")
+        .expect("the worker did not unwind");
+    drop(notifier);
+}
+
+#[tokio::test]
 async fn a_bluetooth_mouse_that_wakes_as_a_new_node_is_published_again() {
     let mouse = SleepingMouse::new();
     let (_device_io_signal, device_io) = device_io_channel();
