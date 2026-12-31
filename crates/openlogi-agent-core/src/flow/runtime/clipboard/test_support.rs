@@ -25,6 +25,8 @@ struct State {
     rendered: bool,
     changes: u32,
     writes: usize,
+    busy: bool,
+    refusals: usize,
 }
 
 impl FakeClipboard {
@@ -35,6 +37,8 @@ impl FakeClipboard {
                 rendered: false,
                 changes: 1,
                 writes: 0,
+                busy: false,
+                refusals: 0,
             }),
             pause: Mutex::default(),
         })
@@ -79,6 +83,15 @@ impl FakeClipboard {
         .expect("the clipboard is used in time");
     }
 
+    /// While `busy`, another program holds it open and replacements fail.
+    pub(super) fn set_busy(&self, busy: bool) {
+        self.state().busy = busy;
+    }
+
+    pub(super) async fn wait_for_refusal(&self) {
+        self.wait_until(|state| state.refusals > 0).await;
+    }
+
     /// The next replacement waits, as for a program that is slow to render what
     /// it compares with. Returns when it got there, and what lets it go on.
     pub(super) fn pause_replacement(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
@@ -114,6 +127,10 @@ impl Clipboard for FakeClipboard {
             resume.recv().unwrap();
         }
         let mut state = self.state();
+        if state.busy {
+            state.refusals += 1;
+            return Err(ClipboardError::Busy);
+        }
         if state.changes != unchanged_since {
             return Ok(None);
         }

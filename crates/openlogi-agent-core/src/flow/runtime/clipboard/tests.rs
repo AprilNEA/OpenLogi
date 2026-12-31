@@ -52,7 +52,8 @@ async fn connect(peer_capabilities: &[proto::Capability]) -> Link {
 
 async fn synced(clipboard: &Arc<FakeClipboard>) -> (ClipboardSync, Link) {
     let link = connect(&[proto::Capability::ClipboardText]).await;
-    let (sync, _worker) = ClipboardSync::start(Arc::clone(clipboard) as _);
+    let sync = ClipboardSync::new(Arc::clone(clipboard) as _);
+    sync.spawn_worker();
     assert_eq!(sync.capabilities(), [proto::Capability::ClipboardText]);
     (sync, link)
 }
@@ -171,7 +172,8 @@ async fn what_must_stay_here_is_not_offered() {
 #[tokio::test]
 async fn a_peer_without_clipboard_sync_is_offered_nothing() {
     let link = connect(&[]).await;
-    let (sync, _worker) = ClipboardSync::start(FakeClipboard::holding_text("copied"));
+    let sync = ClipboardSync::new(FakeClipboard::holding_text("copied"));
+    sync.spawn_worker();
 
     sync.offer(&link.ours);
     let announce = tokio::time::timeout(QUIET, link.peer.accept_notification()).await;
@@ -187,6 +189,40 @@ async fn announced_text_replaces_what_was_copied_here_before() {
     link.announce(&sync, &offered);
     answer(link.next_fetch().await, &offered).await;
     clipboard.wait_for("from the peer").await;
+}
+
+/// The peer does not announce this copy again, so it must not get lost.
+#[tokio::test]
+async fn text_that_finds_the_clipboard_in_use_is_written_later() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let offered = offer(1, "from the peer");
+
+    clipboard.set_busy(true);
+    link.announce(&sync, &offered);
+    answer(link.next_fetch().await, &offered).await;
+    clipboard.wait_for_refusal().await;
+    clipboard.set_busy(false);
+    clipboard.wait_for("from the peer").await;
+}
+
+/// The next text does not wait for the clipboard to become free for this one.
+#[tokio::test]
+async fn text_that_finds_the_clipboard_in_use_gives_way_to_newer_text() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let (first, second) = (offer(1, "first"), offer(2, "second"));
+
+    clipboard.set_busy(true);
+    link.announce(&sync, &first);
+    answer(link.next_fetch().await, &first).await;
+    clipboard.wait_for_refusal().await;
+    link.announce(&sync, &second);
+    let fetch = link.next_fetch().await;
+    clipboard.set_busy(false);
+    answer(fetch, &second).await;
+    clipboard.wait_for("second").await;
+    assert_eq!(clipboard.writes(), 1, "the first text was not written");
 }
 
 /// It is fetched, so that the peer knows, but the copy here stays with the other
@@ -257,7 +293,8 @@ async fn an_offer_that_waited_does_not_send_older_text_back() {
 async fn a_replacement_that_outlives_the_sync_writes_nothing() {
     let clipboard = FakeClipboard::holding_text("older");
     let link = connect(&[proto::Capability::ClipboardText]).await;
-    let (sync, worker) = ClipboardSync::start(Arc::clone(&clipboard) as _);
+    let sync = ClipboardSync::new(Arc::clone(&clipboard) as _);
+    let worker = sync.spawn_worker().unwrap();
     let offered = offer(1, "from the peer");
 
     let (paused, go_on) = clipboard.pause_replacement();

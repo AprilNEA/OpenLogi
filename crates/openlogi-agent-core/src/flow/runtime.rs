@@ -215,8 +215,7 @@ impl FlowRuntime {
             .iter()
             .map(|peer| PublicKey::new(*peer.public_key.as_bytes()))
             .collect();
-        let (clipboard, clipboard_worker) = clipboard.map(ClipboardSync::start).unzip();
-        let clipboard = clipboard.unwrap_or_default();
+        let clipboard = clipboard.map_or_default(ClipboardSync::new);
         let endpoint = Arc::new(bind(
             address,
             identity,
@@ -287,7 +286,7 @@ impl FlowRuntime {
         let mut tasks = spawn_links(
             &sessions, writers, &events_tx, &clipboard, &state_rx, &stop_rx,
         );
-        tasks.extend(clipboard_worker);
+        tasks.extend(clipboard.spawn_worker());
         info!(peers = peer_keys.len(), "Flow runtime started");
         Ok(Self {
             config: config_tx,

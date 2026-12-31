@@ -15,9 +15,11 @@
 //! wait for it. Answering a peer's fetch never waits behind it. Whatever is
 //! copied here after a peer's announce arrived wins over the announced text.
 
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use backon::{ConstantBuilder, Retryable as _};
 use openlogi_clipboard::{ClipboardError, ClipboardText};
 use openlogi_flow::clipboard::{
     Announced, AnnouncedText, MAX_TEXT_BYTES, Served, TextDigest, fetch_text, serve_fetch,
@@ -46,6 +48,8 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest use of the OS clipboard. A program that renders its text on demand
 /// can hang, and must not hold up every later text.
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
+/// Between two tries to write to a clipboard that another program uses.
+const BUSY_PAUSE: Duration = Duration::from_millis(500);
 
 pub(in crate::flow) trait Clipboard: Send + Sync {
     fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError>;
@@ -124,16 +128,21 @@ impl Waiting {
 }
 
 impl ClipboardSync {
-    pub(super) fn start(clipboard: Arc<dyn Clipboard>) -> (Self, JoinHandle<()>) {
-        let shared = Arc::new(Shared {
+    pub(super) fn new(clipboard: Arc<dyn Clipboard>) -> Self {
+        let running = Some(Arc::new(Shared {
             clipboard,
             ledger: Mutex::default(),
             waiting: Mutex::default(),
             added: Notify::new(),
-        });
-        let worker = tokio::spawn(work(Arc::clone(&shared)));
-        let running = Some(shared);
-        (Self { running }, worker)
+        }));
+        Self { running }
+    }
+
+    /// Offers and announces wait until then. The worker never ends on its own,
+    /// so the caller must abort it.
+    pub(super) fn spawn_worker(&self) -> Option<JoinHandle<()>> {
+        let shared = self.running.clone()?;
+        Some(tokio::spawn(work(shared)))
     }
 
     pub(super) const fn capabilities(&self) -> &'static [proto::Capability] {
@@ -312,24 +321,39 @@ impl Shared {
                 return;
             }
         };
-        let Some(before) = self.ledger().unchanged_since(ticket) else {
-            debug!("Flow clipboard text superseded while it was fetched");
-            return;
-        };
         let digest = TextDigest::of(&text);
-        let replaced = self
-            .access(move |clipboard, still_wanted| {
-                clipboard.replace_text(&text, before, still_wanted)
-            })
+        let text: Arc<str> = text.into();
+        let replace = || async {
+            let Some(before) = self.ledger().unchanged_since(ticket) else {
+                return Ok(None);
+            };
+            let text = Arc::clone(&text);
+            let after = self
+                .access(move |clipboard, still_wanted| {
+                    clipboard.replace_text(&text, before, still_wanted)
+                })
+                .await?;
+            Ok(after.map(|after| before..=after))
+        };
+        // The peer counts this copy as shared once it is fetched and does not
+        // announce it again, so giving up here would lose it.
+        let replaced = replace
+            .retry(
+                ConstantBuilder::new()
+                    .with_delay(BUSY_PAUSE)
+                    .without_max_times(),
+            )
+            .sleep(tokio::time::sleep)
+            .when(|error| matches!(error, ClipboardError::Busy))
             .await;
         match replaced {
-            Some(Some(after)) => {
+            Ok(Some(changes)) => {
                 self.ledger()
-                    .received(connection.peer_key(), digest, before..=after);
+                    .received(connection.peer_key(), digest, changes);
                 info!("Flow clipboard text received");
             }
-            Some(None) => debug!("something was copied here after the Flow peer's text"),
-            None => {}
+            Ok(None) => debug!("the Flow peer's clipboard text was superseded"),
+            Err(error) => warn!(%error, "Flow could not write to the clipboard"),
         }
     }
 
@@ -340,18 +364,20 @@ impl Shared {
             Ok((text, clipboard.change_count()))
         })
         .await
+        .inspect_err(|error| warn!(%error, "Flow could not read the clipboard"))
+        .ok()
     }
 
-    /// Use the clipboard on a thread that may block. `None` when that fails or
-    /// takes too long. Nothing can interrupt the thread, so `access` is also
-    /// given a check whether anyone still waits for its outcome: no longer after
-    /// the timeout, nor once this sync has stopped.
+    /// Use the clipboard on a thread that may block. Taking too long counts as
+    /// busy. Nothing can interrupt the thread, so `access` is also given a check
+    /// whether anyone still waits for its outcome: no longer after the timeout,
+    /// nor once this sync has stopped.
     async fn access<T: Send + 'static>(
         &self,
         access: impl FnOnce(&dyn Clipboard, &dyn Fn() -> bool) -> Result<T, ClipboardError>
         + Send
         + 'static,
-    ) -> Option<T> {
+    ) -> Result<T, ClipboardError> {
         let clipboard = Arc::clone(&self.clipboard);
         let (outcome, answer) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
@@ -359,19 +385,13 @@ impl Shared {
             let _ = outcome.send(result);
         });
         match tokio::time::timeout(ACCESS_TIMEOUT, answer).await {
-            Ok(Ok(Ok(outcome))) => Some(outcome),
-            Ok(Ok(Err(error))) => {
-                warn!(%error, "Flow could not use the clipboard");
-                None
-            }
-            Ok(Err(error)) => {
-                warn!(%error, "the Flow clipboard task failed");
-                None
-            }
-            Err(_) => {
-                warn!("the clipboard did not answer Flow in time");
-                None
-            }
+            Ok(Ok(result)) => result,
+            // Only a panic of the thread drops the sender.
+            Ok(Err(error)) => Err(ClipboardError::Os {
+                operation: "access",
+                source: io::Error::other(error),
+            }),
+            Err(_) => Err(ClipboardError::Busy),
         }
     }
 }

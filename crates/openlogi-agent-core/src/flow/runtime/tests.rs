@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use super::{Binding, FlowRuntime, FlowStart, hello};
 use crate::flow::devices::InventoryDevice;
 use crate::flow::runtime::clipboard::Clipboard;
+use crate::flow::runtime::clipboard::test_support::FakeClipboard;
 use crate::flow::test_support::{
     KEYBOARD, config_with_key, configured, no_hardware, record, unit_identity,
 };
@@ -361,8 +362,9 @@ async fn the_first_state_of_a_replacement_connection_takes_no_device() {
 
 /// The pointer thread of a generation that fails to start is not waited for,
 /// so it can answer after the next generation's. Its answer must not count.
+/// Starting is tried again and again, so nothing may keep running either.
 #[tokio::test]
-async fn a_generation_that_cannot_start_reports_no_pointer() {
+async fn a_generation_that_cannot_start_leaves_nothing_behind() {
     let local = MachineIdentity::generate().expect("local identity");
     // A computer cannot be its own peer, so the sessions refuse to start.
     let config = config_with_key(
@@ -373,6 +375,7 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
     let observable = Arc::new(ObservableState::new("test".to_owned()));
     let before = observable.snapshot().flow.edge_off;
     let (_device_io, hardware) = no_hardware();
+    let clipboard = FakeClipboard::holding_text("copied");
     let started = FlowRuntime::start_on(
         FlowStart {
             config: Arc::new(config),
@@ -385,7 +388,7 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
             address: loopback(),
             mdns: false,
             probe: false,
-            clipboard: None,
+            clipboard: Some(Arc::clone(&clipboard) as _),
         },
     );
     assert!(
@@ -396,4 +399,5 @@ async fn a_generation_that_cannot_start_reports_no_pointer() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_ne!(before, Some(FlowEdgeOff::NoPointer));
     assert_eq!(observable.snapshot().flow.edge_off, before);
+    assert_eq!(Arc::strong_count(&clipboard), 1, "nothing uses it anymore");
 }

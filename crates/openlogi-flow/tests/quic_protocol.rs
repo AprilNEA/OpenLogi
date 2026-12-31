@@ -831,6 +831,36 @@ async fn clipboard_text_round_trips_through_announce_fetch_and_serve() -> TestRe
     Ok(())
 }
 
+/// The text fits the send buffer, so writing it does not show that the peer is
+/// gone.
+#[tokio::test]
+async fn text_the_peer_never_received_does_not_count_as_sent() -> TestResult {
+    let pair = ConnectedPair::trusted_clipboard().await?;
+    let offer = TextOffer::new(1, "copied".to_owned())?;
+    let Announced::Text(announced) = Announced::from_announce(&offer.announce()) else {
+        return Err("the announce carried no fetchable text".into());
+    };
+
+    let event = in_time(async {
+        tokio::select! {
+            event = pair.first.accept_rpc() => TestResult::Ok(event?),
+            fetched = fetch_text(&pair.second, &announced) => {
+                Err(format!("nobody serves the fetch, got {fetched:?}").into())
+            }
+        }
+    });
+    let RpcEvent::Request(rpc) = event.await?? else {
+        return Err("ClipboardFetch was rejected".into());
+    };
+    pair.second.close();
+    let served = in_time(serve_fetch(rpc, Some(&offer))).await?;
+    assert!(
+        matches!(served, Err(TransportError::Write(_))),
+        "the peer did not get the text, got {served:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_fetch_for_a_superseded_clipboard_generation_is_refused() -> TestResult {
     let pair = ConnectedPair::trusted_clipboard().await?;

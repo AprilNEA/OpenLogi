@@ -314,7 +314,7 @@ pub async fn fetch_text(
 /// How [`serve_fetch`] answered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Served {
-    /// The whole text of this generation was written to the stream.
+    /// The peer received the whole text of this generation.
     Sent {
         /// The generation that was sent.
         sequence: u64,
