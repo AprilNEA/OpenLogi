@@ -51,7 +51,8 @@ pub(crate) enum AssetTarget {
     Hidpp {
         /// HID++ model information used for registry matching.
         model: DeviceModelInfo,
-        /// Firmware codename used as the final matching fallback.
+        /// Firmware codename: tells depots that share a model id apart, and is
+        /// the final matching fallback.
         codename: Option<String>,
     },
     /// Standalone raw-HID lookup by the driver-provided registry identity.
