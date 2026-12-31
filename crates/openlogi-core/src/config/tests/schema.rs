@@ -63,21 +63,21 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     assert_eq!(reloaded.disabled_keys("keyboard"), Some(&disabled_keys));
 }
 
-/// A v11 file has none of the keypad's LCD settings. It loads with them unset,
+/// A v12 file has none of the keypad's LCD settings. It loads with them unset,
 /// a save stamps the current schema without writing the unset ones, and a set
 /// one survives the round trip.
 #[test]
-fn v11_without_console_settings_loads_and_a_save_stamps_the_current_schema() {
+fn v12_without_console_settings_loads_and_a_save_stamps_the_current_schema() {
     const KEYPAD: &str = "unit:01020304";
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
     fs::write(
         &path,
-        "schema_version = 11\n[devices.\"unit:01020304\".bindings]\ngridTopLeft = \"Copy\"\n",
+        "schema_version = 12\n[devices.\"unit:01020304\".bindings]\ngridTopLeft = \"Copy\"\n",
     )
-    .expect("write v11 keypad config");
+    .expect("write v12 keypad config");
 
-    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load v11 keypad config");
+    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 keypad config");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
     assert_eq!(config.key_display_brightness(KEYPAD), None);
     file.save(&config).expect("save keypad config");
@@ -102,6 +102,64 @@ fn v11_without_console_settings_loads_and_a_save_stamps_the_current_schema() {
     assert_eq!(
         faces.values().next().and_then(|face| face.label.as_deref()),
         Some("Build")
+    );
+}
+
+#[test]
+fn a_v12_file_keeps_its_settings_when_a_drag_hold_moves_it_to_the_current_schema() {
+    use crate::binding::{DragHoldBinding, HeldDrag, WheelHoldBinding};
+    use crate::config::MicrophoneIndicatorPosition;
+
+    const KEY: &str = "unit:4f4c4401";
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        r#"schema_version = 12
+[app_settings]
+microphone_mute_indicator = true
+microphone_indicator_position = "bottom_left"
+[flow]
+clipboard = false
+[devices."unit:4f4c4401".bindings]
+Back = "MouseButton6"
+Forward = { click = "Copy", wheel = "HorizontalScroll" }
+"#,
+    )
+    .expect("write v12 config");
+
+    let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 config");
+    config.set_drag_hold(KEY, ButtonId::Back, Some(HeldDrag::TwoFingerSwipe));
+    file.save(&config).expect("save the current schema");
+
+    let saved = fs::read_to_string(&path).expect("read saved config");
+    assert!(
+        saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")),
+        "saved header: {saved}"
+    );
+    let reloaded = Config::load_from_path(&path).expect("reload the current schema");
+    assert!(reloaded.app_settings.microphone_mute_indicator);
+    assert_eq!(
+        reloaded.app_settings.microphone_indicator_position,
+        MicrophoneIndicatorPosition::BottomLeft
+    );
+    assert!(!reloaded.flow.clipboard);
+    assert_eq!(
+        reloaded.stored_bindings(KEY),
+        BTreeMap::from([
+            (
+                ButtonId::Back,
+                Binding::DragHold(DragHoldBinding::new(
+                    Action::MouseButton6,
+                    HeldDrag::TwoFingerSwipe
+                ))
+            ),
+            (
+                ButtonId::Forward,
+                Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::Copy))
+            ),
+        ])
     );
 }
 

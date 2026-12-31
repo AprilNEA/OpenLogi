@@ -356,6 +356,7 @@ fn mouse_identity(name: &str) -> DeviceIdentity {
             m_keys: false,
             macro_record: false,
             change_host: false,
+            drag_hold: false,
             key_brightness: false,
         },
         light_capabilities: None,

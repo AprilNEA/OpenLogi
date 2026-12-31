@@ -69,7 +69,8 @@ inductive Mutex
 
 /-- One step of a request that can wait, or that lets a mutex go. -/
 inductive Op
-  /-- Wait until every earlier request for the setting on the device is gone. -/
+  /-- Wait until every earlier request for the setting on the device is gone.
+  `OpenLogi.WriteOrder.Finished.isTurn_iff` proves that the Rust code waits for exactly that. -/
   | awaitSlot (s : InOrder) (d : Device)
   /-- Take a mutex. -/
   | lock (m : Mutex Device Transport)

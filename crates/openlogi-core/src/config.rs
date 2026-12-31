@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 mod button_map;
 mod device;
+mod drag_hold;
 #[cfg(feature = "fs")]
 mod edit;
 #[cfg(feature = "fs")]
@@ -85,17 +86,16 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v12 adds `clipboard` to the `[flow]` section. A file without it loads with
-/// clipboard sync on. It also adds the microphone indicator settings, off when
-/// absent.
+/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
+/// bindings.
 ///
-/// v12 also adds the MX Creative Keypad's per-device LCD settings:
+/// v13 also adds the MX Creative Keypad's per-device LCD settings:
 /// [`DeviceConfig::key_display_brightness`], the styled faces of its LCD keys
 /// ([`DeviceConfig::key_faces`], [`DeviceConfig::per_app_key_faces`]) and the
 /// keys that show a live value ([`DeviceConfig::live_keys`]). A file without
 /// them leaves the panel as the device holds it and draws each key's action
 /// icon.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]

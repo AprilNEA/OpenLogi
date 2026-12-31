@@ -1,8 +1,9 @@
 name = "openlogi-proofs"
 defaultTargets = ["OpenLogi"]
-# Its memory grows by about 2 GB for each module: 18 GB for 9 modules. One module
-# alone (`lake lint -- OpenLogi.GlideCurve`) takes 3 GB.
 lintDriver = "batteries/runLinter"
+# One module that imports all the others: the linter loads Mathlib again for each module
+# that it gets, and keeps all of them in memory.
+lintDriverArgs = ["OpenLogi"]
 
 [leanOptions]
 pp.unicode.fun = true
@@ -20,7 +21,8 @@ name = "mathlib"
 scope = "leanprover-community"
 rev = "v4.37.1"
 
-# The glob takes in every module, so no file can be left out of the build and its checks.
+# The glob takes in every module, so no file can be left out of the build. `lake exe mk_all`
+# keeps `OpenLogi.lean`, which the linter reads, complete.
 [[lean_lib]]
 name = "OpenLogi"
-globs = ["OpenLogi.+"]
+globs = ["OpenLogi.*"]

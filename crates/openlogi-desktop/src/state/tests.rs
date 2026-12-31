@@ -54,6 +54,7 @@ pub(crate) mod device_list;
 mod device_names;
 pub(crate) mod dialpad;
 mod dpi;
+mod drag_hold;
 mod easy_switch;
 mod flow;
 pub(crate) mod fn_lock;

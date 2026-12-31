@@ -1476,6 +1476,7 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        drag_hold: false,
         key_brightness: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
@@ -1519,6 +1520,7 @@ fn tabs_follow_capabilities_not_kind() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        drag_hold: false,
         key_brightness: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
@@ -1608,6 +1610,7 @@ fn keyboard_without_asset_hides_buttons_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        drag_hold: false,
         key_brightness: false,
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
@@ -1646,6 +1649,7 @@ fn keyboard_with_buttons_shows_keys_tab() {
         m_keys: false,
         macro_record: false,
         change_host: false,
+        drag_hold: false,
         key_brightness: false,
     });
     let keyboard = record(DeviceKind::Keyboard, caps);

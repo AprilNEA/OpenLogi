@@ -19,16 +19,26 @@ use tracing::{debug, warn};
 
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {
+    /// The compositor places the surface, so it needs the margin itself.
     #[cfg(target_os = "linux")]
-    WaylandLayerShell,
+    WaylandLayerShell {
+        bottom_margin: gpui::Pixels,
+    },
     Plain,
 }
 
 impl IndicatorBackend {
-    pub(crate) fn current() -> Self {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            unused_variables,
+            reason = "only a layer-shell surface is placed by its margin"
+        )
+    )]
+    pub(crate) fn current(bottom_margin: gpui::Pixels) -> Self {
         #[cfg(target_os = "linux")]
         if placement::on_wayland() && !layer_shell_refused() {
-            return Self::WaylandLayerShell;
+            return Self::WaylandLayerShell { bottom_margin };
         }
         Self::Plain
     }
@@ -37,7 +47,9 @@ impl IndicatorBackend {
     pub(crate) fn windows(self, plain: gpui::WindowOptions) -> Vec<gpui::WindowOptions> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::WaylandLayerShell => placement::wayland_indicator_windows(plain),
+            Self::WaylandLayerShell { bottom_margin } => {
+                placement::wayland_indicator_windows(plain, bottom_margin)
+            }
             Self::Plain => vec![plain],
         }
     }

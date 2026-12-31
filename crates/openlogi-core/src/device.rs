@@ -215,6 +215,12 @@ pub struct Capabilities {
     /// the slots' names.
     #[serde(default)]
     pub change_host: bool,
+    /// Back or Forward in the device's `0x1b04` control table can be diverted
+    /// with raw-XY reporting, so a drag-hold binding can play a trackpad
+    /// swipe from the hand's motion while the pointer stays put. Appended:
+    /// crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub drag_hold: bool,
     /// The brightness of the device's display keys can be set — HID++
     /// `0x8040 BrightnessControl`, as on the MX Creative Keypad. Appended:
     /// crosses the IPC and the persisted identity.
@@ -277,6 +283,8 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            // Measured from the control table, not a feature ID.
+            drag_hold: false,
             key_brightness: ids.contains(&0x8040),
         }
     }
@@ -837,6 +845,7 @@ mod tests {
                     m_keys: false,
                     macro_record: false,
                     change_host: false,
+                    drag_hold: false,
                     key_brightness: false,
                 }),
                 settings_revision: 0,
@@ -966,6 +975,7 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                drag_hold: false,
                 key_brightness: false,
             }
         );
@@ -1000,6 +1010,7 @@ mod tests {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                drag_hold: false,
                 key_brightness: false,
             }
         );
