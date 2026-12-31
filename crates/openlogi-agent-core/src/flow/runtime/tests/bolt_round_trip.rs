@@ -344,6 +344,27 @@ async fn an_edited_layout_and_device_list_apply_without_reconnecting() {
     pair.stop().await;
 }
 
+/// The user takes the mouse out of Flow on the computer it is on its way to. It
+/// was accepted, so it still arrives, and the other computer hears of it.
+#[tokio::test]
+async fn a_mouse_taken_out_of_flow_while_it_crosses_still_arrives() {
+    let mut pair = Pair::start().await;
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+
+    let mut parts = (*pair.right.config).clone().into_parts();
+    parts.devices.retain(|device| *device.key() != key(MOUSE));
+    pair.right
+        .runtime
+        .reconfigure(Arc::new(FlowConfig::try_from(parts).unwrap()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+    // The edit applies once the mouse arrived.
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, false).await;
+    pair.stop().await;
+}
+
 /// A keyboard that sleeps while the mouse crosses cannot be switched, and it
 /// wakes on the computer it was on. It follows the mouse then, once.
 #[tokio::test]

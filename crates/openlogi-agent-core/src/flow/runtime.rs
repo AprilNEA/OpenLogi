@@ -175,16 +175,16 @@ fn spawn_links(
 }
 
 /// Where and as whom a generation listens.
-struct Binding {
-    identity: MachineIdentity,
-    address: SocketAddr,
+pub(super) struct Binding {
+    pub(super) identity: MachineIdentity,
+    pub(super) address: SocketAddr,
     /// Advertise and browse with mDNS. Tests use manual addresses only.
-    mdns: bool,
+    pub(super) mdns: bool,
     /// Open the session's pointer probe. Without it, as on Wayland or with
     /// no display, the generation still receives handoffs.
-    probe: bool,
+    pub(super) probe: bool,
     /// The clipboard to sync, unless this machine does not.
-    clipboard: Option<Arc<dyn Clipboard>>,
+    pub(super) clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 impl FlowRuntime {
@@ -206,7 +206,7 @@ impl FlowRuntime {
         )
     }
 
-    fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
+    pub(super) fn start_on(start: FlowStart, binding: Binding) -> Result<Self, FlowRuntimeError> {
         let FlowStart {
             config,
             inventory,

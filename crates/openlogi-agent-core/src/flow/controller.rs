@@ -154,7 +154,7 @@ impl FlowController {
         if supervisor.is_some() || *self.inner.stop.borrow() {
             return;
         }
-        *supervisor = Some(tokio::spawn(supervise(Arc::clone(&self.inner))));
+        *supervisor = Some(tokio::spawn(supervise(Arc::clone(&self.inner), start)));
     }
 
     /// Stop the running generation, the supervisor, and pairing, and wait
@@ -189,8 +189,13 @@ impl FlowController {
     }
 }
 
-/// Run one generation per set of connections until told to stop.
-async fn supervise(inner: Arc<Inner>) {
+/// Run one generation per set of connections until told to stop. `start` starts
+/// one, or logs why it cannot.
+async fn supervise<S, F>(inner: Arc<Inner>, start: S)
+where
+    S: Fn(Arc<Inner>, Arc<FlowConfig>) -> F,
+    F: Future<Output = Option<FlowRuntime>>,
+{
     let mut config = inner.config.subscribe();
     let mut stop = inner.stop.subscribe();
     loop {
@@ -200,7 +205,7 @@ async fn supervise(inner: Arc<Inner>) {
         let current = Arc::clone(&config.borrow_and_update());
         let wanted = current.enabled && !current.peers().is_empty();
         let runtime = if wanted {
-            start(&inner, &current).await
+            start(Arc::clone(&inner), Arc::clone(&current)).await
         } else {
             None
         };
@@ -235,9 +240,9 @@ async fn supervise(inner: Arc<Inner>) {
     publish_dormant(&inner.observable, &current);
 }
 
-async fn start(inner: &Inner, config: &Arc<FlowConfig>) -> Option<FlowRuntime> {
+async fn start(inner: Arc<Inner>, config: Arc<FlowConfig>) -> Option<FlowRuntime> {
     let started = FlowRuntime::start(FlowStart {
-        config: Arc::clone(config),
+        config: Arc::clone(&config),
         inventory: inner.inventory.subscribe(),
         observable: Arc::clone(&inner.observable),
         hardware: inner.hardware.clone(),

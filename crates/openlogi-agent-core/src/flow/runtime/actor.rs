@@ -193,7 +193,10 @@ impl Actor {
                     Some(event) => self.handle(event),
                     None => break,
                 },
-                changed = self.configs.changed() => {
+                // A device on its way here was accepted under the old
+                // configuration and has to be found in it. No crossing starts
+                // before it arrived either, so nothing waits for the new one.
+                changed = self.configs.changed(), if !self.ledger.awaits_pointer() => {
                     if changed.is_err() {
                         break;
                     }
