@@ -556,7 +556,7 @@ impl DeviceModelInfo {
     /// The string the depot `manifest.json` uses for its `modelId` field: an MX
     /// Master 4 with `extended_model_id = 0x02` and `model_ids[0] = 0xb042`
     /// resolves to `"2b042"`. Per-device configuration is keyed by
-    /// [`crate::device_order::DeviceIdentity::config_key`], not by this.
+    /// [`crate::device_order::DeviceIdentity::physical_key`], not by this.
     #[must_use]
     pub fn model_key(&self) -> String {
         format!("{:x}{:04x}", self.extended_model_id, self.model_ids[0])

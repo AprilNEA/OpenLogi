@@ -9,7 +9,7 @@ use openlogi_core::device::{
     LightCapabilities, PairedDevice, ReceiverUid, StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{
-    DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
+    DeviceIdentity as RouteIdentity, DeviceKeyParts, DeviceStableId, PhysicalDeviceKey,
 };
 use openlogi_core::hid::{
     DeviceRoute, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand, find_receiver,
@@ -449,7 +449,7 @@ pub(super) fn build_device_list(
 /// Returns the config keys of the folded slots, so a saved identity under one
 /// of them does not come back as an offline placeholder.
 fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) -> HashSet<String> {
-    let mut groups: BTreeMap<(ReceiverUid, String), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(ReceiverUid, PhysicalDeviceKey), Vec<usize>> = BTreeMap::new();
     for (index, record) in list.iter().enumerate() {
         let Some(
             DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. },
@@ -458,7 +458,8 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             continue;
         };
         let Some(identity) =
-            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id).config_key()
+            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id)
+                .physical_key()
         else {
             continue;
         };
@@ -473,7 +474,7 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             let record = &list[index];
             (
                 record.is_online(),
-                record.config_key == identity,
+                record.config_key == identity.as_str(),
                 config
                     .devices
                     .get(&record.config_key)
@@ -712,9 +713,13 @@ fn append_offline_known<'a>(
 }
 
 fn receiver_uid_of(key: &str) -> Option<ReceiverUid> {
-    key.strip_prefix("receiver:")
-        .and_then(|rest| rest.split(':').next())
-        .map(|uid| ReceiverUid::from(uid).case_folded())
+    let key = PhysicalDeviceKey::parse(key)?;
+    match key.parts() {
+        DeviceKeyParts::Route(DeviceStableId::Bolt { receiver_uid, .. }) => {
+            Some(receiver_uid.case_folded())
+        }
+        _ => None,
+    }
 }
 
 /// The entry key itself is checked for a device never adopted since Task 6:
@@ -738,17 +743,18 @@ fn entry_is_unreachable(
         .into_iter()
         .flat_map(|device| device.links.keys().map(String::as_str))
         .collect();
-    if linked_routes
-        .iter()
-        .any(|route| receiver_uid_of(route).is_none())
-    {
-        return false;
+    let mut receiver_uids = Vec::new();
+    for route in linked_routes {
+        let Some(uid) = receiver_uid_of(route) else {
+            return false;
+        };
+        receiver_uids.push(uid);
     }
-    let mut receiver_uids = std::iter::once(key)
-        .chain(linked_routes)
-        .filter_map(receiver_uid_of)
-        .peekable();
-    receiver_uids.peek().is_some() && receiver_uids.all(|uid| !present_receivers.contains(&uid))
+    receiver_uids.extend(receiver_uid_of(key));
+    !receiver_uids.is_empty()
+        && receiver_uids
+            .iter()
+            .all(|uid| !present_receivers.contains(uid))
 }
 
 /// Suppresses legacy same-model duplicate cards without conflating physical
