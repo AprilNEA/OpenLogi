@@ -1,4 +1,5 @@
-//! What the online standalone lights report about themselves.
+//! The online standalone lights: what they report about themselves, their
+//! camera-linked power, and the writes a config change causes.
 //!
 //! A light reached over HID++ `0x1990` is watched by
 //! [`crate::watchers::light`]. Its state is published for the GUI, and a
@@ -7,15 +8,20 @@
 //! such a change the new setting, so a reconnect or an unrelated save must
 //! not undo it.
 
-use openlogi_core::config::{Config, ConfigRevision};
-use openlogi_core::device::{ChangedOnLight, LightState};
+use std::collections::HashMap;
+
+use openlogi_core::config::{Config, ConfigRevision, LightSettings};
+use openlogi_core::device::{ChangedOnLight, LightCapabilities, LightState};
 use openlogi_core::hid::WriteError;
-use openlogi_hid::{DeviceRoute, LightChange, LightCommand, LightControls, litra_model_for_route};
+use openlogi_hid::{
+    DeviceRoute, LightChange, LightCommand, LightControls, commands_for_light_settings,
+    litra_model_for_route,
+};
 use openlogi_ipc::{ChosenLight, ObservedLight, SavedConfig};
 use tokio::sync::Mutex;
 use tracing::{debug, info, warn};
 
-use super::Orchestrator;
+use super::{AgentDevice, Orchestrator};
 use crate::hardware::HardwareContext;
 use crate::watchers::light::WatchedLight;
 
@@ -36,6 +42,13 @@ pub struct TakenLightChange {
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "settle the write with `light_written` or `light_write_failed`"]
 pub struct LightWriteClaim(u64);
+
+#[derive(Debug, PartialEq)]
+pub(super) struct LightWrite {
+    pub(super) route: DeviceRoute,
+    pub(super) light: LightSettings,
+    pub(super) capabilities: LightCapabilities,
+}
 
 impl Orchestrator {
     pub(super) fn watched_lights(&self) -> Vec<WatchedLight> {
@@ -213,6 +226,120 @@ impl Orchestrator {
         self.online_lights()
             .find(|(_, light_route, _)| *light_route == route)
             .map(|(dev, _, _)| dev.config_key.clone())
+    }
+
+    /// Only effective power is transient; persisted manual power and the remaining
+    /// light settings are unchanged.
+    pub fn set_camera_active(&mut self, active: bool) {
+        if self.camera_active == Some(active) {
+            return;
+        }
+        let previous = self.camera_active;
+        self.camera_active = Some(active);
+        self.observable.set_camera_active(active);
+        self.manual_light_overrides.clear();
+        let mut applied = 0;
+        for dev in self
+            .devices
+            .iter()
+            .filter(|dev| dev.online && dev.route.is_some())
+        {
+            let (Some(capabilities), Some(mut light)) = (
+                dev.light_capabilities,
+                self.config
+                    .light(&dev.config_key)
+                    .filter(|light| light.auto_camera),
+            ) else {
+                continue;
+            };
+            light.enabled = active;
+            self.shared
+                .hardware
+                .set_light_in_background(dev.route.clone(), &light, capabilities);
+            applied += 1;
+        }
+        info!(previous = ?previous, active, lights = applied, "applied camera-linked light state");
+    }
+
+    pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
+        let mut light = self.config.light(key)?;
+        if let Some(changed) = self.lights_changed_on_light.get(key) {
+            light.apply_changes_on_light(*changed);
+        }
+        if light.auto_camera {
+            if let Some(override_enabled) = self.manual_light_overrides.get(key) {
+                light.enabled = *override_enabled;
+            } else if let Some(active) = self.camera_active {
+                light.enabled = active;
+            }
+        }
+        Some(light)
+    }
+
+    /// The IPC write can race the config reload that first enabled camera
+    /// automation, so route/capability identity—not the possibly-stale config
+    /// bit—is the acceptance condition.
+    pub fn set_manual_light_power(&mut self, route: &DeviceRoute, enabled: bool) -> bool {
+        let Some(device) = self.devices.iter().find(|device| {
+            device.route.as_ref() == Some(route) && device.light_capabilities.is_some()
+        }) else {
+            return false;
+        };
+        self.manual_light_overrides
+            .insert(device.config_key.clone(), enabled);
+        true
+    }
+
+    pub(super) fn write_lights(&self, writes: Vec<LightWrite>) {
+        for write in writes {
+            self.shared.hardware.set_light_in_background(
+                Some(write.route),
+                &write.light,
+                write.capabilities,
+            );
+        }
+    }
+
+    pub(super) fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
+        self.online_lights()
+            .filter_map(|(dev, _, _)| {
+                let light = self.effective_light_settings(&dev.config_key)?;
+                Some((dev.config_key.clone(), light))
+            })
+            .collect()
+    }
+
+    /// Only a light whose effective settings now send other commands is written, so
+    /// an unrelated save never undoes a change made on the light itself — the same
+    /// rule as [`Self::apply_changed_fn_locks`]. A flipped camera policy or a
+    /// dropped manual override changes the effective power, so it is written too.
+    pub(super) fn changed_lights(
+        &self,
+        previous: &HashMap<String, LightSettings>,
+    ) -> Vec<LightWrite> {
+        self.online_lights()
+            .filter_map(|(dev, route, capabilities)| {
+                let light = self.effective_light_settings(&dev.config_key)?;
+                let unchanged = previous.get(&dev.config_key).is_some_and(|before| {
+                    commands_for_light_settings(*before, capabilities)
+                        == commands_for_light_settings(light, capabilities)
+                });
+                (!unchanged).then(|| LightWrite {
+                    route: route.clone(),
+                    light,
+                    capabilities,
+                })
+            })
+            .collect()
+    }
+
+    fn online_lights(
+        &self,
+    ) -> impl Iterator<Item = (&AgentDevice, &DeviceRoute, LightCapabilities)> {
+        self.devices
+            .iter()
+            .filter(|dev| dev.online)
+            .filter_map(|dev| Some((dev, dev.route.as_ref()?, dev.light_capabilities?)))
     }
 }
 
