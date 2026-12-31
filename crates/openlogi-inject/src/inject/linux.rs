@@ -24,7 +24,7 @@ use openlogi_core::binding::{
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldKey, HeldOutput, KeyPhase, QuantizedScroll, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, MouseEdge, QuantizedScroll, ScrollQuantizer};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -45,6 +45,7 @@ pub(super) fn execute(action: &Action) {
         // Extra mouse buttons: BTN_SIDE/BTN_EXTRA are the evdev side
         // buttons ("back"/"forward") browsers handle natively.
         Effect::Click(button) => super::click_mouse(button),
+        Effect::AdvancedClick(click) => super::advanced_click(click),
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
@@ -695,10 +696,50 @@ fn held_key_events(keys: &[KeyCode], phase: KeyPhase) -> Vec<InputEvent> {
     events
 }
 
-/// Post one isolated edge of `button` in its own SYN frame. A held button
-/// posts its two edges apart; a one-shot click posts them back to back.
-pub(super) fn post_mouse_edge(button: MouseButton, phase: KeyPhase) {
-    emit(&mouse_edge_events(button, phase));
+/// The pause between the clicks of a burst.
+///
+/// libinput debounces buttons: a press that follows a release within its
+/// 25 ms bounce timeout is dropped with that release, which would merge a
+/// double click into one long click. Desktop double-click timeouts start at
+/// 400 ms, so a burst at this pace still counts as one gesture.
+const CLICK_GAP: Duration = Duration::from_millis(40);
+
+/// The clock a click burst waits on and the sink its edges go to.
+trait ClickOutput {
+    fn sleep(&mut self, duration: Duration);
+    fn post(&mut self, edge: MouseEdge);
+}
+
+struct LiveClickOutput;
+
+impl ClickOutput for LiveClickOutput {
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    fn post(&mut self, edge: MouseEdge) {
+        let (button, phase) = match edge {
+            MouseEdge::Down(button) => (button, KeyPhase::Down),
+            MouseEdge::Up(button) => (button, KeyPhase::Up),
+        };
+        emit(&mouse_edge_events(button, phase));
+    }
+}
+
+/// Post `edges`, each in its own SYN frame. A held button posts its two edges
+/// apart; a one-shot click posts them back to back, and a press that follows
+/// another click's release waits [`CLICK_GAP`].
+pub(super) fn post_mouse_edges(edges: &[MouseEdge]) {
+    pace_mouse_edges(edges, &mut LiveClickOutput);
+}
+
+fn pace_mouse_edges(edges: &[MouseEdge], out: &mut impl ClickOutput) {
+    for (index, &edge) in edges.iter().enumerate() {
+        if index > 0 && matches!(edge, MouseEdge::Down(_)) {
+            out.sleep(CLICK_GAP);
+        }
+        out.post(edge);
+    }
 }
 
 fn mouse_edge_events(button: MouseButton, phase: KeyPhase) -> Vec<InputEvent> {
@@ -1721,16 +1762,64 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus, ScrollOutput, Spawn,
-        action_scroll, capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, hid_usage_to_linux, hyprland_helper,
-        hyprland_lock_fallback_chord, hyprland_lock_helper, hyprland_session_from_signature,
-        is_executable, key_ev, key_phase_events, launch_entry_with, launch_program,
-        modifiers_to_keycodes, mouse_edge_events, on_path, pick_player, rel_ev,
-        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
-        unheld_modifiers, wait_with_retry,
+        CLICK_GAP, ClickOutput, HELPER_PREFIXES, KEY_CAPABILITIES, Launch, MediaQueue, MprisBus,
+        ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
+        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, hid_usage_to_linux,
+        hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
+        hyprland_session_from_signature, is_executable, key_ev, key_phase_events,
+        launch_entry_with, launch_program, modifiers_to_keycodes, mouse_edge_events, on_path,
+        pace_mouse_edges, pick_player, rel_ev, resolve_allowlisted_under, scroll_events,
+        spawn_first, syn, try_mpris_command, unheld_modifiers, wait_with_retry,
     };
-    use crate::inject::{HeldChordKind, HeldOutput, KeyPhase};
+    use crate::inject::{HeldChordKind, HeldOutput, KeyPhase, MouseEdge};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Paced {
+        Slept(std::time::Duration),
+        Posted(MouseEdge),
+    }
+
+    #[derive(Default)]
+    struct FakeClickOutput(Vec<Paced>);
+
+    impl ClickOutput for FakeClickOutput {
+        fn sleep(&mut self, duration: std::time::Duration) {
+            self.0.push(Paced::Slept(duration));
+        }
+
+        fn post(&mut self, edge: MouseEdge) {
+            self.0.push(Paced::Posted(edge));
+        }
+    }
+
+    /// One click has no pause, and every later press waits out libinput's
+    /// debounce once.
+    #[test]
+    fn linux_click_burst_pacing() {
+        let down = MouseEdge::Down(MouseButton::Left);
+        let up = MouseEdge::Up(MouseButton::Left);
+        let paced = |count| {
+            let mut out = FakeClickOutput::default();
+            pace_mouse_edges(&[down, up].repeat(count), &mut out);
+            out.0
+        };
+
+        assert_eq!(CLICK_GAP, std::time::Duration::from_millis(40));
+        assert_eq!(paced(1), [Paced::Posted(down), Paced::Posted(up)]);
+        assert_eq!(
+            paced(3),
+            [
+                Paced::Posted(down),
+                Paced::Posted(up),
+                Paced::Slept(CLICK_GAP),
+                Paced::Posted(down),
+                Paced::Posted(up),
+                Paced::Slept(CLICK_GAP),
+                Paced::Posted(down),
+                Paced::Posted(up),
+            ]
+        );
+    }
 
     /// A held button is one edge per frame, so the release can come later. The
     /// kernel drops a code the device never registered, so check that too.

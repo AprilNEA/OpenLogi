@@ -10,7 +10,8 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, ClickButton, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction,
+    Shortcut,
 };
 
 use super::{HeldKey, HeldModifiers, KeyPhase};
@@ -114,6 +115,7 @@ pub(super) fn execute(action: &Action) {
         // MiddleClick). A button left on its own native click never reaches
         // this — the hook passes it straight through to the OS.
         Effect::Click(button) => dispatch_click(button),
+        Effect::AdvancedClick(click) => super::advanced_click(click),
         Effect::Shortcut(shortcut) if MENU_SHORTCUTS.contains(&shortcut) => {
             press_menu_shortcut(&combo(shortcut));
         }
@@ -301,26 +303,163 @@ fn nx_key(key: MediaKey) -> i32 {
 /// (the tap never owns the primary buttons), and a `MiddleClick` is left
 /// alone unless the user has *also* remapped the middle button.
 fn post_click(button: CGMouseButton) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for click");
+    post_click_burst(button, 1, &[], HeldModifiers::default());
+}
+
+/// Post `count` clicks of `button` at the cursor location with `keys` pressed
+/// around them, starting from the `held` synthetic modifiers and ending there.
+pub(super) fn advanced_click(
+    button: ClickButton,
+    count: u8,
+    keys: &[HeldKey],
+    held: HeldModifiers,
+) {
+    let button = match button {
+        ClickButton::Left => CGMouseButton::Left,
+        ClickButton::Right => CGMouseButton::Right,
+        ClickButton::Middle => CGMouseButton::Center,
+    };
+    post_click_burst(button, count, keys, held);
+}
+
+/// Build every event of the burst, then post them. A burst with an event that
+/// cannot be built posts nothing, so it leaves no button or modifier down.
+fn post_click_burst(button: CGMouseButton, count: u8, keys: &[HeldKey], held: HeldModifiers) {
+    let events =
+        LiveBurst::new(button).and_then(|mut build| burst_events(count, keys, held, &mut build));
+    let Some(events) = events else {
+        tracing::warn!("a click event could not be built — nothing posted");
         return;
     };
-    // A fresh event reports the current pointer location; mouse events need
-    // an explicit position or they land at (0, 0).
-    let location =
-        CGEvent::new(src.clone()).map_or_else(|()| CGPoint::new(0., 0.), |e| e.location());
-    let (down, up) = match button {
-        CGMouseButton::Left => (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp),
-        CGMouseButton::Right => (CGEventType::RightMouseDown, CGEventType::RightMouseUp),
-        CGMouseButton::Center => (CGEventType::OtherMouseDown, CGEventType::OtherMouseUp),
-    };
-    for (kind, phase) in [(down, "down"), (up, "up")] {
-        if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, button) {
-            tag_synthetic(&ev);
-            ev.post(CGEventTapLocation::HID);
-        } else {
-            tracing::warn!(phase, "CGEvent::new_mouse_event failed");
+    for event in events {
+        event.post();
+    }
+}
+
+/// Builds the events of a click burst without posting them.
+trait BuildBurst {
+    type Event;
+    /// One edge of the modifier key `vk`.
+    fn key(&mut self, vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<Self::Event>;
+    /// One edge of the `click_state`th click, with `flags` added to the flags
+    /// the event already carries.
+    fn mouse(
+        &mut self,
+        phase: KeyPhase,
+        click_state: i64,
+        flags: CGEventFlags,
+    ) -> Option<Self::Event>;
+}
+
+/// The modifier downs, `count` down + up pairs, and the modifier ups in
+/// reverse, or `None` when any of them cannot be built.
+///
+/// AppKit takes an event's click count from its click state, not from the
+/// time between clicks, so the `n`th pair carries click state `n`. A real
+/// single click carries click state 1 as well.
+fn burst_events<B: BuildBurst>(
+    count: u8,
+    keys: &[HeldKey],
+    held: HeldModifiers,
+    build: &mut B,
+) -> Option<Vec<B::Event>> {
+    let mut modifiers = held;
+    let mut events = Vec::with_capacity(2 * (keys.len() + usize::from(count)));
+    for &key in keys {
+        let (vk, flags) = held_key_event(key, KeyPhase::Down, &mut modifiers)?;
+        events.push(build.key(vk, flags, KeyPhase::Down)?);
+    }
+    let flags = held_modifier_flags(modifiers);
+    for click_state in 1..=i64::from(count) {
+        for phase in [KeyPhase::Down, KeyPhase::Up] {
+            events.push(build.mouse(phase, click_state, flags)?);
         }
+    }
+    for &key in keys.iter().rev() {
+        let (vk, flags) = held_key_event(key, KeyPhase::Up, &mut modifiers)?;
+        events.push(build.key(vk, flags, KeyPhase::Up)?);
+    }
+    debug_assert_eq!(modifiers, held);
+    Some(events)
+}
+
+/// One built event of a click burst.
+enum BurstEvent {
+    /// A modifier edge. The virtual HID keyboard carries it when it can, and
+    /// `event` is the fallback.
+    Key {
+        vk: u16,
+        phase: KeyPhase,
+        event: CGEvent,
+    },
+    Mouse(CGEvent),
+}
+
+impl BurstEvent {
+    fn post(self) {
+        match self {
+            Self::Key { vk, phase, event } => {
+                if !virtual_keyboard::edge(vk, phase) {
+                    post_synthetic_keyboard_cg_event(&event);
+                }
+            }
+            Self::Mouse(event) => event.post(CGEventTapLocation::HID),
+        }
+    }
+}
+
+/// Builds the `CGEvent`s of a burst of `button` at the cursor location.
+struct LiveBurst {
+    src: CGEventSource,
+    location: CGPoint,
+    button: CGMouseButton,
+}
+
+impl LiveBurst {
+    fn new(button: CGMouseButton) -> Option<Self> {
+        let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()?;
+        // A fresh event reports the current pointer location; mouse events need
+        // an explicit position or they land at (0, 0).
+        let location =
+            CGEvent::new(src.clone()).map_or_else(|()| CGPoint::new(0., 0.), |e| e.location());
+        Some(Self {
+            src,
+            location,
+            button,
+        })
+    }
+}
+
+impl BuildBurst for LiveBurst {
+    type Event = BurstEvent;
+
+    fn key(&mut self, vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<BurstEvent> {
+        key_event(vk, flags, phase).map(|event| BurstEvent::Key { vk, phase, event })
+    }
+
+    fn mouse(
+        &mut self,
+        phase: KeyPhase,
+        click_state: i64,
+        flags: CGEventFlags,
+    ) -> Option<BurstEvent> {
+        let (down, up) = match self.button {
+            CGMouseButton::Left => (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp),
+            CGMouseButton::Right => (CGEventType::RightMouseDown, CGEventType::RightMouseUp),
+            CGMouseButton::Center => (CGEventType::OtherMouseDown, CGEventType::OtherMouseUp),
+        };
+        let kind = match phase {
+            KeyPhase::Down => down,
+            KeyPhase::Up => up,
+        };
+        let event =
+            CGEvent::new_mouse_event(self.src.clone(), kind, self.location, self.button).ok()?;
+        event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, click_state);
+        if !flags.is_empty() {
+            event.set_flags(event.get_flags() | flags);
+        }
+        tag_synthetic(&event);
+        Some(BurstEvent::Mouse(event))
     }
 }
 

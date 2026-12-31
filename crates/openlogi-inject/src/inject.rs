@@ -14,7 +14,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use openlogi_core::binding::{KeyboardUsage, Modifiers};
+use openlogi_core::binding::{AdvancedClick, KeyboardUsage, Modifiers};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
 use openlogi_core::scroll::ScrollDelta;
@@ -330,6 +330,37 @@ fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
         keys.push(HeldKey::Super);
     }
     keys
+}
+
+/// Post `click`'s clicks with its modifiers held around them, under the lock
+/// that orders held-chord edges.
+///
+/// A modifier that is already down gets neither edge: a held chord owns it,
+/// or, where the platform can tell, the user holds it on the keyboard, and
+/// the up edge would release it early (#2413). The lock stays held for the
+/// whole burst, so no hold starts or ends between the modifier edges and the
+/// clicks.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn advanced_click(click: AdvancedClick) {
+    let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut modifiers = held_keys_for_modifiers(click.held_modifiers());
+    modifiers.retain(|key| !output.owners.contains_key(key));
+    let count = click.count.get();
+    cfg_select! {
+        target_os = "macos" => {
+            macos::advanced_click(click.button, count, &modifiers, output.modifiers());
+        }
+        _ => {
+            #[cfg(target_os = "windows")]
+            {
+                let down = windows::held_modifiers_down(&output);
+                modifiers.retain(|key| !down.contains(key));
+            }
+            click_burst(MouseButton::from(click.button), count, |phase| {
+                platform::hold_keys(&modifiers, phase);
+            });
+        }
+    }
 }
 
 /// A shortcut-table entry, parsed once into the chord it names. The tables are
@@ -824,9 +855,10 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
         KeyPhase::Down => MouseEdge::Down(button),
         KeyPhase::Up => MouseEdge::Up(button),
     };
-    let _ = with_mouse_owners(|owners| {
-        let sent = owners.transition(edge);
-        ((), sent.into_iter().collect())
+    let _ = with_mouse_owners(|owners, post| {
+        if let Some(edge) = owners.transition(edge) {
+            post(&[edge]);
+        }
     });
 }
 
@@ -846,14 +878,28 @@ fn mouse_hold_transition(button: MouseButton, phase: KeyPhase) {
     )
 )]
 pub(super) fn click_mouse(button: MouseButton) {
-    let _ = with_mouse_owners(|owners| {
-        let edges = owners.click(button).into_iter().flatten().collect();
-        ((), edges)
+    click_burst(button, 1, |_| {});
+}
+
+/// Post `count` one-shot clicks of `button` in a row, with `hold` called for
+/// the edges of whatever is held around them.
+///
+/// Nothing is posted while an owner holds `button`, and `hold` is not called
+/// either: a modifier tapped alone acts on its own, as Alt focuses the menu bar
+/// and Super opens the launcher. The check, both `hold` calls, and the clicks
+/// share one lock, so no hold can start between them.
+fn click_burst(button: MouseButton, count: u8, hold: impl Fn(KeyPhase)) {
+    let _ = with_mouse_owners(|owners, post| {
+        if let Some(click) = owners.click(button) {
+            hold(KeyPhase::Down);
+            post(&click.repeat(usize::from(count)));
+            hold(KeyPhase::Up);
+        }
     });
 }
 
-/// Run `body` against the mouse-owner map and post the edges it returns
-/// before releasing that map.
+/// Run `body` against the mouse-owner map, with the sender for the edges it
+/// posts. The map stays locked until `body` returns.
 #[cfg_attr(
     any(target_os = "linux", target_os = "windows"),
     expect(
@@ -862,54 +908,25 @@ pub(super) fn click_mouse(button: MouseButton) {
     )
 )]
 fn with_mouse_owners<R>(
-    body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
+    body: impl FnOnce(&mut MouseButtonOwners, &mut dyn FnMut(&[MouseEdge])) -> R,
 ) -> Option<R> {
     if let Some(session) = MOUSE_SESSION.with(|cell| cell.borrow().clone()) {
         let mut session = session.borrow_mut();
-        let (result, edges) = body(&mut session.owners);
-        session.edges.extend(edges);
-        Some(result)
+        let MouseSession { owners, edges } = &mut *session;
+        Some(body(owners, &mut |posted| edges.extend_from_slice(posted)))
     } else {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            Some(apply_mouse_owners(body))
+            let mut owners = HELD_MOUSE_BUTTONS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            Some(body(&mut owners, &mut platform::post_mouse_edges))
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            apply_mouse_owners(body)
+            None
         }
     }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn apply_mouse_owners<R>(body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>)) -> R {
-    let mut owners = HELD_MOUSE_BUTTONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let (result, edges) = body(&mut owners);
-    for edge in edges {
-        emit_mouse_edge(edge);
-    }
-    result
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-fn apply_mouse_owners<R>(
-    _body: impl FnOnce(&mut MouseButtonOwners) -> (R, Vec<MouseEdge>),
-) -> Option<R> {
-    None
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn emit_mouse_edge(edge: MouseEdge) {
-    let (button, phase) = match edge {
-        MouseEdge::Down(button) => (button, KeyPhase::Down),
-        MouseEdge::Up(button) => (button, KeyPhase::Up),
-    };
-    #[cfg(target_os = "linux")]
-    linux::post_mouse_edge(button, phase);
-    #[cfg(target_os = "windows")]
-    windows::post_mouse_edge(button, phase);
 }
 
 /// Run `post` with the synthetic modifiers held chords keep down, under the
@@ -1198,6 +1215,8 @@ fn hid_usage_to_windows(usage: u8) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use openlogi_core::scroll::ScrollDelta;
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -1205,7 +1224,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     use super::{HeldChordKind, HeldKey, HeldOutput, HoldTransition};
-    use super::{MouseButton, QuantizedScroll, ScrollQuantizer};
+    use super::{KeyPhase, MouseButton, QuantizedScroll, ScrollQuantizer};
 
     /// Synthetic high-resolution input: eight eighth-ticks must total exactly
     /// one Windows/Linux wheel detent (120 raw units). This is deterministic
@@ -2033,6 +2052,67 @@ mod tests {
             super::MouseEdge::Up(MouseButton::Middle),
             "reverting the check always posts an up that ends the drag"
         );
+    }
+
+    /// A burst repeats the whole down/up pair, which the OS counts as one
+    /// double or triple click, inside whatever is held around it.
+    #[test]
+    fn a_click_burst_posts_every_pair_between_the_hold_edges() {
+        let recorder = super::record_mouse_edges();
+        let holds = RefCell::new(Vec::new());
+
+        super::click_burst(MouseButton::Left, 2, |phase| {
+            holds.borrow_mut().push(phase);
+        });
+
+        assert_eq!(
+            recorder.edges(),
+            [
+                super::MouseEdge::Down(MouseButton::Left),
+                super::MouseEdge::Up(MouseButton::Left),
+            ]
+            .repeat(2)
+        );
+        assert_eq!(holds.into_inner(), [KeyPhase::Down, KeyPhase::Up]);
+    }
+
+    /// A double click bound to one button must not end a drag another button
+    /// holds with the same mouse button, nor tap its modifiers alone.
+    #[test]
+    fn a_click_burst_posts_nothing_while_an_owner_holds_the_button() {
+        let recorder = super::record_mouse_edges();
+        let _held = super::press_mouse_hold(MouseButton::Left).expect("held output");
+
+        super::click_burst(MouseButton::Left, 2, |phase| {
+            panic!("{phase:?} edge of a modifier around no click");
+        });
+
+        assert_eq!(
+            recorder.edges(),
+            vec![super::MouseEdge::Down(MouseButton::Left)]
+        );
+    }
+
+    /// A mouse hold that started between the ownership check and the clicks
+    /// would skip the clicks and leave the modifiers tapped alone. The owner
+    /// map stays locked through both modifier edges, so none can.
+    #[test]
+    fn advanced_click_racing_mouse_hold_never_taps_modifiers_alone() {
+        let _recorder = super::record_mouse_edges();
+        let calls = Cell::new(0);
+
+        super::click_burst(MouseButton::Left, 2, |phase| {
+            calls.set(calls.get() + 1);
+            let session = super::MOUSE_SESSION
+                .with(|cell| cell.borrow().clone())
+                .expect("the recorder is installed");
+            assert!(
+                session.try_borrow_mut().is_err(),
+                "a hold could start at the {phase:?} edge"
+            );
+        });
+
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

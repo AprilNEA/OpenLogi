@@ -1455,6 +1455,26 @@ fn pointer_speed_and_precision_mode() {
     assert_wire(&Action::TogglePrecisionMode, "36");
 }
 
+/// An advanced click: the button and count as variant indexes, then the
+/// optional modifiers as the same bits a `KeyCombo` carries.
+#[test]
+fn advanced_click() {
+    use openlogi_core::binding::{Action, AdvancedClick, ClickButton, ClickCount};
+    let click = AdvancedClick {
+        button: ClickButton::Right,
+        count: ClickCount::Triple,
+        modifiers: Some("Cmd+Shift".parse().expect("valid modifiers")),
+    };
+    // Appended after `EasySwitchChannel3` (`40`), so every earlier index is
+    // unchanged.
+    assert_wire(&Action::AdvancedClick(click), "4101020103");
+    let plain = AdvancedClick {
+        modifiers: None,
+        ..click
+    };
+    assert_wire(&Action::AdvancedClick(plain), "41010200");
+}
+
 /// The press force of a force-sensing button (the MX Master 4's Haptic Sense
 /// Panel): raw device values as varints, all of them past one byte.
 #[test]

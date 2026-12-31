@@ -4,9 +4,9 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, clear_posted_cg_events, combo,
-    held_key_event, hid_usage_to_macos, key_event, post_key, take_posted_cg_events, text_events,
-    typed_text_key, virtual_keyboard,
+    BuildBurst, HELD_KEY_PRESSES, LOCK_SCREEN_CHORD, TYPED_TEXT_KEYS, burst_events,
+    clear_posted_cg_events, combo, held_key_event, hid_usage_to_macos, key_event, post_key,
+    take_posted_cg_events, text_events, typed_text_key, virtual_keyboard,
 };
 use crate::inject::{HeldKey, HeldModifiers, KeyPhase, parse_shortcut};
 
@@ -204,5 +204,85 @@ fn keypad_events_keep_their_identity_on_both_edges() {
             let event = key_event(vk, modifiers, phase).expect("a keyboard event");
             assert_eq!(event.get_flags(), modifiers, "keycode {vk:#04x}");
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Built {
+    Key(u16, KeyPhase, CGEventFlags),
+    Mouse(KeyPhase, i64, CGEventFlags),
+}
+
+/// Builds burst events until the `fail_at`th, which cannot be built.
+struct FakeBurst {
+    built: usize,
+    fail_at: Option<usize>,
+}
+
+impl FakeBurst {
+    fn build(&mut self, event: Built) -> Option<Built> {
+        let index = self.built;
+        self.built += 1;
+        (self.fail_at != Some(index)).then_some(event)
+    }
+}
+
+impl BuildBurst for FakeBurst {
+    type Event = Built;
+
+    fn key(&mut self, vk: u16, flags: CGEventFlags, phase: KeyPhase) -> Option<Built> {
+        self.build(Built::Key(vk, phase, flags))
+    }
+
+    fn mouse(&mut self, phase: KeyPhase, click_state: i64, flags: CGEventFlags) -> Option<Built> {
+        self.build(Built::Mouse(phase, click_state, flags))
+    }
+}
+
+/// A double click with Command and Shift pressed around it, while a held chord
+/// already keeps Control down.
+fn command_shift_double_click(fail_at: Option<usize>) -> Option<Vec<Built>> {
+    let mut held = HeldModifiers::default();
+    held.set(HeldKey::Control, true);
+    burst_events(
+        2,
+        &[HeldKey::Command, HeldKey::Shift],
+        held,
+        &mut FakeBurst { built: 0, fail_at },
+    )
+}
+
+#[test]
+fn advanced_click_builds_counted_clicks_inside_its_modifiers() {
+    const COMMAND_VK: u16 = 0x37;
+    const SHIFT_VK: u16 = 0x38;
+    let command = CONTROL | CGEventFlags::CGEventFlagCommand;
+    let both = command | CGEventFlags::CGEventFlagShift;
+
+    assert_eq!(
+        command_shift_double_click(None),
+        Some(vec![
+            Built::Key(COMMAND_VK, KeyPhase::Down, command),
+            Built::Key(SHIFT_VK, KeyPhase::Down, both),
+            Built::Mouse(KeyPhase::Down, 1, both),
+            Built::Mouse(KeyPhase::Up, 1, both),
+            Built::Mouse(KeyPhase::Down, 2, both),
+            Built::Mouse(KeyPhase::Up, 2, both),
+            Built::Key(SHIFT_VK, KeyPhase::Up, command),
+            Built::Key(COMMAND_VK, KeyPhase::Up, CONTROL),
+        ])
+    );
+}
+
+/// The burst is posted only once it is whole, so an event that cannot be
+/// built, whichever it is, leaves no button or modifier down.
+#[test]
+fn advanced_click_build_failure_posts_nothing() {
+    for fail_at in 0..8 {
+        assert_eq!(
+            command_shift_double_click(Some(fail_at)),
+            None,
+            "event {fail_at} could not be built"
+        );
     }
 }
