@@ -776,6 +776,102 @@ mod tests {
         answered.elapsed()
     }
 
+    /// Both answers wait when the link goes: one for the read in flight, one for
+    /// the read after it. The next connection answers neither of them again.
+    #[tokio::test(start_paused = true)]
+    async fn losing_connection_settles_answers_of_this_read_and_the_next_once() {
+        let mut waiting = two_answers_waiting().await;
+        let (next_client, mut next_reads) = agent_with_held_reads();
+
+        waiting.owner.lose(Instant::now(), &waiting.update_tx).await;
+        let on_the_loss = delivered(&mut waiting.updates);
+        waiting.owner.lose(Instant::now(), &waiting.update_tx).await;
+        waiting.owner.connect_client(next_client);
+        let next_read = begun_read(&mut waiting.owner, &mut next_reads).await;
+        let _ = next_read.send(());
+        publish_next_state(&mut waiting.owner, &waiting.update_tx).await;
+        waiting.owner.lose(Instant::now(), &waiting.update_tx).await;
+
+        assert_eq!(
+            on_the_loss,
+            [
+                Delivered::Unavailable(waiting.first),
+                Delivered::Unavailable(waiting.second)
+            ]
+        );
+        assert_eq!(delivered(&mut waiting.updates), [Delivered::State]);
+    }
+
+    /// A pairing command reads the state again. That read is newer than every
+    /// answer so far, so none of them needs one more.
+    #[tokio::test(start_paused = true)]
+    async fn a_pairing_refresh_settles_every_microphone_answer_before_it() {
+        let mut waiting = two_answers_waiting().await;
+
+        waiting.owner.refresh_state();
+        let after_pairing = begun_read(&mut waiting.owner, &mut waiting.reads).await;
+        let _ = after_pairing.send(());
+        publish_next_state(&mut waiting.owner, &waiting.update_tx).await;
+
+        assert_eq!(
+            delivered(&mut waiting.updates),
+            [
+                Delivered::State,
+                Delivered::Answered(waiting.first),
+                Delivered::Answered(waiting.second)
+            ]
+        );
+    }
+
+    /// Once its answers are settled, the link waits for news. It does not hand
+    /// over the state that the GUI already shows.
+    #[tokio::test(start_paused = true)]
+    async fn a_settled_microphone_answer_does_not_publish_the_same_state_again() {
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (client, mut reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+        let _before_the_write = begun_read(&mut owner, &mut reads).await;
+        let first = answer_microphone_write(&mut owner, &update_tx).await;
+        let after_the_write = begun_read(&mut owner, &mut reads).await;
+        let _ = after_the_write.send(());
+        publish_next_state(&mut owner, &update_tx).await;
+
+        let unchanged = begun_read(&mut owner, &mut reads).await;
+        let _ = unchanged.send(());
+        let observed = bounded("the unchanged state", owner.next_event()).await;
+
+        assert!(matches!(observed, ConnectionEvent::Observed(Ok(None))));
+        assert_eq!(
+            delivered(&mut updates),
+            [Delivered::State, Delivered::Answered(first)]
+        );
+    }
+
+    /// A microphone answer from a retired connection says nothing about the
+    /// agent behind the next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_replacement_connection_never_holds_a_retired_microphone_answer() {
+        let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let (client, _reads) = agent_with_held_reads();
+        let (next_client, mut next_reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+        let (retired, delivery) = microphone_reply(&mut owner, WriteId::next(), &update_tx).await;
+        owner.lose(Instant::now(), &update_tx).await;
+        owner.connect_client(next_client);
+
+        let verdict = owner
+            .accept_reply(retired, delivery, &update_tx, Instant::now())
+            .await;
+        let next_read = begun_read(&mut owner, &mut next_reads).await;
+        let _ = next_read.send(());
+        publish_next_state(&mut owner, &update_tx).await;
+
+        assert_eq!(verdict, ReplyVerdict::DiscardedStale);
+        assert_eq!(delivered(&mut updates), [Delivered::State]);
+    }
+
     /// The window is gone, so neither the state nor the answer behind it can
     /// arrive. The log says so, and nothing is answered a second time.
     #[tokio::test(start_paused = true)]
@@ -800,6 +896,38 @@ mod tests {
             "{log}"
         );
         assert!(delivered(&mut reopened).is_empty(), "it was settled before");
+    }
+
+    struct TwoAnswersWaiting {
+        owner: ConnectionOwner,
+        reads: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+        update_tx: UpdateSender,
+        updates: mpsc::UnboundedReceiver<GuiUpdate>,
+        first: WriteId,
+        second: WriteId,
+        _read_in_flight: oneshot::Sender<()>,
+    }
+
+    /// The read in flight was begun after the first write was answered, and
+    /// before the second was.
+    async fn two_answers_waiting() -> TwoAnswersWaiting {
+        let (update_tx, updates) = mpsc::unbounded_channel();
+        let (client, mut reads) = agent_with_held_reads();
+        let mut owner = ConnectionOwner::cold(Instant::now());
+        owner.connect_client(client);
+        let _before_the_writes = begun_read(&mut owner, &mut reads).await;
+        let first = answer_microphone_write(&mut owner, &update_tx).await;
+        let read_in_flight = begun_read(&mut owner, &mut reads).await;
+        let second = answer_microphone_write(&mut owner, &update_tx).await;
+        TwoAnswersWaiting {
+            owner,
+            reads,
+            update_tx,
+            updates,
+            first,
+            second,
+            _read_in_flight: read_in_flight,
+        }
     }
 
     /// An agent that applies every microphone write at once, and answers a read
@@ -853,6 +981,18 @@ mod tests {
         updates: &UpdateSender,
     ) -> WriteId {
         let write = WriteId::next();
+        let (generation, delivery) = microphone_reply(owner, write, updates).await;
+        let _ = owner
+            .accept_reply(generation, delivery, updates, Instant::now())
+            .await;
+        write
+    }
+
+    async fn microphone_reply(
+        owner: &mut ConnectionOwner,
+        write: WriteId,
+        updates: &UpdateSender,
+    ) -> (u64, PendingDelivery) {
         let mute = SetMicrophone {
             id: BLUE_YETI_ID.to_owned(),
             change: MicrophoneChange::Muted(true),
@@ -860,13 +1000,10 @@ mod tests {
         };
         assert!(owner.spawn_command(mute.into(), updates).is_ok());
         let answered = bounded("the microphone's answer", owner.next_event()).await;
-        let ConnectionEvent::CommandFinished(Ok((generation, delivery))) = answered else {
+        let ConnectionEvent::CommandFinished(Ok(reply)) = answered else {
             panic!("only the write is answered");
         };
-        let _ = owner
-            .accept_reply(generation, delivery, updates, Instant::now())
-            .await;
-        write
+        reply
     }
 
     async fn publish_next_state(owner: &mut ConnectionOwner, updates: &UpdateSender) {
