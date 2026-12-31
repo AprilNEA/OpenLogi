@@ -130,6 +130,14 @@ pub(super) fn foreground_app_from_running_application(
     Some(ForegroundApp { id, display_name })
 }
 
+/// Resolves an owner without changing the foreground Safari snapshot.
+pub(super) fn application_for_process(process_id: i32) -> Option<ForegroundApp> {
+    objc2::rc::autoreleasepool(|pool| {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process_id)?;
+        foreground_app_from_running_application(&app, pool)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

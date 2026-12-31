@@ -233,7 +233,8 @@ fn resolve_button_source(
 
 /// `SecondaryFn` is deliberately ignored: it is firmware-internal and
 /// unreliable as a trigger (function-key-remapper spec, Appendix A).
-fn modifiers_from_flags(flags: CGEventFlags) -> KeyModifiers {
+pub(super) fn modifiers_from_flags(bits: u64) -> KeyModifiers {
+    let flags = CGEventFlags::from_bits_truncate(bits);
     KeyModifiers {
         shift: flags.contains(CGEventFlags::CGEventFlagShift),
         control: flags.contains(CGEventFlags::CGEventFlagControl),
@@ -264,7 +265,7 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
     Some(KeyEvent {
         keycode,
         pressed,
-        modifiers: modifiers_from_flags(event.get_flags()),
+        modifiers: modifiers_from_flags(event.get_flags().bits()),
     })
 }
 

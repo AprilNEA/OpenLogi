@@ -6,14 +6,13 @@ use std::io;
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_core_graphics::{
     CGAssociateMouseAndMouseCursorPosition, CGDirectDisplayID, CGDisplayBounds, CGError,
-    CGEventFlags, CGEventSource, CGEventSourceStateID, CGGetActiveDisplayList,
-    CGWarpMouseCursorPosition,
+    CGEventSource, CGEventSourceStateID, CGGetActiveDisplayList, CGWarpMouseCursorPosition,
 };
 use tracing::debug;
 
+use super::translate::modifiers_from_flags;
 use crate::{
-    DesktopPoint, DisplayBounds, HookBackend, KeyModifiers, PointerProbe, PointerState, Sighting,
-    WarpError,
+    DesktopPoint, DisplayBounds, HookBackend, PointerProbe, PointerState, Sighting, WarpError,
 };
 
 /// macOS supports far fewer.
@@ -31,7 +30,7 @@ impl PointerProbe for Probe {
                 x: position.x,
                 y: position.y,
             },
-            modifiers: Some(modifiers(flags)),
+            modifiers: Some(modifiers_from_flags(flags.bits())),
         }))
     }
 
@@ -62,15 +61,6 @@ impl PointerProbe for Probe {
     }
 }
 
-fn modifiers(flags: CGEventFlags) -> KeyModifiers {
-    KeyModifiers {
-        shift: flags.contains(CGEventFlags::MaskShift),
-        control: flags.contains(CGEventFlags::MaskControl),
-        option: flags.contains(CGEventFlags::MaskAlternate),
-        command: flags.contains(CGEventFlags::MaskCommand),
-    }
-}
-
 fn bounds(rect: CGRect) -> DisplayBounds {
     DisplayBounds {
         x: rect.origin.x,
@@ -95,7 +85,7 @@ fn check(error: CGError) -> Result<(), WarpError> {
 mod tests {
     use objc2_core_graphics::CGEventFlags;
 
-    use super::modifiers;
+    use super::modifiers_from_flags;
     use crate::KeyModifiers;
 
     #[test]
@@ -103,7 +93,7 @@ mod tests {
         let flags = CGEventFlags::MaskShift | CGEventFlags::MaskCommand;
 
         assert_eq!(
-            modifiers(flags),
+            modifiers_from_flags(flags.bits()),
             KeyModifiers {
                 shift: true,
                 control: false,
@@ -112,7 +102,7 @@ mod tests {
             }
         );
         assert_eq!(
-            modifiers(CGEventFlags::MaskControl | CGEventFlags::MaskAlternate),
+            modifiers_from_flags((CGEventFlags::MaskControl | CGEventFlags::MaskAlternate).bits()),
             KeyModifiers {
                 shift: false,
                 control: true,
@@ -120,6 +110,6 @@ mod tests {
                 command: false,
             }
         );
-        assert!(modifiers(CGEventFlags::empty()).is_empty());
+        assert!(modifiers_from_flags(CGEventFlags::empty().bits()).is_empty());
     }
 }
