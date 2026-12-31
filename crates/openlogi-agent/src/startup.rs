@@ -303,7 +303,7 @@ pub(crate) fn spawn_state_watchers(
     /// The longest a privacy grant goes unread when macOS posts no
     /// notification for it. Every edit measured so far posts one, so this
     /// bounds a lost notification, not the status latency clients see.
-    const GRANT_HEARTBEAT: Duration = Duration::from_secs(5);
+    const GRANT_HEARTBEAT: Duration = Duration::from_secs(30);
     let inventory = watchers::inventory::spawn_with_hardware(
         shared.hardware(),
         shared.channel_registry.clone(),
@@ -326,7 +326,7 @@ pub(crate) fn spawn_state_watchers(
             WatcherEvent::Inventory,
         ),
         tagged(
-            watchers::camera::spawn(Duration::from_secs(1)),
+            watchers::camera::spawn(Duration::from_secs(1), shared.watched_lights.clone()),
             Watcher::Camera,
             WatcherEvent::Camera,
         ),

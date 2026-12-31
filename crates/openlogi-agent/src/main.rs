@@ -108,7 +108,11 @@ fn main() {
     // reaches the running agent through `reload_config`.
     openlogi_core::locale::activate(config.app_settings.language.as_deref());
 
+    // The agent's heavy HID, hook, inventory, and overlay loops run on their
+    // own dedicated OS threads, so the async control plane does not need one
+    // tokio worker per logical CPU core.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
     {

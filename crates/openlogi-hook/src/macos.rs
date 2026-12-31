@@ -294,9 +294,9 @@ fn hooked_event_types() -> Vec<CGEventType> {
         CGEventType::RightMouseDragged,
         CGEventType::OtherMouseDragged,
         // Function-key remapper: F1–F12/Esc arrive as KeyDown/KeyUp.
+        // FlagsChanged is intentionally omitted because translate_key ignores it.
         CGEventType::KeyDown,
         CGEventType::KeyUp,
-        CGEventType::FlagsChanged,
     ]
 }
 
@@ -410,11 +410,13 @@ fn dispatch(
 /// the agent so macOS tears the tap down and system input recovers.
 fn spawn_callback_watchdog(
     signals: Arc<WatchdogSignals>,
-    callback_activity: Arc<CallbackActivity>,
+    callback_activity: &Arc<CallbackActivity>,
 ) -> std::io::Result<()> {
-    thread::Builder::new()
+    let activity_for_thread = Arc::clone(callback_activity);
+    let handle = thread::Builder::new()
         .name("openlogi-hook-watchdog".into())
         .spawn(move || {
+            activity_for_thread.register_watchdog(thread::current());
             let mut watchdog =
                 CallbackWatchdog::watching_since(signals.now_millis(), power_epoch());
             loop {
@@ -422,15 +424,31 @@ fn spawn_callback_watchdog(
                 if matches!(phase, TapPhase::TapStopped | TapPhase::ThreadExited) {
                     return;
                 }
+                let now_ms = signals.now_millis();
+                if watchdog.should_park(now_ms, activity_for_thread.last_activity_ms())
+                    && activity_for_thread.enter_park_if_idle()
+                {
+                    if matches!(
+                        signals.phase(),
+                        TapPhase::TapStopped | TapPhase::ThreadExited
+                    ) {
+                        activity_for_thread.leave_park();
+                        return;
+                    }
+                    thread::park();
+                    activity_for_thread.leave_park();
+                    watchdog.note_unparked(signals.now_millis());
+                    continue;
+                }
                 thread::sleep(CALLBACK_POLL_INTERVAL);
-                let entered = callback_activity.entered_at_ms();
+                let entered = activity_for_thread.entered_at_ms();
                 let Some(stuck) = watchdog.evaluate(signals.now_millis(), entered, power_epoch)
                 else {
                     continue;
                 };
                 // Re-sample: a fresh high-frequency event may have rewritten
                 // the complete activity state during the budget check.
-                if callback_activity.entered_at_ms() != entered {
+                if activity_for_thread.entered_at_ms() != entered {
                     continue;
                 }
                 if signals.phase() != TapPhase::Armed {
@@ -451,8 +469,18 @@ fn spawn_callback_watchdog(
                 )]
                 std::process::exit(FREEZE_HAZARD_EXIT_CODE);
             }
-        })
-        .map(|_| ())
+        })?;
+    callback_activity.register_watchdog(handle.thread().clone());
+    Ok(())
+}
+
+/// Wakes a parked callback watchdog when the tap thread finishes or unwinds.
+struct WakeCallbackWatchdog(Arc<CallbackActivity>);
+
+impl Drop for WakeCallbackWatchdog {
+    fn drop(&mut self) {
+        self.0.wake_watchdog();
+    }
 }
 
 /// The kernel's last sleep and wake instants, for [`PowerEpoch`]. A failed
@@ -501,7 +529,6 @@ fn observe(signals: &WatchdogSignals) -> LifecycleObservation {
         phase: signals.phase(),
         stop_requested: signals.stop_requested(),
         tap_progress_at: signals.tap_progress_at(),
-        power: power_epoch(),
     }
 }
 
@@ -521,10 +548,10 @@ fn spawn_lifecycle_watchdog(
     thread::Builder::new()
         .name("openlogi-hook-lifecycle-watchdog".into())
         .spawn(move || {
-            let mut watchdog = LifecycleWatchdog::default();
+            let mut watchdog = LifecycleWatchdog::watching_since(power_epoch());
             loop {
                 let observation = observe(&signals);
-                match watchdog.evaluate(signals.now(), observation) {
+                match watchdog.evaluate(signals.now(), observation, power_epoch) {
                     LifecycleDecision::Continue => {
                         thread::park_timeout(LIFECYCLE_POLL_INTERVAL);
                     }
@@ -635,18 +662,20 @@ fn service_tap(tap: &CGEventTap<'_>, signals: &WatchdogSignals, probe: &ProbeCue
         // Observe both disable signals: the callback catches the documented
         // TapDisabledBy* notification, while the port state catches the
         // sleep/wake edge where CoreGraphics disables the tap without one.
-        // Either one consumes the same bounded re-arm budget.
+        // Either one consumes the same bounded re-arm budget. Skip the
+        // WindowServer enable round trip when the port is already live.
         let was_disabled = signals.take_os_disabled() || !tap_is_enabled(tap);
-        if was_disabled && !rearm.allow(signals.now()) {
-            error!(
-                "the OS keeps disabling the HID tap — releasing it instead of \
-                 re-arming a tap nothing is servicing"
-            );
-            break;
+        if was_disabled {
+            if !rearm.allow(signals.now()) {
+                error!(
+                    "the OS keeps disabling the HID tap — releasing it instead of \
+                     re-arming a tap nothing is servicing"
+                );
+                break;
+            }
+            // Only reached while the live capability probe above still succeeds.
+            tap.enable();
         }
-        // Enabling is idempotent while the tap is already live. Only reached
-        // while the live capability probe above still succeeds.
-        tap.enable();
         signals.publish(Transition::Arm);
     }
 }
@@ -661,16 +690,20 @@ fn thread_main(
     rl_tx: mpsc::Sender<CFRunLoop>,
     signals: Arc<WatchdogSignals>,
 ) {
-    // Declared first so it drops last, after the tap, callback, source, and run
-    // loop locals have unwound. The lifecycle watchdog treats this notification
-    // as proof that an explicit stop has completed, not merely been requested.
+    let callback_activity = Arc::new(CallbackActivity::default());
+    // Declared before `_thread_exit` so it drops *after* `ThreadExited` is
+    // published, waking a parked callback watchdog to observe exit cleanly.
+    let _wake_callback_watchdog = WakeCallbackWatchdog(Arc::clone(&callback_activity));
+    // Declared before the tap locals so it drops after the tap, callback,
+    // source, and run loop have unwound. The lifecycle watchdog treats this
+    // notification as proof that an explicit stop has completed, not merely
+    // been requested.
     let _thread_exit = signals.thread_exit_guard();
 
     // A successful CGEventTapCreate may install the HID tap before returning,
     // so lifecycle monitoring must be armed before entering CoreGraphics.
     signals.publish(Transition::BeginArming);
 
-    let callback_activity = Arc::new(CallbackActivity::default());
     let senderless_button_resolver = RefCell::new(SenderlessButtonResolver::new());
 
     let tap_result = {
@@ -741,9 +774,7 @@ fn thread_main(
         run_loop.add_source(&loop_source, kCFRunLoopCommonModes);
     }
     signals.mark_tap_progress();
-    if let Err(error) =
-        spawn_callback_watchdog(Arc::clone(&signals), Arc::clone(&callback_activity))
-    {
+    if let Err(error) = spawn_callback_watchdog(Arc::clone(&signals), &callback_activity) {
         error!(%error, "could not spawn callback watchdog — refusing to arm HID tap");
         return;
     }
@@ -781,6 +812,7 @@ fn thread_main(
     drop(loop_source);
     drop(tap);
     signals.publish(Transition::TapDestroyed);
+    callback_activity.wake_watchdog();
 }
 
 fn duration_millis(duration: Duration) -> u64 {
@@ -1024,5 +1056,15 @@ mod tests {
                 "unit {unit}, amount {amount}"
             );
         }
+    }
+
+    #[test]
+    fn hooked_event_types_excludes_unused_flags_changed() {
+        assert!(
+            !hooked_event_types()
+                .iter()
+                .any(|etype| matches!(etype, CGEventType::FlagsChanged)),
+            "FlagsChanged is ignored by translate_key and must not be synchronously tapped"
+        );
     }
 }
