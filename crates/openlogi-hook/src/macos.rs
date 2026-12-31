@@ -266,7 +266,7 @@ impl HookBackend for Backend {
     fn cursor_position() -> Option<CursorPosition> {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()?;
         let point = CGEvent::new(source).ok()?.location();
-        Some(CursorPosition {
+        Some(CursorPosition::Logical {
             x: point.x,
             y: point.y,
         })

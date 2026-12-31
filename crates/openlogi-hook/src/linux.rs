@@ -107,17 +107,18 @@ impl HookBackend for Backend {
     fn cursor_position() -> Option<CursorPosition> {
         let source = X11Source::connect()?;
         let reply = source.conn.query_pointer(source.root).ok()?.reply().ok()?;
-        Some(CursorPosition {
+        let root_width = source
+            .conn
+            .get_geometry(source.root)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .map(|geometry| geometry.width);
+        Some(CursorPosition::X11Root {
             x: f64::from(reply.root_x),
             y: f64::from(reply.root_y),
+            root_width,
         })
     }
-}
-
-pub(crate) fn x11_root_size() -> Option<(f64, f64)> {
-    let source = X11Source::connect()?;
-    let geometry = source.conn.get_geometry(source.root).ok()?.reply().ok()?;
-    Some((f64::from(geometry.width), f64::from(geometry.height)))
 }
 
 /// `EPIPE` means the reading thread has already exited and closed its end,

@@ -12,7 +12,8 @@ use tracing::debug;
 
 use super::translate::modifiers_from_flags;
 use crate::{
-    DesktopPoint, DisplayBounds, HookBackend, PointerProbe, PointerState, Sighting, WarpError,
+    CursorPosition, DesktopPoint, DisplayBounds, HookBackend, PointerProbe, PointerState, Sighting,
+    WarpError,
 };
 
 /// macOS supports far fewer.
@@ -23,13 +24,13 @@ pub(crate) struct Probe;
 
 impl PointerProbe for Probe {
     fn observe(&mut self) -> Option<Sighting> {
-        let position = <super::Backend as HookBackend>::cursor_position()?;
+        let CursorPosition::Logical { x, y } = <super::Backend as HookBackend>::cursor_position()?
+        else {
+            return None;
+        };
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         Some(Sighting::At(PointerState {
-            position: DesktopPoint {
-                x: position.x,
-                y: position.y,
-            },
+            position: DesktopPoint { x, y },
             modifiers: Some(modifiers_from_flags(flags.bits())),
         }))
     }
