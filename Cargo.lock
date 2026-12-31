@@ -6733,6 +6733,7 @@ dependencies = [
  "objc2-io-kit",
  "opener",
  "openlogi-core",
+ "rustix 1.1.4",
  "serde",
  "shellexpand",
  "tokio",

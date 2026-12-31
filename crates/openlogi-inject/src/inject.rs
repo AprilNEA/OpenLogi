@@ -1302,8 +1302,11 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     impl super::linux::LayoutLookup for NoLayout {
-        fn layout_key(&self, _: char) -> Option<super::linux::LayoutKey> {
-            None
+        fn layout_key(
+            &self,
+            _: char,
+        ) -> Result<Option<super::linux::LayoutKey>, super::linux::LayoutUnknown> {
+            Ok(None)
         }
     }
 

@@ -8,18 +8,22 @@
 //! The keymap and the active layout in it come from the Wayland compositor
 //! ([`wayland`]) or, without one, from the X server ([`x11`]). Both are read for
 //! every chord, so a layout switch applies to the next one. Without either, a
-//! key keeps its US position.
+//! key keeps its US position. One that does not answer is another matter: a
+//! guess could send a different shortcut, so the last layout it reported counts
+//! ([`reader`]).
 
 mod reader;
 mod wayland;
 mod x11;
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use evdev::KeyCode;
+use openlogi_core::binding::KeyboardUsage;
 use xkbcommon::xkb;
 
-use reader::LayoutReader;
+use reader::{KeyTable, LayoutReader};
 
 /// XKB keycodes are evdev codes offset by 8, under Wayland and X11 alike.
 const EVDEV_OFFSET: u16 = 8;
@@ -74,39 +78,57 @@ const ALT_GR_KEYS: &[KeyCode] = &[
 
 pub(in super::super) trait LayoutLookup {
     /// The key that types `ch` under the user's layouts. `None` when none of
-    /// them types it, or when there is no keymap to ask.
-    fn layout_key(&self, ch: char) -> Option<LayoutKey>;
+    /// them types it, or when the session has no keymap.
+    fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown>;
 }
+
+/// The session has a layout, but has not reported it yet.
+#[derive(Debug, PartialEq, Eq)]
+pub(in super::super) struct LayoutUnknown;
+
+/// The display server or the session bus did not answer.
+#[derive(Debug, PartialEq, Eq)]
+struct TimedOut;
 
 /// The layout of the running desktop session.
 pub(in super::super) struct SessionLayout;
 
 impl LayoutLookup for SessionLayout {
-    fn layout_key(&self, ch: char) -> Option<LayoutKey> {
-        LAYOUT_READER.as_ref()?.layout_key(ch)
+    fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+        LAYOUT_READER.as_ref().ok_or(LayoutUnknown)?.layout_key(ch)
     }
 }
 
+/// How long a chord waits for the layout.
+const CHORD_PATIENCE: Duration = Duration::from_millis(250);
+
+/// How long a Wayland or D-Bus request may take. A chord has long gone on by
+/// then, but a late answer still serves the next one.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(1);
+
 static LAYOUT_READER: LazyLock<Option<LayoutReader>> = LazyLock::new(|| {
-    LayoutReader::spawn(DisplayServer)
+    LayoutReader::spawn(CHORD_PATIENCE, read_layout)
         .map_err(|e| tracing::warn!("no thread to read the keyboard layout: {e}"))
         .ok()
 });
 
-/// Blocks until the display server answers, so only [`LayoutReader`] asks it.
-struct DisplayServer;
-
-impl LayoutLookup for DisplayServer {
-    fn layout_key(&self, ch: char) -> Option<LayoutKey> {
-        active_keymap()?.key_typing(ch)
-    }
-}
-
-fn active_keymap() -> Option<ActiveKeymap> {
-    wayland::active_keymap().or_else(x11::active_keymap)
+/// Blocks on the display server, so only [`LayoutReader`] calls it.
+fn read_layout() -> Result<KeyTable, TimedOut> {
+    let keymap = match wayland::active_keymap()? {
+        Some(keymap) => Some(keymap),
+        None => x11::active_keymap(),
+    };
+    Ok(keymap.map_or_else(KeyTable::new, |keymap| keymap.key_table()))
 }
 
 impl ActiveKeymap {
+    fn key_table(&self) -> KeyTable {
+        (0..=u8::MAX)
+            .filter_map(|code| KeyboardUsage::try_new(code).ok()?.ascii_char())
+            .filter_map(|ch| Some((ch, self.key_typing(ch)?)))
+            .collect()
+    }
+
     /// An app that gets a key without a Latin letter, as from a Russian layout,
     /// matches the chord by the letter that key has in another layout of the
     /// keymap. So the other layouts are asked for what the active one lacks.
@@ -351,6 +373,15 @@ mod tests {
         assert_typed(&keymap("fr,ru", "", 1), 'z', KeyCode::KEY_W, &[]);
         assert_typed(&keymap("us,ru", "", 1), 'z', KeyCode::KEY_Z, &[]);
         assert_eq!(keymap("ru", "", 0).key_typing('z'), None);
+    }
+
+    #[test]
+    fn the_table_has_every_character_a_chord_can_name() {
+        let table = keymap("de", "", 0).key_table();
+        for ch in ('a'..='z').chain('0'..='9').chain("-=[]\\;'`,./".chars()) {
+            assert!(table.contains_key(&ch), "{ch}");
+        }
+        assert!(!keymap("ru", "", 0).key_table().contains_key(&'z'));
     }
 
     /// The kernel drops a key the virtual device never registered.

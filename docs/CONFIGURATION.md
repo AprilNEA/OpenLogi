@@ -789,7 +789,9 @@ does not type keeps the key's US position.
 
 On Linux the layout comes from the Wayland compositor or the X server. With
 several layouts in a Wayland session, only KDE Plasma tells OpenLogi which one
-is active; other desktops use the first.
+is active; other desktops use the first. While the desktop does not answer, the
+last layout it reported counts. A chord that needs a layout before the first
+answer is not sent.
 
 A chord has exactly one other key, and it may stand alone (`PageUp` with no
 modifier): a letter, a digit, `` - = [ ] \ ; ' ` , . / ``, `F1` to `F20`,

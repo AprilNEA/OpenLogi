@@ -30,7 +30,7 @@ mod layout;
 
 #[cfg(test)]
 pub(super) use layout::LayoutKey;
-pub(super) use layout::{LayoutLookup, SessionLayout};
+pub(super) use layout::{LayoutLookup, LayoutUnknown, SessionLayout};
 
 const HIGH_RES_UNITS_PER_TICK: f64 = 120.0;
 
@@ -114,9 +114,12 @@ fn combo(shortcut: Shortcut) -> KeyCombo {
 }
 
 pub(super) fn press_combo(combo: &KeyCombo) {
-    let chord = PhysicalChord::resolve(combo, &SessionLayout);
-    if let Some(key) = chord.key {
-        press_key(&chord.modifiers, key);
+    if let Some(PhysicalChord {
+        modifiers,
+        key: Some(key),
+    }) = PhysicalChord::resolve(combo, &SessionLayout)
+    {
+        press_key(&modifiers, key);
     }
 }
 
@@ -740,7 +743,7 @@ pub(super) fn device_node() -> Option<std::path::PathBuf> {
 
 /// The keys that type a chord, from one look at the user's keyboard layout: a
 /// second look could find another layout.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct PhysicalChord {
     /// The chord's own modifiers, then the ones the layout needs to type its
     /// character: AZERTY types `/` with Shift, QWERTZ types `[` with `AltGr`.
@@ -751,14 +754,23 @@ struct PhysicalChord {
 
 impl PhysicalChord {
     /// Keys a layout never moves, and characters it does not type, keep their US
-    /// position.
-    fn resolve(combo: &KeyCombo, layout: &impl LayoutLookup) -> Self {
+    /// position. `None` when the chord needs a layout nobody has reported: a
+    /// guess could send another shortcut, as Ctrl+W for Undo on AZERTY.
+    fn resolve(combo: &KeyCombo, layout: &impl LayoutLookup) -> Option<Self> {
         let mut modifiers: Vec<_> = super::held_keys_for_modifiers(combo.modifiers())
             .into_iter()
             .map(keycode)
             .collect();
         let usage = combo.key();
-        let Some(key) = usage.ascii_char().and_then(|ch| layout.layout_key(ch)) else {
+        let key = match usage.ascii_char().map(|ch| layout.layout_key(ch)) {
+            Some(Ok(key)) => key,
+            None => None,
+            Some(Err(LayoutUnknown)) => {
+                tracing::warn!("keyboard layout unknown — shortcut not sent");
+                return None;
+            }
+        };
+        let Some(key) = key else {
             let key = hid_usage_to_linux(usage.code());
             if key.is_none() {
                 tracing::warn!(
@@ -766,17 +778,17 @@ impl PhysicalChord {
                     "shortcut usage has no Linux mapping — key ignored"
                 );
             }
-            return Self { modifiers, key };
+            return Some(Self { modifiers, key });
         };
         for modifier in key.modifiers {
             if !modifiers.contains(&modifier) {
                 modifiers.push(modifier);
             }
         }
-        Self {
+        Some(Self {
             modifiers,
             key: Some(key.code),
-        }
+        })
     }
 }
 
@@ -785,7 +797,7 @@ pub(super) fn held_chord(
     keys: HeldKeys,
     layout: &impl LayoutLookup,
 ) -> HeldChordKind {
-    let chord = PhysicalChord::resolve(combo, layout);
+    let chord = PhysicalChord::resolve(combo, layout).unwrap_or_default();
     let key = chord.key.map(held_key);
     let mut held: Vec<_> = chord.modifiers.into_iter().map(held_key).collect();
     match keys {
@@ -1650,17 +1662,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::{
-        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup, MediaQueue, MprisBus,
-        PhysicalChord, ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
-        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, held_chord,
-        held_key, hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord,
-        hyprland_lock_helper, hyprland_session_from_signature, is_executable, key_ev,
-        key_phase_events, keycode, launch_entry_with, launch_program, mouse_edge_events, on_path,
-        pick_player, rel_ev, resolve_allowlisted_under, scroll_events, spawn_first, syn,
-        try_mpris_command, unheld_press, wait_with_retry,
+        HELPER_PREFIXES, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup, LayoutUnknown,
+        MediaQueue, MprisBus, PhysicalChord, ScrollOutput, Spawn, action_scroll,
+        capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
+        generic_linux_lock_fallback_chord, held_chord, held_key, hid_usage_to_linux,
+        hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
+        hyprland_session_from_signature, is_executable, key_ev, key_phase_events, keycode,
+        launch_entry_with, launch_program, mouse_edge_events, on_path, pick_player, rel_ev,
+        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
+        unheld_press, wait_with_retry,
     };
     use crate::inject::tests::NoLayout;
-    use crate::inject::{HeldKey, HeldOutput, KeyPhase};
+    use crate::inject::{HeldKey, HeldOutput, HoldTransition, KeyPhase};
 
     /// A held button is one edge per frame, so the release can come later. The
     /// kernel drops a code the device never registered, so check that too.
@@ -1908,7 +1921,7 @@ mod tests {
     struct SwitchingLayout(std::cell::Cell<usize>);
 
     impl LayoutLookup for SwitchingLayout {
-        fn layout_key(&self, ch: char) -> Option<LayoutKey> {
+        fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
             let looks = self.0.replace(self.0.get() + 1);
             if looks % 2 == 0 {
                 NoLayout.layout_key(ch)
@@ -1921,20 +1934,22 @@ mod tests {
     struct German;
 
     impl LayoutLookup for German {
-        fn layout_key(&self, ch: char) -> Option<LayoutKey> {
+        fn layout_key(&self, ch: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
             let (code, modifiers) = match ch {
                 'z' => (KeyCode::KEY_Y, vec![]),
                 '7' => (KeyCode::KEY_7, vec![]),
                 '/' => (KeyCode::KEY_7, vec![KeyCode::KEY_LEFTSHIFT]),
                 '[' => (KeyCode::KEY_8, vec![KeyCode::KEY_RIGHTALT]),
-                _ => return None,
+                _ => return Ok(None),
             };
-            Some(LayoutKey { code, modifiers })
+            Ok(Some(LayoutKey { code, modifiers }))
         }
     }
 
     fn own_modifiers(combo: &KeyCombo) -> Vec<KeyCode> {
-        PhysicalChord::resolve(combo, &NoLayout).modifiers
+        PhysicalChord::resolve(combo, &NoLayout)
+            .expect("no layout to wait for")
+            .modifiers
     }
 
     fn test_combo(label: &str) -> KeyCombo {
@@ -1961,7 +1976,7 @@ mod tests {
         ] {
             assert_eq!(
                 PhysicalChord::resolve(&test_combo(label), &German),
-                physical(modifiers, key),
+                Some(physical(modifiers, key)),
                 "{label}"
             );
         }
@@ -1971,7 +1986,33 @@ mod tests {
     fn a_chord_without_a_layout_keeps_its_us_position() {
         assert_eq!(
             PhysicalChord::resolve(&test_combo("Ctrl+/"), &NoLayout),
-            physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH)
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH))
+        );
+    }
+
+    /// A desktop that has not answered yet.
+    struct Stalled;
+
+    impl LayoutLookup for Stalled {
+        fn layout_key(&self, _: char) -> Result<Option<LayoutKey>, LayoutUnknown> {
+            Err(LayoutUnknown)
+        }
+    }
+
+    /// At its US position Undo would close the document on AZERTY (#2524).
+    #[test]
+    fn a_chord_is_not_sent_while_the_layout_is_unknown() {
+        let undo = test_combo("Ctrl+Z");
+        assert_eq!(PhysicalChord::resolve(&undo, &Stalled), None);
+        for keys in [HeldKeys::WholeChord, HeldKeys::ModifiersOnly] {
+            let chord = held_chord(&undo, keys, &Stalled);
+            let pressed = HeldOutput::default().transition(None, Some(&chord));
+            assert_eq!(pressed, HoldTransition::default());
+        }
+        assert_eq!(
+            PhysicalChord::resolve(&test_combo("Ctrl+Left"), &Stalled),
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_LEFT)),
+            "no layout moves an arrow key"
         );
     }
 
@@ -1982,14 +2023,14 @@ mod tests {
         let slash = test_combo("Ctrl+/");
         assert_eq!(
             PhysicalChord::resolve(&slash, &layout),
-            physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH)
+            Some(physical(&[KeyCode::KEY_LEFTCTRL], KeyCode::KEY_SLASH))
         );
         assert_eq!(
             PhysicalChord::resolve(&slash, &layout),
-            physical(
+            Some(physical(
                 &[KeyCode::KEY_LEFTCTRL, KeyCode::KEY_LEFTSHIFT],
                 KeyCode::KEY_7
-            )
+            ))
         );
     }
 

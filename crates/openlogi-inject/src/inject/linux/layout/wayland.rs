@@ -3,40 +3,74 @@
 //! `org.kde.keyboard` service. Other desktops tell only the focused client
 //! which layout is active, so there the keymap's first layout counts.
 
+use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use wayland_client::backend::WaylandError;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_keyboard::{self, KeymapFormat, WlKeyboard};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
-use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+use wayland_client::{Connection, Dispatch, DispatchError, EventQueue, QueueHandle, WEnum};
 use xkbcommon::xkb;
+use zbus::blocking::{Connection as DbusConn, connection::Builder as DbusBuilder};
 
-use super::super::{SESSION_BUS, is_kde};
-use super::ActiveKeymap;
+use super::super::is_kde;
+use super::{ActiveKeymap, SERVER_TIMEOUT, TimedOut};
 
-/// The first `wl_seat` version whose keyboard can be released.
-const SEAT_VERSION: u32 = 5;
+/// The first version already has every event read here.
+const SEAT_VERSION: u32 = 1;
 
 /// Far above any real keymap.
 const MAX_KEYMAP_SIZE: u32 = 4 << 20;
 
+/// Apart from the session bus the actions share, whose calls have no time limit.
+static KEYBOARD_BUS: LazyLock<Option<DbusConn>> = LazyLock::new(|| {
+    DbusBuilder::session()
+        .and_then(|bus| bus.method_timeout(SERVER_TIMEOUT).build())
+        .map_err(|e| tracing::warn!("no session bus to read the active layout from: {e}"))
+        .ok()
+});
+
 /// `None` as well when the session has no Wayland compositor.
-pub(super) fn active_keymap() -> Option<ActiveKeymap> {
-    let keymap = compositor_keymap()?;
-    let layout = active_layout()
-        .filter(|&index| index < keymap.num_layouts())
-        .unwrap_or(0);
-    Some(ActiveKeymap { keymap, layout })
+pub(super) fn active_keymap() -> Result<Option<ActiveKeymap>, TimedOut> {
+    let connection = match Connection::connect_to_env() {
+        Ok(connection) => connection,
+        Err(e) => {
+            tracing::debug!("no Wayland compositor to read a keymap from: {e}");
+            return Ok(None);
+        }
+    };
+    let keymap = match compositor_keymap(&connection, SERVER_TIMEOUT) {
+        Ok(Some(keymap)) => keymap,
+        Ok(None) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => return Err(TimedOut),
+        Err(e) => {
+            tracing::debug!("reading the Wayland keymap failed: {e}");
+            return Ok(None);
+        }
+    };
+    let layout = match keymap.num_layouts() {
+        0 | 1 => 0,
+        count => active_layout()?.filter(|&index| index < count).unwrap_or(0),
+    };
+    Ok(Some(ActiveKeymap { keymap, layout }))
 }
 
 /// KDE's active layout as an index into the keymap; `None` elsewhere.
-fn active_layout() -> Option<xkb::LayoutIndex> {
+fn active_layout() -> Result<Option<xkb::LayoutIndex>, TimedOut> {
     if !is_kde() {
-        return None;
+        return Ok(None);
     }
-    SESSION_BUS
-        .as_ref()?
+    let Some(bus) = KEYBOARD_BUS.as_ref() else {
+        return Ok(None);
+    };
+    let layout = bus
         .call_method(
             Some("org.kde.keyboard"),
             "/Layouts",
@@ -44,34 +78,86 @@ fn active_layout() -> Option<xkb::LayoutIndex> {
             "getLayout",
             &(),
         )
-        .map_err(|e| tracing::debug!("active keyboard layout unavailable: {e}"))
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()
+        .and_then(|reply| reply.body().deserialize());
+    match layout {
+        Ok(index) => Ok(Some(index)),
+        Err(zbus::Error::InputOutput(e)) if e.kind() == io::ErrorKind::TimedOut => Err(TimedOut),
+        Err(e) => {
+            tracing::debug!("active keyboard layout unavailable: {e}");
+            Ok(None)
+        }
+    }
 }
 
 /// The keymap the compositor hands every client's keyboard. The event follows
 /// `get_keyboard` whether or not the client has a surface or the focus.
-fn compositor_keymap() -> Option<xkb::Keymap> {
-    let connection = Connection::connect_to_env()
-        .map_err(|e| tracing::debug!("no Wayland compositor to read a keymap from: {e}"))
-        .ok()?;
+fn compositor_keymap(
+    connection: &Connection,
+    timeout: Duration,
+) -> io::Result<Option<xkb::Keymap>> {
+    let deadline = Instant::now() + timeout;
     let mut queue = connection.new_event_queue();
     connection.display().get_registry(&queue.handle(), ());
 
     let mut fetch = KeymapFetch::default();
     // The globals, then the seat's capabilities, then its keyboard's keymap.
     for _ in 0..3 {
-        queue
-            .roundtrip(&mut fetch)
-            .map_err(|e| tracing::debug!("reading the Wayland keymap failed: {e}"))
-            .ok()?;
+        roundtrip(connection, &mut queue, &mut fetch, deadline)?;
     }
     let KeymapFetch::Ready(KeymapText { fd, size }) = fetch else {
-        return None;
+        return Ok(None);
     };
-    parse_keymap(read_keymap(fd, size)?)
+    Ok(read_keymap(fd, size).and_then(parse_keymap))
+}
+
+/// [`EventQueue::roundtrip`] with a deadline.
+fn roundtrip(
+    connection: &Connection,
+    queue: &mut EventQueue<KeymapFetch>,
+    fetch: &mut KeymapFetch,
+    deadline: Instant,
+) -> io::Result<()> {
+    let done = Arc::new(AtomicBool::new(false));
+    connection
+        .display()
+        .sync(&queue.handle(), Arc::clone(&done));
+    loop {
+        queue.dispatch_pending(fetch).map_err(dispatch_error)?;
+        if done.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        queue.flush().map_err(wayland_error)?;
+        // `None` means that events arrived in the meantime.
+        let Some(events) = queue.prepare_read() else {
+            continue;
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left = Timespec::try_from(left).map_err(io::Error::other)?;
+        let socket = events.connection_fd();
+        match poll(&mut [PollFd::new(&socket, PollFlags::IN)], Some(&left)) {
+            Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+            Ok(_) => match events.read().map_err(wayland_error) {
+                Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
+                _ => {}
+            },
+            Err(rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn dispatch_error(error: DispatchError) -> io::Error {
+    match error {
+        DispatchError::Backend(e) => wayland_error(e),
+        e @ DispatchError::BadMessage { .. } => io::Error::other(e),
+    }
+}
+
+fn wayland_error(error: WaylandError) -> io::Error {
+    match error {
+        WaylandError::Io(e) => e,
+        e @ WaylandError::Protocol(_) => io::Error::other(e),
+    }
 }
 
 /// Compositors may give every client the same open file, so this reads by
@@ -150,14 +236,27 @@ impl Dispatch<WlRegistry, ()> for KeymapFetch {
         queue: &QueueHandle<Self>,
     ) {
         if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
+            name, interface, ..
         } = event
             && interface == "wl_seat"
             && state.advance(FetchEvent::Seat)
         {
-            registry.bind::<WlSeat, _, _>(name, version.min(SEAT_VERSION), queue, ());
+            registry.bind::<WlSeat, _, _>(name, SEAT_VERSION, queue, ());
+        }
+    }
+}
+
+impl Dispatch<WlCallback, Arc<AtomicBool>> for KeymapFetch {
+    fn event(
+        _: &mut Self,
+        _: &WlCallback,
+        event: wl_callback::Event,
+        done: &Arc<AtomicBool>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            done.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -205,7 +304,15 @@ impl Dispatch<WlKeyboard, ()> for KeymapFetch {
 
 #[cfg(test)]
 mod tests {
-    use super::{FetchEvent, KeymapFetch, KeymapText, MAX_KEYMAP_SIZE, read_keymap};
+    use std::io::ErrorKind;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    use wayland_client::Connection;
+
+    use super::{
+        FetchEvent, KeymapFetch, KeymapText, MAX_KEYMAP_SIZE, compositor_keymap, read_keymap,
+    };
 
     fn keymap(size: u32) -> FetchEvent {
         let file = std::fs::File::open("/dev/null").expect("/dev/null must open");
@@ -231,6 +338,27 @@ mod tests {
             fetch,
             KeymapFetch::Ready(KeymapText { size: 2, .. })
         ));
+    }
+
+    #[test]
+    fn a_silent_compositor_times_out() {
+        let (client, _server) = UnixStream::pair().expect("a socket pair must open");
+        let connection = Connection::from_socket(client).expect("the client must start");
+        let error = compositor_keymap(&connection, Duration::from_millis(1))
+            .err()
+            .expect("nobody answers");
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_compositor_that_hangs_up_is_not_a_timeout() {
+        let (client, server) = UnixStream::pair().expect("a socket pair must open");
+        let connection = Connection::from_socket(client).expect("the client must start");
+        drop(server);
+        let error = compositor_keymap(&connection, Duration::from_secs(30))
+            .err()
+            .expect("the socket is closed");
+        assert_ne!(error.kind(), ErrorKind::TimedOut);
     }
 
     #[test]

@@ -25,6 +25,7 @@ workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = { workspace = true }
+rustix = { version = "1", features = ["event"] }
 wayland-client = "0.31"
 x11rb = { version = "0.13", features = ["allow-unsafe-code", "xinput"] }
 xkbcommon = { version = "0.9", default-features = false, features = ["x11"] }
