@@ -331,10 +331,10 @@ fn control_slots_dedupe_repeats_and_skip_easy_switch() {
     let mut asset = asset_with_controls(&[(0x010a, 53.5, 13.8), (0x010a, 53.5, 13.8)]);
     asset.metadata.images.push(ImageEntry {
         key: "device_easyswitch_image".to_string(),
-        origin: Origin {
-            width: 1872,
-            height: 728,
-        },
+        origin: Some(Origin {
+            width: 1872.,
+            height: 728.,
+        }),
         assignments: vec![control_assignment(0x00d1, 8.65, 13.8)],
     });
 
@@ -352,10 +352,10 @@ fn control_slots_dedupe_across_image_groups_keeping_the_keys_image_position() {
     let mut asset = asset_with_controls(&[(0x010a, 53.5, 13.8), (0x0141, 30.0, 13.8)]);
     asset.metadata.images.push(ImageEntry {
         key: "device_buttons_image".to_string(),
-        origin: Origin {
-            width: 1872,
-            height: 728,
-        },
+        origin: Some(Origin {
+            width: 1872.,
+            height: 728.,
+        }),
         // Earlier in reading order (further left) and on another row.
         assignments: vec![
             control_assignment(0x010a, 5.0, 13.8),
@@ -381,7 +381,7 @@ fn g513_pixel_markers_resolve_esc_plus_f1_to_f12() {
     let marker_xs = [
         285., 405., 525., 645., 840., 960., 1080., 1200., 1395., 1515., 1635., 1755.,
     ];
-    let asset = legacy_asset(&marker_xs, 290., (2760, 1600), (2760, 1600));
+    let asset = legacy_asset(&marker_xs, 290., (2760., 1600.), (2760, 1600));
 
     let points = key_points(Some(&asset));
 
@@ -401,12 +401,25 @@ fn g513_pixel_markers_resolve_esc_plus_f1_to_f12() {
     );
 }
 
+/// The G915 TKL's canvas is fractional and 1.5 px taller than its render.
+#[test]
+fn pixel_markers_apply_when_the_canvas_is_the_render_give_or_take_a_pixel() {
+    let marker_xs = [292., 408., 524., 640.];
+    let asset = legacy_asset(&marker_xs, 218., (2226.25, 901.5), (2226, 900));
+
+    let points = key_points(Some(&asset));
+
+    assert_eq!(points.len(), marker_xs.len() + 1, "Esc + the marked keys");
+    assert_approx_eq(points[1].x_frac, 292. / 2226.25);
+    assert_approx_eq(points[1].y_frac, 218. / 901.5);
+}
+
 /// The same depot's `metadata.json` is authored against a *different* render
 /// (the G512 banner).
 #[test]
 fn pixel_markers_for_a_different_render_fall_back_to_even_spacing() {
     let marker_xs = [370., 525., 680., 835., 1090., 1250., 1400., 1555.];
-    let asset = legacy_asset(&marker_xs, 300., (3598, 1315), (2760, 1600));
+    let asset = legacy_asset(&marker_xs, 300., (3598., 1315.), (2760, 1600));
 
     let points = key_points(Some(&asset));
 
@@ -418,13 +431,13 @@ fn pixel_markers_for_a_different_render_fall_back_to_even_spacing() {
 #[test]
 fn render_size_follows_the_png_aspect_up_to_the_width_cap() {
     // MX Keys-class render (1872x728): width-bound at a roomy viewport.
-    let mx = legacy_asset(&[], 0., (1872, 728), (1872, 728));
+    let mx = legacy_asset(&[], 0., (1872., 728.), (1872, 728));
     let (w, h) = keyboard_render_size(Some(&mx), 900., KEYBOARD_W);
     assert_approx_eq(w, 700.);
     assert!((h - 700. * 728. / 1872.).abs() < 0.01);
 
     // G513 render (2760x1600) is far taller at the same width.
-    let g513 = legacy_asset(&[], 0., (2760, 1600), (2760, 1600));
+    let g513 = legacy_asset(&[], 0., (2760., 1600.), (2760, 1600));
     let (w, h) = keyboard_render_size(Some(&g513), 900., KEYBOARD_W);
     assert_approx_eq(w, 700.);
     assert!((h - 700. * 1600. / 2760.).abs() < 0.01);
@@ -580,7 +593,7 @@ fn a_key_down_the_left_edge_moves_the_board_right_for_its_card() {
 fn legacy_asset(
     marker_xs: &[f32],
     marker_y: f32,
-    origin: (u32, u32),
+    origin: (f32, f32),
     png: (u32, u32),
 ) -> ResolvedAsset {
     let assignments = marker_xs
@@ -601,10 +614,10 @@ fn legacy_asset(
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_image".to_string(),
-                origin: Origin {
+                origin: Some(Origin {
                     width: origin.0,
                     height: origin.1,
-                },
+                }),
                 assignments,
             }],
         },
@@ -634,10 +647,10 @@ fn asset_with_controls(controls: &[(u16, f32, f32)]) -> ResolvedAsset {
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),
-                origin: Origin {
-                    width: 1872,
-                    height: 728,
-                },
+                origin: Some(Origin {
+                    width: 1872.,
+                    height: 728.,
+                }),
                 assignments: controls
                     .iter()
                     .map(|&(cid, x, y)| control_assignment(cid, x, y))
@@ -682,10 +695,10 @@ fn keypad_marker_asset() -> ResolvedAsset {
         metadata: Metadata {
             images: vec![ImageEntry {
                 key: "device_keys_image".to_string(),
-                origin: Origin {
-                    width: 935,
-                    height: 1105,
-                },
+                origin: Some(Origin {
+                    width: 935.,
+                    height: 1105.,
+                }),
                 assignments,
             }],
         },

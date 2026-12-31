@@ -106,10 +106,6 @@ fn gaming_controls(image: &ImageEntry, layout: &GamingLayout) -> Vec<(ButtonId, 
     controls
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "device images are < 4096 px on either axis — well within f32 mantissa"
-)]
 fn gaming_hotspots(
     image: &ImageEntry,
     layout: &GamingLayout,
@@ -117,22 +113,20 @@ fn gaming_hotspots(
     w: f32,
     h: f32,
 ) -> impl Iterator<Item = Hotspot> {
-    let (origin_w, origin_h) = (
-        image.origin.width.max(1) as f32,
-        image.origin.height.max(1) as f32,
-    );
+    let origin = image.origin;
     gaming_controls(image, layout)
         .into_iter()
-        .map(move |(button, mx, my)| {
-            let cx = left + mx / origin_w * w;
-            let cy = my / origin_h * h;
-            Hotspot {
+        .filter_map(move |(button, mx, my)| {
+            let origin = origin?;
+            let cx = left + mx / origin.width.max(1.) * w;
+            let cy = my / origin.height.max(1.) * h;
+            Some(Hotspot {
                 id: button.into(),
                 x: cx - ASSET_HOTSPOT / 2.,
                 y: cy - ASSET_HOTSPOT / 2.,
                 w: ASSET_HOTSPOT,
                 h: ASSET_HOTSPOT,
-            }
+            })
         })
 }
 
@@ -203,10 +197,8 @@ fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<
     let origin_w = asset
         .metadata
         .origin()
-        .filter(|o| {
-            png_h > 0. && (o.height as f32 - png_h).abs() <= png_h * ORIGIN_HEIGHT_TOLERANCE
-        })
-        .map_or(png_w, |o| o.width as f32)
+        .filter(|o| png_h > 0. && (o.height - png_h).abs() <= png_h * ORIGIN_HEIGHT_TOLERANCE)
+        .map_or(png_w, |o| o.width)
         .min(png_w);
     let bbox_w_rendered = if png_w > 0. {
         mouse_w * origin_w / png_w
@@ -908,7 +900,7 @@ mod tests {
     }
 
     fn mouse_asset(
-        origin: (u32, u32),
+        origin: (f32, f32),
         png: (u32, u32),
         markers: &[(&str, f32, f32)],
     ) -> ResolvedAsset {
@@ -931,18 +923,18 @@ mod tests {
                 images: vec![
                     ImageEntry {
                         key: "device_image".to_string(),
-                        origin: Origin {
+                        origin: Some(Origin {
                             width: origin.0,
                             height: origin.1,
-                        },
+                        }),
                         assignments: Vec::new(),
                     },
                     ImageEntry {
                         key: "device_buttons_image".to_string(),
-                        origin: Origin {
+                        origin: Some(Origin {
                             width: origin.0,
                             height: origin.1,
-                        },
+                        }),
                         assignments,
                     },
                 ],
@@ -961,7 +953,7 @@ mod tests {
         // ~32%-wide sliver centred on the render instead of spreading them
         // across it.
         let asset = mouse_asset(
-            (396, 396),
+            (396., 396.),
             (1228, 1920),
             &[("SLOT_NAME_MIDDLE_BUTTON", 66., 14.)],
         );
@@ -981,7 +973,7 @@ mod tests {
         // sits off-centre: a centred one lands on the same pixel with or
         // without the crop, so it could not catch a broken correction.
         let asset = mouse_asset(
-            (900, 1920),
+            (900., 1920.),
             (1228, 1920),
             &[("SLOT_NAME_MIDDLE_BUTTON", 25., 14.)],
         );
