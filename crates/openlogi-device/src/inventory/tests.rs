@@ -61,7 +61,7 @@ fn inventory(slots: &[u8]) -> Vec<DeviceInventory> {
             name: "Unifying Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc52b,
-            unique_id: Some("receiver-1".to_string()),
+            unique_id: Some("receiver-1".into()),
         },
         paired: slots
             .iter()
@@ -87,7 +87,7 @@ fn bolt_receiver_info() -> ReceiverInfo {
         name: "Logi Bolt Receiver".to_string(),
         vendor_id: 0x046d,
         product_id: 0xc548,
-        unique_id: Some("bolt-1".to_string()),
+        unique_id: Some("bolt-1".into()),
     }
 }
 

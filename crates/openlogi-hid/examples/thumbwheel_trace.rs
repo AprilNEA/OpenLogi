@@ -31,7 +31,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: thumbwheel_trace <receiver-uid> <slot>".into());
     };
     let slot: u8 = slot.parse()?;
-    let route = DeviceRoute::Bolt { receiver_uid, slot };
+    let route = DeviceRoute::Bolt {
+        receiver_uid: receiver_uid.into(),
+        slot,
+    };
 
     let pool = ChannelPool::with_backend(host::backend());
     let Some(chan) = pool.open(&route).await? else {

@@ -9,7 +9,7 @@ use std::{
 
 use futures_concurrency::future::Join as _;
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::DeviceInventory;
+use openlogi_core::device::{DeviceInventory, ReceiverUid};
 use thiserror::Error;
 use tracing::{debug, warn};
 
@@ -706,8 +706,9 @@ impl Enumerator {
         // recover an identifiable target without choosing a different receiver.
         let missing_receiver_identity = inventories.iter().any(|inventory| {
             let receiver = &inventory.receiver;
+            let uid = receiver.unique_id.as_ref();
             find_receiver(receiver.vendor_id, receiver.product_id).is_some()
-                && receiver.unique_id.as_ref().is_none_or(String::is_empty)
+                && uid.is_none_or(ReceiverUid::is_empty)
         });
         self.retry_needed_last_tick =
             !all_healthy || !self.misses.is_empty() || missing_receiver_identity;

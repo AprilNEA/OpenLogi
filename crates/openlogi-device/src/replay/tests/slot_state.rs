@@ -66,7 +66,7 @@ async fn dpi_rejects_unavailable_slot_without_consuming_success_and_recovers() {
         );
 
         let other_route = DeviceRoute::Bolt {
-            receiver_uid: RECEIVER_UID.to_string(),
+            receiver_uid: RECEIVER_UID.into(),
             slot: 2,
         };
         assert_eq!(

@@ -63,10 +63,10 @@ fn verifier_rejects_real_values_wrong_principals_and_profile_route_mismatches() 
     let manifest = canonical_manifest();
 
     let mut real = canonical_profile();
-    real.inventories[0].receiver.unique_id = Some("ABCDEF0123456789".to_string());
+    real.inventories[0].receiver.unique_id = Some("ABCDEF0123456789".into());
     for settings in &mut real.settings {
         if let DeviceRoute::Bolt { receiver_uid, .. } = &mut settings.route {
-            *receiver_uid = "ABCDEF0123456789".to_string();
+            *receiver_uid = "ABCDEF0123456789".into();
         }
     }
     let error = manifest
@@ -236,10 +236,10 @@ fn detailed_verifier_classifies_schema_relationship_privacy_and_replay_failures(
     assert_eq!(error.stage(), FixtureVerificationStage::Relationship);
 
     let mut privacy = canonical_profile();
-    privacy.inventories[0].receiver.unique_id = Some("REAL-RECEIVER-ID".to_string());
+    privacy.inventories[0].receiver.unique_id = Some("REAL-RECEIVER-ID".into());
     for settings in &mut privacy.settings {
         if let DeviceRoute::Bolt { receiver_uid, .. } = &mut settings.route {
-            *receiver_uid = "REAL-RECEIVER-ID".to_string();
+            *receiver_uid = "REAL-RECEIVER-ID".into();
         }
     }
     let error = canonical_manifest()

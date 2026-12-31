@@ -976,7 +976,7 @@ fn diverted_report(held: &[u8]) -> Vec<u8> {
 
 fn bolt_route(slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: "cafe".to_owned(),
+        receiver_uid: "cafe".into(),
         slot,
     }
 }
@@ -1678,7 +1678,7 @@ fn a_departure_queued_before_the_channel_changed_still_moves_the_linked_devices(
 #[tokio::test]
 async fn an_offline_receiver_slot_keeps_a_queued_departure_but_drops_a_press() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: KEYBOARD_SLOT,
     };
     let registry = ChannelRegistry::default();
@@ -1739,7 +1739,7 @@ fn a_failed_host_read_follows_only_an_announcement_to_another_host() {
 #[tokio::test]
 async fn an_offline_receiver_departure_restores_when_its_slot_returns_on_the_same_channel() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: KEYBOARD_SLOT,
     };
     let registry = ChannelRegistry::default();
@@ -1812,7 +1812,7 @@ async fn bolt_arrival_reads_the_unit_on_the_announced_offline_slot() {
     let incoming = raw.incoming_sender();
     let channel = raw_scripted_channel(raw.presenting_as(0xc548)).await;
     let route = DeviceRoute::Bolt {
-        receiver_uid: "test".to_owned(),
+        receiver_uid: "test".into(),
         slot: 1,
     };
     let node = NodeId::from("receiver".to_owned());
@@ -1921,7 +1921,7 @@ async fn a_pre_arrival_read_lost_on_the_radio_does_not_consume_the_watch() {
     });
     let channel = raw_scripted_channel(raw.presenting_as(0xc548)).await;
     let route = DeviceRoute::Bolt {
-        receiver_uid: "test".to_owned(),
+        receiver_uid: "test".into(),
         slot: 1,
     };
     let node = NodeId::from("receiver".to_owned());

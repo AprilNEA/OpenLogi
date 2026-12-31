@@ -7,7 +7,7 @@
 //! excludes standalone raw-HID devices when choosing its input-capture target;
 //! they remain ordered here for inventory, display, and settings re-apply.
 
-use crate::device::UnitId;
+use crate::device::{ReceiverUid, UnitId};
 use crate::hid::DeviceRoute;
 
 /// Identifies one physical device across inventory snapshots and restarts.
@@ -24,7 +24,7 @@ pub enum DeviceStableId {
     /// family.
     Bolt {
         /// Case-folded receiver unique id.
-        receiver_uid: String,
+        receiver_uid: ReceiverUid,
         /// Pairing slot on the receiver.
         slot: u8,
     },
@@ -95,7 +95,7 @@ impl DeviceStableId {
                 DeviceRoute::Bolt { receiver_uid, slot }
                 | DeviceRoute::Unifying { receiver_uid, slot },
             ) => Self::Bolt {
-                receiver_uid: receiver_uid.to_ascii_lowercase(),
+                receiver_uid: receiver_uid.case_folded(),
                 slot: *slot,
             },
             Some(DeviceRoute::Direct {
@@ -352,7 +352,7 @@ mod tests {
         let id = DeviceStableId::from_parts(Some(&route), 2, None, UnitId::UNKNOWN);
         assert!(
             matches!(id, DeviceStableId::Bolt { ref receiver_uid, slot: 2 }
-                if receiver_uid == "da2699e1"),
+                if receiver_uid.as_str() == "da2699e1"),
             "Unifying route should map to DeviceStableId::Bolt with case-folded uid"
         );
     }
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn other_routes_keep_their_runtime_key() {
         let bolt = DeviceStableId::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         };
         assert_eq!(bolt.route_key(), bolt.runtime_key());

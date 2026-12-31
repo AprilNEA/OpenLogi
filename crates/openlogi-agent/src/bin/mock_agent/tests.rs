@@ -61,14 +61,14 @@ fn advertise_mouse_backlight(profile: &mut DeviceProfile) {
 
 fn mouse_route() -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: MOUSE_SLOT,
     }
 }
 
 fn keyboard_route() -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: KEYBOARD_SLOT,
     }
 }
@@ -287,7 +287,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
     );
 
     let keyboard = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: KEYBOARD_SLOT,
     };
     assert!(matches!(
@@ -308,7 +308,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
 async fn wheel_and_backlight_reads_preserve_route_and_support_errors() {
     let agent = MockAgent::new(test_state());
     let keyboard = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: KEYBOARD_SLOT,
     };
     assert!(matches!(
@@ -331,7 +331,7 @@ async fn wheel_and_backlight_reads_preserve_route_and_support_errors() {
     ));
 
     let offline = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: OFFLINE_SLOT,
     };
     assert!(matches!(
@@ -441,7 +441,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
         .set_lighting(
             tarpc::context::current(),
             DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot: KEYBOARD_SLOT,
             },
             Lighting::default(),
@@ -497,7 +497,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
         .read_dpi(
             tarpc::context::current(),
             DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot: KEYBOARD_SLOT,
             },
         )
@@ -514,7 +514,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
         .read_dpi(
             tarpc::context::current(),
             DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot: OFFLINE_SLOT,
             },
         )
@@ -619,7 +619,14 @@ fn unpairing_drops_the_slot_from_the_rendered_inventory() {
         state
             .render_inventory()
             .iter()
-            .filter(|inventory| inventory.receiver.unique_id.as_deref() == Some(RECEIVER_UID))
+            .filter(|inventory| {
+                inventory
+                    .receiver
+                    .unique_id
+                    .as_ref()
+                    .map(ReceiverUid::as_str)
+                    == Some(RECEIVER_UID)
+            })
             .flat_map(|inventory| inventory.paired.iter().map(|device| device.slot))
             .collect()
     };

@@ -149,7 +149,7 @@ mod tests {
                 name: format!("{name} receiver"),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some(format!("receiver-{name}")),
+                unique_id: Some(format!("receiver-{name}").into()),
             },
             paired: vec![PairedDevice {
                 slot: 1,

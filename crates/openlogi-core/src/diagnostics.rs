@@ -909,7 +909,7 @@ mod connection_kind_tests {
         assert_eq!(
             ConnectionKind::of(
                 Some(&DeviceRoute::Bolt {
-                    receiver_uid: "r1".to_string(),
+                    receiver_uid: "r1".into(),
                     slot: 1,
                 }),
                 None,
@@ -920,7 +920,7 @@ mod connection_kind_tests {
         assert_eq!(
             ConnectionKind::of(
                 Some(&DeviceRoute::Unifying {
-                    receiver_uid: "r1".to_string(),
+                    receiver_uid: "r1".into(),
                     slot: 1,
                 }),
                 None,
@@ -933,7 +933,7 @@ mod connection_kind_tests {
     #[test]
     fn receiver_product_families_use_the_registered_brand() {
         let route = DeviceRoute::Unifying {
-            receiver_uid: "r1".to_string(),
+            receiver_uid: "r1".into(),
             slot: 1,
         };
         for (brand, expected) in [

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use hidpp::{channel::HidppChannel, receiver};
+use openlogi_core::device::ReceiverUid;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 pub use openlogi_core::hid::route::{
@@ -105,7 +106,7 @@ pub(crate) async fn open_route_channel(
                     continue;
                 };
                 if let Ok(uid) = receiver.get_unique_id().await
-                    && uid.eq_ignore_ascii_case(receiver_uid)
+                    && ReceiverUid::from(uid).same_receiver(receiver_uid)
                 {
                     return Ok(Some(channel));
                 }

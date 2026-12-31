@@ -331,14 +331,14 @@ fn identity_plan(
         DeviceRoute::Bolt { receiver_uid, .. } => {
             plan.insert(
                 SanitizedIdentityKind::ReceiverUniqueId,
-                receiver_uid.as_bytes().to_vec(),
+                receiver_uid.as_str().as_bytes().to_vec(),
             )?;
             selected_model(profile, selected_route)?
         }
         DeviceRoute::Unifying { receiver_uid, .. } => {
             let ordinal = classify_synthetic_profile_identity(
                 SyntheticIdentityKind::UnifyingReceiverRoute,
-                receiver_uid,
+                receiver_uid.as_str(),
             )?;
             let serial =
                 generate_synthetic_identity(SyntheticIdentityKind::UnifyingReceiverSerial, ordinal)
@@ -523,15 +523,15 @@ mod tests {
     #[test]
     fn structural_routes_ignore_only_receiver_identity() {
         let expected = DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0001".to_string(),
+            receiver_uid: "OL-BOLT-UID-0001".into(),
             slot: 2,
         };
         let same_target = DeviceRoute::Bolt {
-            receiver_uid: "private original is never persisted".to_string(),
+            receiver_uid: "private original is never persisted".into(),
             slot: 2,
         };
         let wrong_slot = DeviceRoute::Bolt {
-            receiver_uid: "another".to_string(),
+            receiver_uid: "another".into(),
             slot: 3,
         };
         require_same_structural_route(&expected, &same_target).expect("identity is ignored");
@@ -546,7 +546,7 @@ mod tests {
             profile_id: "fixture-001-profile".to_string(),
             profile_name: "Synthetic mouse".to_string(),
             selected_route: DeviceRoute::Bolt {
-                receiver_uid: "OL-BOLT-UID-0001".to_string(),
+                receiver_uid: "OL-BOLT-UID-0001".into(),
                 slot: 1,
             },
         };

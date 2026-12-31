@@ -53,7 +53,8 @@ pub(super) async fn probe_bolt_receiver(
     let unique_id = timeout(RECEIVER_UID_TIMEOUT, bolt.get_unique_id())
         .await
         .ok()
-        .and_then(Result::ok);
+        .and_then(Result::ok)
+        .map(Into::into);
 
     let connections = drain_device_arrival(
         &bolt,

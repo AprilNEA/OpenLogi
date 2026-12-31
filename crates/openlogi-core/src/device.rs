@@ -11,7 +11,7 @@ use crate::hid::DeviceRoute;
 mod identity;
 mod light;
 
-pub use identity::UnitId;
+pub use identity::{ReceiverUid, UnitId};
 pub use light::{
     ChangedOnLight, LightCapabilities, LightState, LightValueRange, LightValueRangeError,
     LightValueUnit,
@@ -516,7 +516,7 @@ pub struct ReceiverInfo {
     pub product_id: u16,
     /// Deliberately excluded from diagnostics (see
     /// [`crate::diagnostics::ReceiverDiag`]).
-    pub unique_id: Option<String>,
+    pub unique_id: Option<ReceiverUid>,
 }
 
 /// HID++ `DeviceInformation` (feature 0x0003) snapshot.
@@ -828,7 +828,7 @@ mod tests {
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("receiver-1".to_string()),
+                unique_id: Some("receiver-1".into()),
             },
             paired: vec![PairedDevice {
                 slot,

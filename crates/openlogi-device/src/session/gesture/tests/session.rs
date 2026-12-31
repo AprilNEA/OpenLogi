@@ -502,11 +502,11 @@ fn diverted_gesture(
 #[tokio::test]
 async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
     let bolt = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let other_bolt = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let direct = DeviceRoute::Direct {
@@ -559,11 +559,11 @@ async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
 #[tokio::test]
 async fn pending_restore_remembers_a_successor_route_that_appears_later() {
     let retired_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (retired_raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -599,11 +599,11 @@ async fn pending_restore_remembers_a_successor_route_that_appears_later() {
 #[tokio::test]
 async fn pending_handoff_can_follow_the_mouse_back_to_its_original_route() {
     let retired_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let absent_successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (retired_raw, retired_handle) =
@@ -637,15 +637,15 @@ async fn pending_handoff_can_follow_the_mouse_back_to_its_original_route() {
 #[tokio::test]
 async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
     let origin = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let stale = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let latest = DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     };
     let (origin_raw, origin_handle) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -992,7 +992,7 @@ async fn a_dead_channel_stop_reports_the_channel_and_restores_on_the_replacement
 #[tokio::test]
 async fn a_dead_receiver_slot_stop_restores_through_the_receiver() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();

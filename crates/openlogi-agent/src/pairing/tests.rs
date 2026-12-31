@@ -52,7 +52,7 @@ async fn start_session(
 
 fn device_route() -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: "cafe".to_owned(),
+        receiver_uid: "cafe".into(),
         slot: 1,
     }
 }

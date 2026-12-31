@@ -300,7 +300,7 @@ async fn teardown_keeps_the_kernels_m650_back_diversion() {
 async fn handoff_clears_the_m650_back_diversion_on_the_successor_route() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;
     let successor = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();

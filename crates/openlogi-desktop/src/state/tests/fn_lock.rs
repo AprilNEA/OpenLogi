@@ -9,7 +9,7 @@ pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("OL-BOLT-0001".to_string()),
+            unique_id: Some("OL-BOLT-0001".into()),
         },
         paired: vec![PairedDevice {
             slot: 3,
@@ -323,7 +323,7 @@ fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui:
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut other = keyboard_inventory(false);
-    other.receiver.unique_id = Some("OL-BOLT-0002".to_string());
+    other.receiver.unique_id = Some("OL-BOLT-0002".into());
     other.paired[0]
         .model_info
         .as_mut()

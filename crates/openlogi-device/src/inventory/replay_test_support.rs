@@ -303,7 +303,7 @@ pub(super) fn bolt_fixture(tag: &str, slots: &[BoltSlot], pass_count: usize) -> 
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: Some(BOLT_UID.to_string()),
+                unique_id: Some(BOLT_UID.into()),
             },
             paired: slots
                 .iter()
@@ -474,7 +474,7 @@ pub(super) fn malformed_dpi_fixture() -> DpiFixture {
     DpiFixture {
         node_id: bolt.node_id,
         route: DeviceRoute::Bolt {
-            receiver_uid: BOLT_UID.to_string(),
+            receiver_uid: BOLT_UID.into(),
             slot: 1,
         },
         node: bolt.node,

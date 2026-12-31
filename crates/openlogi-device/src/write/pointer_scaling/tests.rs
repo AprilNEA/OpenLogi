@@ -60,7 +60,7 @@ async fn mouse_channel(mouse: &Arc<Mutex<Mouse>>) -> SharedChannel {
         mouse.lock().expect("mouse lock").respond(request)
     });
     let route = DeviceRoute::Unifying {
-        receiver_uid: "UNIFYING".to_string(),
+        receiver_uid: "UNIFYING".into(),
         slot: 1,
     };
     SharedChannel::new(scripted_channel(raw).await, route)

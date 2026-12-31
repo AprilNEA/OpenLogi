@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use openlogi_camera::Camera;
 use openlogi_core::device::{
-    BatteryInfo, DeviceInventory, DeviceModelInfo, PairedDevice, StandaloneDevice,
+    BatteryInfo, DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverUid, StandaloneDevice,
 };
 use openlogi_hid::inventory::hid_only::HidOnlyProduct;
 use openlogi_ipc::client::ConnectError;
@@ -281,7 +281,11 @@ impl fmt::Display for CameraCapabilitiesDisplay {
 }
 
 fn print_inventory(inv: &DeviceInventory) {
-    let uid = inv.receiver.unique_id.as_deref().unwrap_or("—");
+    let uid = inv
+        .receiver
+        .unique_id
+        .as_ref()
+        .map_or("—", ReceiverUid::as_str);
     println!(
         "{} ({}, vid={:04x} pid={:04x})",
         inv.receiver.name, uid, inv.receiver.vendor_id, inv.receiver.product_id

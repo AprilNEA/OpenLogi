@@ -17,7 +17,7 @@ use hidpp::{
         DeviceConnection as UnifyingDeviceConnection, Receiver as UnifyingReceiver,
     },
 };
-use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
+use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo, ReceiverUid};
 use tokio::time::timeout;
 use tracing::debug;
 
@@ -91,7 +91,8 @@ pub(super) async fn probe_unifying_receiver(
     let unique_id = timeout(RECEIVER_UID_TIMEOUT, unifying.get_unique_id())
         .await
         .ok()
-        .and_then(Result::ok);
+        .and_then(Result::ok)
+        .map(ReceiverUid::from);
 
     // The Unifying `0xB5/0x5N` pairing-info register uses a different
     // sub-register base than Bolt, so paired slots are not polled directly.
@@ -134,14 +135,14 @@ pub(super) async fn probe_unifying_receiver(
     // scopes each slot's cache key: two Unifying receivers sharing a slot number
     // must not share a cache entry (different devices, different capabilities).
     let receiver_uid_fallback;
-    let receiver_uid = if let Some(uid) = unique_id.as_deref() {
+    let receiver_uid = if let Some(uid) = unique_id.as_ref() {
         uid
     } else {
         // UID fetch failed — use the product ID as a weaker discriminant so
         // two receivers with the same PID still collide, but a receiver and a
         // direct device never share a cache entry.
         log_missing_receiver_uid(info.product_id);
-        receiver_uid_fallback = format!("pid:{:04x}", info.product_id);
+        receiver_uid_fallback = format!("pid:{:04x}", info.product_id).into();
         &receiver_uid_fallback
     };
     let slot_results = connections
@@ -307,13 +308,13 @@ where
 pub(in crate::inventory) async fn probe_unifying_slot(
     channel: &Arc<HidppChannel>,
     event: &UnifyingDeviceConnection,
-    receiver_uid: &str,
+    receiver_uid: &ReceiverUid,
     registers: &ReceiverRegisterPhase,
     pass: PassContext<'_>,
 ) -> (PairedDevice, CacheOutcome) {
     let slot = event.index;
     let id = CacheKey::UnifyingSlot {
-        receiver_uid: receiver_uid.to_string(),
+        receiver_uid: receiver_uid.clone(),
         slot,
     };
     let cached = pass.cache.get(&id);

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel, UnitId};
+use openlogi_core::device::{BatteryInfo, BatteryLevel, ReceiverUid, UnitId};
 
 use super::events::EventFeatureIndices;
 use super::features::{
@@ -57,7 +57,7 @@ pub(super) enum CacheKey {
     /// Using the complete receiver serial (not just a prefix) avoids collisions
     /// between two receivers whose serials share a common prefix (e.g.
     /// "DA2699E1" and "DA2604F2" share "DA2").
-    UnifyingSlot { receiver_uid: String, slot: u8 },
+    UnifyingSlot { receiver_uid: ReceiverUid, slot: u8 },
     /// The OS-assigned HID node id (macOS registry-entry id, Linux dev path,
     /// Windows interface path) is unique *per node*, so two units of the same
     /// model never collide, and stable while connected so the cache still hits

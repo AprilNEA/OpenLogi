@@ -433,7 +433,7 @@ mod tests {
 
     fn on_receiver() -> DeviceStableId {
         DeviceStableId::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         }
     }

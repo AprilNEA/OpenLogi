@@ -175,7 +175,7 @@ fn direct() -> DeviceRoute {
 
 fn behind_receiver() -> DeviceRoute {
     DeviceRoute::Unifying {
-        receiver_uid: "LIGHTSPEED".to_string(),
+        receiver_uid: "LIGHTSPEED".into(),
         slot: 1,
     }
 }

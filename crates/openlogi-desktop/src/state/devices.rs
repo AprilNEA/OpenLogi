@@ -6,7 +6,7 @@ use openlogi_camera::{Camera, CameraId, PanTilt};
 use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, StandaloneDevice, UnitId, prettify_codename,
+    LightCapabilities, PairedDevice, ReceiverUid, StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{
     DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
@@ -416,10 +416,10 @@ pub(super) fn build_device_list(
     if std::env::var_os("OPENLOGI_DEMO_KEYBOARD").is_some() {
         list.push(demo_keyboard());
     }
-    let present_receivers: HashSet<String> = inventories
+    let present_receivers: HashSet<ReceiverUid> = inventories
         .iter()
-        .filter_map(|inv| inv.receiver.unique_id.as_deref())
-        .map(str::to_ascii_lowercase)
+        .filter_map(|inv| inv.receiver.unique_id.as_ref())
+        .map(ReceiverUid::case_folded)
         .collect();
     let known = config
         .known_identities()
@@ -449,7 +449,7 @@ pub(super) fn build_device_list(
 /// Returns the config keys of the folded slots, so a saved identity under one
 /// of them does not come back as an offline placeholder.
 fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) -> HashSet<String> {
-    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(ReceiverUid, String), Vec<usize>> = BTreeMap::new();
     for (index, record) in list.iter().enumerate() {
         let Some(
             DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. },
@@ -463,7 +463,7 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             continue;
         };
         groups
-            .entry((receiver_uid.to_ascii_lowercase(), identity))
+            .entry((receiver_uid.case_folded(), identity))
             .or_default()
             .push(index);
     }
@@ -661,7 +661,7 @@ fn append_offline_known<'a>(
     list: &mut Vec<DeviceRecord>,
     known: impl Iterator<Item = (&'a str, &'a DeviceIdentity)>,
     resolver: &AssetResolver,
-    present_receivers: &HashSet<String>,
+    present_receivers: &HashSet<ReceiverUid>,
     config: &Config,
 ) {
     let mut present_keys: HashSet<String> = list
@@ -711,10 +711,10 @@ fn append_offline_known<'a>(
     }
 }
 
-fn receiver_uid_of(key: &str) -> Option<String> {
+fn receiver_uid_of(key: &str) -> Option<ReceiverUid> {
     key.strip_prefix("receiver:")
         .and_then(|rest| rest.split(':').next())
-        .map(str::to_ascii_lowercase)
+        .map(|uid| ReceiverUid::from(uid).case_folded())
 }
 
 /// The entry key itself is checked for a device never adopted since Task 6:
@@ -727,7 +727,11 @@ fn receiver_uid_of(key: &str) -> Option<String> {
 /// only an entry whose *every* route is receiver-shaped is judged by receiver
 /// presence alone. A device with no receiver-shaped route at all is never
 /// considered unreachable by this check.
-fn entry_is_unreachable(key: &str, config: &Config, present_receivers: &HashSet<String>) -> bool {
+fn entry_is_unreachable(
+    key: &str,
+    config: &Config,
+    present_receivers: &HashSet<ReceiverUid>,
+) -> bool {
     let linked_routes: Vec<&str> = config
         .devices
         .get(key)

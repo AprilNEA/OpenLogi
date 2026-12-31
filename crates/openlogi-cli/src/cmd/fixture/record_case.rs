@@ -391,7 +391,7 @@ mod tests {
     fn bolt(name: &str, receiver_uid: &str, slot: u8) -> TargetCandidate {
         TargetCandidate {
             route: DeviceRoute::Bolt {
-                receiver_uid: receiver_uid.to_string(),
+                receiver_uid: receiver_uid.into(),
                 slot,
             },
             name: name.to_string(),
