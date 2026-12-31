@@ -1,7 +1,6 @@
 //! The handles the orchestrator hands to the hook, the watchers and the IPC
 //! server, and the device reads and writes made through them.
 
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use openlogi_core::config::Config;
@@ -65,10 +64,6 @@ pub struct SharedHandles {
     /// What every online keypad's LCD keys should show; empty while no
     /// keypad with display keys is present.
     pub key_display_specs: SharedKeyDisplaySpecs,
-    /// Incremented when a device reconnects or the system wakes, so capture
-    /// sessions re-arm volatile HID++ control diversion even when route and
-    /// online flags look unchanged.
-    pub capture_rearm_generation: Arc<AtomicU64>,
     /// Pairing/host transitions are exclusive; capture sessions share under read
     /// leases.
     pub receiver_access: ReceiverAccess,
@@ -148,7 +143,6 @@ impl SharedHandles {
             keyboard_specs: publications.keyboard_specs.subscribe(),
             keyboard_channel: Arc::default(),
             key_display_specs: publications.key_display_specs.subscribe(),
-            capture_rearm_generation: Arc::default(),
             receiver_access,
             flow,
             transport_turns: crate::hardware::TransportTurns::default(),

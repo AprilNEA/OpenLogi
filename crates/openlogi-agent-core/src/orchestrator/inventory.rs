@@ -193,8 +193,14 @@ impl Orchestrator {
         // transitions are observable.
         let forced = self.reapply.take_forced();
         let next_current = pick_current(&devices, self.config.selected_device());
-        self.rearm_capture_routes(&devices, forced);
-        self.repaint_panels(&devices, forced.budget().is_some());
+        self.reapply.capture_generations.refresh(
+            &self.devices,
+            &devices,
+            forced.rearms_every_capture(),
+        );
+        self.reapply
+            .panel_generations
+            .refresh(&self.devices, &devices, forced.budget().is_some());
         // Manual cancellation can happen long after the boot/reconnect ladder
         // drained. Its owner requests only a Disable Keys recovery, and does
         // not consume a request while a successor still owns the setting.

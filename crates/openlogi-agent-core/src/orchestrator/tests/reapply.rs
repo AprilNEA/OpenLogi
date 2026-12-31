@@ -598,7 +598,7 @@ fn forced_reapply_requests_coalesce_to_the_larger_budget() {
     }
     // A reconnect broadcast landing after a system wake (before its snapshot)
     // must not shrink the wake's boot-race ladder.
-    orchestrator.reapply_volatile_on_next_refresh();
+    orchestrator.reapply_after_system_resume();
     orchestrator.reapply_reconnected_on_next_refresh();
     orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     for confirmations_left in (0..VOLATILE_REAPPLY_CONFIRM_RETRIES).rev() {
@@ -618,13 +618,7 @@ fn forced_reapply_requests_coalesce_to_the_larger_budget() {
 #[test]
 fn forced_reapply_holds_coalesced_requests_until_a_refresh_drains_them() {
     type Request = fn(ForcedReapply) -> ForcedReapply;
-    let requests: [(&str, Request, u8, bool); 3] = [
-        (
-            "settings reset",
-            ForcedReapply::settings_reset,
-            VOLATILE_REAPPLY_CONFIRM_RETRIES,
-            false,
-        ),
+    let requests: [(&str, Request, u8, bool); 2] = [
         (
             "device reconnect",
             ForcedReapply::device_reconnected,
@@ -638,9 +632,9 @@ fn forced_reapply_holds_coalesced_requests_until_a_refresh_drains_them() {
             true,
         ),
     ];
-    // Each base-4 digit of `code` is one request slot; 0 leaves it empty.
-    for code in 0..4_usize.pow(3) {
-        let sequence: Vec<_> = [code % 4, code / 4 % 4, code / 16]
+    // Each base-3 digit of `code` is one request slot; 0 leaves it empty.
+    for code in 0..3_usize.pow(3) {
+        let sequence: Vec<_> = [code % 3, code / 3 % 3, code / 9]
             .into_iter()
             .filter_map(|digit| digit.checked_sub(1))
             .map(|i| requests[i])

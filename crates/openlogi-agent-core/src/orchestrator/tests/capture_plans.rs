@@ -35,7 +35,7 @@ fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
     let inventory = direct_inventory(Some("old"), [1, 2, 3, 4]);
     orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     let before = orch.shared.capture_plans.borrow().clone();
-    orch.reapply_volatile_on_next_refresh();
+    orch.reapply_reconnected_on_next_refresh();
     orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
     assert_eq!(
         orch.shared.capture_plans.borrow().as_ref(),
