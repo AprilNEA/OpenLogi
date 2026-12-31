@@ -51,6 +51,15 @@ inductive NewestWins
   /-- The order that `PointerSpeeds` owns: pointer speed and DPI. -/
   | pointerSpeed
 
+/-- The microphone settings: `run_unless_superseded`. The newest write wins here too, but a write
+takes the setting turn before the lease, and no `replay` writes them. -/
+inductive Microphone
+  | gain
+  | mute
+  | headphoneVolume
+  | pattern
+  | blend
+
 /-- The settings where every request runs, in request order: `run_in_order`, `leased_after_turn`,
 and `ReservedTurn::wait`. A request waits for its slot before it takes a lease. -/
 inductive InOrder
@@ -71,6 +80,8 @@ inductive Mutex
   | disabledKeys (d : Device)
   /-- The setting turn of a setting where the newest write wins. -/
   | setting (s : NewestWins) (d : Device)
+  /-- The setting turn of a microphone setting. -/
+  | microphone (s : Microphone) (d : Device)
   /-- A `TransportTurn`. The devices of one receiver share it. -/
   | transport (t : Transport)
 
@@ -111,6 +122,8 @@ inductive Request
   * `run_in_turn` and the `spawn_replay` writes are `[some s]`;
   * the reconnect reapply is a sublist of `[some wheel, none, some reportRate, none]`. -/
   | leased (d : Device) (writes : List (Option NewestWins))
+  /-- `run_unless_superseded`. -/
+  | microphone (s : Microphone) (d : Device)
   /-- `run_in_order`, `spawn_timed_write_in_order`, and `read_disable_keys`. -/
   | inOrder (s : InOrder) (d : Device)
   /-- `run_disable_keys`. -/
@@ -158,6 +171,7 @@ def writeSteps (transport : Device → Transport) (d : Device) :
 /-- The steps of a request, in order. The request lets go of everything when it ends. -/
 def steps (transport : Device → Transport) : Request Device → List (Op Device Transport)
   | leased d writes => .share d :: writes.flatMap (writeSteps transport d)
+  | microphone s d => [.lock (.microphone s d), .share d, .lock (.transport (transport d))]
   | inOrder s d => [.awaitSlot s d, .share d, .lock (.transport (transport d))]
   | disableKeys d =>
     [.awaitSlot .disabledKeys d, .lock (.disabledKeys d), .share d,
