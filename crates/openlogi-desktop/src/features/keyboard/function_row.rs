@@ -1669,15 +1669,6 @@ fn unbound_binding(target: &KeyTarget) -> (SharedString, &'static str) {
     }
 }
 
-fn resting_row(target: &KeyTarget) -> (SharedString, &'static str) {
-    match target {
-        KeyTarget::GKey(_) | KeyTarget::ModeKey(_) => unbound_binding(target),
-        KeyTarget::Control(_) | KeyTarget::Grid(_) | KeyTarget::FunctionKey(_) => {
-            (tr!("keyboard.native_function"), NATIVE_FUNCTION_ICON)
-        }
-    }
-}
-
 fn keyboard_leader_canvas(
     layout: &CalloutLayout,
     selected: Option<usize>,
@@ -1787,11 +1778,10 @@ impl FunctionRowView {
         });
 
         let mut rows = Vec::new();
-        // Unbound is not a catalog action. A control rests on its firmware function
-        // (#1172); a function key rests on the key itself.
+        // Unbound is not a catalog action (#1172).
         let view_for_native = view.clone();
         let target_for_native = target.clone();
-        let (resting, resting_icon) = resting_row(&target);
+        let (resting, resting_icon) = unbound_binding(&target);
         rows.push(
             v_flex().child(
                 MenuRow::new("panel-native")
