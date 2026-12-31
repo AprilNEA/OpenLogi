@@ -149,7 +149,7 @@ fn collect_devices(state: &AppState) -> Vec<DeviceDiag> {
                 dpi: dpi_summary(state.dpi_load_for(&record.device_key())),
                 // Diagnostics are model-level by contract. The runtime config
                 // key may contain a receiver UID or raw-device serial.
-                config_key: record.model_key.clone(),
+                model_key: record.model_key.clone(),
                 wpid: record.wpid,
                 model_ids: model.map(|m| m.model_ids),
                 extended_model_id: model.map(|m| m.extended_model_id),

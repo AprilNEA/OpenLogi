@@ -1463,30 +1463,7 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1506,30 +1483,7 @@ fn tabs_follow_capabilities_not_kind() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
     assert!(tabs.contains(&DetailTab::Buttons));
@@ -1594,31 +1548,8 @@ fn pointer_scaling_shows_pointer_tab_without_adjustable_dpi() {
 fn keyboard_without_asset_hides_buttons_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1632,31 +1563,8 @@ fn keyboard_without_asset_hides_buttons_tab() {
 fn keyboard_with_buttons_shows_keys_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
-        drag_hold: false,
+        ..Capabilities::default()
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);

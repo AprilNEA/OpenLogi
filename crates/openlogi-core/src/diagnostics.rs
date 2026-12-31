@@ -2,8 +2,6 @@
 
 use std::fmt::Write as _;
 
-use serde::{Deserialize, Serialize};
-
 use crate::device::{
     BatteryInfo, BatteryStatus, Capabilities, DeviceKind, DeviceModelInfo, DeviceTransports,
     ModelTransport,
@@ -12,8 +10,7 @@ use crate::hid::{DeviceRoute, ReceiverBrand};
 use crate::update_feed::UpdateChannel;
 
 /// Where the resolver found the bundled device renders.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssetSource {
     /// Read-only assets shipped inside the macOS `.app` bundle (release builds).
     Bundle,
@@ -24,8 +21,7 @@ pub enum AssetSource {
 }
 
 /// How a device reaches the host, refined past the raw HID++ route via announced transports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionKind {
     /// Paired through a Logi Bolt receiver.
     BoltReceiver,
@@ -83,8 +79,7 @@ impl ConnectionKind {
 }
 
 /// Whether a curated render resolved, or the device fell back to the silhouette.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "state", content = "depot")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenderState {
     /// Carries the depot name (e.g. `"mx_master_3s"`).
     Resolved(String),
@@ -94,8 +89,7 @@ pub enum RenderState {
 
 /// Explains an empty or stale device section (e.g. a report copied while the
 /// agent is still scanning).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InventoryState {
     /// The first enumeration hasn't completed yet — the device set is unknown.
     Scanning,
@@ -106,7 +100,7 @@ pub enum InventoryState {
 }
 
 /// A receiver, by model only — never its `unique_id`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiverDiag {
     /// Receiver product string — model-level, carries no per-unit identity.
     pub name: String,
@@ -117,7 +111,7 @@ pub struct ReceiverDiag {
 }
 
 /// One paired device, model-level only.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct DeviceDiag {
     /// The name the GUI shows for this device.
     pub display_name: String,
@@ -136,7 +130,7 @@ pub struct DeviceDiag {
     /// Human DPI summary (current + supported range), or `None` when not queried.
     pub dpi: Option<String>,
     /// Model identifier (e.g. `"2b35a"`) — a per-model key, not user-identifying.
-    pub config_key: String,
+    pub model_key: String,
     /// Wireless PID from the receiver's pairing table.
     pub wpid: Option<u16>,
     /// Per-transport PID array from HID++ DeviceInformation (0x0003).
@@ -152,7 +146,7 @@ pub struct DeviceDiag {
 }
 
 /// App, agent, and host environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppInfo {
     /// Version of the GUI process writing the report.
     pub gui_version: String,
@@ -205,7 +199,7 @@ pub struct AppInfo {
 }
 
 /// Asset-cache state behind device renders.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetInfo {
     /// Which tier the render resolver is serving from.
     pub source: AssetSource,
@@ -222,7 +216,7 @@ pub struct AssetInfo {
 }
 
 /// The whole report. Render with [`Self::to_markdown`] for the clipboard.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct DiagnosticsReport {
     /// App, agent, and host environment section.
     pub app: AppInfo,
@@ -392,7 +386,7 @@ impl DiagnosticsReport {
             if let Some(dpi) = &d.dpi {
                 let _ = writeln!(out, "  - DPI: {dpi}");
             }
-            let _ = writeln!(out, "  - Model: {}{}", d.config_key, model_detail(d));
+            let _ = writeln!(out, "  - Model: {}{}", d.model_key, model_detail(d));
             if let Some(t) = d.transports {
                 let _ = writeln!(out, "  - Transports: {}", transports_label(t));
             }
@@ -635,7 +629,7 @@ mod tests {
                     }),
                     capabilities: Some(Capabilities::default()),
                     dpi: None,
-                    config_key: "2b35a".to_string(),
+                    model_key: "2b35a".to_string(),
                     wpid: Some(0x4093),
                     model_ids: Some([0xb35a, 0, 0]),
                     extended_model_id: Some(0x02),
@@ -656,33 +650,11 @@ mod tests {
                     capabilities: Some(Capabilities {
                         buttons: true,
                         pointer: true,
-                        lighting: false,
-                        scroll_inversion: false,
                         hires_wheel: true,
-                        thumbwheel: false,
-                        haptic_feedback: false,
-                        haptic_panel: false,
-                        dpi_gestures: false,
-                        fn_lock: false,
-                        os_layout: false,
-                        report_rate: false,
-                        backlight: false,
-                        easy_switch: false,
-                        virtual_thumbwheel: false,
-                        pointer_scaling: false,
-                        force_sensing: false,
-                        disable_keys: false,
-                        onboard_profiles: false,
-                        button_spy: false,
-                        sidetone: false,
-                        g_keys: false,
-                        m_keys: false,
-                        macro_record: false,
-                        change_host: false,
-                        drag_hold: false,
+                        ..Capabilities::default()
                     }),
                     dpi: Some("1600 dpi (range 200–8000, 5 steps)".to_string()),
-                    config_key: "4082d".to_string(),
+                    model_key: "4082d".to_string(),
                     wpid: Some(0x4082),
                     model_ids: Some([0x082d, 0, 0]),
                     extended_model_id: Some(0x04),
