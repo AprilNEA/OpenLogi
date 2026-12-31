@@ -231,7 +231,7 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         links.dispatch(profile_link.clone(), cx);
         assert_eq!(page(cx), (device_page(KEYBOARD), DetailTab::ActionsRing));
         let state = AppState::try_read(cx).unwrap();
-        assert_eq!(state.editing_action_ring_app(), Some(PHOTOSHOP));
+        assert_eq!(state.editing_action_ring_app(), Some(&PHOTOSHOP.into()));
 
         links.dispatch(device_link(YETI_X), cx);
         update_view(cx, |view| view.active_tab = DetailTab::Audio);

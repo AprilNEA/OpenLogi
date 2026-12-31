@@ -61,7 +61,7 @@ fn with_inventory(inventory: InventoryHealth, microphones: Vec<Microphone>) -> A
 }
 
 fn microphone_state() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_over(Config::ephemeral())
+    state_over(Config::default())
 }
 
 fn state_over(config: Config) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {

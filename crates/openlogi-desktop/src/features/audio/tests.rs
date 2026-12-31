@@ -43,7 +43,7 @@ struct TestContext<'a> {
 fn create_test_context(cx: &mut TestAppContext) -> TestContext<'_> {
     rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
-    let (state, commands) = yeti_x_state(Config::ephemeral());
+    let (state, commands) = yeti_x_state(Config::default());
     install(state, cx);
     let (page, cx) = cx.add_window_view(|_, cx| Page {
         panel: cx.new(AudioPanel::new),

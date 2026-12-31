@@ -416,7 +416,7 @@ fn mic_inventory(mic_gain: bool, mic_mute: bool) -> DeviceInventory {
 fn mic_state_from(
     inventory: DeviceInventory,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    state_over(inventory, Config::ephemeral())
+    state_over(inventory, Config::default())
 }
 
 fn state_over(
@@ -903,7 +903,7 @@ fn yeti_x_beside_a_mouse() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Co
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[yeti_x_inventory(), mouse()],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let _ = select(&mut state, true);
     (state, receiver)

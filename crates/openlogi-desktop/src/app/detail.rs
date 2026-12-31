@@ -1246,7 +1246,7 @@ mod tests {
     }
 
     fn largest_scale() -> Config {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         config.app_settings.ui_scale = UiScale::ExtraLarge;
         config
     }

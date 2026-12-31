@@ -23,7 +23,7 @@ struct TestContext<'a> {
 fn create_test_context(cx: &mut TestAppContext) -> TestContext<'_> {
     rust_i18n::set_locale("en");
     cx.update(gpui_kit::init);
-    let (state, commands) = blue_yeti_state(Config::ephemeral());
+    let (state, commands) = blue_yeti_state(Config::default());
     install(state, cx);
     let (_, cx) = cx.add_window_view(|_, cx| MicrophonePanel::new(cx));
     cx.simulate_resize(size(px(500.), px(900.)));

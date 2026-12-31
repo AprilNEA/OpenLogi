@@ -238,7 +238,7 @@ fn a_choice_after_a_replug_takes_only_its_own_answer(cx: &mut gpui::TestAppConte
 /// its route. Its return reads every setting, so none is asked for before.
 #[gpui::test]
 fn an_offline_microphone_is_read_only_when_it_is_back(cx: &mut gpui::TestAppContext) {
-    let (state, mut commands) = yeti_x_state(Config::ephemeral());
+    let (state, mut commands) = yeti_x_state(Config::default());
     install(state, cx);
     assert_eq!(answer_every_read(drain(&mut commands), KNOBS), 5);
     cx.run_until_parked();

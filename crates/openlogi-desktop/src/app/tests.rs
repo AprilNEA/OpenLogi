@@ -1828,7 +1828,7 @@ fn a_hidpp_microphone_opens_on_its_hidpp_controls(cx: &mut gpui::TestAppContext)
         ..Capabilities::default()
     });
 
-    let (_view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::ephemeral());
+    let (_view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::default());
 
     assert!(cx.debug_bounds("mic-gain").is_some());
 }

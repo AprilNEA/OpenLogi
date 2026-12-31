@@ -1846,7 +1846,7 @@ mod tests {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
         let (commands, mut cmd_rx) = mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
-        let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+        let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
         let shown = async {
             let Some(GuiUpdate::Snapshot(muted)) = updates.recv().await else {
                 panic!("the agent reports its microphone first");
