@@ -249,7 +249,7 @@ fn camera_automation_preserves_manual_power_and_clears_transient_override() {
             LightSettings {
                 enabled: false,
                 auto_camera: true,
-                brightness_percent: 70,
+                brightness_percent: openlogi_core::hid::Percent::clamped(70),
                 temperature_kelvin: None,
                 color: None,
             },

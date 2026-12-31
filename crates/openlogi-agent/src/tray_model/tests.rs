@@ -414,7 +414,7 @@ fn a_light_row_reports_what_the_light_read_back() {
         DeviceState::Light(LightReading {
             on: true,
             // 193 lm on a 20–250 lm range, not 193 %.
-            brightness_percent: Some(75),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(75)),
             temperature_kelvin: Some(4800),
         })
     );
@@ -1183,10 +1183,26 @@ mod controls {
             choices(&lit),
             [
                 item("Light On", true, LightCommand::Power(false)),
-                item("25%", false, LightCommand::BrightnessPercent(25)),
-                item("50%", false, LightCommand::BrightnessPercent(50)),
-                item("75%", true, LightCommand::BrightnessPercent(75)),
-                item("100%", false, LightCommand::BrightnessPercent(100)),
+                item(
+                    "25%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(25))
+                ),
+                item(
+                    "50%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50))
+                ),
+                item(
+                    "75%",
+                    true,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(75))
+                ),
+                item(
+                    "100%",
+                    false,
+                    LightCommand::BrightnessPercent(openlogi_core::hid::Percent::MAX)
+                ),
                 item("Cool 6500 K", false, LightCommand::TemperatureKelvin(6500)),
                 item(
                     "Neutral 5000 K",

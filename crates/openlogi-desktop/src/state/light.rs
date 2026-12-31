@@ -841,7 +841,8 @@ mod tests {
     use super::{LightAnswer, LightCommandStatus, LightWrite, LightWriteSetup, SettledLightWrite};
 
     const POWER: LightCommand = LightCommand::Power(true);
-    const BRIGHTNESS: LightCommand = LightCommand::BrightnessPercent(40);
+    const BRIGHTNESS: LightCommand =
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(40));
     const TEMPERATURE: LightCommand = LightCommand::TemperatureKelvin(4000);
 
     fn sent(commands: usize) -> NonZeroUsize {

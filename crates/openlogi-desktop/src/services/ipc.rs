@@ -1822,7 +1822,10 @@ mod tests {
                 )
                 .unwrap();
         };
-        send_light(1, LightCommand::BrightnessPercent(65));
+        send_light(
+            1,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65)),
+        );
         commands
             .send(
                 SetLightManualPower {
@@ -1865,7 +1868,7 @@ mod tests {
                 assert_eq!(
                     settled,
                     vec![
-                        (1, LightCommand::BrightnessPercent(65)),
+                        (1, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65))),
                         (2, LightCommand::Power(false)),
                     ],
                     "every in-flight light command must settle on disconnect"
@@ -1876,15 +1879,15 @@ mod tests {
                 tokio::time::sleep(RECONNECT_DELAY * 2).await;
                 assert!(updates.try_recv().is_err());
 
-                send_light(3, LightCommand::BrightnessPercent(90));
+                send_light(3, LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(90)));
                 assert!(matches!(
                     bounded("post-reconnect SetLight", updates.recv()).await,
                     Some(GuiUpdate::LightCommandResult {
                         key: got_key,
                         request_id: 3,
-                        command: LightCommand::BrightnessPercent(90),
+                        command: LightCommand::BrightnessPercent(percent),
                         result: Ok(()),
-                    }) if got_key == key
+                    }) if got_key == key && percent.into_inner() == 90
                 ));
             }) => {}
         }

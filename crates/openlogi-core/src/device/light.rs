@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::hid::Percent;
+
 /// The native unit used by a standalone light control range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,26 +106,27 @@ impl LightValueRange {
 
     /// Map normalized brightness to the nearest native value in this range.
     #[must_use]
-    pub fn native_for_percent(self, percent: u8) -> Option<u16> {
-        if percent > 100 {
-            return None;
-        }
+    pub fn native_for_percent(self, percent: Percent) -> u16 {
         let span = u32::from(self.max) - u32::from(self.min);
-        let raw = u32::from(self.min) + (span * u32::from(percent) + 50) / 100;
-        u16::try_from(raw).ok().map(|value| self.quantize(value))
+        let raw = u32::from(self.min) + (span * u32::from(percent.into_inner()) + 50) / 100;
+        let Ok(raw) = u16::try_from(raw) else {
+            unreachable!("a percentage stays between the u16 range endpoints");
+        };
+        self.quantize(raw)
     }
 
     /// Convert a supported native value to normalized brightness.
     #[must_use]
-    pub fn percent_for_native(self, value: u16) -> Option<u8> {
+    pub fn percent_for_native(self, value: u16) -> Option<Percent> {
         if !self.contains(value) {
             return None;
         }
         let span = u32::from(self.max) - u32::from(self.min);
         if span == 0 {
-            return Some(0);
+            return Some(Percent::ZERO);
         }
-        u8::try_from(((u32::from(value) - u32::from(self.min)) * 100 + span / 2) / span).ok()
+        let percent = ((u32::from(value) - u32::from(self.min)) * 100 + span / 2) / span;
+        u8::try_from(percent).ok().map(Percent::clamped)
     }
 }
 
@@ -226,7 +229,7 @@ pub struct ChangedOnLight {
     /// The power the light was switched to.
     pub enabled: Option<bool>,
     /// The brightness the light was set to, in percent of its range.
-    pub brightness_percent: Option<u8>,
+    pub brightness_percent: Option<Percent>,
     /// The colour temperature the light was set to, in Kelvin.
     pub temperature_kelvin: Option<u16>,
 }

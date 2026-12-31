@@ -1123,12 +1123,14 @@ mod tests {
 
     #[test]
     fn light_ranges_quantize_without_leaving_the_advertised_grid() {
+        use crate::hid::Percent;
+
         let range = LightValueRange::new(20, 250, 10, LightValueUnit::Lumens).expect("valid range");
-        assert_eq!(range.native_for_percent(0), Some(20));
-        assert_eq!(range.native_for_percent(50), Some(140));
-        assert_eq!(range.native_for_percent(100), Some(250));
+        assert_eq!(range.native_for_percent(Percent::ZERO), 20);
+        assert_eq!(range.native_for_percent(Percent::clamped(50)), 140);
+        assert_eq!(range.native_for_percent(Percent::MAX), 250);
         assert_eq!(range.quantize(249), 250);
-        assert!(range.contains(range.native_for_percent(65).expect("mapped value")));
+        assert_eq!(range.native_for_percent(Percent::clamped(65)), 170);
     }
 
     #[test]

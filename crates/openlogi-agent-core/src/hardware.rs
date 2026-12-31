@@ -470,7 +470,8 @@ impl DeviceOp {
         let color = if lighting.enabled {
             let (r, g, b) = lighting.color.components();
             let scale = |c: u8| {
-                u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c)
+                u8::try_from(u16::from(c) * u16::from(lighting.brightness.into_inner()) / 100)
+                    .unwrap_or(c)
             };
             Rgb::new(scale(r), scale(g), scale(b))
         } else {

@@ -1165,7 +1165,7 @@ fn device_settings_payloads() {
         &Lighting {
             enabled: true,
             color: "8000ff".parse().expect("valid hex"),
-            brightness: 80,
+            brightness: openlogi_core::hid::Percent::clamped(80),
         },
         "010638303030666650",
     );
@@ -1253,7 +1253,7 @@ fn observed_light() {
         },
         changed_on_light: ChangedOnLight {
             enabled: None,
-            brightness_percent: Some(57),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(57)),
             temperature_kelvin: Some(4000),
         },
     };
@@ -1311,7 +1311,13 @@ fn standalone_light_dtos_commands_and_errors() {
     assert_wire(&brightness, "14fa0101");
     assert_wire(&temperature, "fb8c0afb64196402");
     assert_wire(&LightCommand::Power(true), "0001");
-    assert_wire(&LightCommand::BrightnessPercent(65), "0141");
+    assert_wire(
+        &LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65)),
+        "0141",
+    );
+    bincode::DefaultOptions::new()
+        .deserialize::<LightCommand>(&[1, 101])
+        .expect_err("out-of-range brightness must fail before reaching the driver");
     assert_wire(&LightCommand::TemperatureKelvin(4600), "02fbf811");
     assert_wire(&LightCommand::BrightnessNative(136), "0388");
     assert_wire(
