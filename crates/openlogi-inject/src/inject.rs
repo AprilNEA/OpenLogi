@@ -164,33 +164,14 @@ struct HoldTransition {
 }
 
 #[cfg(target_os = "macos")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct HeldModifiers(u8);
-
-#[cfg(target_os = "macos")]
-impl HeldModifiers {
-    fn set(&mut self, key: HeldKey, held: bool) {
-        let Some(mask) = Self::mask(key) else {
-            return;
-        };
-        if held {
-            self.0 |= mask;
-        } else {
-            self.0 &= !mask;
-        }
-    }
-
-    fn contains(self, key: HeldKey) -> bool {
-        Self::mask(key).is_some_and(|mask| self.0 & mask != 0)
-    }
-
-    fn mask(key: HeldKey) -> Option<u8> {
-        match key {
-            HeldKey::Command => Some(1 << 0),
-            HeldKey::Control => Some(1 << 1),
-            HeldKey::Shift => Some(1 << 2),
-            HeldKey::Alt => Some(1 << 3),
-            HeldKey::Key(_) => None,
+impl HeldKey {
+    fn modifier(self) -> Modifiers {
+        match self {
+            Self::Command => Modifiers::COMMAND,
+            Self::Control => Modifiers::CONTROL,
+            Self::Shift => Modifiers::SHIFT,
+            Self::Alt => Modifiers::OPTION,
+            Self::Key(_) => Modifiers::empty(),
         }
     }
 }
@@ -292,15 +273,15 @@ impl HeldOutput {
     }
 
     #[cfg(target_os = "macos")]
-    fn modifiers(&self) -> HeldModifiers {
-        let mut modifiers = HeldModifiers::default();
+    fn modifiers(&self) -> Modifiers {
+        let mut modifiers = Modifiers::empty();
         for key in [
             HeldKey::Command,
             HeldKey::Control,
             HeldKey::Shift,
             HeldKey::Alt,
         ] {
-            modifiers.set(key, self.owners.contains_key(&key));
+            modifiers.set(key.modifier(), self.owners.contains_key(&key));
         }
         modifiers
     }
@@ -821,7 +802,7 @@ fn emit_mouse_edge(edge: MouseEdge) {
 /// chords own, restores any it lifts before returning, and never interleaves
 /// with a held transition.
 #[cfg(target_os = "macos")]
-fn with_held_modifiers<R>(post: impl FnOnce(HeldModifiers) -> R) -> R {
+fn with_held_modifiers<R>(post: impl FnOnce(Modifiers) -> R) -> R {
     let output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
     post(output.modifiers())
 }
