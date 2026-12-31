@@ -292,16 +292,6 @@ define_class!(
             self.check_status_item();
         }
 
-        #[unsafe(method(openOpenLogi:))]
-        fn open_openlogi(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::Show);
-        }
-
-        #[unsafe(method(openSettings:))]
-        fn open_settings(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::OpenSettings);
-        }
-
         #[unsafe(method(openMenuBarSettings:))]
         fn open_menu_bar_settings(&self, sender: &NSButton) {
             // A modal panel otherwise floats above the System Settings controls.
@@ -309,16 +299,6 @@ define_class!(
                 window.setLevel(NSNormalWindowLevel);
             }
             open_url("x-apple.systempreferences:com.apple.ControlCenter-Settings.extension");
-        }
-
-        #[unsafe(method(openAbout:))]
-        fn open_about(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::OpenAbout);
-        }
-
-        #[unsafe(method(checkForUpdates:))]
-        fn check_for_updates(&self, _sender: Option<&AnyObject>) {
-            open_command(&DeeplinkCommand::CheckForUpdates);
         }
 
         #[unsafe(method(performAction:))]
@@ -438,7 +418,7 @@ impl MenuTarget {
 
     fn read(&self, row: &DeviceRow) {
         let reads = row.reads();
-        let Some(device) = row.routed().filter(|_| reads.any()) else {
+        let Some(device) = row.routed().filter(|_| !reads.is_empty()) else {
             return;
         };
         let started = MEMORY
@@ -484,16 +464,22 @@ async fn read_device(shared: &SharedHandles, route: &DeviceRoute, reads: Reads) 
         }
     }
     let (dpi, wheel, fn_lock, backlight, disabled_keys, sidetone) = tokio::join!(
-        when(reads.dpi, async {
+        when(reads.contains(Reads::DPI), async {
             shared.read_dpi(route).await.map(|info| info.current)
         }),
-        when(reads.wheel, shared.read_smartshift(route)),
-        when(reads.fn_lock, async {
+        when(reads.contains(Reads::WHEEL), shared.read_smartshift(route)),
+        when(reads.contains(Reads::FN_LOCK), async {
             shared.read_fn_lock(route).await.map(|state| state.fn_lock)
         }),
-        when(reads.backlight, shared.read_backlight(route)),
-        when(reads.disabled_keys, shared.read_disable_keys(route)),
-        when(reads.sidetone, shared.read_sidetone(route)),
+        when(
+            reads.contains(Reads::BACKLIGHT),
+            shared.read_backlight(route)
+        ),
+        when(
+            reads.contains(Reads::DISABLED_KEYS),
+            shared.read_disable_keys(route)
+        ),
+        when(reads.contains(Reads::SIDETONE), shared.read_sidetone(route)),
     );
     Reading {
         dpi,
@@ -930,11 +916,9 @@ fn populate_menu(menu: &NSMenu, target: &MenuTarget) {
 
 fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     let mtm = target.mtm();
-    let show = status_item::new_action_item(
-        mtm,
+    let show = target.keyed_action_item(
         &rust_i18n::t!("app.show_main_window"),
-        sel!(openOpenLogi:),
-        target,
+        Action::Open(DeeplinkCommand::Show),
         "m",
     );
     menu.addItem(&show);
@@ -946,20 +930,15 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     menu.addItem(&logs);
     status_item::add_separator(menu, mtm);
 
-    let settings = status_item::new_action_item(
-        mtm,
+    let settings = target.keyed_action_item(
         &rust_i18n::t!("app.settings_dialog"),
-        sel!(openSettings:),
-        target,
+        Action::Open(DeeplinkCommand::OpenSettings),
         ",",
     );
     menu.addItem(&settings);
-    let about = status_item::new_action_item(
-        mtm,
+    let about = target.action_item(
         &rust_i18n::t!("about.about_openlogi"),
-        sel!(openAbout:),
-        target,
-        "",
+        Action::Open(DeeplinkCommand::OpenAbout),
     );
     menu.addItem(&about);
     let version = status_item::info_item(
@@ -968,11 +947,9 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
     );
     alternate(&version, NSEventModifierFlags::Option);
     menu.addItem(&version);
-    let updates = status_item::new_action_item(
-        mtm,
+    let updates = target.keyed_action_item(
         &rust_i18n::t!("updates.check_for_updates_dialog"),
-        sel!(checkForUpdates:),
-        target,
+        Action::Open(DeeplinkCommand::CheckForUpdates),
         "u",
     );
     menu.addItem(&updates);
@@ -985,11 +962,9 @@ fn add_window_items(menu: &NSMenu, target: &MenuTarget, model: &TrayMenu) {
         target,
         "q",
     );
-    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str("xmark.square"),
-        Some(&NSString::from_str(&rust_i18n::t!("app.quit_openlogi"))),
-    ) {
-        image.setTemplate(true);
+    if let Some(image) =
+        status_item::symbol("xmark.square", Some(&rust_i18n::t!("app.quit_openlogi")))
+    {
         quit.setImage(Some(&image));
     }
     menu.addItem(&quit);

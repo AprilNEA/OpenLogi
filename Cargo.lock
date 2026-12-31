@@ -6343,6 +6343,7 @@ dependencies = [
 name = "openlogi-agent"
 version = "0.9.1"
 dependencies = [
+ "bitflags 2.13.3",
  "block2 0.6.2",
  "dispatch2",
  "embed-resource",
