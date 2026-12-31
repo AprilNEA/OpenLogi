@@ -33,8 +33,9 @@ pub(crate) trait MicSetting:
 pub(crate) struct Choice<T> {
     write: WriteId,
     requested: Arc<T>,
-    /// What the microphone last reported. A read answered meanwhile lands
-    /// here, because it can be from before the choice.
+    /// What the microphone last reported, or how its read stands while it has
+    /// reported nothing. A read answered meanwhile lands here, because it can
+    /// be from before the choice.
     confirmed: Load<Arc<T>>,
     /// The agent announced a change after the choice, so the answer can be
     /// older than the microphone's present value.
@@ -83,7 +84,10 @@ macro_rules! mic_settings {
                     let Some(choice) = choice else {
                         return load;
                     };
-                    choice.confirmed = load;
+                    // A failed read says nothing about the value reported before it.
+                    if load.is_ready() || !choice.confirmed.is_ready() {
+                        choice.confirmed = load;
+                    }
                     Load::Ready(choice.requested.clone())
                 }
             }
