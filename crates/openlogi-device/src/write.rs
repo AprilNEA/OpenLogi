@@ -195,13 +195,32 @@ pub(crate) async fn write_whole_raw_report(
     report: &[u8],
     operation: HidppOperation,
 ) -> Result<(), WriteError> {
-    let written = channel
-        .write_raw_report(report)
-        .await
-        .map_err(|error| match error {
-            ChannelError::Timeout => WriteError::RequestTimedOut { operation },
-            other => WriteError::Hidpp(format!("{other:?}")),
-        })?;
+    whole_report_written(channel.write_raw_report(report).await, report, operation)
+}
+
+/// [`write_whole_raw_report`] for a task that holds the channel until the
+/// native write has ended ([`HidppChannel::write_raw_report_through`]).
+pub(crate) async fn write_whole_raw_report_through(
+    channel: &HidppChannel,
+    report: &[u8],
+    operation: HidppOperation,
+) -> Result<(), WriteError> {
+    whole_report_written(
+        channel.write_raw_report_through(report).await,
+        report,
+        operation,
+    )
+}
+
+fn whole_report_written(
+    written: Result<usize, ChannelError>,
+    report: &[u8],
+    operation: HidppOperation,
+) -> Result<(), WriteError> {
+    let written = written.map_err(|error| match error {
+        ChannelError::Timeout => WriteError::RequestTimedOut { operation },
+        other => WriteError::Hidpp(format!("{other:?}")),
+    })?;
     if written == report.len() {
         Ok(())
     } else {

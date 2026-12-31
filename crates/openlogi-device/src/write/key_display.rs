@@ -36,7 +36,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use tracing::debug;
 
-use super::{HidppOperation, WriteError, write_whole_raw_report};
+use super::{HidppOperation, WriteError, write_whole_raw_report_through};
 use crate::keypad_vendor::{VendorFunction, input_payload, output_header};
 use crate::{DeviceRoute, SharedChannel};
 
@@ -73,21 +73,24 @@ const PAUSE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// How long all packets of one image may take to go out.
 const PACKETS_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The longest [`write_key_image_on`] takes: the wait for requests in flight,
-/// a full queue, the packets, then the acknowledgement. A caller with a
-/// deadline of its own must allow more than this. Otherwise it gives up on an
-/// image that still lands, and draws it again.
-pub const KEY_IMAGE_DEADLINE: Duration = PAUSE_TIMEOUT
-    .saturating_add(QUEUE_FULL_TIMEOUT)
+/// How long a caller waits for an image once its first packet may go out: a
+/// full queue, the packets, then the acknowledgement.
+const TRANSACTION_TIMEOUT: Duration = QUEUE_FULL_TIMEOUT
     .saturating_add(PACKETS_TIMEOUT)
     .saturating_add(ACK_TIMEOUT);
 
+/// The longest [`write_key_image_on`] takes: the wait for requests in flight,
+/// then the image. A caller with a deadline of its own must allow more than
+/// this. Otherwise it gives up on an image that still lands, and draws it
+/// again.
+pub const KEY_IMAGE_DEADLINE: Duration = PAUSE_TIMEOUT.saturating_add(TRANSACTION_TIMEOUT);
+
 /// The key-image writes started for one owner that are still running.
 ///
-/// Once its first packet is out, an image runs to the device's
-/// acknowledgement or its deadline with the channel's request pause held,
-/// even after its caller gave up ([`write_key_image_on`]) — on a task of the
-/// caller's runtime. An owner about to let that runtime go waits for
+/// Once its first packet is out, an image runs until its native writes have
+/// ended and the device acknowledged it or let the time for that pass, with
+/// the channel's request pause held, even after its caller gave up
+/// ([`write_key_image_on`]) — on a task of the caller's runtime. An owner about to let that runtime go waits for
 /// [`Self::settled`] first: dropping the runtime would cancel the image
 /// mid-write and release the pause while the keypad is still taking it.
 #[derive(Clone, Debug, Default)]
@@ -109,8 +112,9 @@ impl KeyImageWrites {
     }
 
     /// Wait until every image write started through these handles has
-    /// ended — acknowledged, refused, or past its deadline. Each one is
-    /// bounded by its own deadlines, so this is too.
+    /// ended — acknowledged, refused, or left unanswered. A native write the
+    /// operating system has not finished holds this up: only its end says that
+    /// the keypad is no longer taking the image.
     pub async fn settled(&self) {
         loop {
             let settled = self.0.settled.notified();
@@ -173,7 +177,9 @@ impl KeyImageJpeg {
 /// HID++ requests on the channel wait while the image is written (see
 /// [`hidpp::channel::HidppChannel::pause_requests`]). Once its first packet
 /// is out, the image runs to the device's acknowledgement or its timeout
-/// even if this future is dropped, counted in `writes` until it ends.
+/// even if this future is dropped or its deadline passes, counted in `writes`
+/// until it ends. A native write outlives its dropped future, so requests wait
+/// until the write itself has ended.
 pub async fn write_key_image_on(
     shared: &SharedChannel,
     display: KeyDisplay,
@@ -209,6 +215,7 @@ pub async fn write_key_image_on(
     // Once the first packet goes out, the image runs to its ack or its
     // timeout with the pause held, even when the caller gives up meanwhile:
     // a request must not reach the keypad while it is still taking the image.
+    // The caller's deadline therefore stays outside this task.
     let running = writes.start();
     let transaction = tokio::spawn(async move {
         let _running = running;
@@ -231,8 +238,11 @@ pub async fn write_key_image_on(
             }
         }
     });
-    transaction
+    tokio::time::timeout(TRANSACTION_TIMEOUT, transaction)
         .await
+        .map_err(|_| WriteError::RequestTimedOut {
+            operation: HidppOperation::WriteKeyImage,
+        })?
         .map_err(|error| WriteError::Hidpp(format!("key image write stopped: {error}")))??;
     debug!(
         ?key,
@@ -244,31 +254,23 @@ pub async fn write_key_image_on(
 }
 
 /// Send the image once and wait for its acknowledgement: the inner `Err`
-/// carries the status of a refusal.
+/// carries the status of a refusal. The packets have no timeout here (see
+/// [`write_key_image_on`]).
 async fn send_image(
     channel: &HidppChannel,
     packets: &[Vec<u8>],
     acks: &mut mpsc::UnboundedReceiver<Result<(), [u8; 2]>>,
 ) -> Result<Result<(), [u8; 2]>, WriteError> {
-    let timed_out = WriteError::RequestTimedOut {
-        operation: HidppOperation::WriteKeyImage,
-    };
-    match tokio::time::timeout(PACKETS_TIMEOUT, async {
-        for packet in packets {
-            write_whole_raw_report(channel, packet, HidppOperation::WriteKeyImage).await?;
-        }
-        Ok::<(), WriteError>(())
-    })
-    .await
-    {
-        Ok(written) => written?,
-        Err(_) => return Err(timed_out),
+    for packet in packets {
+        write_whole_raw_report_through(channel, packet, HidppOperation::WriteKeyImage).await?;
     }
     tokio::time::timeout(ACK_TIMEOUT, acks.recv())
         .await
         .ok()
         .flatten()
-        .ok_or(timed_out)
+        .ok_or(WriteError::RequestTimedOut {
+            operation: HidppOperation::WriteKeyImage,
+        })
 }
 
 /// `Err` carries the status of a refused image; `None` when `report` answers

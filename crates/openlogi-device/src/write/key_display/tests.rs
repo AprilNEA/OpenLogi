@@ -516,3 +516,60 @@ async fn key_display_shutdown_keeps_pause_until_ack() {
         .await
         .expect("the image ends at its acknowledgement deadline");
 }
+
+/// The operating system may still be sending an image whose deadline passed.
+/// Its caller hears that it failed, but requests wait and the image counts as
+/// running until the native write has ended.
+#[tokio::test(start_paused = true)]
+async fn stalled_native_image_keeps_request_pause() {
+    use std::sync::Arc;
+
+    use hidpp::channel::HidppMessage;
+    use openlogi_fixture::RequestMatch;
+
+    use crate::channel::scripted::ping_reply;
+
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(ping_reply);
+    let channel = scripted_channel(raw).await;
+    let shared = SharedChannel::new(Arc::clone(&channel), KEYPAD);
+    let is_ping = |report: &Vec<u8>| report[2] == 0x00;
+    let writes = KeyImageWrites::default();
+    let origin = display().key_origin(GridKey::TopLeft.position()).unwrap();
+    let packet = &image_packets(origin, display().key_size, &jpeg(900))[0];
+    let native_write = handle.hold_next_write_completion(RequestMatch::Exact, packet);
+
+    let error = write_key_image_on(&shared, display(), GridKey::TopLeft, &jpeg(900), &writes)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, WriteError::RequestTimedOut { .. }));
+
+    let request = tokio::spawn({
+        let channel = Arc::clone(&channel);
+        async move {
+            channel
+                .send(
+                    HidppMessage::Short([0xff, 0x00, 0x11, 0x00, 0x00, 0x5a]),
+                    |reply| matches!(reply, HidppMessage::Short(bytes) if bytes[1] == 0x00),
+                )
+                .await
+        }
+    });
+    let mut settled = std::pin::pin!(writes.settled());
+    assert!(
+        tokio::time::timeout(KEY_IMAGE_DEADLINE, &mut settled)
+            .await
+            .is_err(),
+        "the image ended while its native write was still running"
+    );
+    assert!(
+        !handle.written_reports().iter().any(is_ping),
+        "a request went out while the image was still being written"
+    );
+
+    native_write.release();
+    tokio::time::timeout(ACK_TIMEOUT * 2, settled)
+        .await
+        .expect("the image ends once its native write has");
+    request.await.unwrap().unwrap();
+    assert!(handle.written_reports().iter().any(is_ping));
+}

@@ -654,6 +654,19 @@ impl HidppChannel {
         report: &[u8],
         timeout: Duration,
     ) -> Result<usize, ChannelError> {
+        let mut write = std::pin::pin!(self.write_raw_report_through(report).fuse());
+        select! {
+            result = write => result,
+            () = futures_timer::Delay::new(timeout).fuse() => Err(ChannelError::Timeout),
+        }
+    }
+
+    /// [`Self::write_raw_report`] without its timeout, for an owner that must
+    /// know the native write has ended before it lets other traffic go. The
+    /// contract of [`Self::send_write_through`] applies: the caller must drive
+    /// this future to completion, and requester deadlines belong outside the
+    /// task that owns it.
+    pub async fn write_raw_report_through(&self, report: &[u8]) -> Result<usize, ChannelError> {
         if !(1..=MAX_RAW_WRITE_LENGTH).contains(&report.len()) {
             return Err(ChannelError::InvalidRawReportLength(report.len()));
         }
@@ -664,11 +677,10 @@ impl HidppChannel {
                 report,
             }
         });
-        let mut write = std::pin::pin!(self.raw_channel.write_report(report).fuse());
-        select! {
-            result = write => result.map_err(ChannelError::Implementation),
-            () = futures_timer::Delay::new(timeout).fuse() => Err(ChannelError::Timeout),
-        }
+        self.raw_channel
+            .write_report(report)
+            .await
+            .map_err(ChannelError::Implementation)
     }
 
     /// Registers a listener for every incoming message and returns its handle.

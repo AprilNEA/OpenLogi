@@ -393,9 +393,10 @@ async fn outdated_faces_are_not_painted_to_the_end() {
     );
 }
 
-/// The watcher's write outlasts every step of an image. One whose packet
-/// never finishes has ended by the time the watcher counts it as failed, so
-/// the retry never repeats an image that is still landing.
+/// The watcher's write outlasts every step of an image, so it counts one as
+/// failed only once its deadline has passed. If a packet is still being
+/// written then, the image keeps the request pause, and the retry sends
+/// nothing until the write has ended.
 #[tokio::test(start_paused = true)]
 async fn image_deadline_covers_pause_write_and_ack() {
     use openlogi_device::test_support::publish_scripted_channel;
@@ -430,14 +431,31 @@ async fn image_deadline_covers_pause_write_and_ack() {
         .find(|report| report.first() == Some(&0x14))
         .expect("the image was written");
 
-    let _held = reports.hold_next_write_completion(RequestMatch::Exact, &image);
+    let native_write = reports.hold_next_write_completion(RequestMatch::Exact, &image);
     let mut painted = Painted::default();
     paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
         false
     })
     .await;
     assert!(painted.next_retry().is_some(), "the stuck image failed");
-    tokio::time::timeout(std::time::Duration::from_millis(1), writes.settled())
+
+    let images = || {
+        let written = reports.written_reports();
+        written.iter().filter(|report| **report == image).count()
+    };
+    let sent = images();
+    paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
+        false
+    })
+    .await;
+    assert_eq!(
+        images(),
+        sent,
+        "the retry overlapped the image still landing"
+    );
+
+    native_write.release();
+    tokio::time::timeout(KEY_IMAGE_DEADLINE, writes.settled())
         .await
-        .expect("the image ended before its caller gave up");
+        .expect("the image ends once its native write has");
 }
