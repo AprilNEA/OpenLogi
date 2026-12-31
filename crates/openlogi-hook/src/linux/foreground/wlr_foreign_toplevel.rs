@@ -117,6 +117,7 @@ impl State {
             .values()
             .find(|toplevel| toplevel.activated)
             .and_then(|toplevel| toplevel.app_id.clone())
+            .filter(|app_id| !app_id.is_empty())
     }
 }
 
@@ -520,7 +521,26 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Toplevel, millis_until};
+    use super::{State, Toplevel, millis_until};
+
+    #[test]
+    fn activated_toplevel_requires_a_nonempty_app_id() {
+        let mut state = State::default();
+        let id = wayland_client::backend::ObjectId::null();
+        state.toplevels.insert(
+            id.clone(),
+            Toplevel {
+                activated: true,
+                app_id: Some(String::new()),
+                ..Toplevel::default()
+            },
+        );
+        assert_eq!(state.frontmost_app_id(), None);
+        state.toplevels.get_mut(&id).unwrap().app_id = Some("org.example.App".into());
+        assert_eq!(state.frontmost_app_id().as_deref(), Some("org.example.App"));
+        state.toplevels.get_mut(&id).unwrap().activated = false;
+        assert_eq!(state.frontmost_app_id(), None);
+    }
 
     #[test]
     fn done_reuses_latest_values_for_omitted_properties() {
