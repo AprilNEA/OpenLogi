@@ -2263,7 +2263,7 @@ fn lit_list_thumbnail_fits_minimum_window_at_125_percent(cx: &mut gpui::TestAppC
     )
     .expect("write index");
 
-    let mut inventory = direct_inventory([0x4f, 0x4c, 0x44, 0x01]);
+    let mut inventory = direct_inventory([0x4f, 0x4c, 0x44, 0x01].into());
     let keyboard = &mut inventory.paired[0];
     keyboard.kind = DeviceKind::Keyboard;
     keyboard.codename = Some("G513".into());
