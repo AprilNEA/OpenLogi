@@ -108,7 +108,7 @@ Was OpenLogi kann und Options+ nicht:
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="Actions-Ring-Editor mit acht Slots rund um den Cursor"></td>
-        <td width="50%"><b>Actions Ring</b><ul><li>Acht Aktionen in einem Ring um den Cursor</li><li>Ein eigenes Layout pro Anwendung</li></ul></td>
+        <td width="50%"><b>Actions Ring</b><ul><li>Acht Aktionen in einem Ring um den Cursor</li><li>Ein eigenes Layout pro Anwendung</li><li>Eigene SVG-Symbole für jeden Slot, im Slot-Editor importiert oder in den Symbolordner gelegt</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="MX Keys S mit drei Tasten, belegt mit Launchpad, Bildschirm sperren und Bildschirmfoto"></td>

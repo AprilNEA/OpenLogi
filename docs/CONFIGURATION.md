@@ -843,6 +843,42 @@ Top = { action = { CustomShortcut = "Cmd+Shift+P" }, icon = "Keyboard", label = 
 
 `ShowActionsRing` is rejected inside a ring slot to prevent recursive rings.
 
+### Custom ring icons
+
+A ring slot can show your own glyph instead of a built-in one. Put the SVG in
+the `icons` folder beside `config.toml` (normally `~/.config/openlogi/icons/`),
+or choose **Import icon…** under **Your icons** in a slot's editor, which checks
+the file, copies it there and assigns it to the slot. The file name without
+`.svg` is the icon's name, and a slot refers to it by that name:
+
+```toml
+Top = { action = { CustomShortcut = "Cmd+Shift+M" }, icon = { custom = "zoom-mute" } }
+```
+
+A custom icon is drawn like a built-in one, tinted to the theme and to the
+highlighted slot, so the file has to be in this format:
+
+- An SVG file of at most 16 KB, named with letters, digits, `-` and `_` only
+  (`zoom-mute.svg`).
+- The root `<svg>` element declares `xmlns="http://www.w3.org/2000/svg"` and
+  `viewBox="0 0 24 24"`; `width` and `height`, if present, are `24`.
+- Only plain shapes: `path`, `circle`, `ellipse`, `line`, `polyline`,
+  `polygon` and `rect`, grouped with `g` and labelled with `title` or `desc`.
+  Scripts, images, `use`, `style`, `text`, gradients, masks and filters are
+  rejected.
+- One colour: every `fill`, `stroke` or `color` value is `currentColor` or
+  `none`. No `style` attributes, event handlers (`onload`, …), `href`
+  links or `url(…)` references.
+
+Icons from [lucide](https://lucide.dev) meet these rules as downloaded. The
+editor says why a file was refused, and lists files in the folder it skipped.
+It reads the folder again whenever you switch back to the OpenLogi window, so
+a file dropped in from a file manager appears without a restart; the ring
+itself picks it up the next time the configuration is saved. Two files whose
+names differ only in the case of `.svg` (`zoom.svg`, `zoom.SVG`) are one icon:
+`zoom.svg` is used and the other is listed as skipped. A slot whose custom
+icon is missing or invalid shows its action's own icon.
+
 The ring chooses a slot by direction. A slot lights up as soon as the pointer
 leaves the centre circle. Inside the circle nothing is chosen: a click there,
 or a held trigger released there, closes the ring. While the ring is open, aim

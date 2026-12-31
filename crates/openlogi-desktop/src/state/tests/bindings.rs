@@ -250,18 +250,49 @@ fn an_unsaved_action_ring_profile_inherits_default_until_its_first_edit() {
     );
 }
 
+/// An icon import captures its layout when it starts. Switching the editor
+/// to another profile before it finishes must not move the icon there.
+#[test]
+fn a_late_icon_commit_lands_in_the_layout_it_started_in() {
+    let mut state = state_with_a_known_mouse();
+    let started_in = state
+        .action_ring_edit_target()
+        .expect("a known mouse has a ring to edit");
+
+    // The user opens Safari's profile while the import is still running.
+    let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
+    let _ = state.commit_action_ring_icon_to(
+        &started_in,
+        ActionRingSlot::Top,
+        Some(ActionRingIcon::Lock.into()),
+    );
+
+    let ring = state.current_action_ring();
+    assert_eq!(
+        ring.default.slots[&ActionRingSlot::Top].custom_icon(),
+        Some(&ActionRingIcon::Lock.into()),
+        "the icon belongs to the default layout the import started in"
+    );
+    assert!(
+        !ring.per_app.contains_key("com.apple.Safari"),
+        "the profile opened meanwhile must not be created or changed"
+    );
+    assert_ne!(state.action_ring_edit_target(), Some(started_in));
+}
+
 #[test]
 fn an_action_ring_icon_edit_targets_the_open_application_layout() {
     let mut state = state_with_a_known_mouse();
     let _ = state.set_editing_action_ring_app(Some("com.apple.Safari".into()));
 
-    let _ = state.commit_action_ring_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard));
+    let _ =
+        state.commit_action_ring_icon(ActionRingSlot::Top, Some(ActionRingIcon::Keyboard.into()));
 
     let ring = state.current_action_ring();
     assert_eq!(ring.default.slots[&ActionRingSlot::Top].custom_icon(), None);
     assert_eq!(
         ring.per_app["com.apple.Safari"].slots[&ActionRingSlot::Top].custom_icon(),
-        Some(ActionRingIcon::Keyboard)
+        Some(&ActionRingIcon::Keyboard.into())
     );
 }
 

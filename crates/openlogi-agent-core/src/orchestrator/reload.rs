@@ -1,8 +1,10 @@
 //! Replacing the config, and writing only the settings the new one changed.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use openlogi_core::config::{AppSettings, Config, ConfigRevision};
+use openlogi_core::custom_icons::CustomIconScan;
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
 use openlogi_ipc::SavedConfig;
@@ -17,6 +19,12 @@ use super::devices::{
 use super::lights::{ConfigSource, LightWrite};
 
 impl Orchestrator {
+    /// Rings opened from now on resolve their custom glyphs from `scan`; one
+    /// already showing keeps its own snapshot.
+    pub fn set_custom_icons(&mut self, scan: CustomIconScan) {
+        self.custom_icons = Arc::new(scan);
+    }
+
     /// For a file the agent did not see saved, as at startup or after a hand edit
     /// (see [`ConfigSource::Loaded`]).
     pub fn reload_config(&mut self, config: Config) {

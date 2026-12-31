@@ -109,7 +109,7 @@
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/actions-ring.png" width="400" alt="ویرایشگر Actions Ring با هشت جایگاه پیرامون نشانگر"></td>
-        <td width="50%" dir="rtl" align="right"><b>Actions Ring</b><ul><li>هشت عملکرد در حلقه‌ای پیرامون نشانگر، شامل میان‌برهای سفارشی، برنامه‌ها، متن، اسکریپت‌ها و گردش‌کارها</li><li>چیدمان مستقل برای هر برنامه</li></ul></td>
+        <td width="50%" dir="rtl" align="right"><b>Actions Ring</b><ul><li>هشت عملکرد در حلقه‌ای پیرامون نشانگر، شامل میان‌برهای سفارشی، برنامه‌ها، متن، اسکریپت‌ها و گردش‌کارها</li><li>چیدمان مستقل برای هر برنامه</li><li>آیکون SVG دلخواه شما برای هر جایگاه، با وارد کردن از ویرایشگر جایگاه یا قرار دادن در پوشه آیکون‌ها</li></ul></td>
     </tr>
     <tr>
         <td width="50%"><img src="https://assets.openlogi.org/screenshots/macos/light/cards/keys.png" width="400" alt="صفحه‌کلید MX Keys S با سه کلید اختصاص‌یافته به Launchpad، قفل صفحه و تصویر صفحه"></td>

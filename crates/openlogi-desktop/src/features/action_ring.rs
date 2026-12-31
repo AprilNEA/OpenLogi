@@ -1,13 +1,17 @@
 //! Eight-slot Actions Ring editor for the active device.
 
 mod action_icons;
+mod custom_icons;
 mod editor;
+
+use std::rc::Rc;
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -19,13 +23,12 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::binding::{
-    ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot,
+    ActionRingConfig, ActionRingEntry, ActionRingLayout, ActionRingSize, ActionRingSlot, RingIcon,
 };
+use openlogi_core::custom_icons::CustomIconScan;
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 
-use self::action_icons::action_icon_path;
-use self::editor::{PowerUserInputs, action_library};
+use self::editor::{CustomIconPicker, PowerUserInputs, action_library};
 use crate::features::keyboard::editors::{PowerUserKind, text_editor_placeholder};
 use crate::state::{AppState, StateEvent};
 use crate::ui::action::localized_action_label;
@@ -43,6 +46,24 @@ pub struct ActionRingPanel {
     applescript_input: Option<Entity<InputState>>,
     shell_command_input: Option<Entity<InputState>>,
     library_scroll: ScrollHandle,
+    /// Where icons are listed from and imported into.
+    icons_dir: custom_icons::IconsDir,
+    /// The icons folder as last scanned: when the panel is built, each
+    /// time its window becomes active, and after an import.
+    custom_icons: CustomIconScan,
+    /// Which scan may still replace [`Self::custom_icons`].
+    scan_order: custom_icons::ScanOrder,
+    /// A rescan in progress. Replacing it cancels the previous one.
+    rescan_task: Option<Task<()>>,
+    /// Rescans when the window is activated, so a file dropped into the icons
+    /// folder from another app shows up on switching back. Subscribed on the
+    /// first render, the first moment the panel has a window.
+    window_activation: Option<Subscription>,
+    /// Why the last import was refused, until the next one starts.
+    import_error: Option<SharedString>,
+    /// The file dialog and copy of an import in progress. Replacing it
+    /// cancels the previous one.
+    import_task: Option<Task<()>>,
     #[expect(dead_code, reason = "held to keep the AppState subscription alive")]
     state_obs: Subscription,
 }
@@ -50,6 +71,10 @@ pub struct ActionRingPanel {
 impl ActionRingPanel {
     /// Create the editor and repaint it after any config/device change.
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_icons_dir(custom_icons::user_icons_dir(), cx)
+    }
+
+    fn with_icons_dir(icons_dir: custom_icons::IconsDir, cx: &mut Context<Self>) -> Self {
         let state_obs =
             AppState::repaint_on(cx, |event| matches!(event, StateEvent::BindingsChanged(_)));
         Self {
@@ -61,7 +86,118 @@ impl ActionRingPanel {
             applescript_input: None,
             shell_command_input: None,
             library_scroll: ScrollHandle::new(),
+            custom_icons: custom_icons::scan_and_register(icons_dir.as_deref()),
+            icons_dir,
+            scan_order: custom_icons::ScanOrder::default(),
+            rescan_task: None,
+            window_activation: None,
+            import_error: None,
+            import_task: None,
             state_obs,
+        }
+    }
+
+    /// Read the icons folder again off the main thread.
+    fn rescan_custom_icons(&mut self, cx: &mut Context<Self>) {
+        let ticket = self.scan_order.issue();
+        let dir = self.icons_dir.clone();
+        self.rescan_task = Some(cx.spawn(async move |this, cx| {
+            let scan = cx
+                .background_executor()
+                .spawn(async move { custom_icons::scan_and_register(dir.as_deref()) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                if panel.scan_order.is_latest(ticket) && panel.custom_icons != scan {
+                    panel.custom_icons = scan;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn observe_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_activation.is_none() {
+            self.window_activation =
+                Some(cx.observe_window_activation(window, |panel, window, cx| {
+                    if window.is_window_active() {
+                        panel.rescan_custom_icons(cx);
+                    }
+                }));
+        }
+    }
+
+    /// Ask for an SVG, copy it into the icons folder once it passes the
+    /// format check, and give it to `slot`. A refusal is shown under the
+    /// picker instead.
+    fn import_icon(&mut self, slot: ActionRingSlot, cx: &mut Context<Self>) {
+        self.import_error = None;
+        // The dialog and the copy take a while; the icon belongs to the layout
+        // showing now, not to whichever one is open when they finish.
+        let Some(target) = AppState::try_read(cx).and_then(AppState::action_ring_edit_target)
+        else {
+            return;
+        };
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr!("action_ring.import_icon")),
+        });
+        self.import_task = Some(cx.spawn(async move |this, cx| {
+            let path = match chosen.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "cannot open the icon file dialog");
+                    None
+                }
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let Ok((ticket, dir)) = this.update(cx, |panel, _| {
+                (panel.scan_order.issue(), panel.icons_dir.clone())
+            }) else {
+                return;
+            };
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { custom_icons::import(dir.as_deref(), &path) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                match outcome {
+                    Ok((scan, name)) => {
+                        panel.settle_import_scan(ticket, scan, cx);
+                        AppState::apply(cx, |state| {
+                            state.commit_action_ring_icon_to(
+                                &target,
+                                slot,
+                                Some(RingIcon::Custom(name)),
+                            )
+                        });
+                    }
+                    Err(message) => panel.import_error = Some(message),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Show the scan an import took right after writing its file, unless a
+    /// rescan started since. That rescan may have read the folder before the
+    /// file existed, so a fresh one replaces it: the list never ends up
+    /// missing an icon the import just added.
+    fn settle_import_scan(
+        &mut self,
+        ticket: custom_icons::ScanTicket,
+        scan: CustomIconScan,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scan_order.is_latest(ticket) {
+            self.custom_icons = scan;
+        } else {
+            self.rescan_custom_icons(cx);
         }
     }
 
@@ -118,7 +254,16 @@ impl Render for ActionRingPanel {
             cx,
         );
         let power_user = self.power_user_inputs(window, cx);
+        self.observe_window_activation(window, cx);
         let view = cx.entity();
+        let import_view = view.downgrade();
+        let custom_icon_picker = CustomIconPicker {
+            scan: &self.custom_icons,
+            import_error: self.import_error.clone(),
+            on_import: Rc::new(move |slot, cx| {
+                let _ = import_view.update(cx, |panel, cx| panel.import_icon(slot, cx));
+            }),
+        };
 
         v_flex()
             .w_full()
@@ -156,12 +301,19 @@ impl Render for ActionRingPanel {
                             .flex_none()
                             .w(px(PREVIEW_SIZE))
                             .gap_4()
-                            .child(ring_preview(&layout, self.selected_slot, &view, pal))
+                            .child(ring_preview(
+                                &layout,
+                                &self.custom_icons,
+                                self.selected_slot,
+                                &view,
+                                pal,
+                            ))
                             .child(ring_switches(&ring, haptics_supported, pal, cx)),
                     )
                     .child(action_library(
                         self.selected_slot,
                         layout.slots.get(&self.selected_slot),
+                        &custom_icon_picker,
                         &application_input,
                         &shortcut_input,
                         &power_user,
@@ -283,6 +435,7 @@ const PREVIEW_SLOT_SIZE: f32 = 50.0;
 
 fn ring_preview(
     layout: &ActionRingLayout,
+    user_icons: &CustomIconScan,
     selected_slot: ActionRingSlot,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
@@ -326,6 +479,7 @@ fn ring_preview(
             slot_button(
                 slot,
                 layout.slots.get(&slot),
+                user_icons,
                 selected_slot == slot,
                 view,
                 pal,
@@ -336,6 +490,7 @@ fn ring_preview(
 fn slot_button(
     slot: ActionRingSlot,
     entry: Option<&ActionRingEntry>,
+    user_icons: &CustomIconScan,
     selected: bool,
     view: &Entity<ActionRingPanel>,
     pal: Palette,
@@ -346,12 +501,8 @@ fn slot_button(
         || tr!("action_ring.empty_slot").to_string(),
         |entry| entry_caption(entry).to_string(),
     );
-    let icon_path = entry.map(|entry| {
-        entry.custom_icon().map_or_else(
-            || action_icon_path(entry.action()),
-            ActionRingIcon::asset_path,
-        )
-    });
+    let icon_path = entry.map(|entry| custom_icons::slot_icon_path(entry, user_icons));
+    let has_icon = icon_path.is_some();
     let accessible_label = label.clone();
     let selected_view = view.clone();
 
@@ -391,7 +542,7 @@ fn slot_button(
                 pal.text_muted
             }))
         })
-        .when(icon_path.is_none(), |button| {
+        .when(!has_icon, |button| {
             button.child(Icon::new(IconName::Plus).size_4())
         })
         .pressable_fill(selected, pal)

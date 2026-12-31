@@ -31,7 +31,9 @@ mod tests;
 pub use action::{Action, HeldKeys, WorkflowStep};
 pub use action_ring::{
     ActionRingConfig, ActionRingEntry, ActionRingIcon, ActionRingLayout, ActionRingSize,
-    ActionRingSlot, RingAction, RingActionError,
+    ActionRingSlot, CUSTOM_ICON_ASSET_PREFIX, CUSTOM_ICON_EXTENSION, CustomIconName,
+    CustomIconNameError, CustomIconSvg, IconFormatError, MAX_CUSTOM_ICON_BYTES,
+    MAX_CUSTOM_ICON_NAME_LEN, RingAction, RingActionError, RingIcon,
 };
 pub use application_target::{ApplicationTarget, ApplicationTargetError};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};

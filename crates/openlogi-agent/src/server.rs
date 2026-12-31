@@ -120,13 +120,16 @@ impl AgentServer {
                 // copy.
                 #[cfg(target_os = "macos")]
                 crate::tray::set_config(Arc::new(config.clone()));
-                match saved {
-                    None => self.orchestrator.lock().await.reload_config(config),
-                    Some(saved) => self
-                        .orchestrator
-                        .lock()
-                        .await
-                        .reload_saved_config(config, revision, saved),
+                // Re-scanned on every reload: assigning a newly imported icon
+                // saves the config, so the folder is fresh when it matters.
+                let custom_icons = scan_custom_icons();
+                {
+                    let mut orchestrator = self.orchestrator.lock().await;
+                    orchestrator.set_custom_icons(custom_icons);
+                    match saved {
+                        None => orchestrator.reload_config(config),
+                        Some(saved) => orchestrator.reload_saved_config(config, revision, saved),
+                    }
                 }
                 self.observable.set_config_revision(revision);
                 self.dispatcher.cancel_all_buttons();
@@ -1096,6 +1099,24 @@ async fn reload_after_flow_pairing(server: AgentServer) {
     while saved.changed().await.is_ok() {
         // A failed reload logged why and kept the config it had.
         let _ = server.reload(None).await;
+    }
+}
+
+/// Scan the custom Actions Ring icons folder, logging every file it skips.
+/// An unresolvable config directory yields no custom icons; slots that name
+/// one fall back to their action's glyph.
+pub(crate) fn scan_custom_icons() -> openlogi_core::custom_icons::CustomIconScan {
+    match openlogi_core::custom_icons::scan() {
+        Ok(scan) => {
+            for (path, reason) in &scan.rejected {
+                tracing::warn!(path = %path.display(), %reason, "skipping custom Actions Ring icon");
+            }
+            scan
+        }
+        Err(error) => {
+            tracing::warn!(%error, "cannot locate the custom Actions Ring icons folder");
+            openlogi_core::custom_icons::CustomIconScan::default()
+        }
     }
 }
 

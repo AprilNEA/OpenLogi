@@ -105,6 +105,8 @@ haptics = true
 Top = { action = "Copy", icon = "Keyboard" }
 Right = { action = { OpenApplication = { path = "/Applications/Safari.app", display_name = "Safari" } }, icon = "Applications" }
 Bottom = { action = "ShowDesktop", label = "Desktop" }
+# A custom icon: ~/.config/openlogi/icons/zoom-mute.svg (see CONFIGURATION.md).
+Left = { action = { CustomShortcut = "Cmd+Shift+M" }, icon = { custom = "zoom-mute" } }
 
 [devices."receiver:aabbccdd:slot:1".lighting]
 enabled = true

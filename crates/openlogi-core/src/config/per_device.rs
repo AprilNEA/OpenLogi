@@ -14,8 +14,8 @@ use super::{
     ThumbwheelSensitivity,
 };
 use crate::binding::{
-    Action, ActionRingConfig, ActionRingIcon, ActionRingSize, ActionRingSlot, Binding, ButtonId,
-    GKeyProfile, GamingLayout, KeypadPage, RingAction, default_binding_on,
+    Action, ActionRingConfig, ActionRingSize, ActionRingSlot, Binding, ButtonId, GKeyProfile,
+    GamingLayout, KeypadPage, RingAction, RingIcon, default_binding_on,
 };
 use crate::hid::{Dpi, PointerSpeed, ReportRate};
 
@@ -93,7 +93,7 @@ impl Config {
         &mut self,
         device_key: &str,
         slot: ActionRingSlot,
-        icon: Option<ActionRingIcon>,
+        icon: Option<RingIcon>,
     ) {
         self.devices
             .entry(device_key.to_string())

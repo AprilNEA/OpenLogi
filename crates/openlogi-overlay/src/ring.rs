@@ -15,8 +15,8 @@ use gpui::{
     prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
-use openlogi_ipc::ActionRingInvocation;
-use openlogi_ui::action_icons::RING_CANCEL_ICON;
+use openlogi_ipc::{ActionRingInvocation, ActionRingPresentation};
+use openlogi_ui::action_icons::{RING_CANCEL_ICON, register_custom_icon};
 use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -383,6 +383,15 @@ impl RingPointer {
     }
 }
 
+/// The asset path a slot draws: its custom glyph when the agent sent one,
+/// otherwise the built-in icon.
+fn glyph_path(presentation: &ActionRingPresentation) -> &str {
+    presentation
+        .custom_svg
+        .as_ref()
+        .map_or_else(|| presentation.icon.asset_path(), |svg| svg.asset_path())
+}
+
 struct ActiveRing {
     invocation: ActionRingInvocation,
     commands: mpsc::UnboundedSender<OverlayCommand>,
@@ -392,6 +401,26 @@ struct ActiveRing {
 }
 
 impl ActiveRing {
+    /// The ring for `invocation`, with every custom glyph it carries made
+    /// drawable before its first frame.
+    fn new(
+        invocation: ActionRingInvocation,
+        commands: mpsc::UnboundedSender<OverlayCommand>,
+        showing: ShowingRing,
+    ) -> Self {
+        for presentation in invocation.slots.values() {
+            if let Some(svg) = &presentation.custom_svg {
+                register_custom_icon(svg);
+            }
+        }
+        Self {
+            invocation,
+            commands,
+            hovered: None,
+            _showing: showing,
+        }
+    }
+
     const fn geometry(&self) -> Geometry {
         Geometry::of(self.invocation.size)
     }
@@ -410,7 +439,7 @@ impl ActiveRing {
 
     fn slot_element(&self, slot: ActionRingSlot, colors: RingColors) -> Option<gpui::AnyElement> {
         let presentation = self.invocation.slots.get(&slot)?;
-        let icon_path = presentation.icon.asset_path();
+        let icon_path = glyph_path(presentation).to_owned();
         let selected = self.hovered == Some(slot);
         let geometry = self.geometry();
         let (size, glyph_size, glyph) = if selected {
@@ -583,12 +612,7 @@ impl RingView {
         let showing = live.showing(invocation.session_id);
         let pointer_changes = observe_pointer(&pointer, window, cx);
         Self {
-            state: RingState::Active(ActiveRing {
-                invocation,
-                commands,
-                hovered: None,
-                _showing: showing,
-            }),
+            state: RingState::Active(ActiveRing::new(invocation, commands, showing)),
             placement,
             pointer,
             _pointer_changes: pointer_changes,
@@ -648,12 +672,7 @@ impl RingView {
         // guard so an in-flight outside click cannot observe `None` or pair
         // the old session id with the new ring.
         let showing = live.showing(invocation.session_id);
-        self.state = RingState::Active(ActiveRing {
-            invocation,
-            commands,
-            hovered: None,
-            _showing: showing,
-        });
+        self.state = RingState::Active(ActiveRing::new(invocation, commands, showing));
         window.set_window_title(&window_title());
         cx.notify();
     }
@@ -1086,13 +1105,38 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle};
-    use openlogi_core::binding::ActionRingIcon;
-    use openlogi_ipc::ActionRingPresentation;
+    use openlogi_core::binding::{ActionRingIcon, CustomIconSvg};
 
     use super::*;
 
     fn window(id: u64) -> WindowId {
         WindowId::from(id)
+    }
+
+    #[test]
+    fn a_slot_draws_its_custom_glyph_when_the_agent_sent_one() {
+        let source = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="5" height="5"/></svg>"#;
+        let svg = CustomIconSvg::validate(source).expect("valid glyph");
+        let mut presentation = ActionRingPresentation {
+            label: "Copy".to_string(),
+            literal: true,
+            icon: ActionRingIcon::Copy,
+            custom_svg: None,
+        };
+        assert_eq!(glyph_path(&presentation), ActionRingIcon::Copy.asset_path());
+        presentation.custom_svg = Some(svg.clone());
+        assert_eq!(glyph_path(&presentation), svg.asset_path());
+
+        // Activating the ring makes the glyph loadable before it is drawn.
+        let mut invocation = sized_invocation(ActionRingSize::Medium);
+        invocation.slots.insert(ActionRingSlot::Top, presentation);
+        let (commands, _rx) = mpsc::unbounded_channel();
+        let live = Arc::new(ClickAwaySession::new());
+        let _ring = ActiveRing::new(invocation, commands, live.showing(7));
+        assert_eq!(
+            openlogi_ui::action_icons::custom_icon(svg.asset_path()).as_deref(),
+            Some(&source[..])
+        );
     }
 
     #[test]
@@ -1236,6 +1280,7 @@ mod tests {
                     label: "Copy".to_string(),
                     literal: true,
                     icon: ActionRingIcon::Copy,
+                    custom_svg: None,
                 },
             )]
             .into(),
