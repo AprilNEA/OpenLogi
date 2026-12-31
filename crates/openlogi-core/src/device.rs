@@ -11,7 +11,7 @@ use crate::hid::DeviceRoute;
 mod identity;
 mod light;
 
-pub use identity::UnitId;
+pub use identity::{ReceiverUid, UnitId};
 pub use light::{
     ChangedOnLight, LightCapabilities, LightState, LightValueRange, LightValueRangeError,
     LightValueUnit,
@@ -516,7 +516,7 @@ pub struct ReceiverInfo {
     pub product_id: u16,
     /// Deliberately excluded from diagnostics (see
     /// [`crate::diagnostics::ReceiverDiag`]).
-    pub unique_id: Option<String>,
+    pub unique_id: Option<ReceiverUid>,
 }
 
 /// HID++ `DeviceInformation` (feature 0x0003) snapshot.
@@ -556,7 +556,7 @@ impl DeviceModelInfo {
     /// The string the depot `manifest.json` uses for its `modelId` field: an MX
     /// Master 4 with `extended_model_id = 0x02` and `model_ids[0] = 0xb042`
     /// resolves to `"2b042"`. Per-device configuration is keyed by
-    /// [`crate::device_order::DeviceIdentity::config_key`], not by this.
+    /// [`crate::device_order::DeviceIdentity::physical_key`], not by this.
     #[must_use]
     pub fn model_key(&self) -> String {
         format!("{:x}{:04x}", self.extended_model_id, self.model_ids[0])
@@ -828,7 +828,7 @@ mod tests {
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("receiver-1".to_string()),
+                unique_id: Some("receiver-1".into()),
             },
             paired: vec![PairedDevice {
                 slot,

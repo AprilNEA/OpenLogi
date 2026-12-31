@@ -249,6 +249,7 @@ mod tests {
     use crate::channel::SEND_RESPONSE_TIMEOUT;
     use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
     use crate::feature::CreatableFeature as _;
+    use crate::protocol::{DeviceIndex, v20::FeatureIndex};
 
     /// A mode write whose native write stalls past the response timeout is
     /// still owned: the write that leaves the mode could otherwise reach the
@@ -259,7 +260,8 @@ mod tests {
             let (raw, handle) = MockRawHidChannel::new();
             handle.park_writes();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = OnboardProfilesFeature::new(channel, 0xff, 6);
+            let feature =
+                OnboardProfilesFeature::new(channel, DeviceIndex::DIRECT, FeatureIndex::new(6));
             let mut write = std::pin::pin!(feature.set_mode(OnboardMode::Host));
             let past_timeout = SEND_RESPONSE_TIMEOUT + Duration::from_millis(200);
             let stalled = futures::future::select(write.as_mut(), Delay::new(past_timeout)).await;

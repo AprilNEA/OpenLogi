@@ -1,0 +1,41 @@
+id: hidpp-device-index-no-implicit-byte
+language: rust
+severity: error
+message: hidpp::protocol::DeviceIndex must be constructed explicitly with new; From<u8> hides swapped index arguments.
+files:
+  - crates/**/*.rs
+rule:
+  kind: impl_item
+  all:
+    - has:
+        field: trait
+        regex: '^From<u8>$'
+    - has:
+        field: type
+        regex: '(^|::)DeviceIndex$'
+---
+id: hidpp-device-index-special-value-owner
+language: rust
+severity: error
+message: hidpp::protocol::DeviceIndex owns the receiver/direct address; use RECEIVER or DIRECT instead.
+files:
+  - crates/openlogi-hidpp/src/**/*.rs
+rule:
+  pattern: $TYPE::new($VALUE)
+constraints:
+  TYPE:
+    regex: '(^|::)DeviceIndex$'
+  VALUE:
+    regex: '^0x[fF]{2}$'
+---
+id: hidpp-device-index-receiver-constant-owner
+language: rust
+severity: error
+message: hidpp::protocol::DeviceIndex::RECEIVER owns the receiver address; do not restore a raw receiver-address constant.
+files:
+  - crates/**/*.rs
+rule:
+  kind: const_item
+  has:
+    field: name
+    regex: '^RECEIVER_DEVICE_INDEX$'

@@ -265,7 +265,7 @@ mod tests {
             DpiCycleState::new(
                 vec![Dpi::new(800), Dpi::new(1600)],
                 DeviceRoute::Bolt {
-                    receiver_uid: "AA00".to_string(),
+                    receiver_uid: "AA00".into(),
                     slot,
                 },
             ),

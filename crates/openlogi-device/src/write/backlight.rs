@@ -269,7 +269,7 @@ pub async fn update_backlight_on(
         .map_err(|e| {
             classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
         })?;
-    debug!(index, %change, "wrote backlight config");
+    debug!(index = index.get(), %change, "wrote backlight config");
     let (config, info) = read_raw(&feature).await?;
     if !carries(&config, change, held) {
         return Err(WriteError::BacklightNotApplied { change });

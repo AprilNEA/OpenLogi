@@ -3,7 +3,13 @@
 use std::sync::Arc;
 
 use super::{CreatableFeature, Feature, FeatureEndpoint, FeatureType};
-use crate::{channel::HidppChannel, protocol::v20::Hidpp20Error};
+use crate::{
+    channel::HidppChannel,
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
+};
 
 /// Implements the `Root` / `0x0000` feature.
 #[derive(Clone)]
@@ -16,9 +22,9 @@ impl CreatableFeature for RootFeature {
     const ID: u16 = 0x0000;
     const STARTING_VERSION: u8 = 0;
 
-    fn new(chan: Arc<HidppChannel>, device_index: u8, _: u8) -> Self {
+    fn new(chan: Arc<HidppChannel>, device_index: DeviceIndex, _: FeatureIndex) -> Self {
         Self {
-            endpoint: FeatureEndpoint::new(chan, device_index, 0),
+            endpoint: FeatureEndpoint::new(chan, device_index, FeatureIndex::ROOT),
         }
     }
 }
@@ -54,12 +60,13 @@ impl RootFeature {
             .call_with_completion(0, args, completion)
             .await?;
         let payload = response.extend_payload();
-        if payload[0] == 0 {
+        let index = FeatureIndex::new(payload[0]);
+        if index == FeatureIndex::ROOT {
             return Ok(None);
         }
 
         Ok(Some(FeatureInformation {
-            index: payload[0],
+            index,
             typ: FeatureType::from_bits_retain(payload[1]),
             version: payload[2],
         }))
@@ -88,7 +95,7 @@ impl RootFeature {
 #[non_exhaustive]
 pub struct FeatureInformation {
     /// The index used for invocations of functions of the feature.
-    pub index: u8,
+    pub index: FeatureIndex,
 
     /// The type of the feature.
     pub typ: FeatureType,

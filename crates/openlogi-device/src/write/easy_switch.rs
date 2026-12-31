@@ -214,7 +214,7 @@ pub async fn rename_easy_switch_host_on(
         return Err(WriteError::HostSlotEmpty { slot });
     };
     if target.name.as_deref() == Some(name) {
-        debug!(index, slot, "host name already set");
+        debug!(index = index.get(), slot, "host name already set");
         return Ok(before);
     }
     write_name(&feature, slot, target.name_max_len, name)
@@ -228,7 +228,7 @@ pub async fn rename_easy_switch_host_on(
             actual,
         });
     }
-    debug!(index, slot, "host name written");
+    debug!(index = index.get(), slot, "host name written");
     Ok(after)
 }
 

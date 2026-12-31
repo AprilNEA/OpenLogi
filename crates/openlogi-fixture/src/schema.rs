@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use openlogi_core::device::{
-    Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice, UnitId,
+    Capabilities, DeviceInventory, LightCapabilities, ReceiverUid, StandaloneDevice, UnitId,
 };
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
@@ -220,7 +220,7 @@ struct ProfileRouteFacts {
 
 #[derive(Default)]
 struct ProfileValidation {
-    receiver_identities: HashSet<String>,
+    receiver_identities: HashSet<ReceiverUid>,
     direct_identities: HashSet<(u16, u16)>,
     standalone_identities: HashSet<String>,
     unit_ids: HashSet<UnitId>,
@@ -309,12 +309,13 @@ impl ProfileValidation {
         &mut self,
         inventory: &DeviceInventory,
     ) -> Result<(), FixtureError> {
-        if let Some(receiver_uid) = inventory.receiver.unique_id.as_deref() {
-            validate_name("device profile", "receiver unique_id", receiver_uid)?;
-            if !self
-                .receiver_identities
-                .insert(receiver_uid.to_ascii_lowercase())
-            {
+        if let Some(receiver_uid) = inventory.receiver.unique_id.as_ref() {
+            validate_name(
+                "device profile",
+                "receiver unique_id",
+                receiver_uid.as_str(),
+            )?;
+            if !self.receiver_identities.insert(receiver_uid.case_folded()) {
                 return Err(FixtureError::invalid(
                     "device profile",
                     format!("receiver identity {receiver_uid} is repeated"),

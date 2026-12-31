@@ -64,14 +64,14 @@ async fn call_and_print(
             RawFeatureReply::Payload(payload) => hex(payload),
             RawFeatureReply::Error(error) => format!("error {error:?}"),
         };
-        print_answer(feature, answers.index, call, &answer);
+        print_answer(feature, answers.index.get(), call, &answer);
     }
     // The batch stopped at the call after the last answer.
     let Some(failure) = answers.failure else {
         return Ok(());
     };
     if let Some(call) = calls.get(answers.replies.len()) {
-        print_answer(feature, answers.index, call, "no answer");
+        print_answer(feature, answers.index.get(), call, "no answer");
     }
     Err(failure).with_context(|| format!("call feature {feature:#06x}"))
 }

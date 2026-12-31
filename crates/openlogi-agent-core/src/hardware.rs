@@ -18,9 +18,6 @@
 //! runtime.
 
 use std::collections::HashSet;
-
-use openlogi_core::device::UnitId;
-
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -28,6 +25,7 @@ use std::time::Duration;
 
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, ModeMove,
@@ -62,8 +60,8 @@ pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// though their device indices differ.
 #[derive(Clone, PartialEq, Eq)]
 enum TransportKey {
-    Bolt(String),
-    Unifying(String),
+    Bolt(ReceiverUid),
+    Unifying(ReceiverUid),
     Direct(u16, u16),
     RawHid(u16, u16, u16, u16, String),
 }
@@ -1723,7 +1721,7 @@ mod tests {
         // The lighting locks and leases are process-wide, so each test has a
         // route of its own.
         let route = DeviceRoute::Bolt {
-            receiver_uid: receiver_uid.to_owned(),
+            receiver_uid: receiver_uid.into(),
             slot: 1,
         };
         let registry = ChannelRegistry::default();

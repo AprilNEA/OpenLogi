@@ -348,7 +348,10 @@ impl HostsInfoFeature {
 mod tests {
     use super::*;
     use crate::nibble::U4;
-    use crate::protocol::v20::{Message, MessageHeader};
+    use crate::protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Message, MessageHeader},
+    };
 
     fn answered<T, F>(
         function: u8,
@@ -364,8 +367,8 @@ mod tests {
 
     fn header(function: u8) -> MessageHeader {
         MessageHeader {
-            device_index: 3,
-            feature_index: 0x0c,
+            device_index: DeviceIndex::new(3),
+            feature_index: FeatureIndex::new(0x0c),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         }

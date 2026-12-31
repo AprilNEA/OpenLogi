@@ -27,7 +27,7 @@ pub use openlogi_device_registry::receiver::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::device::{DeviceInventory, PairedDevice, RawDeviceAddress};
+use crate::device::{DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverUid};
 
 /// HID++ self-index that addresses a directly-attached device's own features.
 pub const DIRECT_DEVICE_INDEX: u8 = 0xff;
@@ -40,14 +40,14 @@ pub enum DeviceRoute {
     /// Paired to a Logi Bolt receiver. `slot` is the pairing slot (1..=6).
     Bolt {
         /// Receiver unique ID used to select the physical Bolt receiver.
-        receiver_uid: String,
+        receiver_uid: ReceiverUid,
         /// Pairing slot of the target device on that receiver.
         slot: u8,
     },
     /// Paired to a Logi Unifying receiver, which speaks HID++ 1.0.
     Unifying {
         /// Receiver unique ID used to select the physical Unifying receiver.
-        receiver_uid: String,
+        receiver_uid: ReceiverUid,
         /// Pairing slot of the target device on that receiver.
         slot: u8,
     },
@@ -149,7 +149,7 @@ impl DeviceRoute {
                     receiver_uid: right,
                     ..
                 },
-            ) => left.eq_ignore_ascii_case(right),
+            ) => left.same_receiver(right),
             _ => false,
         }
     }
@@ -255,7 +255,7 @@ mod tests {
                 name: "test".into(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: unique_id.map(str::to_string),
+                unique_id: unique_id.map(Into::into),
             },
             paired: vec![],
         }
@@ -268,11 +268,11 @@ mod tests {
             match receiver.protocol {
                 ReceiverProtocol::Bolt => assert_matches!(
                     route,
-                    Some(DeviceRoute::Bolt { ref receiver_uid, slot: 2 }) if receiver_uid == "A1B2"
+                    Some(DeviceRoute::Bolt { ref receiver_uid, slot: 2 }) if receiver_uid.as_str() == "A1B2"
                 ),
                 ReceiverProtocol::Unifying => assert_matches!(
                     route,
-                    Some(DeviceRoute::Unifying { ref receiver_uid, slot: 2 }) if receiver_uid == "A1B2"
+                    Some(DeviceRoute::Unifying { ref receiver_uid, slot: 2 }) if receiver_uid.as_str() == "A1B2"
                 ),
             }
         }
@@ -300,7 +300,7 @@ mod tests {
         let route = DeviceRoute::for_slot(&inv(0xc5ff, Some("UID")), 1);
         assert_matches!(
             route,
-            Some(DeviceRoute::Bolt { ref receiver_uid, slot: 1 }) if receiver_uid == "UID"
+            Some(DeviceRoute::Bolt { ref receiver_uid, slot: 1 }) if receiver_uid.as_str() == "UID"
         );
     }
 

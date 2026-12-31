@@ -560,7 +560,7 @@ mod tests {
         visual.update(|window, cx| window.draw(cx).clear(cx));
 
         let route = DeviceRoute::Bolt {
-            receiver_uid: "TEST-UID".to_string(),
+            receiver_uid: "TEST-UID".into(),
             slot: 2,
         };
         let failure = UnpairFailure::Refused(PairingFailure::ReceiverBusy);
@@ -608,7 +608,7 @@ mod tests {
                 name: "Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("OL-BOLT-UID-0002".to_string()),
+                unique_id: Some("OL-BOLT-UID-0002".into()),
             },
             paired: [2u8, 3, 4]
                 .into_iter()

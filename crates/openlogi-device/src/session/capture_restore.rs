@@ -15,7 +15,10 @@ use hidpp::feature::hires_wheel::{HiResWheelFeature, WheelResolution};
 use hidpp::feature::onboard_profiles::{OnboardMode, OnboardProfilesFeature};
 use hidpp::feature::root::RootFeature;
 use hidpp::feature::thumbwheel::{ThumbwheelFeature, ThumbwheelStatus};
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use openlogi_core::hid::OnboardMode as ReportedMode;
 use thiserror::Error;
 
@@ -211,12 +214,12 @@ fn holds(
 }
 
 pub(crate) struct ReprogRestore {
-    feature_index: u8,
+    feature_index: FeatureIndex,
     controls: Vec<ArmedReporting>,
 }
 
 impl ReprogRestore {
-    pub(crate) fn new(feature_index: u8, controls: Vec<ArmedReporting>) -> Option<Self> {
+    pub(crate) fn new(feature_index: FeatureIndex, controls: Vec<ArmedReporting>) -> Option<Self> {
         (!controls.is_empty()).then_some(Self {
             feature_index,
             controls,
@@ -306,7 +309,7 @@ impl DivertedControls {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ThumbwheelRestore {
     Thumbwheel {
-        feature_index: u8,
+        feature_index: FeatureIndex,
         status: ThumbwheelReporting,
     },
     /// Teardown selects native reporting, like the main wheel. A diversion bit
@@ -320,7 +323,7 @@ pub(crate) enum ThumbwheelRestore {
 }
 
 impl ThumbwheelRestore {
-    pub(crate) fn new(feature_index: u8, original: Option<ThumbwheelStatus>) -> Self {
+    pub(crate) fn new(feature_index: FeatureIndex, original: Option<ThumbwheelStatus>) -> Self {
         Self::Thumbwheel {
             feature_index,
             status: thumbwheel::status_to_restore(original),
@@ -331,9 +334,9 @@ impl ThumbwheelRestore {
 /// A device that no longer reports `0x6501` has nothing to restore.
 async fn restore_gesture46(
     channel: Arc<HidppChannel>,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<(), Hidpp20Error> {
-    let root = RootFeature::new(Arc::clone(&channel), device_index, 0);
+    let root = RootFeature::new(Arc::clone(&channel), device_index, FeatureIndex::ROOT);
     let Some(info) = root.get_feature(Gestures2Feature::ID).await? else {
         return Ok(());
     };
@@ -348,13 +351,13 @@ async fn restore_gesture46(
 /// that never tore down, and handing it back keeps the wheel scrolling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HiResWheelRestore {
-    feature_index: u8,
+    feature_index: FeatureIndex,
     /// The native resolution to put back, when the divert changed it.
     resolution: Option<WheelResolution>,
 }
 
 impl HiResWheelRestore {
-    pub(crate) fn new(feature_index: u8, resolution: Option<WheelResolution>) -> Self {
+    pub(crate) fn new(feature_index: FeatureIndex, resolution: Option<WheelResolution>) -> Self {
         Self {
             feature_index,
             resolution,
@@ -372,8 +375,8 @@ impl HiResWheelRestore {
 /// session's, and left there the G-keys would run nothing.
 #[derive(Clone, Debug)]
 pub(crate) struct GKeyRow {
-    feature_index: u8,
-    onboard_index: Option<u8>,
+    feature_index: FeatureIndex,
+    onboard_index: Option<FeatureIndex>,
     moves: ModeMoves,
 }
 
@@ -430,7 +433,11 @@ impl ModeMoves {
 }
 
 impl GKeyRow {
-    pub(crate) fn new(feature_index: u8, onboard_index: Option<u8>, moves: ModeMoves) -> Self {
+    pub(crate) fn new(
+        feature_index: FeatureIndex,
+        onboard_index: Option<FeatureIndex>,
+        moves: ModeMoves,
+    ) -> Self {
         Self {
             feature_index,
             onboard_index,
@@ -442,7 +449,7 @@ impl GKeyRow {
     pub(crate) async fn take(
         &self,
         channel: &Arc<HidppChannel>,
-        device_index: u8,
+        device_index: DeviceIndex,
     ) -> Result<(), Hidpp20Error> {
         self.set_mode(channel, device_index, ReportedMode::Host)
             .await?;
@@ -456,7 +463,7 @@ impl GKeyRow {
     pub(crate) async fn release(
         &self,
         channel: &Arc<HidppChannel>,
-        device_index: u8,
+        device_index: DeviceIndex,
     ) -> Result<(), Hidpp20Error> {
         let released =
             GamingGKeysFeature::new(Arc::clone(channel), device_index, self.feature_index)
@@ -471,7 +478,7 @@ impl GKeyRow {
     async fn set_mode(
         &self,
         channel: &Arc<HidppChannel>,
-        device_index: u8,
+        device_index: DeviceIndex,
         mode: ReportedMode,
     ) -> Result<(), Hidpp20Error> {
         let Some(index) = self.onboard_index else {

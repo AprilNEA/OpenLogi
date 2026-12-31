@@ -34,8 +34,7 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::SharedChannel;
-use crate::channel::route::DIRECT_DEVICE_INDEX;
+use crate::{DeviceIndex, SharedChannel};
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
@@ -93,8 +92,8 @@ fn extended_rates(list: ExtendedReportRateList) -> Vec<ReportRate> {
         .collect()
 }
 
-fn connection_for(index: u8) -> ConnectionType {
-    if index == DIRECT_DEVICE_INDEX {
+fn connection_for(index: DeviceIndex) -> ConnectionType {
+    if index == DeviceIndex::DIRECT {
         ConnectionType::Wired
     } else {
         ConnectionType::GamingWireless
@@ -110,7 +109,7 @@ enum ReportRateControl {
 }
 
 impl ReportRateControl {
-    async fn open(device: &mut Device, index: u8) -> Result<Self, WriteError> {
+    async fn open(device: &mut Device, index: DeviceIndex) -> Result<Self, WriteError> {
         match super::find_feature::<ExtendedReportRateFeature>(device).await? {
             Some(feature) => Ok(Self::Extended {
                 feature,
@@ -214,13 +213,13 @@ pub async fn set_report_rate_on(
         return Err(WriteError::ReportRateUnsupported { requested: rate });
     }
     if before.current == rate {
-        debug!(index, %rate, "report rate already set");
+        debug!(index = index.get(), %rate, "report rate already set");
         return Ok(before);
     }
     control.write(rate).await?;
     match control.current(HidppOperation::WriteReportRate).await {
         Ok(actual) if actual == rate => {
-            debug!(index, %rate, "report rate written");
+            debug!(index = index.get(), %rate, "report rate written");
             Ok(ReportRateInfo {
                 current: actual,
                 ..before
@@ -234,7 +233,7 @@ pub async fn set_report_rate_on(
             // The write itself was acknowledged. A rate change can make a
             // wireless link resynchronise, so a read straight after it may
             // time out; the DPI write treats its read-back the same way.
-            debug!(index, %rate, %error, "report rate written (read-back skipped)");
+            debug!(index = index.get(), %rate, %error, "report rate written (read-back skipped)");
             Ok(ReportRateInfo {
                 current: rate,
                 ..before

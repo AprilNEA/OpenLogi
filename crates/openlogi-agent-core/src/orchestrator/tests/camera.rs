@@ -41,7 +41,7 @@ fn camera_automation_overrides_only_effective_power() {
 fn manual_camera_light_override_is_transient() {
     let key = "raw:046d:c900:ff43:0202:serial:glow";
     let route = DeviceRoute::Bolt {
-        receiver_uid: "AA00".to_string(),
+        receiver_uid: "AA00".into(),
         slot: 1,
     };
     let mut config = Config::default();

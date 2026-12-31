@@ -15,7 +15,10 @@ use hidpp::feature::{
         ThumbwheelReportingMode, ThumbwheelStatus,
     },
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use hidpp::{channel::HidppChannel, device::Device};
 use openlogi_core::binding::ButtonId;
 use tokio::sync::oneshot;
@@ -62,7 +65,7 @@ impl ArmedThumb {
         }
     }
 
-    pub(super) fn gesture46_index(&self) -> Option<u8> {
+    pub(super) fn gesture46_index(&self) -> Option<FeatureIndex> {
         match self {
             Self::Thumbwheel(_) => None,
             Self::Gesture46(gesture) => Some(gesture.feature_index),
@@ -99,7 +102,7 @@ impl ArmedThumb {
 
 pub(super) struct ArmedThumbwheel {
     feature: ThumbwheelFeature,
-    pub(super) feature_index: u8,
+    pub(super) feature_index: FeatureIndex,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
     original: Option<ThumbwheelStatus>,
@@ -117,7 +120,7 @@ impl ArmedThumbwheel {
 pub(super) struct ArmedGestureThumbwheel {
     feature: Gestures2Feature,
     /// The `0x6501` index reports arrive under.
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl ArmedControls {
@@ -220,7 +223,7 @@ pub(super) async fn arm_controls(
         && armed.main_wheel.is_none()
         && armed.onboard.is_none()
     {
-        debug!(slot, "no capturable controls — idle session");
+        debug!(slot = slot.get(), "no capturable controls — idle session");
     }
     Ok(armed)
 }
@@ -239,7 +242,7 @@ pub(super) struct DivertPlan {
 pub(super) async fn plan_diverts(
     device: &Device,
     chan: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<DivertPlan, CaptureError> {
@@ -389,7 +392,7 @@ pub(super) async fn divert_controls(
 async fn arm_gesture_thumbwheel(
     device: &Device,
     chan: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
     let Some(info) = device.root().get_feature(Gestures2Feature::ID).await? else {
@@ -428,8 +431,8 @@ async fn arm_gesture_thumbwheel(
 /// instead of diverting the wheel blind.
 async fn arm_thumbwheel(
     channel: &Arc<HidppChannel>,
-    slot: u8,
-    feature_index: u8,
+    slot: DeviceIndex,
+    feature_index: FeatureIndex,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
     let feature = ThumbwheelFeature::new(Arc::clone(channel), slot, feature_index);
@@ -482,8 +485,8 @@ async fn arm_thumbwheel(
 /// back with everything else.
 async fn arm_main_wheel(
     chan: &Arc<HidppChannel>,
-    slot: u8,
-    feature_index: u8,
+    slot: DeviceIndex,
+    feature_index: FeatureIndex,
     requested: MainWheelDivert,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
@@ -615,7 +618,7 @@ async fn release_unarmed_controls(
 async fn read_hires_per_notch(
     device: &Device,
     chan: &Arc<HidppChannel>,
-    slot: u8,
+    slot: DeviceIndex,
 ) -> Result<Option<NonZeroU8>, CaptureError> {
     let Some(info) = device.root().get_feature(HiResWheelFeature::ID).await? else {
         return Ok(None);

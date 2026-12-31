@@ -15,7 +15,7 @@ fn receiver_inventory() -> DeviceInventory {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("82839805".to_string()),
+            unique_id: Some("82839805".into()),
         },
         paired: vec![PairedDevice {
             slot: 1,
@@ -119,7 +119,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(
         receiver_mouse.route,
         Some(DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0001".to_string(),
+            receiver_uid: "OL-BOLT-UID-0001".into(),
             slot: 1,
         })
     );
@@ -138,7 +138,7 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(
         offline_mouse.route,
         Some(DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0001".to_string(),
+            receiver_uid: "OL-BOLT-UID-0001".into(),
             slot: 2,
         })
     );
@@ -246,7 +246,7 @@ fn a_card_missing_from_snapshots_stays_as_last_listed_through_the_grace() {
     let (mut state, _commands) = state_with(&[receiver_inventory()]);
     let [listed] = state.devices().to_vec().try_into().expect("one card");
     let route = DeviceRoute::Bolt {
-        receiver_uid: "82839805".to_string(),
+        receiver_uid: "82839805".into(),
         slot: 1,
     };
     assert_eq!(listed.addressable_route(), Some(&route));
@@ -770,7 +770,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("OL-BOLT-UID-0002".to_string()),
+            unique_id: Some("OL-BOLT-UID-0002".into()),
         },
         paired: slots
             .iter()
@@ -799,7 +799,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
 
 fn bolt_slot(slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: "OL-BOLT-UID-0002".to_string(),
+        receiver_uid: "OL-BOLT-UID-0002".into(),
         slot,
     }
 }
@@ -870,7 +870,7 @@ fn a_slot_folded_as_a_leftover_is_not_grace_kept() {
 #[test]
 fn pairings_on_different_receivers_are_not_leftovers() {
     let mut other = keyboard_pairings(&[1], None);
-    other.receiver.unique_id = Some("0000000000000001".to_string());
+    other.receiver.unique_id = Some("0000000000000001".into());
     let (state, _commands) = state_with(&[keyboard_pairings(&[4], Some(4)), other]);
 
     assert_eq!(state.devices().len(), 2);

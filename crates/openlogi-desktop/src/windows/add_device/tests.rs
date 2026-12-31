@@ -56,7 +56,7 @@ fn receiver(name: &str, product_id: u16, uid: Option<&str>) -> ReceiverInfo {
         name: name.into(),
         vendor_id: 0x046d,
         product_id,
-        unique_id: uid.map(str::to_string),
+        unique_id: uid.map(Into::into),
     }
 }
 

@@ -45,6 +45,10 @@ Lighting wrappers share `feature::{Rgb, LedBinIndex}`; touch wrappers share
 terminators. SmartShift reads return validated current levels, and both DPI
 features use the same range grammar and `DpiRange::expand` implementation.
 
+Feature constructors and HID++ 2.0 headers take `protocol::v20::FeatureIndex`, not a feature ID or a raw byte. Construct indices explicitly with `FeatureIndex::new` at discovery boundaries; use `ROOT` for the Root feature and `ERROR` for error-response headers. With the optional `serde` feature, an index serializes as its original byte.
+
+Device addresses use `protocol::DeviceIndex` in both protocol headers, register calls, and receiver connection notifications; `DIRECT` addresses a directly connected peripheral and `RECEIVER` addresses the receiver itself. Both encode as `0xff`, with the channel endpoint determining the target. Explicit `new` constructors keep device addresses and feature indices from being passed in each other's place.
+
 ### Disable Keys integration
 
 `DisableKeys` (`0x4521`) is used beyond this protocol wrapper: OpenLogi's device

@@ -49,8 +49,8 @@ fn canonical_device_profile_is_valid_synthetic_and_privacy_safe() {
     assert_eq!(profile.standalone.len(), 1);
     assert_eq!(profile.settings.len(), 5);
     assert_eq!(
-        profile.inventories[0].receiver.unique_id.as_deref(),
-        Some("OL-BOLT-UID-0001")
+        profile.inventories[0].receiver.unique_id,
+        Some("OL-BOLT-UID-0001".into())
     );
     assert!(
         profile
@@ -831,7 +831,7 @@ fn receiver_dpi_fixture() -> SyntheticFixture {
     unique_id_response[..4].copy_from_slice(&[0x11, 0xff, 0x83, 0xfb]);
     unique_id_response[4..].copy_from_slice(RECEIVER_UID.as_bytes());
     let route = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: 1,
     };
     let profile = DeviceProfile {
@@ -843,7 +843,7 @@ fn receiver_dpi_fixture() -> SyntheticFixture {
                 name: name.to_string(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: Some(RECEIVER_UID.to_string()),
+                unique_id: Some(RECEIVER_UID.into()),
             },
             paired: vec![PairedDevice {
                 slot: 1,

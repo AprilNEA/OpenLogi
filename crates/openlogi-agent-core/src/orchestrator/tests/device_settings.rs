@@ -1542,7 +1542,7 @@ async fn a_waiting_repaint_does_not_reach_a_replacement() {
     });
     // The lighting lock is process-wide, so this test has a route of its own.
     let route = DeviceRoute::Bolt {
-        receiver_uid: "waiting-repaint".to_owned(),
+        receiver_uid: "waiting-repaint".into(),
         slot: 1,
     };
     device.route = Some(route.clone());

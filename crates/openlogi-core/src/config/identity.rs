@@ -15,27 +15,16 @@ use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
 use crate::hid::Dpi;
 
-impl DeviceIdentity {
-    /// `None` when the device reported no identity worth keying on.
-    #[must_use]
-    pub fn config_key(&self) -> Option<String> {
-        self.is_physical().then(|| self.key())
-    }
-}
-
 impl PhysicalDeviceKey {
     /// A device that reports both is named by both, so a hand-edited `unit:` key
     /// still finds a device the inventory keys by its serial.
     #[must_use]
     pub fn names_identity(&self, serial: Option<&str>, unit_id: UnitId) -> bool {
         let serial = serial.and_then(|serial| {
-            DeviceIdentity::from_parts(Some(serial), UnitId::UNKNOWN).config_key()
+            DeviceIdentity::from_parts(Some(serial), UnitId::UNKNOWN).physical_key()
         });
-        let unit = DeviceIdentity::from_parts(None, unit_id).config_key();
-        [serial, unit]
-            .into_iter()
-            .flatten()
-            .any(|key| key == self.as_str())
+        let unit = DeviceIdentity::from_parts(None, unit_id).physical_key();
+        [serial, unit].into_iter().flatten().any(|key| key == *self)
     }
 }
 
@@ -52,8 +41,7 @@ pub fn canonical_device_key(
     identity: Option<&DeviceIdentity>,
 ) -> Option<PhysicalDeviceKey> {
     identity
-        .and_then(DeviceIdentity::config_key)
-        .and_then(|key| PhysicalDeviceKey::parse(&key))
+        .and_then(DeviceIdentity::physical_key)
         .or_else(|| stable.physical_key())
 }
 
@@ -109,10 +97,7 @@ impl Config {
         stable: &DeviceStableId,
         identity: Option<&DeviceIdentity>,
     ) -> Option<PhysicalDeviceKey> {
-        if let Some(key) = identity
-            .and_then(DeviceIdentity::config_key)
-            .and_then(|key| PhysicalDeviceKey::parse(&key))
-        {
+        if let Some(key) = identity.and_then(DeviceIdentity::physical_key) {
             let holds_settings = |key: &str| {
                 self.devices
                     .get(key)
@@ -433,7 +418,7 @@ mod tests {
 
     fn on_receiver() -> DeviceStableId {
         DeviceStableId::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         }
     }

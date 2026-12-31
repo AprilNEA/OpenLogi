@@ -943,7 +943,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     let mut mouse = dev("mouse", 2, true);
     mouse.unit_id = [0x01, 0x02, 0x03, 0x04].into();
     mouse.route = Some(DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     });
     orch.devices = vec![dev("other", 1, true), mouse];
@@ -975,7 +975,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     let mut publication = orch.shared.capture_plans.clone();
     let _ = publication.borrow_and_update();
     orch.devices[1].route = Some(DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     });
     orch.devices[1].slot = 1;
@@ -1000,7 +1000,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
 
 fn mouse_route(receiver_uid: &str, slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: receiver_uid.to_owned(),
+        receiver_uid: receiver_uid.into(),
         slot,
     }
 }

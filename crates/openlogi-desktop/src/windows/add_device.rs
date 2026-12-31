@@ -33,7 +33,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     v_flex,
 };
-use openlogi_core::device::ReceiverInfo;
+use openlogi_core::device::{ReceiverInfo, ReceiverUid};
 use openlogi_core::hid::{Click, PasskeyMethod, ReceiverSelector, find_receiver};
 use openlogi_ipc::{FoundDevice, PairingFailure, PairingPhase};
 
@@ -382,7 +382,7 @@ fn receiver_element_id(receiver: &ReceiverInfo) -> String {
     format!(
         "pairing-receiver-{:04x}-{}",
         receiver.product_id,
-        receiver.unique_id.as_deref().unwrap_or_default()
+        receiver.unique_id.as_ref().map_or("", ReceiverUid::as_str)
     )
 }
 
@@ -391,8 +391,8 @@ fn receiver_label(receiver: &ReceiverInfo) -> SharedString {
     // full hardware identifier in the normal pairing UI.
     let suffix: String = receiver
         .unique_id
-        .as_deref()
-        .unwrap_or_default()
+        .as_ref()
+        .map_or("", ReceiverUid::as_str)
         .chars()
         .rev()
         .take(4)

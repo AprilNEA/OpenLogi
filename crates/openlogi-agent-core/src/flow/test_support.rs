@@ -62,7 +62,7 @@ pub(super) fn record(device: &str, kind: DeviceKind, unit: u8, online: bool) -> 
     InventoryDevice {
         key: key(device),
         route: Some(DeviceRoute::Bolt {
-            receiver_uid: "cafe".to_owned(),
+            receiver_uid: "cafe".into(),
             slot: unit,
         }),
         serial: None,

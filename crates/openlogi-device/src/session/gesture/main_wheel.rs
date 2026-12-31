@@ -14,7 +14,10 @@ use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::hires_wheel::{
     HiResWheelEvent, HiResWheelFeature, WheelEventTarget, WheelMode, WheelResolution,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{
+    DeviceIndex,
+    v20::{FeatureIndex, Hidpp20Error},
+};
 use openlogi_core::config::ScrollResolution;
 
 use super::CapturedInput;
@@ -40,7 +43,7 @@ pub struct MainWheelDivert {
 
 pub(super) struct ArmedMainWheel {
     pub(super) feature: HiResWheelFeature,
-    pub(super) feature_index: u8,
+    pub(super) feature_index: FeatureIndex,
     /// Already limited to what the wheel supports, so a wake re-arm writes the
     /// same mode.
     divert: MainWheelDivert,
@@ -54,8 +57,8 @@ impl ArmedMainWheel {
     /// Writes nothing yet.
     pub(super) async fn open(
         chan: &Arc<HidppChannel>,
-        slot: u8,
-        feature_index: u8,
+        slot: DeviceIndex,
+        feature_index: FeatureIndex,
         requested: MainWheelDivert,
     ) -> Result<Self, Hidpp20Error> {
         let feature = HiResWheelFeature::new(Arc::clone(chan), slot, feature_index);

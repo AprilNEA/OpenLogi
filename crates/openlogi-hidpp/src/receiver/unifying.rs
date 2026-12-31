@@ -15,10 +15,9 @@ use openlogi_device_registry::receiver::{ReceiverProtocol, find_receiver};
 use crate::{
     channel::{HidppChannel, MessageListenerGuard},
     emitter::EventEmitter,
-    protocol::v10,
+    protocol::{DeviceIndex, v10},
     receiver::{
-        NotificationFlags, RECEIVER_DEVICE_INDEX, ReceiverError, read_notification_flags,
-        write_notification_flags,
+        NotificationFlags, ReceiverError, read_notification_flags, write_notification_flags,
     },
 };
 
@@ -101,7 +100,7 @@ impl Receiver {
         let response = self
             .chan
             .read_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0u8; 3],
             )
@@ -140,7 +139,7 @@ impl Receiver {
     pub async fn trigger_device_arrival(&self) -> Result<(), ReceiverError> {
         self.chan
             .write_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0x02, 0x00, 0x00],
             )
@@ -154,7 +153,7 @@ impl Receiver {
         let response = self
             .chan
             .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::ReceiverInfo.into(),
                 InfoSubRegister::ReceiverInfo.into(),
                 [0, 0],
@@ -234,12 +233,13 @@ mod tests {
 
     use super::{DeviceConnection, DeviceKind, Event, Receiver, Register, decode_notification};
     use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::protocol::DeviceIndex;
     use crate::protocol::v10::{Message, MessageHeader, MessageType};
 
     fn notification(device_index: u8, sub_id: u8, payload: [u8; 17]) -> Message {
         Message::Long(
             MessageHeader {
-                device_index,
+                device_index: DeviceIndex::new(device_index),
                 sub_id,
             },
             payload,
@@ -256,7 +256,7 @@ mod tests {
             let register = |sub_id: MessageType, value: [u8; 3]| {
                 Message::Short(
                     MessageHeader {
-                        device_index: super::RECEIVER_DEVICE_INDEX,
+                        device_index: DeviceIndex::RECEIVER,
                         sub_id: sub_id.into(),
                     },
                     [Register::Notifications.into(), value[0], value[1], value[2]],
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(
             decode_notification(&notification(5, 0x41, payload)).unwrap(),
             Event::DeviceConnection(DeviceConnection {
-                index: 5,
+                index: DeviceIndex::new(5),
                 kind: DeviceKind::Mouse,
                 encrypted: false,
                 online: true,
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(
             decode_notification(&notification(1, 0x41, payload)).unwrap(),
             Event::DeviceConnection(DeviceConnection {
-                index: 1,
+                index: DeviceIndex::new(1),
                 kind: DeviceKind::Trackball,
                 encrypted: true,
                 online: true,
@@ -419,7 +419,7 @@ mod tests {
     fn short_notifications_decode_from_the_zero_padded_payload() {
         let short = Message::Short(
             MessageHeader {
-                device_index: 2,
+                device_index: DeviceIndex::new(2),
                 sub_id: 0x41,
             },
             [0x00, 0x01, 0x74, 0x40],
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(
             decode_notification(&short).unwrap(),
             Event::DeviceConnection(DeviceConnection {
-                index: 2,
+                index: DeviceIndex::new(2),
                 kind: DeviceKind::Keyboard,
                 encrypted: false,
                 online: true,

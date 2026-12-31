@@ -8,7 +8,7 @@ use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
     RgbPersistence, SwControlFlags,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{DeviceIndex, v20::Hidpp20Error};
 use openlogi_core::color::Rgb;
 use openlogi_core::device::UnitId;
 use tracing::{debug, warn};
@@ -104,7 +104,7 @@ impl RgbEngine {
     /// the device by itself and must fall back before claiming.
     pub(super) async fn apply(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -122,7 +122,7 @@ impl RgbEngine {
     /// replayed once. Solaar's per-key setting follows the same order.
     pub(super) async fn apply_per_key(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         paint: impl AsyncFn() -> Result<(), WriteError>,
@@ -143,7 +143,7 @@ impl RgbEngine {
     /// caller's to hand back with [`release`].
     pub(super) async fn under_per_key_control(
         &self,
-        index: u8,
+        index: DeviceIndex,
         base: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce() -> Result<(), WriteError>,
@@ -184,7 +184,7 @@ impl RgbEngine {
     /// than finding it already held.
     async fn under_control(
         &self,
-        index: u8,
+        index: DeviceIndex,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce(bool) -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -224,7 +224,7 @@ impl RgbEngine {
             .await;
             if let Err(restore_error) = restored {
                 warn!(
-                    index,
+                    index = index.get(),
                     ?error,
                     ?restore_error,
                     "RGB control restoration incomplete"
@@ -265,7 +265,7 @@ pub(super) async fn release(
         != lease.device
     {
         debug!(
-            index,
+            index = index.get(),
             "another device answers on the route; leaving its RGB control"
         );
         return Err(WriteError::DeviceNotFound);
@@ -282,7 +282,10 @@ pub(super) async fn release(
         )
         .await
         .map_err(classify)?;
-    debug!(index, "returned 0x8071 cluster control to the firmware");
+    debug!(
+        index = index.get(),
+        "returned 0x8071 cluster control to the firmware"
+    );
     Ok(())
 }
 

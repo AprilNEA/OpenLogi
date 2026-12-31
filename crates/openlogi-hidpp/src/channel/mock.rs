@@ -30,26 +30,34 @@ where
     Call: Future<Output = T>,
 {
     use crate::nibble::U4;
-    use crate::protocol::v20::MessageHeader;
+    use crate::protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, MessageHeader},
+    };
 
     futures::executor::block_on(async {
+        let feature_index = FeatureIndex::new(feature_index);
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
         let header = MessageHeader {
-            device_index: 3,
+            device_index: DeviceIndex::new(3),
             feature_index,
             function_id: U4::new(function).expect("the expected function fits a nibble"),
             software_id: channel.get_sw_id(),
         };
-        let mut pending = Box::pin(call(Feature::new(channel, 3, feature_index)));
+        let mut pending = Box::pin(call(Feature::new(
+            channel,
+            DeviceIndex::new(3),
+            feature_index,
+        )));
         assert!(futures::poll!(pending.as_mut()).is_pending());
         let written = handle.written_reports();
         assert_eq!(written.len(), 1, "one feature request was sent");
         assert_eq!(
             &written[0][1..4],
             &[
-                header.device_index,
-                feature_index,
+                header.device_index.get(),
+                feature_index.get(),
                 header.function_id.to_hi() | header.software_id.to_lo()
             ],
             "the request names the expected device, feature and function"

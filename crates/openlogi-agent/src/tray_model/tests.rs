@@ -82,7 +82,7 @@ fn receiver(product_id: u16, uid: &str, paired: Vec<PairedDevice>) -> DeviceInve
             name: "Receiver".to_owned(),
             vendor_id: 0x046d,
             product_id,
-            unique_id: Some(uid.to_owned()),
+            unique_id: Some(uid.into()),
         },
         paired,
     }

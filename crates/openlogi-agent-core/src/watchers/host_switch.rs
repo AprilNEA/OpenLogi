@@ -882,7 +882,7 @@ mod tests {
 
     fn route(slot: u8) -> DeviceRoute {
         DeviceRoute::Bolt {
-            receiver_uid: "cafe".to_owned(),
+            receiver_uid: "cafe".into(),
             slot,
         }
     }

@@ -15,14 +15,14 @@ use thiserror::Error;
 
 use crate::{
     channel::HidppChannel,
-    protocol::v10::{self, Hidpp10Error},
+    protocol::{
+        DeviceIndex,
+        v10::{self, Hidpp10Error},
+    },
 };
 
 pub mod bolt;
 pub mod unifying;
-
-/// The index to use when communicating with the receiver on any HID++ channel.
-pub const RECEIVER_DEVICE_INDEX: u8 = 0xff;
 
 const NOTIFICATIONS_REGISTER: u8 = 0x00;
 
@@ -37,7 +37,7 @@ const BOLT_PROTOCOL: u8 = 0x10;
 #[non_exhaustive]
 pub struct DeviceConnection<Kind> {
     /// Slot index (1-based) of the device.
-    pub index: u8,
+    pub index: DeviceIndex,
     /// Device kind reported by the receiver.
     pub kind: Kind,
     /// Whether the link is encrypted.
@@ -106,7 +106,7 @@ impl NotificationFlags {
 pub async fn read_notification_flags(
     chan: &HidppChannel,
 ) -> Result<NotificationFlags, Hidpp10Error> {
-    chan.read_register(RECEIVER_DEVICE_INDEX, NOTIFICATIONS_REGISTER, [0; 3])
+    chan.read_register(DeviceIndex::RECEIVER, NOTIFICATIONS_REGISTER, [0; 3])
         .await
         .map(NotificationFlags::from_register)
 }
@@ -118,7 +118,7 @@ pub async fn write_notification_flags(
     flags: NotificationFlags,
 ) -> Result<(), Hidpp10Error> {
     chan.write_register(
-        RECEIVER_DEVICE_INDEX,
+        DeviceIndex::RECEIVER,
         NOTIFICATIONS_REGISTER,
         flags.to_register(),
     )
@@ -169,6 +169,7 @@ pub enum ReceiverError {
 #[cfg(test)]
 mod tests {
     use super::{NotificationFlags, bolt, unifying};
+    use crate::protocol::DeviceIndex;
     use crate::protocol::v10::{Message, MessageHeader};
 
     #[test]
@@ -182,7 +183,7 @@ mod tests {
         ] {
             let message = Message::Short(
                 MessageHeader {
-                    device_index: 3,
+                    device_index: DeviceIndex::new(3),
                     sub_id: 0x41,
                 },
                 [0x10, 0x40 | nibble, 0xab, 0xcd],
@@ -190,7 +191,7 @@ mod tests {
             assert_eq!(
                 bolt::decode_notification(&message),
                 Some(bolt::Event::DeviceConnection(bolt::DeviceConnection {
-                    index: 3,
+                    index: DeviceIndex::new(3),
                     kind,
                     encrypted: true,
                     online: false,
@@ -201,7 +202,7 @@ mod tests {
                 unifying::decode_notification(&message),
                 Some(unifying::Event::DeviceConnection(
                     unifying::DeviceConnection {
-                        index: 3,
+                        index: DeviceIndex::new(3),
                         kind: unifying::DeviceKind::Unknown,
                         encrypted: true,
                         online: false,
