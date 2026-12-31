@@ -1,6 +1,6 @@
 module
 
-public import OpenLogi.Leaders.Uncross
+public import OpenLogi.Leaders.Above
 
 /-!
 # Keyboard leaders: no crossing
@@ -9,205 +9,18 @@ For any number of keys anywhere on the keyboard, `Board.uncrossed_leaders` shows
 cross, and `Board.perm_leaders` that every key gets one leader. `Board.placedAbove_mem` shows that
 the cards above the board stay on screen when their lanes fit.
 
-The leaders above the board start in the order of their keys and move sideways at one slope, so none
-overtakes another (`not_routesCross_leaderAbove`). `uncrossed_uncross` covers the leaders of one
-column beside the board. A straight line separates each two of these three groups: the last row of
-keys with cards above the board, and the middle of the board.
+`pairwise_above` covers the leaders above the board and `uncrossed_uncross` those of one column
+beside it. A straight line separates each two of these three groups: the last row of keys with cards
+above the board, and the middle of the board.
 -/
 
 @[expose] public section
 
 namespace OpenLogi.Leaders
 
-/-! ### Two polylines on opposite sides of a line -/
-
-/-- Two polylines do not cross when a line has one on each side. -/
-theorem not_routesCross_of_separated {r s : List Point} (α β γ : ℚ) (hne : α ≠ 0 ∨ β ≠ 0)
-    (hr : ∀ p ∈ r, α * p.1 + β * p.2 ≤ γ) (hs : ∀ p ∈ s, γ ≤ α * p.1 + β * p.2) :
-    ¬ RoutesCross r s := by
-  rintro ⟨i, hi, j, hj, h⟩
-  obtain ⟨hi₁, hi₂⟩ := List.of_mem_zip hi
-  obtain ⟨hj₁, hj₂⟩ := List.of_mem_zip hj
-  exact not_cross_of_separated α β γ hne (hr _ hi₁) (hr _ (List.mem_of_mem_tail hi₂)) (hs _ hj₁)
-    (hs _ (List.mem_of_mem_tail hj₂)) h
-
-/-! ### Leaders above the board -/
-
-/-- What the proof uses of the slanted part of a leader above the board: it covers `d` of height. -/
-private theorem slant_cases {slope x card : ℚ} (hslope : 0 < slope) :
-    card ≤ x ∧ slope * (|x - card| / slope) = x - card ∨
-      x < card ∧ slope * (|x - card| / slope) = card - x := by
-  rw [mul_div_cancel₀ _ hslope.ne']
-  rcases le_or_gt card x with h | h
-  · exact Or.inl ⟨h, abs_of_nonneg (sub_nonneg.2 h)⟩
-  · exact Or.inr ⟨h, by rw [abs_sub_comm, abs_of_pos (sub_pos.2 h)]⟩
-
-/-- Two leaders above the board do not cross when their cards have the order of their keys. -/
-theorem not_routesCross_leaderAbove {runY slope bottom bottom' card card' : ℚ} {p q : Point}
-    (hslope : 0 < slope) (hbottom : bottom ≤ runY) (hbottom' : bottom' ≤ runY)
-    (hcard : card < card') (hkey : p.1 ≤ q.1) (hp : runY + |p.1 - card| / slope ≤ p.2)
-    (hq : runY + |q.1 - card'| / slope ≤ q.2) :
-    ¬ RoutesCross (leaderAbove runY slope bottom card p)
-      (leaderAbove runY slope bottom' card' q) := by
-  have hd : 0 ≤ |p.1 - card| / slope := by positivity
-  have hd' : 0 ≤ |q.1 - card'| / slope := by positivity
-  have hc := slant_cases (x := p.1) (card := card) hslope
-  have hc' := slant_cases (x := q.1) (card := card') hslope
-  have hm := mul_le_mul_of_nonneg_left hp hslope.le
-  have hm' := mul_le_mul_of_nonneg_left hq hslope.le
-  rintro ⟨i, hi, j, hj, h⟩
-  simp only [leaderAbove, List.tail_cons, List.zip_cons_cons, List.zip_nil_right, List.mem_cons,
-    List.not_mem_nil, or_false] at hi hj
-  generalize |p.1 - card| / slope = d at *
-  generalize |q.1 - card'| / slope = d' at *
-  have h10 : (1 : ℚ) ≠ 0 ∨ (0 : ℚ) ≠ 0 := Or.inl one_ne_zero
-  have h01 : (0 : ℚ) ≠ 0 ∨ (1 : ℚ) ≠ 0 := Or.inr one_ne_zero
-  rcases hi with rfl | rfl | rfl <;> rcases hj with rfl | rfl | rfl
-  -- The ends at the cards.
-  · refine not_cross_of_separated 1 0 card h10 ?_ ?_ ?_ ?_ h <;> linarith
-  · refine not_cross_of_separated 0 1 runY h01 ?_ ?_ ?_ ?_ h <;> linarith
-  · refine not_cross_of_separated 0 1 runY h01 ?_ ?_ ?_ ?_ h <;> linarith
-  · refine not_cross_of_separated 0 1 runY h01 ?_ ?_ ?_ ?_ h.symm <;> linarith
-  -- Slant and slant.
-  · rcases hc with ⟨h₁, h₂⟩ | ⟨h₁, h₂⟩ <;> rcases hc' with ⟨h₃, h₄⟩ | ⟨h₃, h₄⟩
-    · refine not_cross_of_separated 1 (-slope) (card - slope * runY) (Or.inl one_ne_zero)
-        ?_ ?_ ?_ ?_ h <;> linarith
-    · refine not_cross_of_separated 1 0 p.1 h10 ?_ ?_ ?_ ?_ h <;> linarith
-    · refine not_cross_of_separated 1 0 card h10 ?_ ?_ ?_ ?_ h <;> linarith
-    · refine not_cross_of_separated 1 slope (card + slope * runY) (Or.inl one_ne_zero)
-        ?_ ?_ ?_ ?_ h <;> linarith
-  -- Slant and the end at the other key.
-  · rcases hc' with ⟨h₃, h₄⟩ | ⟨h₃, h₄⟩
-    · rcases hc with ⟨h₁, h₂⟩ | ⟨h₁, h₂⟩
-      · refine not_cross_of_separated 1 0 p.1 h10 ?_ ?_ ?_ ?_ h <;> linarith
-      · refine not_cross_of_separated 1 0 card h10 ?_ ?_ ?_ ?_ h <;> linarith
-    · rcases hc with ⟨h₁, h₂⟩ | ⟨h₁, h₂⟩
-      · refine not_cross_of_separated 1 0 p.1 h10 ?_ ?_ ?_ ?_ h <;> linarith
-      · refine not_cross_of_separated 1 slope (card' + slope * runY) (Or.inl one_ne_zero)
-          ?_ ?_ ?_ ?_ h <;> linarith
-  · refine not_cross_of_separated 0 1 runY h01 ?_ ?_ ?_ ?_ h.symm <;> linarith
-  -- The end at the key and the other slant.
-  · rcases hc' with ⟨h₃, h₄⟩ | ⟨h₃, h₄⟩
-    · rcases hc with ⟨h₁, h₂⟩ | ⟨h₁, h₂⟩
-      · refine not_cross_of_separated 1 (-slope) (card - slope * runY) (Or.inl one_ne_zero)
-          ?_ ?_ ?_ ?_ h <;> linarith
-      · refine not_cross_of_separated 1 0 card h10 ?_ ?_ ?_ ?_ h <;> linarith
-    · refine not_cross_of_separated 1 0 p.1 h10 ?_ ?_ ?_ ?_ h <;> linarith
-  · refine not_cross_of_separated 1 0 p.1 h10 ?_ ?_ ?_ ?_ h <;> linarith
-
-private theorem le_foldl_max {ι : Type*} (f : ι → ℚ) (l : List ι) (start : ℚ) :
-    start ≤ l.foldl (fun m a ↦ max m (f a)) start ∧
-      ∀ a ∈ l, f a ≤ l.foldl (fun m a ↦ max m (f a)) start := by
-  induction l generalizing start with
-  | nil => simp
-  | cons a l ih =>
-    obtain ⟨h₁, h₂⟩ := ih (max start (f a))
-    refine ⟨(le_max_left _ _).trans h₁, List.forall_mem_cons.2 ⟨(le_max_right _ _).trans h₁, h₂⟩⟩
-
-private theorem one_le_sharedSlope (runY : ℚ) (placed : List (Point × ℚ)) :
-    1 ≤ sharedSlope runY placed :=
-  (le_foldl_max _ placed 1).1
-
-/-- At the shared slope, a leader reaches the column of its key before the key. -/
-private theorem slant_le {runY : ℚ} {placed : List (Point × ℚ)} {a : Point × ℚ} (ha : a ∈ placed)
-    (hkey : runY < a.1.2) : runY + |a.1.1 - a.2| / sharedSlope runY placed ≤ a.1.2 := by
-  have h₁ := one_le_sharedSlope runY placed
-  have h₂ := (le_foldl_max (fun a : Point × ℚ ↦ |a.1.1 - a.2| / (a.1.2 - runY)) placed 1).2 a ha
-  change _ ≤ sharedSlope runY placed at h₂
-  rw [div_le_iff₀ (by linarith)] at h₂
-  have : |a.1.1 - a.2| / sharedSlope runY placed ≤ a.1.2 - runY := by
-    rw [div_le_iff₀ (by linarith)]
-    linarith
-  linarith
-
-private theorem lt_of_mem_cardOffsets {apart : ℚ} (h : 0 < apart) {lanes : List Lane} {first : ℚ} :
-    (∀ o ∈ cardOffsets apart first lanes, first ≤ o) ∧
-      (cardOffsets apart first lanes).Pairwise (· < ·) := by
-  induction lanes generalizing first with
-  | nil => simp [cardOffsets]
-  | cons a lanes ih =>
-    cases lanes with
-    | nil => simp [cardOffsets]
-    | cons b lanes =>
-      have hstep : first < first + if a = b then 2 * apart else apart := by
-        split_ifs <;> linarith
-      obtain ⟨h₁, h₂⟩ := ih (first := first + if a = b then 2 * apart else apart)
-      simp only [cardOffsets]
-      exact ⟨List.forall_mem_cons.2 ⟨le_rfl, fun o ho ↦ hstep.le.trans (h₁ o ho)⟩,
-        List.pairwise_cons.2 ⟨fun o ho ↦ hstep.trans_le (h₁ o ho), h₂⟩⟩
-
-private theorem length_cardOffsets (apart first : ℚ) (lanes : List Lane) :
-    (cardOffsets apart first lanes).length = lanes.length := by
-  induction lanes generalizing first with
-  | nil => rfl
-  | cons a lanes ih =>
-    cases lanes with
-    | nil => rfl
-    | cons b lanes => simp [cardOffsets, ih]
-
 namespace Board
 
-variable (b : Board)
-
-/-! ### The three groups of keys -/
-
-/-- What the layout needs of the measurements. -/
-structure Valid : Prop where
-  width_nonneg : 0 ≤ b.width
-  runY_neg : b.runY < 0
-  bottom_le : ∀ lane, b.bottom lane ≤ b.runY
-  apart_pos : 0 < b.apart
-  stub_le : stub ≤ b.sideGap
-  sideSlope_pos : 0 < b.sideSlope
-  cardHeight_nonneg : 0 ≤ b.cardHeight
-  pitch_pos : 0 < b.pitch
-
-variable {b} {keys : List Point} {lanes : List Lane}
-
-private theorem mem_placedAbove {a : Point × ℚ} (h : a ∈ b.placedAbove keys lanes) :
-    a.1 ∈ keys ∧ a.1.2 ≤ b.lastAbove := by
-  have := (List.mem_insertionSort _).1 (List.of_mem_zip h).1
-  simpa using this
-
-/-- The leaders above the board do not cross. -/
-private theorem pairwise_above (hb : b.Valid) (hkeys : ∀ k ∈ keys, 0 ≤ k.2) :
-    (b.above keys lanes).Pairwise fun a a' ↦ ¬ RoutesCross a.2 a'.2 := by
-  have hslant (a) (ha : a ∈ b.placedAbove keys lanes) := slant_le (runY := b.runY) ha
-    (hb.runY_neg.trans_le (hkeys _ (mem_placedAbove ha).1))
-  have hslope := one_le_sharedSlope b.runY (b.placedAbove keys lanes)
-  have hplaced : (b.placedAbove keys lanes).Pairwise fun a a' ↦ a.1.1 ≤ a'.1.1 ∧ a.2 < a'.2 := by
-    have h₁ := List.pairwise_iff_getElem.1 (List.pairwise_insertionSort
-      (fun p q : Point ↦ p.1 ≤ q.1) (keys.filter fun k ↦ k.2 ≤ b.lastAbove))
-    have h₂ := fun ideal ↦ List.pairwise_iff_getElem.1 (pairwise_spreadAt ideal b.lo b.hi
-      (lt_of_mem_cardOffsets hb.apart_pos (lanes := lanes) (first := 0)).2)
-    rw [List.pairwise_iff_getElem]
-    intro i j hi hj hij
-    simp only [placedAbove, List.length_zip, lt_min_iff] at hi hj
-    simp only [placedAbove, List.getElem_zip]
-    exact ⟨h₁ i j hi.1 hj.1 hij, h₂ _ i j hi.2 hj.2 hij⟩
-  rw [List.pairwise_iff_getElem] at hplaced
-  simp only [above, List.pairwise_map]
-  rw [List.pairwise_iff_getElem]
-  intro i j hi hj hij
-  simp only [List.length_zip, lt_min_iff] at hi hj
-  simp only [List.getElem_zip]
-  obtain ⟨h₁, h₂⟩ := hplaced i j hi.1 hj.1 hij
-  exact not_routesCross_leaderAbove (by linarith) (hb.bottom_le _) (hb.bottom_le _) h₂ h₁
-    (hslant _ (List.getElem_mem _)) (hslant _ (List.getElem_mem _))
-
-/-- The leaders above the board end at the last row of keys with cards there. -/
-private theorem above_le (hb : b.Valid) (hkeys : ∀ k ∈ keys, 0 ≤ k.2) {a : Point × List Point}
-    (ha : a ∈ b.above keys lanes) : ∀ p ∈ a.2, p.2 ≤ b.lastAbove := by
-  simp only [above, List.mem_map] at ha
-  obtain ⟨⟨c, lane⟩, hc, rfl⟩ := ha
-  have hc := (List.of_mem_zip hc).1
-  obtain ⟨hkey, hle⟩ := mem_placedAbove hc
-  have hrun := hb.runY_neg.trans_le (hkeys _ hkey)
-  have := slant_le hc hrun
-  have := hb.bottom_le lane
-  intro p hp
-  simp only [leaderAbove, List.mem_cons, List.not_mem_nil, or_false] at hp
-  rcases hp with rfl | rfl | rfl | rfl <;> linarith
+variable {b : Board} {keys : List Point} {lanes : List Lane}
 
 /-! ### The columns beside the board -/
 
@@ -362,17 +175,17 @@ theorem perm_leaders (hb : b.Valid) (keys : List Point)
     ((b.leaders keys lanes).map Prod.fst).Perm keys := by
   have habove : ((b.above keys lanes).map Prod.fst).Perm
       (keys.filter fun k ↦ k.2 ≤ b.lastAbove) := by
+    have hsorted : (b.aboveKeys keys).Perm (keys.filter fun k ↦ k.2 ≤ b.lastAbove) :=
+      List.perm_insertionSort _ _
     have hlen : (b.placedAbove keys lanes).length = lanes.length := by
-      simp [placedAbove, length_spreadAt, length_cardOffsets, hlanes]
+      simp [placedAbove, length_spreadAt, length_cardOffsets, hlanes, hsorted.length_eq]
     have : (b.above keys lanes).map Prod.fst = (b.placedAbove keys lanes).map Prod.fst := by
+      conv_rhs => rw [← List.map_fst_zip (l₁ := b.placedAbove keys lanes) (l₂ := lanes) hlen.le]
       simp only [above, List.map_map]
-      rw [← List.map_fst_zip (l₁ := b.placedAbove keys lanes) (l₂ := lanes) hlen.le,
-        List.map_map]
-      rw [List.map_fst_zip hlen.le]
       rfl
     rw [this, placedAbove, List.map_fst_zip (by
-      simp [length_spreadAt, length_cardOffsets, hlanes])]
-    exact List.perm_insertionSort _ _
+      simp [length_spreadAt, length_cardOffsets, hlanes, hsorted.length_eq])]
+    exact hsorted
   have hnot (x y : ℚ) : (!decide (x ≤ y)) = decide (y < x) := by
     rw [← decide_not]; simp only [not_le]
   have hnot' (x y : ℚ) : (!decide (x < y)) = decide (y ≤ x) := by

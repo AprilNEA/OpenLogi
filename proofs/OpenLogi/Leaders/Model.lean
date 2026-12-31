@@ -161,15 +161,32 @@ def cardOffsets (apart : ℚ) : ℚ → List Lane → List ℚ
   | first, a :: b :: lanes =>
     first :: cardOffsets apart (first + if a = b then 2 * apart else apart) (b :: lanes)
 
-/-- The slope that the leaders above the board share: how far they move sideways per unit of
-height. `runY` is where they start to move. -/
-def sharedSlope (runY : ℚ) (placed : List (Point × ℚ)) : ℚ :=
-  placed.foldl (fun slope a ↦ max slope (|a.1.1 - a.2| / (a.1.2 - runY))) 1
+/-- `shared_slope`: how far leaders move sideways per unit of height, for moves given as a sideways
+distance and the height for it. -/
+def sharedSlope (moves : List (ℚ × ℚ)) : ℚ :=
+  moves.foldl (fun slope move ↦ max slope (|move.1| / move.2)) 1
 
-/-- The leader from a card above the board, whose lower edge is at `bottom`, to `key`. The Rust code
-drops repeated corners. -/
-def leaderAbove (runY slope bottom card : ℚ) (key : Point) : List Point :=
-  [(card, bottom), (card, runY), (key.1, runY + |key.1 - card| / slope), key]
+/-- `passage`: where the leader to a key at `x` passes the rows above that key, whose keys are at
+`upper`. -/
+def passage (clearance x : ℚ) (upper : List ℚ) : ℚ :=
+  match (upper.filter (· ≤ x)).max?, (upper.filter (x < ·)).min? with
+  | none, none => x
+  | some before, none => max x (before + clearance)
+  | none, some after => min x (after - clearance)
+  | some before, some after =>
+    if after - clearance < before + clearance then (before + after) / 2
+    else max (before + clearance) (min x (after - clearance))
+
+/-- The leader from a card above the board, whose lower edge is at `bottom`, to `stop`. It starts to
+move sideways at `runY`. The Rust code drops repeated corners. -/
+def leaderAbove (runY slope bottom card : ℚ) (stop : Point) : List Point :=
+  [(card, bottom), (card, runY), (stop.1, runY + |stop.1 - card| / slope), stop]
+
+/-- The height by which the leader to `key` is above its first stop. -/
+def arrival (upper : List Point) (key : Point) : ℚ :=
+  match (upper.map Prod.snd).min? with
+  | none => key.2
+  | some top => min key.2 top
 
 /-- The measurements of a keyboard layout. -/
 structure Board where
@@ -177,8 +194,12 @@ structure Board where
   width : ℚ
   /-- `img_h`. -/
   height : ℚ
-  /-- `last_row_above`: the keys down to here have their cards above the board. -/
+  /-- The upper end of `fullest_row`. Leaders to keys from here on pass between the keys above. -/
+  rowTop : ℚ
+  /-- The lower end of `fullest_row`: the keys down to here have their cards above the board. -/
   lastAbove : ℚ
+  /-- `KEY_CLEARANCE`. -/
+  clearance : ℚ
   /-- `RUN_Y`, where the leaders above the board start their slant. -/
   runY : ℚ
   /-- The lower edge of the cards in a lane. -/
@@ -202,17 +223,56 @@ namespace Board
 
 variable (b : Board)
 
+/-- The keys with a card above the board, from left to right. Of two keys in one column the upper
+one goes first. -/
+def aboveKeys (keys : List Point) : List Point :=
+  (keys.filter fun k ↦ k.2 ≤ b.lastAbove).insertionSort fun p q ↦ toLex p ≤ toLex q
+
 /-- The keys with a card above the board, each with the position of its card. `lanes` has one entry
 per key. The results hold for any choice of lanes. -/
 def placedAbove (keys : List Point) (lanes : List Lane) : List (Point × ℚ) :=
-  let sorted := (keys.filter fun k ↦ k.2 ≤ b.lastAbove).insertionSort fun p q ↦ p.1 ≤ q.1
+  let sorted := b.aboveKeys keys
   sorted.zip (spreadAt (sorted.map Prod.fst) (cardOffsets b.apart 0 lanes) b.lo b.hi)
+
+/-- `upper`: the keys that a leader to the fullest row passes. -/
+def upperKeys (keys : List Point) : List Point :=
+  (b.aboveKeys keys).filter fun k ↦ k.2 < b.rowTop
+
+/-- `turn_y`: where a leader that has passed the `upper` keys turns to its own key. -/
+def turnY (upper : List Point) : ℚ :=
+  ((upper.map Prod.snd).max?.getD 0 + b.rowTop) / 2
+
+/-- Whether the leader to `key` passes `upper` keys on its way. -/
+def Passes (upper : List Point) (key : Point) : Prop :=
+  b.rowTop ≤ key.2 ∧ upper ≠ []
+
+instance (upper : List Point) (key : Point) : Decidable (b.Passes upper key) := by
+  unfold Passes
+  infer_instance
+
+/-- Where the first part of the leader to `key` ends: at the key, or between the `upper` keys. -/
+def stop (upper : List Point) (key : Point) : Point :=
+  if b.Passes upper key then (passage b.clearance key.1 (upper.map Prod.fst), b.turnY upper)
+  else key
+
+/-- `leaders_above`, with the end at the card. -/
+def leaderTo (upper : List Point) (slope lastSlope bottom card : ℚ) (key : Point) : List Point :=
+  let stop := b.stop upper key
+  leaderAbove b.runY slope bottom card stop ++
+    if b.Passes upper key then
+      [(key.1, b.turnY upper + |key.1 - stop.1| / lastSlope), key]
+    else []
 
 /-- `place_cards_above`: each key above with its leader. -/
 def above (keys : List Point) (lanes : List Lane) : List (Point × List Point) :=
   let placed := b.placedAbove keys lanes
+  let upper := b.upperKeys keys
+  let slope := sharedSlope (placed.map fun (key, card) ↦
+    ((b.stop upper key).1 - card, arrival upper key - b.runY))
+  let lastSlope := sharedSlope (placed.map fun (key, _) ↦
+    (key.1 - (b.stop upper key).1, key.2 - b.turnY upper))
   (placed.zip lanes).map fun (a, lane) ↦
-    (a.1, leaderAbove b.runY (sharedSlope b.runY placed) (b.bottom lane) a.2 a.1)
+    (a.1, b.leaderTo upper slope lastSlope (b.bottom lane) a.2 a.1)
 
 /-- A column of cards beside the board: `Column`. -/
 inductive Column
