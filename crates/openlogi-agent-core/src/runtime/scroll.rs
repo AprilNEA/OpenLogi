@@ -1021,6 +1021,10 @@ impl ScrollEngine {
         self.cancel_where(|own| own.in_session(session), emit);
     }
 
+    fn cancel_hooks(&mut self, emit: &mut impl FnMut(ScrollFrame)) {
+        self.cancel_where(|own| matches!(own, ScrollSource::OsHook(_)), emit);
+    }
+
     fn cancel_where(
         &mut self,
         cancelled: impl Fn(&ScrollSource) -> bool,
