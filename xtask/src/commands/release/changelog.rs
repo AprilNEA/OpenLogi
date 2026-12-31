@@ -33,7 +33,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     ensure_command("git-cliff")?;
 
     let version = workspace_package(&root)?.version;
-    let tag = format!("v{version}");
+    let tag = ReleaseTag::from_version(&version)?.to_string();
 
     let tags = cmd!(sh, "git tag --list v*").read()?;
     let Some(last_tag) = latest_release_tag(&tags) else {
@@ -47,7 +47,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     // open release PR — stay idempotent.
     let changelog = root.join(&args.changelog);
     let text = fs_err::read_to_string(&changelog)?;
-    if let Some(without_section) = strip_version_section(&text, &version) {
+    if let Some(without_section) = strip_version_section(&text, &version.to_string()) {
         fs_err::write(&changelog, without_section)?;
     }
 

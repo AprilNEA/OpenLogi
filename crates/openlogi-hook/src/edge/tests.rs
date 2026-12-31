@@ -1,10 +1,21 @@
 use super::*;
 
-fn rect(x: f64, y: f64, width: f64, height: f64) -> DisplayRect {
-    DisplayRect::new(x, y, width, height).expect("test rectangles are valid")
+fn rect(x: f64, y: f64, width: f64, height: f64) -> DisplayBounds {
+    DisplayBounds {
+        x,
+        y,
+        width,
+        height,
+    }
 }
 
-fn side_segments(edges: &ExposedEdges, side: EdgeSide) -> Vec<(f64, f64, f64)> {
+fn is_left_out(x: f64, y: f64, width: f64, height: f64) -> bool {
+    ExposedEdges::from_displays(&[rect(x, y, width, height)])
+        .segments()
+        .is_empty()
+}
+
+fn side_segments(edges: &ExposedEdges, side: FlowEdge) -> Vec<(f64, f64, f64)> {
     edges
         .for_side(side)
         .map(|segment| (segment.coordinate, segment.start, segment.end))
@@ -12,11 +23,11 @@ fn side_segments(edges: &ExposedEdges, side: EdgeSide) -> Vec<(f64, f64, f64)> {
 }
 
 #[test]
-fn display_rect_rejects_invalid_geometry() {
-    assert!(DisplayRect::new(0.0, 0.0, 100.0, 100.0).is_some());
-    assert!(DisplayRect::new(0.0, 0.0, 0.0, 100.0).is_none());
-    assert!(DisplayRect::new(0.0, 0.0, -1.0, 100.0).is_none());
-    assert!(DisplayRect::new(f64::NAN, 0.0, 100.0, 100.0).is_none());
+fn a_display_with_invalid_geometry_has_no_edges() {
+    assert!(!is_left_out(0.0, 0.0, 100.0, 100.0));
+    assert!(is_left_out(0.0, 0.0, 0.0, 100.0));
+    assert!(is_left_out(0.0, 0.0, -1.0, 100.0));
+    assert!(is_left_out(f64::NAN, 0.0, 100.0, 100.0));
 }
 
 #[test]
@@ -24,19 +35,19 @@ fn single_display_exposes_all_four_sides() {
     let edges = ExposedEdges::from_displays(&[rect(-100.0, -50.0, 200.0, 100.0)]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(-100.0, -50.0, 50.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Right),
+        side_segments(&edges, FlowEdge::Right),
         vec![(100.0, -50.0, 50.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Top),
+        side_segments(&edges, FlowEdge::Top),
         vec![(-50.0, -100.0, 100.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Bottom),
+        side_segments(&edges, FlowEdge::Bottom),
         vec![(50.0, -100.0, 100.0)]
     );
 }
@@ -49,11 +60,11 @@ fn side_by_side_displays_hide_shared_vertical_edges() {
     ]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(-100.0, 0.0, 100.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Right),
+        side_segments(&edges, FlowEdge::Right),
         vec![(150.0, 0.0, 100.0)]
     );
 }
@@ -64,11 +75,11 @@ fn vertically_stacked_displays_hide_shared_horizontal_edges() {
         ExposedEdges::from_displays(&[rect(0.0, -80.0, 100.0, 80.0), rect(0.0, 0.0, 100.0, 120.0)]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Top),
+        side_segments(&edges, FlowEdge::Top),
         vec![(-80.0, 0.0, 100.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Bottom),
+        side_segments(&edges, FlowEdge::Bottom),
         vec![(120.0, 0.0, 100.0)]
     );
 }
@@ -81,11 +92,11 @@ fn l_shape_keeps_only_uncovered_part_of_a_touching_edge() {
     ]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Right),
+        side_segments(&edges, FlowEdge::Right),
         vec![(100.0, 0.0, 50.0), (200.0, 50.0, 100.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(0.0, 0.0, 100.0)]
     );
 }
@@ -98,11 +109,11 @@ fn gap_keeps_both_facing_edges_exposed() {
     ]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Right),
+        side_segments(&edges, FlowEdge::Right),
         vec![(100.0, 0.0, 100.0), (210.0, 0.0, 100.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(0.0, 0.0, 100.0), (110.0, 0.0, 100.0)]
     );
 }
@@ -116,7 +127,7 @@ fn overlapping_neighbors_merge_their_covered_spans() {
     ]);
 
     let primary_segments: Vec<_> = edges
-        .for_side(EdgeSide::Right)
+        .for_side(FlowEdge::Right)
         .filter(|segment| segment.coordinate.total_cmp(&100.0).is_eq())
         .map(|segment| (segment.start, segment.end))
         .collect();
@@ -124,11 +135,11 @@ fn overlapping_neighbors_merge_their_covered_spans() {
 }
 
 #[test]
-fn display_rect_rejects_far_edges_that_are_not_finite_or_not_beyond_the_origin() {
-    assert!(DisplayRect::new(f64::MAX, 0.0, f64::MAX, 1.0).is_none());
-    assert!(DisplayRect::new(0.0, f64::MAX, 1.0, f64::MAX).is_none());
+fn a_display_whose_far_edges_are_not_finite_or_not_beyond_its_origin_has_no_edges() {
+    assert!(is_left_out(f64::MAX, 0.0, f64::MAX, 1.0));
+    assert!(is_left_out(0.0, f64::MAX, 1.0, f64::MAX));
     // A width this small vanishes when added to x, leaving no area.
-    assert!(DisplayRect::new(1e20, 0.0, 1e-3, 1.0).is_none());
+    assert!(is_left_out(1e20, 0.0, 1e-3, 1.0));
 }
 
 #[test]
@@ -137,11 +148,11 @@ fn collinear_overlapping_displays_expose_one_edge_per_line() {
         ExposedEdges::from_displays(&[rect(0.0, 0.0, 100.0, 100.0), rect(0.0, 50.0, 100.0, 100.0)]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(0.0, 0.0, 150.0)]
     );
     assert_eq!(
-        side_segments(&edges, EdgeSide::Right),
+        side_segments(&edges, FlowEdge::Right),
         vec![(100.0, 0.0, 150.0)]
     );
 }
@@ -154,7 +165,7 @@ fn aligned_stack_exposes_one_continuous_side() {
     ]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(0.0, 0.0, 200.0)]
     );
 }
@@ -167,7 +178,7 @@ fn negative_zero_lies_on_the_same_line_as_zero() {
     ]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(0.0, 0.0, 150.0)]
     );
 }
@@ -180,7 +191,7 @@ fn collinear_segments_with_a_gap_stay_separate() {
     ]);
 
     assert_eq!(
-        side_segments(&edges, EdgeSide::Left),
+        side_segments(&edges, FlowEdge::Left),
         vec![(0.0, 0.0, 100.0), (0.0, 120.0, 220.0)]
     );
 }

@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use super::Action;
 use crate::app::{AppAliases, overlay_for, profile_key_for};
+use crate::config::default_true;
 
 mod icon;
 
@@ -387,10 +388,6 @@ impl ActionRingConfig {
             .cloned()
             .unwrap_or_else(|| self.default.clone())
     }
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 #[cfg(test)]

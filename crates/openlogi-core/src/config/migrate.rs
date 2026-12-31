@@ -18,8 +18,7 @@ use super::settings::GestureOwner;
 use super::{Config, identity};
 #[cfg(feature = "fs")]
 use crate::binding::{
-    Action, Binding, ButtonId, GestureDirection, default_binding, default_binding_for,
-    default_gesture_binding,
+    Action, Binding, ButtonId, default_binding, default_binding_for, default_gesture_map,
 };
 use crate::device_order::PhysicalDeviceKey;
 
@@ -96,15 +95,7 @@ impl Config {
             if let Some(owner) = owner
                 && owner.is_hidpp_gesture_source()
             {
-                let seeded = || {
-                    Binding::Gesture(
-                        GestureDirection::ALL
-                            .iter()
-                            .copied()
-                            .map(|d| (d, default_gesture_binding(d)))
-                            .collect(),
-                    )
-                };
+                let seeded = || Binding::Gesture(default_gesture_map());
                 match device.bindings.get_mut(&owner) {
                     // A stored non-gesture shape is replaced by the map v3
                     // actually dispatched.
@@ -226,7 +217,12 @@ impl Config {
         let is_old_default = |binding: Option<&Binding>, old: &Action| match binding {
             None => true,
             Some(Binding::Single(action)) => action == old,
-            Some(Binding::Gesture(_) | Binding::LongPress(_) | Binding::WheelHold(_)) => false,
+            Some(
+                Binding::Gesture(_)
+                | Binding::LongPress(_)
+                | Binding::WheelHold(_)
+                | Binding::DragHold(_),
+            ) => false,
         };
 
         for device in self.devices.values_mut() {

@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 axwatch = { workspace = true }
+openlogi-clipboard = { path = "../openlogi-clipboard" }
 openlogi-core = { path = "../openlogi-core", features = ["worker"] }
 openlogi-flow = { path = "../openlogi-flow" }
 openlogi-inject = { path = "../openlogi-inject" }
@@ -30,6 +31,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 resvg = { version = "0.49", default-features = false }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 # The machine name Flow peers show for this computer.
 gethostname = "1.1.0"

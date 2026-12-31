@@ -4,6 +4,7 @@ use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::DeviceRoute;
 use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
 
 fn hz(rates: &[u16]) -> Vec<ReportRate> {

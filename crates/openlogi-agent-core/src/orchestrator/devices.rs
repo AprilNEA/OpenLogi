@@ -15,6 +15,7 @@ use super::AgentDevice;
 use crate::hardware::WheelModeChange;
 use crate::pointer_speed::SavedSpeed;
 use crate::watchers::host_switch::HostSwitchLink;
+use crate::watchers::inventory::InventoryRefreshKind;
 
 /// `None` also while the device's capture session owns the wheel
 /// ([`main_wheel_divert`]): that session writes the same settings along with
@@ -26,7 +27,9 @@ pub(super) fn configured_wheel_mode(
     os_mouse_hook_available: bool,
     software: &ScrollInversion,
 ) -> Option<WheelModeChange> {
-    if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
+    if !config.device_enabled(&dev.config_key)
+        || main_wheel_divert(config, dev, os_mouse_hook_available).is_some()
+    {
         return None;
     }
     let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
@@ -265,11 +268,10 @@ fn has_wheel(kind: DeviceKind) -> bool {
 /// Unknown capabilities write and reverse nothing, so nothing is inverted.
 pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
-        Some(capabilities) if capabilities.scroll_inversion => config
+        Some(_) => config
             .devices
             .get(dev.config_key.as_str())
             .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
-        Some(_) => config.invert_scroll(&dev.config_key),
         None => false,
     }
 }
@@ -285,9 +287,19 @@ pub(super) fn configured_report_rate(config: &Config, dev: &AgentDevice) -> Opti
 
 /// Nothing is written to a device the user never set a force for.
 pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Option<u16> {
+    if !config.device_enabled(&dev.config_key) {
+        return None;
+    }
     dev.capabilities
         .is_some_and(|caps| caps.force_sensing)
         .then(|| config.force_sensing(&dev.config_key))
+        .flatten()
+}
+
+pub(super) fn configured_fn_lock(config: &Config, dev: &AgentDevice) -> Option<bool> {
+    config
+        .device_enabled(&dev.config_key)
+        .then(|| config.fn_lock(&dev.config_key))
         .flatten()
 }
 
@@ -299,7 +311,7 @@ pub(super) fn changed_force_sensing(
 ) -> Vec<(DeviceRoute, u16)> {
     devices
         .iter()
-        .filter(|dev| dev.online && config.device_enabled(&dev.config_key))
+        .filter(|dev| dev.online)
         .filter_map(|dev| {
             let force = configured_force_sensing(config, dev)?;
             (Some(force) != configured_force_sensing(previous, dev))
@@ -803,10 +815,9 @@ pub(super) fn settings_moved(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<
         .enumerate()
         .filter(|(_, dev)| dev.online && dev.route.is_some())
         .filter(|(_, dev)| {
-            let id = stable_id(dev);
-            prev.iter().find(|p| stable_id(p) == id).is_some_and(|p| {
-                p.online && p.route == dev.route && p.settings_revision != dev.settings_revision
-            })
+            prev.iter()
+                .find(|p| same_device_lifecycle(p, dev))
+                .is_some_and(|p| p.online && p.settings_revision != dev.settings_revision)
         })
         .map(|(idx, _)| idx)
         .collect()
@@ -821,10 +832,9 @@ pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> 
         .enumerate()
         .filter(|(_, dev)| dev.online && dev.route.is_some() && has_os_layout(dev))
         .filter(|(_, dev)| {
-            let id = stable_id(dev);
             prev.iter()
-                .find(|p| stable_id(p) == id)
-                .is_some_and(|p| p.online && p.route == dev.route && !has_os_layout(p))
+                .find(|p| same_device_lifecycle(p, dev))
+                .is_some_and(|p| p.online && !has_os_layout(p))
         })
         .map(|(idx, _)| idx)
         .collect()
@@ -871,7 +881,7 @@ pub(super) fn plan_reapply(
     next: &[AgentDevice],
     followup: &BTreeMap<DeviceStableId, u8>,
     forced: Option<u8>,
-    confirm_followup: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let followup = carry_lifecycle_budgets(prev, next, followup);
     let mut targets = reapply_targets(prev, next, forced.is_some());
@@ -894,7 +904,9 @@ pub(super) fn plan_reapply(
                 0
             } else {
                 followup.get(&id).map_or(0, |remaining| {
-                    remaining.saturating_sub(u8::from(confirm_followup))
+                    remaining.saturating_sub(u8::from(
+                        refresh == InventoryRefreshKind::SettingsConfirmation,
+                    ))
                 })
             };
             let budget = budget.max(carried);
@@ -908,7 +920,7 @@ pub(super) fn plan_reapply(
             && let id = stable_id(dev)
             && let Some(&remaining) = followup.get(&id)
         {
-            if confirm_followup {
+            if refresh == InventoryRefreshKind::SettingsConfirmation {
                 targets.push(idx);
                 if remaining > 1 {
                     next_followup.insert(id, remaining - 1);
@@ -926,7 +938,7 @@ pub(super) fn plan_reapply(
 pub(super) fn plan_disabled_keys_recovery(
     devices: &[AgentDevice],
     recovery: &BTreeMap<DeviceStableId, u8>,
-    confirm_recovery: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let mut targets = Vec::new();
     let mut next_recovery = BTreeMap::new();
@@ -938,7 +950,7 @@ pub(super) fn plan_disabled_keys_recovery(
         if !dev.online || dev.route.is_none() {
             continue;
         }
-        if confirm_recovery {
+        if refresh == InventoryRefreshKind::SettingsConfirmation {
             targets.push(idx);
             if remaining > 1 {
                 next_recovery.insert(id, remaining - 1);

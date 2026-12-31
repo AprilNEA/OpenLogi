@@ -249,22 +249,28 @@ fn runtime_selection_tracks_online_transition_without_device_set_change() {
     let mut orchestrator = orchestrator(config);
 
     orchestrator.refresh_inventory(
-        &[
-            direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
-            direct_inventory_state(0xb034, None, [2, 0, 0, 0], false),
-        ],
-        &[],
-        false,
+        InventorySnapshot {
+            inventories: vec![
+                direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
+                direct_inventory_state(0xb034, None, [2, 0, 0, 0], false),
+            ],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
     );
     assert_eq!(orchestrator.current_key(), Some(saved_key));
 
     orchestrator.refresh_inventory(
-        &[
-            direct_inventory_state(0xb023, None, [1, 0, 0, 0], false),
-            direct_inventory_state(0xb034, None, [2, 0, 0, 0], true),
-        ],
-        &[],
-        false,
+        InventorySnapshot {
+            inventories: vec![
+                direct_inventory_state(0xb023, None, [1, 0, 0, 0], false),
+                direct_inventory_state(0xb034, None, [2, 0, 0, 0], true),
+            ],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
     );
     assert_eq!(orchestrator.current_key(), Some(other_key));
 }
@@ -280,7 +286,13 @@ fn a_setting_changed_on_the_device_is_not_replayed_over() {
     inventory.paired[0].settings_revision += 1;
     let after = build_devices(&Config::default(), &[inventory], &[]);
 
-    let (targets, followup) = plan_reapply(&before, &after, &BTreeMap::new(), None, false);
+    let (targets, followup) = plan_reapply(
+        &before,
+        &after,
+        &BTreeMap::new(),
+        None,
+        InventoryRefreshKind::Observed,
+    );
     assert!(targets.is_empty());
     assert!(followup.is_empty());
 }
@@ -310,9 +322,23 @@ fn a_waking_mouse_gets_its_cookie_plan_on_the_refresh_that_sees_it() {
             direct_inventory_state(0xb034, None, [2, 0, 0, 0], mouse_online),
         ]
     };
-    orchestrator.refresh_inventory(&inventory(false), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: inventory(false).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(orchestrator.follower_cookies().held_for(mouse), [byte]);
-    orchestrator.refresh_inventory(&inventory(true), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: inventory(true).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orchestrator.follower_cookies().held_for(mouse).is_empty());
 }
 
@@ -325,14 +351,24 @@ fn a_link_removed_after_the_keyboard_left_is_still_cleared() {
     let mut orchestrator = orchestrator(host_switch_link(keyboard, mouse));
     let mouse_inventory = direct_inventory_state(0xb034, None, [2, 0, 0, 0], true);
     orchestrator.refresh_inventory(
-        &[
-            direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
-            mouse_inventory.clone(),
-        ],
-        &[],
-        false,
+        InventorySnapshot {
+            inventories: vec![
+                direct_inventory_state(0xb023, None, [1, 0, 0, 0], true),
+                mouse_inventory.clone(),
+            ],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
     );
-    orchestrator.refresh_inventory(std::slice::from_ref(&mouse_inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&mouse_inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     orchestrator.reload_config(Config::default());
     assert_eq!(orchestrator.follower_cookies().held_for(mouse), [byte]);
 }

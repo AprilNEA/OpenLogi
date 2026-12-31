@@ -133,11 +133,16 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
-            AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
-                &resolver,
-                commands,
-            ))
+            AppState::new(Sources {
+                inventories: &[crate::state::tests::direct_inventory([
+                    0xa3, 0x93, 0xca, 0xe0,
+                ])],
+                ..Sources::in_memory(
+                    openlogi_core::config::Config::ephemeral(),
+                    &resolver,
+                    commands,
+                )
+            })
         });
         AppState::set_global(state, cx);
     });
@@ -146,10 +151,15 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         Root::new(view, window, cx)
     });
     cx.update(|window, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        let record = state.current_record().unwrap();
+        let key = record.settings_key().unwrap();
+        let record_key = record.record_identity();
         open_rename_dialog(
             window,
             cx,
-            "direct:046d:b35b:unit:a393cae0".to_owned(),
+            record_key,
+            key,
             String::new(),
             "MX Keys".to_owned(),
         );
@@ -608,21 +618,19 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     );
 }
 
-/// On a cold start with no cached pre-charge value, a charging device's 0% is
-/// bogus. A non-zero charge, a real 0% while discharging, or a level-only
-/// reading keeps something to show.
+/// A reported percentage remains a reading even at zero while charging.
 #[test]
-fn charging_without_reading_suppresses_percentage() {
+fn charging_without_reading_requires_an_unknown_level_and_no_percentage() {
     let b = |percentage, status| BatteryInfo {
         percentage,
         level: BatteryLevel::Good,
         status,
     };
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::Charging
     )));
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::ChargingSlow
     )));
@@ -1177,7 +1185,9 @@ fn assert_keyboard_modes(
         }
         if original_key.is_none() {
             original_key = Some(key.clone());
-            let _ = state.commit_device_custom_name(&key, "My keyboard");
+            let settings_key = record.settings_key().unwrap();
+            let record_key = record.record_identity();
+            let _ = state.commit_device_custom_name(&record_key, &settings_key, "My keyboard");
             let _ = state.commit_binding(ButtonId::control(0x00c0), Action::Screenshot);
         }
         assert_keyboard_profile(&state, original_key.as_deref().unwrap(), icon);
@@ -1514,29 +1524,7 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1556,29 +1544,7 @@ fn tabs_follow_capabilities_not_kind() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
     assert!(tabs.contains(&DetailTab::Buttons));
@@ -1643,30 +1609,8 @@ fn pointer_scaling_shows_pointer_tab_without_adjustable_dpi() {
 fn keyboard_without_asset_hides_buttons_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1680,30 +1624,8 @@ fn keyboard_without_asset_hides_buttons_tab() {
 fn keyboard_with_buttons_shows_keys_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);

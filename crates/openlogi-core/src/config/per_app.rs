@@ -36,9 +36,7 @@ impl Config {
         action: Option<Action>,
     ) {
         let entry = self
-            .devices
-            .entry(device_key.to_string())
-            .or_default()
+            .device_mut(device_key)
             .per_app_bindings
             .entry(bundle_id.to_string())
             .or_default();

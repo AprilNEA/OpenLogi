@@ -671,7 +671,7 @@ mod controls {
         config.set_dpi_presets(MOUSE_KEY, vec![dpi(800), dpi(1600), dpi(3200)]);
         config.set_dpi(MOUSE_KEY, dpi(1600));
         let row = row(mouse(true), &config);
-        assert!(row.reads().dpi && row.reads().wheel);
+        assert!(row.reads().contains(Reads::DPI | Reads::WHEEL));
 
         let mut memory = DeviceMemory::default();
         memory.start_reading();
@@ -751,7 +751,7 @@ mod controls {
             },
         );
         let row = row(device, &config);
-        assert!(!row.reads().any(), "an offline device answers no read");
+        assert!(row.reads().is_empty(), "an offline device answers no read");
 
         // What it read before it went to sleep is not what it gets back.
         let mut memory = DeviceMemory::default();
@@ -876,12 +876,7 @@ mod controls {
         let reads = row.reads();
         assert_eq!(
             reads,
-            Reads {
-                fn_lock: true,
-                backlight: true,
-                disabled_keys: true,
-                ..Reads::default()
-            },
+            Reads::FN_LOCK | Reads::BACKLIGHT | Reads::DISABLED_KEYS,
             "a keyboard reads what it has, and nothing of a mouse's"
         );
 
@@ -1023,11 +1018,7 @@ mod controls {
 
     #[test]
     fn a_read_under_way_does_not_undo_a_change_made_meanwhile() {
-        let dpi_and_wheel = Reads {
-            dpi: true,
-            wheel: true,
-            ..Reads::default()
-        };
+        let dpi_and_wheel = Reads::DPI | Reads::WHEEL;
         let ratchet = SmartShiftStatus {
             mode: SmartShiftMode::Ratchet,
             auto_disengage: SmartShiftAutoDisengage::Permanent,
@@ -1234,7 +1225,7 @@ mod controls {
                 .iter()
                 .all(|(.., change)| change.is_none())
         );
-        assert!(!row_with(&unplugged, true).reads().any());
+        assert!(row_with(&unplugged, true).reads().is_empty());
     }
 
     #[test]

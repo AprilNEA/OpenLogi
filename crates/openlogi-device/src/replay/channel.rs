@@ -568,11 +568,12 @@ impl RawHidChannel for ReplayRawHidChannel {
         self.connected.load(Ordering::SeqCst)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((
-            self.report_support.supports_short_reports(),
-            self.report_support.supports_long_reports(),
-        ))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(match self.report_support {
+            ReportSupport::ShortAndLong => HidppReportSupport::ShortAndLong,
+            ReportSupport::LongOnly => HidppReportSupport::Long,
+        })
     }
 
     async fn get_report_descriptor(

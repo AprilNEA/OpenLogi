@@ -545,10 +545,9 @@ fn the_fallback_covers_the_xdg_derived_tiers() {
     assert!(has("/usr/lib/systemd/user"), "{dirs:?}");
     assert!(has("/usr/local/lib/systemd/user"), "{dirs:?}");
 
-    assert!(
-        has("/usr/share/systemd/user") || std::env::var_os("XDG_DATA_DIRS").is_some(),
-        "the data-dirs default must be expanded: {dirs:?}"
-    );
+    for data in openlogi_core::paths::xdg_data_dirs() {
+        assert!(dirs.contains(&data.join("systemd/user")), "{dirs:?}");
+    }
 
     if std::env::var_os("XDG_RUNTIME_DIR").is_some() {
         assert!(
@@ -633,18 +632,13 @@ fn staged_files(dir: &Path) -> Vec<PathBuf> {
     };
     entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "tmp")
+                || path
+                    .file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
+        })
         .collect()
-}
-
-#[test]
-fn xdg_autostart_staging_paths_are_unique_per_call() {
-    let entry = Path::new("/tmp/autostart/openlogi-agent.desktop");
-    let first = staged_xdg_autostart_path(entry);
-    let second = staged_xdg_autostart_path(entry);
-    assert_ne!(first, second);
-    assert_eq!(first.parent(), entry.parent());
-    assert!(first.extension().is_some_and(|ext| ext == "tmp"));
 }
 
 #[test]

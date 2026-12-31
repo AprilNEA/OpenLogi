@@ -169,12 +169,12 @@ fn refresh_attribution(event: &CGEvent) {
 
 /// Sender id 0 (macOS 27) is resolved by polling which mouse holds the button.
 fn button_event(
-    id: ButtonId,
-    pressed: bool,
     button_number: i64,
+    pressed: bool,
     event: &CGEvent,
     resolver: &mut SenderlessButtonResolver,
-) -> MouseEvent {
+) -> Option<MouseEvent> {
+    let id = button_number_to_id(button_number)?;
     let sender = ButtonSender::from_sender_id(event_sender_id(event), |sender_id| {
         Some(sender_device_info(sender_id)?.event_device)
     });
@@ -198,12 +198,12 @@ fn button_event(
         ),
         ButtonSender::Unidentified => (None, Vec::new()),
     };
-    MouseEvent::Button {
+    Some(MouseEvent::Button {
         id,
         pressed,
         device,
         invalidated_sources,
-    }
+    })
 }
 
 /// With no backing IOHIDEvent, a press falls back to the device the tap most
@@ -233,7 +233,8 @@ fn resolve_button_source(
 
 /// `SecondaryFn` is deliberately ignored: it is firmware-internal and
 /// unreliable as a trigger (function-key-remapper spec, Appendix A).
-fn modifiers_from_flags(flags: CGEventFlags) -> KeyModifiers {
+pub(super) fn modifiers_from_flags(bits: u64) -> KeyModifiers {
+    let flags = CGEventFlags::from_bits_truncate(bits);
     KeyModifiers {
         shift: flags.contains(CGEventFlags::CGEventFlagShift),
         control: flags.contains(CGEventFlags::CGEventFlagControl),
@@ -264,7 +265,7 @@ pub(super) fn translate_key(etype: CGEventType, event: &CGEvent) -> Option<KeyEv
     Some(KeyEvent {
         keycode,
         pressed,
-        modifiers: modifiers_from_flags(event.get_flags()),
+        modifiers: modifiers_from_flags(event.get_flags().bits()),
     })
 }
 
@@ -316,29 +317,17 @@ pub(super) fn translate(
         return None;
     }
     match etype {
-        CGEventType::LeftMouseDown => {
-            Some(button_event(ButtonId::LeftClick, true, 0, event, resolver))
-        }
-        CGEventType::LeftMouseUp => {
-            Some(button_event(ButtonId::LeftClick, false, 0, event, resolver))
-        }
-        CGEventType::RightMouseDown => {
-            Some(button_event(ButtonId::RightClick, true, 1, event, resolver))
-        }
-        CGEventType::RightMouseUp => Some(button_event(
-            ButtonId::RightClick,
-            false,
-            1,
-            event,
-            resolver,
-        )),
+        CGEventType::LeftMouseDown => button_event(0, true, event, resolver),
+        CGEventType::LeftMouseUp => button_event(0, false, event, resolver),
+        CGEventType::RightMouseDown => button_event(1, true, event, resolver),
+        CGEventType::RightMouseUp => button_event(1, false, event, resolver),
         CGEventType::OtherMouseDown => {
             let n = event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER);
-            button_number_to_id(n).map(|id| button_event(id, true, n, event, resolver))
+            button_event(n, true, event, resolver)
         }
         CGEventType::OtherMouseUp => {
             let n = event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER);
-            button_number_to_id(n).map(|id| button_event(id, false, n, event, resolver))
+            button_event(n, false, event, resolver)
         }
         CGEventType::ScrollWheel => {
             // axis 1 = vertical scroll; axis 2 = horizontal scroll. Continuous

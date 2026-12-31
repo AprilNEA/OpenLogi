@@ -1,10 +1,11 @@
 //! Appearance settings page: mode, theme grid, radius, scale, language.
 
-use super::language::{LanguageOption, language_select_field};
+use super::language::LanguageOption;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::ElementId;
 use openlogi_core::config::AppIcon;
 
+use super::select_field;
 use super::{
     ActiveTheme, App, AppState, Appearance, Axis, Button, ButtonGroup, Entity, FluentBuilder, Hsla,
     IconName, InputState, InteractiveElement, IntoElement, Palette, ParentElement, Rc, SelectState,
@@ -80,7 +81,7 @@ pub(super) fn appearance_page(
     let language_group = SettingGroup::new().title(tr!("appearance.language")).item(
         SettingItem::new(
             tr!("appearance.interface_language"),
-            SettingField::render(move |_, _, _| language_select_field(language_select.clone())),
+            SettingField::render(move |_, _, _| select_field(&language_select)),
         )
         .description(tr!("appearance.choose_the_interface_language")),
     );

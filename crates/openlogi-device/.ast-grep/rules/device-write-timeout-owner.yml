@@ -1,0 +1,14 @@
+id: device-write-timeout-owner
+language: rust
+severity: error
+message: Classify HID++ request timeouts through write::classify_hidpp_error.
+files:
+  - crates/openlogi-device/src/write/**/*.rs
+ignores:
+  - crates/openlogi-device/src/write/error.rs
+  - '**/tests.rs'
+  - '**/tests/**'
+rule:
+  pattern:
+    context: 'match error { Hidpp20Error::Channel(ChannelError::Timeout) => {} }'
+    selector: tuple_struct_pattern

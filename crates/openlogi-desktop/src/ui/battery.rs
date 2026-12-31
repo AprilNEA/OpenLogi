@@ -23,10 +23,6 @@ enum ChargeReading {
 
 fn charge_reading(battery: &BatteryInfo) -> ChargeReading {
     match battery.percentage {
-        // Some devices cannot gauge charge while under load. On a cold start
-        // they report 0% until a later poll, which must not be presented as
-        // an empty or critically depleted battery.
-        Some(0) if is_charging(battery.status) => ChargeReading::NoReading,
         Some(percentage) => ChargeReading::Percent(percentage),
         None if battery.level == BatteryLevel::Unknown => ChargeReading::NoReading,
         None => ChargeReading::Level(battery.level),
@@ -34,7 +30,7 @@ fn charge_reading(battery: &BatteryInfo) -> ChargeReading {
 }
 
 pub(crate) fn battery_charging_no_reading(battery: &BatteryInfo) -> bool {
-    is_charging(battery.status) && charge_reading(battery) == ChargeReading::NoReading
+    battery.status.is_charging() && charge_reading(battery) == ChargeReading::NoReading
 }
 
 #[derive(IntoElement)]
@@ -166,13 +162,11 @@ fn percent_label(percentage: u8) -> String {
 pub(crate) fn value_label(battery: &BatteryInfo) -> String {
     match charge_reading(battery) {
         ChargeReading::Percent(percentage) => percent_label(percentage),
-        ChargeReading::Level(BatteryLevel::Full) => tr!("device.full").to_string(),
-        ChargeReading::Level(BatteryLevel::Good) => tr!("device.battery_good").to_string(),
-        ChargeReading::Level(BatteryLevel::Low | BatteryLevel::Critical) => {
-            tr!("device.low_battery").to_string()
-        }
-        ChargeReading::Level(BatteryLevel::Unknown) | ChargeReading::NoReading => {
-            if is_charging(battery.status) {
+        ChargeReading::Level(level) => level
+            .label_key()
+            .map_or_else(|| "—".to_owned(), |key| tr!(key).to_string()),
+        ChargeReading::NoReading => {
+            if battery.status.is_charging() {
                 tr!("device.charging").to_string()
             } else {
                 "—".to_owned()
@@ -184,14 +178,11 @@ pub(crate) fn value_label(battery: &BatteryInfo) -> String {
 /// `None` when it would only repeat [`value_label`]: a level-only "Full" device
 /// that reports a full status.
 fn secondary_label(battery: &BatteryInfo) -> Option<gpui::SharedString> {
-    let label = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => Some(tr!("device.charging")),
-        BatteryStatus::Full => Some(tr!("device.full")),
-        BatteryStatus::Error => Some(tr!("device.battery_error")),
-        BatteryStatus::Discharging | BatteryStatus::Unknown => {
-            battery.needs_attention().then(|| tr!("device.low_battery"))
-        }
-    };
+    let label = battery
+        .status
+        .label_key()
+        .map(|key| tr!(key))
+        .or_else(|| battery.needs_attention().then(|| tr!("device.low_battery")));
     label.filter(|label| label.as_ref() != value_label(battery))
 }
 
@@ -222,11 +213,13 @@ enum BatteryTone {
 }
 
 fn battery_tone(battery: &BatteryInfo) -> BatteryTone {
+    if battery.status.is_charging() {
+        return BatteryTone::Charging;
+    }
     match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => BatteryTone::Charging,
         BatteryStatus::Error => BatteryTone::Error,
         BatteryStatus::Full => BatteryTone::Full,
-        BatteryStatus::Discharging | BatteryStatus::Unknown => match battery.attention() {
+        _ => match battery.attention() {
             Some(BatteryAttention::Critical) => BatteryTone::Critical,
             Some(BatteryAttention::Low) => BatteryTone::Low,
             None => BatteryTone::Normal,
@@ -268,12 +261,12 @@ struct GlyphPaint {
 fn battery_glyph(battery: &BatteryInfo, pal: Palette, background: Hsla) -> impl IntoElement {
     let tone = battery_tone(battery);
     let color = tone_color(tone, pal);
-    let mark = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => GlyphMark::Charging,
-        BatteryStatus::Error => GlyphMark::Error,
-        BatteryStatus::Discharging | BatteryStatus::Full | BatteryStatus::Unknown => {
-            GlyphMark::None
-        }
+    let mark = if battery.status.is_charging() {
+        GlyphMark::Charging
+    } else if battery.status == BatteryStatus::Error {
+        GlyphMark::Error
+    } else {
+        GlyphMark::None
     };
     let paint = GlyphPaint {
         percentage: glyph_fill(charge_reading(battery)),
@@ -461,13 +454,6 @@ const fn glyph_fill(reading: ChargeReading) -> Option<u8> {
     }
 }
 
-const fn is_charging(status: BatteryStatus) -> bool {
-    matches!(
-        status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::InteractiveElement as _;
@@ -575,7 +561,7 @@ mod tests {
                 Some(0),
                 BatteryLevel::Good,
                 BatteryStatus::Charging,
-                ChargeReading::NoReading,
+                ChargeReading::Percent(0),
             ),
             (
                 Some(0),

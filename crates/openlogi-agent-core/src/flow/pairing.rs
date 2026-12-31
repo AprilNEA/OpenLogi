@@ -37,9 +37,10 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
-use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
+use openlogi_flow::negotiation::PROTOCOL_RANGE;
 use openlogi_flow::pairing::{
     PairingAbortReason, PairingError, PairingSession, PairingState, PersistPeerKeyError,
+    prompt_timeout,
 };
 use openlogi_flow::sas::{PairingNonce, PublicKey};
 use openlogi_flow::transport::{
@@ -52,12 +53,14 @@ use openlogi_ipc::{
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, timeout};
 use tracing::{debug, info, warn};
 
 use super::identity;
 use super::runtime::{bind, hello, machine_name, platform};
+use super::within;
 use crate::observable::ObservableState;
+use crate::watchers::retry::wait_for_deadline;
 use stage::{Deadline, Ending, Stage};
 use store::ConfigPeerStore;
 pub use store::{PairedPeer, SavePeerError, save_peer};
@@ -418,12 +421,7 @@ impl Attempt {
         }
         let (attempt, events) = (self.id, events.clone());
         self.tasks.spawn(async move {
-            let answer = match request {
-                Ok(request) => timeout(CALL_TIMEOUT, connection.call(request))
-                    .await
-                    .unwrap_or(Err(TransportError::StreamTimeout)),
-                Err(error) => Err(error),
-            };
+            let answer = within(CALL_TIMEOUT, async { connection.call(request?).await }).await;
             let event = Event::Answered(call, answer);
             let _ = events.send(Tagged { attempt, event }).await;
         });
@@ -431,12 +429,7 @@ impl Attempt {
 
     fn respond(&mut self, rpc: IncomingRpc, response: Result<Envelope, TransportError>) {
         self.tasks.spawn(async move {
-            let sent = match response {
-                Ok(response) => timeout(CALL_TIMEOUT, rpc.respond(response))
-                    .await
-                    .unwrap_or(Err(TransportError::StreamTimeout)),
-                Err(error) => Err(error),
-            };
+            let sent = within(CALL_TIMEOUT, async { rpc.respond(response?).await }).await;
             if let Err(error) = sent {
                 debug!(%error, "a Flow pairing response was not sent");
             }
@@ -466,12 +459,10 @@ impl Attempt {
         let notification = message_envelope(FrameKind::PairAbort, &abort);
         let connection = Arc::clone(&link.connection);
         self.tasks.spawn(async move {
-            let sent = match notification {
-                Ok(notification) => timeout(CALL_TIMEOUT, connection.notify(notification))
-                    .await
-                    .unwrap_or(Err(TransportError::StreamTimeout)),
-                Err(error) => Err(error),
-            };
+            let sent = within(CALL_TIMEOUT, async {
+                connection.notify(notification?).await
+            })
+            .await;
             if let Err(error) = sent {
                 debug!(%error, "the Flow pairing abort was not sent");
             }
@@ -556,8 +547,8 @@ impl Session {
                         nearby = None;
                     }
                 }
-                () = until(deadline) => self.deadline(),
-                () = until(expires) => break,
+                () = wait_for_deadline(deadline) => self.deadline(),
+                () = wait_for_deadline(expires) => break,
             }
             self.publish();
         }
@@ -909,7 +900,7 @@ impl Session {
                             .ok()
                     })
                     .and_then(|prompted| {
-                        let valid_for = code_timeout(prompted.timeout_ms);
+                        let valid_for = prompt_timeout(&prompted);
                         attempt.stage.prompted(valid_for, Instant::now()).ok()?;
                         Some(prompted)
                     });
@@ -1048,7 +1039,7 @@ impl Session {
                 Ok(prompted) => match link.session.receive_prompted(&prompted, now) {
                     Ok(reveal) => attempt
                         .stage
-                        .prompted(code_timeout(prompted.timeout_ms), Instant::now())
+                        .prompted(prompt_timeout(&prompted), Instant::now())
                         .map(|()| Some(reveal))
                         .map_err(drop),
                     Err(_) => Err(()),
@@ -1250,13 +1241,6 @@ async fn read(connection: Arc<FlowConnection>, events: mpsc::Sender<Tagged>, att
         .await;
 }
 
-async fn until(at: Option<Instant>) {
-    match at {
-        Some(at) => sleep_until(at).await,
-        None => std::future::pending().await,
-    }
-}
-
 /// `false` once the browser of `nearby` is gone.
 async fn changed(nearby: Option<&mut watch::Receiver<Vec<PairingCandidate>>>) -> bool {
     match nearby {
@@ -1291,14 +1275,6 @@ const fn expected_answer(call: Call) -> FrameKind {
     }
 }
 
-fn code_timeout(timeout_ms: u32) -> Duration {
-    if timeout_ms == 0 {
-        openlogi_flow::pairing::DEFAULT_PAIRING_TIMEOUT
-    } else {
-        Duration::from_millis(u64::from(timeout_ms))
-    }
-}
-
 /// Binds any port when `address` is taken, as by a second agent on this
 /// computer; mDNS still finds it.
 fn bind_pairing(
@@ -1307,7 +1283,12 @@ fn bind_pairing(
 ) -> Result<FlowEndpoint, FlowPairingCommandError> {
     let local_key = identity.public_key();
     let trust = PeerTrust::pairing(std::iter::empty());
-    match bind(address, identity.clone(), trust.clone(), hello(local_key)) {
+    match bind(
+        address,
+        identity.clone(),
+        trust.clone(),
+        hello(local_key, &[]),
+    ) {
         Err(TransportError::Io(error))
             if error.kind() == io::ErrorKind::AddrInUse && address.port() != 0 =>
         {
@@ -1316,7 +1297,7 @@ fn bind_pairing(
                 SocketAddr::new(address.ip(), 0),
                 identity,
                 trust,
-                hello(local_key),
+                hello(local_key, &[]),
             )
         }
         bound => bound,
@@ -1326,7 +1307,10 @@ fn bind_pairing(
 
 fn advertise(local_key: PublicKey, port: u16) -> Option<MdnsAdvertiser> {
     let advert = PairingAdvert {
-        record: MdnsRecord::new(local_key, PROTOCOL_MIN, PROTOCOL_MAX).ok()?,
+        record: MdnsRecord {
+            public_key: local_key,
+            protocols: PROTOCOL_RANGE,
+        },
         machine_name: machine_name(),
         platform: platform(),
     };
@@ -1338,7 +1322,7 @@ fn advertise(local_key: PublicKey, port: u16) -> Option<MdnsAdvertiser> {
 }
 
 fn browse() -> Option<PairingBrowser> {
-    PairingBrowser::browse(PROTOCOL_MIN, PROTOCOL_MAX)
+    PairingBrowser::browse(PROTOCOL_RANGE)
         .inspect_err(|error| {
             warn!(%error, "Flow pairing cannot browse; pairing by address still works");
         })

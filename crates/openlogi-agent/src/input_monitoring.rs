@@ -20,6 +20,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use openlogi_agent_core::watchers::input_monitoring::ProbeAnswer as Answer;
 use tracing::{debug, warn};
 
 const PROBE_ARG: &str = "--probe-input-monitoring";
@@ -37,29 +38,6 @@ const ANSWER_PREFIX: &str = "input-monitoring-probe.";
 /// relaunch again on its first sample, forever.
 const RELAUNCH_COOLDOWN: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
-    Granted,
-    Missing,
-}
-
-impl Answer {
-    fn encode(self) -> &'static str {
-        match self {
-            Self::Granted => "granted\n",
-            Self::Missing => "missing\n",
-        }
-    }
-
-    fn decode(text: &str) -> Option<Self> {
-        match text.trim_end() {
-            "granted" => Some(Self::Granted),
-            "missing" => Some(Self::Missing),
-            _ => None,
-        }
-    }
-}
-
 /// `main` calls this before anything else: a probe must not write the agent's
 /// log, take its singleton lock, or open a device.
 pub(crate) fn answer_probe_if_asked() -> bool {
@@ -73,7 +51,7 @@ pub(crate) fn answer_probe_if_asked() -> bool {
     };
     // Nothing to report a failure to: the agent that asked times out and
     // logs it.
-    let _ = write_atomically(&result, answer.encode());
+    let _ = openlogi_core::fs::write_atomic(&result, answer.encode().as_bytes(), None);
     true
 }
 
@@ -84,27 +62,12 @@ fn probe_result_path(mut args: impl Iterator<Item = OsString>) -> Option<PathBuf
     (flag == PROBE_ARG).then(|| PathBuf::from(path))
 }
 
-/// Staged and renamed, so the agent never reads a partial answer.
-fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
-    let staged = staged_path(path);
-    std::fs::write(&staged, contents)?;
-    std::fs::rename(&staged, path)
-}
-
-/// Appended, not swapped for the extension: answer names end in an attempt
-/// number, and two attempts must not share a staged file.
-fn staged_path(path: &Path) -> PathBuf {
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(".tmp");
-    PathBuf::from(staged)
-}
-
 /// `None` when no probe answered within [`PROBE_TIMEOUT`].
-pub(crate) fn fresh_grant() -> Option<bool> {
+pub(crate) fn fresh_grant() -> Option<Answer> {
     match probe() {
         Ok(answer) => {
             debug!(?answer, "Input Monitoring probe answered");
-            Some(answer == Answer::Granted)
+            Some(answer)
         }
         Err(error) => {
             // The watcher keeps probing while the grant is missing; one
@@ -157,7 +120,7 @@ fn sweep_answers(dir: &Path) {
         let name = entry.file_name();
         if name
             .to_str()
-            .is_some_and(|name| name.starts_with(ANSWER_PREFIX))
+            .is_some_and(|name| name.trim_start_matches('.').starts_with(ANSWER_PREFIX))
         {
             let _ = std::fs::remove_file(entry.path());
         }
@@ -247,7 +210,8 @@ pub(crate) fn schedule_relaunch_for_late_grant() -> bool {
         );
         return false;
     }
-    if let Err(error) = write_atomically(&marker, &encode_time(now)) {
+    if let Err(error) = openlogi_core::fs::write_atomic(&marker, encode_time(now).as_bytes(), None)
+    {
         warn!(%error, path = %marker.display(), "could not record the Input Monitoring relaunch — not relaunching");
         return false;
     }
@@ -365,17 +329,15 @@ mod tests {
     fn a_probe_answer_is_read_from_its_file() {
         let dir = tempfile::tempdir().unwrap();
         let result = dir.path().join("answer");
-        write_atomically(&result, Answer::Granted.encode()).unwrap();
-        assert!(
-            !staged_path(&result).exists(),
-            "the staged file is renamed away"
-        );
+        openlogi_core::fs::write_atomic(&result, Answer::Granted.encode().as_bytes(), None)
+            .unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         let answer = wait_for_answer(&result, Instant::now()).unwrap();
         assert_eq!(answer, Answer::Granted);
     }
 
     #[test]
-    fn every_attempt_has_its_own_answer_and_staged_file() {
+    fn every_attempt_has_its_own_answer() {
         let first = next_attempt();
         let second = next_attempt();
         assert!(second > first, "attempt numbers never repeat");
@@ -383,19 +345,19 @@ mod tests {
         let early = dir.join(answer_name(7, first));
         let late = dir.join(answer_name(7, second));
         assert_ne!(early, late);
-        assert_ne!(staged_path(&early), staged_path(&late));
-        assert_eq!(
-            staged_path(Path::new("/run/input-monitoring-probe.7.3")),
-            Path::new("/run/input-monitoring-probe.7.3.tmp")
-        );
     }
 
     #[test]
     fn the_sweep_removes_late_answers_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let late = dir.path().join(answer_name(7, 0));
-        write_atomically(&late, Answer::Granted.encode()).unwrap();
-        std::fs::write(staged_path(&dir.path().join(answer_name(7, 1))), "gran").unwrap();
+        openlogi_core::fs::write_atomic(&late, Answer::Granted.encode().as_bytes(), None).unwrap();
+        for name in [
+            "input-monitoring-probe.7.1.tmp",
+            ".input-monitoring-probe.7.2.random",
+        ] {
+            std::fs::write(dir.path().join(name), "gran").unwrap();
+        }
         let marker = dir.path().join("input-monitoring-relaunch");
         std::fs::write(&marker, encode_time(UNIX_EPOCH)).unwrap();
 

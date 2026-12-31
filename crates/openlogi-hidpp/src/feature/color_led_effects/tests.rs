@@ -4,10 +4,11 @@ use std::assert_matches;
 
 use super::event::{ColorLedEffectsEvent, decode_event};
 use super::types::{
-    ColorLedInfo, EffectId, EffectSettings, ExtCapabilities, LedBinIndex, LedBinInfo,
-    LocationEffect, NvCapabilities, PersistencyCapabilities, ZoneEffect, ZoneEffectInfo, ZoneInfo,
+    ColorLedInfo, EffectId, EffectSettings, ExtCapabilities, LedBinInfo, LocationEffect,
+    NvCapabilities, PersistencyCapabilities, ZoneEffect, ZoneEffectInfo, ZoneInfo,
 };
 use super::validate_single_nv_capability;
+use crate::feature::LedBinIndex;
 use crate::protocol::v20::{ErrorType, Hidpp20Error};
 
 #[test]

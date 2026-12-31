@@ -164,37 +164,6 @@ pub struct HostPlatform {
     pub auto_descriptor_index: Option<u8>,
 }
 
-/// A host-platform change the device reported on its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-pub struct PlatformChange {
-    /// Host slot whose platform changed.
-    pub host_index: HostIndex,
-    /// Platform now selected, or `None` when undefined.
-    pub platform_index: Option<u8>,
-    /// Source of the new selection; `None` for a value this crate does not know.
-    pub source: Option<PlatformSource>,
-}
-
-impl PlatformChange {
-    /// Logi Options+ 2.8 (`Feature4531MultiPlatform::onFeatureReport`) treats
-    /// every unsolicited report on this feature as a platform change, whatever
-    /// its function, and reads the host, platform and source from bytes 0-2.
-    /// It refuses a report shorter than three bytes, and so does this.
-    #[must_use]
-    pub fn decode(payload: &[u8]) -> Option<Self> {
-        let [host, platform, source, ..] = *payload else {
-            return None;
-        };
-        Some(Self {
-            host_index: HostIndex::from(host),
-            platform_index: optional_index(platform),
-            source: PlatformSource::try_from(source).ok(),
-        })
-    }
-}
-
 /// Implements the `MultiPlatform` / `0x4531` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x4531, version = 1)]

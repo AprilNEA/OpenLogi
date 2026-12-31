@@ -4,7 +4,7 @@ use super::{
     SettingItem, SettingPage, Sizable, StatefulInteractiveElement as _, Styled, Tag, UpdateStatus,
     Updater, div, h_flex, img, px, v_flex,
 };
-use crate::platform::installation::{HomebrewCask, Installation, InstallationSource, LinuxPackage};
+use crate::platform::installation::{Installation, InstallationSource, LinuxPackage};
 use crate::ui::components::{control_button, segmented};
 use crate::ui::theme::FocusRingStyle as _;
 use crate::ui::theme::PressableStyle as _;
@@ -238,10 +238,7 @@ fn installation_label(installation: Installation) -> gpui::SharedString {
     match installation {
         Installation::Detecting => tr!("updates.installation_detecting"),
         Installation::Detected(source) => match source {
-            InstallationSource::Homebrew(HomebrewCask::Official) => "Homebrew (openlogi)".into(),
-            InstallationSource::Homebrew(HomebrewCask::Latest) => {
-                "Homebrew (openlogi@latest)".into()
-            }
+            InstallationSource::Homebrew(cask) => format!("Homebrew ({})", cask.token()).into(),
             InstallationSource::LinuxPackage(LinuxPackage::Deb) => "DEB (dpkg)".into(),
             InstallationSource::LinuxPackage(LinuxPackage::Rpm) => "RPM".into(),
             InstallationSource::LinuxPackage(LinuxPackage::Arch) => "Arch Linux (pacman)".into(),
@@ -289,6 +286,7 @@ mod tests {
     use openlogi_core::config::{Config, UiScale};
 
     use super::*;
+    use crate::platform::installation::HomebrewCask;
     use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
     use crate::state::Sources;
     use crate::windows::settings::{SettingsPage, SettingsView};
@@ -306,6 +304,10 @@ mod tests {
             (
                 InstallationSource::Homebrew(HomebrewCask::Latest),
                 "Homebrew (openlogi@latest)",
+            ),
+            (
+                InstallationSource::Homebrew(HomebrewCask::Beta),
+                "Homebrew (openlogi@beta)",
             ),
             (
                 InstallationSource::LinuxPackage(LinuxPackage::Deb),

@@ -10,8 +10,7 @@ use crate::cmd::diag::select_device;
 pub struct SidetoneArgs {
     /// Level to write, in percent (0 is off, 100 the loudest). The headset
     /// stores it; nothing is written to config.toml.
-    #[arg(value_parser = clap::value_parser!(u8).range(0..=100))]
-    pub level: Option<u8>,
+    pub level: Option<SidetoneLevel>,
 
     /// Run against the device whose name contains this string
     /// (case-insensitive) instead of auto-selecting.
@@ -28,10 +27,9 @@ pub async fn run(args: SidetoneArgs) -> Result<()> {
         .context("read sidetone")?;
     println!("  current sidetone: {before}%");
 
-    let Some(raw) = args.level else {
+    let Some(requested) = args.level else {
         return Ok(());
     };
-    let requested = SidetoneLevel::try_new(raw).context("sidetone level")?;
     let applied = openlogi_hid::set_sidetone(&route, requested)
         .await
         .context("set sidetone")?;

@@ -275,7 +275,7 @@ fn flatpak_remedy(cx: &App) -> gpui::Div {
 #[cfg(target_os = "linux")]
 fn grant_message(grant: &InputAccessGrant, cx: &App) -> Option<(SharedString, Hsla)> {
     let muted = theme::palette(cx).text_muted;
-    let danger = cx.theme().danger;
+    let danger = theme::palette(cx).text_danger;
     Some(match grant {
         InputAccessGrant::Idle => return None,
         InputAccessGrant::Running => (tr!("permissions.linux_grant_waiting"), muted),

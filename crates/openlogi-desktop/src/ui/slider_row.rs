@@ -13,14 +13,12 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontFeatures, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, Div, FontFeatures, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
 };
-use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{h_flex, v_flex};
 
-use super::theme::{self, FocusRingStyle as _, Palette, PressableStyle as _, Typography as _};
+use super::theme::{self, Palette, Typography as _};
 
 const VALUE_SELECTOR: &str = "slider-row-value";
 
@@ -31,7 +29,6 @@ pub(crate) struct SliderRow {
     value: Option<SharedString>,
     widest: Vec<SharedString>,
     marker: Option<AnyElement>,
-    entry: Option<BaseButton>,
     description: Option<SharedString>,
     hint: Option<AnyElement>,
     disabled: bool,
@@ -48,7 +45,6 @@ impl SliderRow {
             value: None,
             widest: Vec::new(),
             marker: None,
-            entry: None,
             description: None,
             hint: None,
             disabled: false,
@@ -73,24 +69,6 @@ impl SliderRow {
     #[must_use]
     pub(crate) fn marker(mut self, marker: impl IntoElement) -> Self {
         self.marker = Some(marker.into_any_element());
-        self
-    }
-
-    /// For a range too fine to hit with the thumb. The button is outlined like a
-    /// field rather than coloured like a link, since it opens an editor in the app.
-    /// `label` names it for assistive technology.
-    #[must_use]
-    pub(crate) fn value_entry(
-        mut self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.entry = Some(
-            BaseButton::new(id)
-                .accessibility_label(label)
-                .on_click(on_click),
-        );
         self
     }
 
@@ -155,10 +133,6 @@ impl RenderOnce for SliderRow {
         });
         let value = self.value.map(|value| {
             let number = number(value, self.widest);
-            let number = match self.entry {
-                Some(button) => entry_button(button, number, pal).into_any_element(),
-                None => number.into_any_element(),
-            };
             h_flex()
                 .debug_selector(|| VALUE_SELECTOR.into())
                 .flex_shrink_0()
@@ -215,19 +189,6 @@ fn number(value: SharedString, widest: Vec<SharedString>) -> Div {
         )
 }
 
-fn entry_button(button: BaseButton, number: Div, pal: Palette) -> BaseButton {
-    button
-        .px_1p5()
-        .py_0p5()
-        .rounded(pal.control_radius)
-        .border_1()
-        .border_color(pal.border)
-        .bg(pal.control)
-        .pressable_fill(false, pal)
-        .focus_visible(move |style| style.focus_ring(pal))
-        .child(number)
-}
-
 /// The bare track, so the row keeps its shape.
 pub(crate) fn disabled_track(pal: Palette) -> Div {
     div().w_full().h(px(6.)).rounded_full().bg(pal.border)
@@ -235,31 +196,21 @@ pub(crate) fn disabled_track(pal: Palette) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use gpui::{Bounds, Context, Modifiers, Pixels, Render, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Context, Pixels, Render, TestAppContext, VisualTestContext};
 
     use super::*;
 
     struct Row {
         value: &'static str,
         widest: &'static [&'static str],
-        entry: Option<Rc<Cell<u32>>>,
     }
 
     impl Render for Row {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let entry = self.entry.clone();
             div().w(px(320.)).child(
                 SliderRow::new("Speed", div().h(px(6.)))
                     .description("How fast the pointer moves.")
-                    .value(self.value, self.widest.iter().copied())
-                    .when_some(entry, |row, clicks| {
-                        row.value_entry("speed-entry", "Set speed", move |_, _, _| {
-                            clicks.set(clicks.get() + 1);
-                        })
-                    }),
+                    .value(self.value, self.widest.iter().copied()),
             )
         }
     }
@@ -276,50 +227,23 @@ mod tests {
     #[gpui::test]
     fn the_value_column_keeps_the_widest_values_width_on_one_line(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        for entry in [None, Some(Rc::default())] {
-            let (widest, _) = value_bounds(
-                Row {
-                    value: "100",
-                    widest: &[],
-                    entry: entry.clone(),
-                },
-                cx,
-            );
-            let (short, _) = value_bounds(
-                Row {
-                    value: "5",
-                    widest: &["1", "100"],
-                    entry,
-                },
-                cx,
-            );
-
-            assert!(widest.size.width > Pixels::ZERO);
-            assert_eq!(short.size, widest.size);
-            assert_eq!(short.right(), widest.right());
-        }
-    }
-
-    #[gpui::test]
-    fn a_click_on_a_typed_value_opens_its_entry(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
-        let clicks = Rc::new(Cell::new(0));
-        let (bounds, cx) = value_bounds(
+        let (widest, _) = value_bounds(
+            Row {
+                value: "100",
+                widest: &[],
+            },
+            cx,
+        );
+        let (short, _) = value_bounds(
             Row {
                 value: "5",
-                widest: &["100"],
-                entry: Some(clicks.clone()),
+                widest: &["1", "100"],
             },
             cx,
         );
 
-        cx.simulate_click(bounds.center(), Modifiers::default());
-        assert_eq!(clicks.get(), 1);
-        // The left edge is the widest value's, clear of the short one.
-        cx.simulate_click(
-            bounds.left_center() + gpui::point(px(3.), px(0.)),
-            Modifiers::default(),
-        );
-        assert_eq!(clicks.get(), 2);
+        assert!(widest.size.width > Pixels::ZERO);
+        assert_eq!(short.size, widest.size);
+        assert_eq!(short.right(), widest.right());
     }
 }

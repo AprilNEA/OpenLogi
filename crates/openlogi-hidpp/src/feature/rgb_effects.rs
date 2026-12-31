@@ -26,16 +26,16 @@ use openlogi_hidpp_derive::Feature;
 pub use event::RgbEffectsEvent;
 pub use types::{
     ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, DisplayPersistencyCapabilities,
-    EventsNotificationFlags, LED_BIN_PARAM_COUNT, LedBinIndex, ONBOARD_INFO_PARAM_COUNT,
-    PowerModeTarget, RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities,
-    RgbNvCapabilities, RgbNvConfig, RgbPersistence, RgbPowerMode, RgbPowerModeConfig, RgbSwControl,
-    SlotInfoType, SwControlFlags,
+    EventsNotificationFlags, LED_BIN_PARAM_COUNT, ONBOARD_INFO_PARAM_COUNT, PowerModeTarget,
+    RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities,
+    RgbNvConfig, RgbPersistence, RgbPowerMode, RgbPowerModeConfig, RgbSwControl, SlotInfoType,
+    SwControlFlags,
 };
 
-use self::types::{ALL_CLUSTERS, ALL_EFFECTS, GetOrSet, be16};
+use self::types::{ALL_CLUSTERS, ALL_EFFECTS, GetOrSet};
 use crate::{
-    feature::{EventSource, FeatureEndpoint},
-    protocol::v20::{self, Hidpp20Error},
+    feature::{EventSource, FeatureEndpoint, LedBinIndex},
+    protocol::v20::{self, Hidpp20Error, be16},
 };
 
 const TYPE_GENERAL_INFO: u8 = 0x00;

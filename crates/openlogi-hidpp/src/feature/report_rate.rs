@@ -112,15 +112,13 @@ mod tests {
     }
 
     fn read_rate(reply_ms: u8) -> Result<u8, Hidpp20Error> {
-        futures::executor::block_on(async {
-            let (feature, handle) = feature().await;
-            let mut pending = Box::pin(feature.get_report_rate());
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            handle
-                .send_incoming(Message::Short(header(1), [reply_ms, 0, 0]).into())
-                .await;
-            pending.await
-        })
+        crate::channel::mock::feature_call(
+            FEATURE_INDEX,
+            1,
+            |feature: ReportRateFeature| async move { feature.get_report_rate().await },
+            |header| Message::Short(header, [reply_ms, 0, 0]),
+        )
+        .0
     }
 
     #[test]

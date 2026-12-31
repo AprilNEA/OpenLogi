@@ -6,11 +6,8 @@
 //! CGEventTap hook and the HID++ gesture watcher read, and rebuilds them from a
 //! [`Config`] plus the latest device inventory.
 //!
-//! Unlike the GUI, the agent never runs lazy DPI-capability discovery, so
-//! [`DpiCycleState::capabilities`] stays `None` and presets cycle at their raw
-//! (still valid) values — exactly the GUI's "window never opened" behaviour.
-//!
-//! [`DpiCycleState::capabilities`]: crate::DpiCycleState::capabilities
+//! The agent cycles the configured DPI presets without probing capabilities;
+//! the hardware writer resolves each requested DPI against the sensor.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -352,6 +349,22 @@ impl Orchestrator {
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         self.publish_capture_plans();
         previous != self.mouse_context().1
+    }
+
+    /// Whether the user enabled the persistent microphone badge, and its locale.
+    #[must_use]
+    pub fn microphone_indicator_settings(
+        &self,
+    ) -> (
+        bool,
+        openlogi_core::config::MicrophoneIndicatorAppearance,
+        Option<String>,
+    ) {
+        (
+            self.config.app_settings.microphone_mute_indicator,
+            self.config.app_settings.microphone_indicator_appearance(),
+            self.config.app_settings.language.clone(),
+        )
     }
 }
 

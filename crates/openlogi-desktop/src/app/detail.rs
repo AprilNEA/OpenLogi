@@ -3,8 +3,9 @@
 
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Rems, Role,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -34,10 +35,11 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
-use crate::state::{AppState, BindingLayer, DeviceRecord, Load};
+use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, FnLockLoad, Load};
 use crate::ui::battery::BatteryIndicator;
 use crate::ui::components::{PanelCard, Toggle, divided_rows, segmented, setting_text, toggle_row};
 use crate::ui::section::section_label;
+use crate::ui::status::retry_line;
 use crate::ui::theme::{
     self, ContentWidth, DETAIL_RAIL_W, Palette, PressableStyle as _, SCREEN_PAD,
     SelectableStyle as _, Typography as _,
@@ -403,8 +405,8 @@ fn action_ring_tab(
         ))
 }
 
-/// A responsive two-column grid that still fits the window's 720 px minimum
-/// width, so these short controls don't force a vertical scroll.
+/// Two columns where the window is wide enough, so these short controls don't
+/// force a vertical scroll.
 fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
@@ -548,10 +550,9 @@ fn onboard_memory_control(
 }
 
 fn pointer_grid_card(card: impl IntoElement) -> impl IntoElement {
-    // At 100%, two cards plus one 16 px gap fit exactly inside the 720 px
-    // window minimum after this tab's 20 px side insets, while still leaving a
-    // usable slider: 332·2 + 16 + 20·2 = 720. In rems, the whole relationship
-    // scales together.
+    // Narrow enough to keep two columns in a small window, and still leave a
+    // usable slider. At 100% they need an 888 px window: the 168 px rail, this
+    // tab's 20 px side insets, and 332·2 + 16. Below that the cards stack.
     div().min_w(COLUMN_MIN_W).flex_1().h_full().child(card)
 }
 
@@ -948,7 +949,7 @@ fn dealt_columns(cards: impl Iterator<Item = AnyElement>) -> gpui::Div {
         )
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "four independent facts the card renders, not a state machine"
@@ -956,16 +957,21 @@ fn dealt_columns(cards: impl Iterator<Item = AnyElement>) -> gpui::Div {
 struct KeyboardFacts {
     fn_lock_supported: bool,
     fn_lock: bool,
+    /// The keyboard whose Fn lock could not be read.
+    fn_lock_unread: Option<DeviceKey>,
     os_layout_supported: bool,
     keep_os_layout: bool,
 }
 
 /// The Fn-lock state shown is the keyboard's own reading once it lands, so a
 /// change made on the keyboard (Fn+Esc) is visible too.
-fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
+fn keyboard_card(pal: Palette, cx: &App) -> impl IntoElement + use<> {
     let facts = AppState::try_read(cx).map_or_else(KeyboardFacts::default, |state| KeyboardFacts {
         fn_lock_supported: state.current_fn_lock_supported(),
         fn_lock: state.current_fn_lock_shown(),
+        fn_lock_unread: matches!(state.current_fn_lock_load(), FnLockLoad::Failed(_))
+            .then(|| state.current_record().map(DeviceRecord::device_key))
+            .flatten(),
         os_layout_supported: state.current_os_layout_supported(),
         keep_os_layout: state.current_keep_os_layout(),
     });
@@ -987,6 +993,16 @@ fn keyboard_card(pal: Palette, cx: &mut Context<AppView>) -> impl IntoElement {
                 AppState::apply(cx, |state| state.commit_fn_lock(*fn_lock));
             }),
     );
+    let fn_lock_row = v_flex()
+        .items_start()
+        .child(div().w_full().child(fn_lock_row))
+        .children(facts.fn_lock_unread.map(|key| {
+            retry_line(
+                "fn-lock-retry",
+                tr!("device.couldnt_read_fn_lock_click_to_retry"),
+                move |cx| AppState::apply(cx, |state| state.retry_fn_lock_read(&key)),
+            )
+        }));
     let os_layout_description = if facts.os_layout_supported {
         tr!("device.keep_os_layout_description")
     } else {
@@ -1028,12 +1044,13 @@ mod tests {
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
     use gpui_kit::component::WindowExt;
     use openlogi_core::config::{Config, MomentumScrolling};
+    use openlogi_core::hid::FnLockState;
 
     use super::overview::device_enabled_row;
     use super::{HiresWheel, smooth_wheel_caption, smooth_wheel_row};
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
+    use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory, fn_lock};
     use crate::state::{AppState, Sources};
     use crate::ui::theme;
 
@@ -1388,5 +1405,39 @@ mod tests {
             smooth_wheel_caption(HiresWheel::Nowhere),
             tr!("pointer.smooth_wheel_unsupported")
         );
+    }
+
+    struct KeyboardCard;
+
+    impl Render for KeyboardCard {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(super::keyboard_card(theme::palette(cx), cx))
+        }
+    }
+
+    #[gpui::test]
+    fn an_unread_fn_lock_offers_a_retry_that_asks_the_keyboard_again(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("en");
+        cx.update(gpui_kit::init);
+        let mut commands = fn_lock::keyboard_with_an_unread_fn_lock(cx);
+        let (_, cx) = cx.add_window_view(|_, _| KeyboardCard);
+        draw(cx);
+
+        cx.update(|window, cx| window.click("fn-lock-retry", cx));
+        cx.run_until_parked();
+
+        let read = fn_lock::take_read(&mut commands).expect("the click asks the keyboard again");
+        let _ = read.reply.send(Ok(FnLockState {
+            fn_lock: true,
+            default_fn_lock: None,
+        }));
+        cx.run_until_parked();
+        draw(cx);
+        cx.update(|window, _| assert!(window.try_find("fn-lock-retry").is_none()));
     }
 }

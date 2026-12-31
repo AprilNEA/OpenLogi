@@ -6,11 +6,13 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use openlogi_core::brand;
 use xshell::{Shell, cmd};
 
 use super::identity::{Channel, Component};
 use super::provisioning::AgentProfile;
 use super::sparkle;
+use crate::commands::macos::dev_bundle::signing::development_identity;
 use crate::support::fs::{ensure_file, repo_root};
 
 pub(in crate::commands::macos) const SIGN_IDENTITY_ENV: &str = "OPENLOGI_SIGN_IDENTITY";
@@ -31,7 +33,8 @@ pub(super) fn local_sign_app_if_available(channel: Channel) -> Result<()> {
         return Ok(());
     }
 
-    if let Some(identity) = first_apple_development_identity()? {
+    let app = repo_root()?.join("target/release/bundle/osx/OpenLogi.app");
+    if let Some(identity) = development_identity(&app)? {
         sign_app_with_timestamp(&identity, TimestampMode::None, channel, None)?;
         return Ok(());
     }
@@ -95,7 +98,7 @@ pub(super) fn sign_app_with_timestamp(
     // The embedded CLI is a second Mach-O under Contents/MacOS; sign it with the
     // hardened runtime before the outer app so it carries a Developer ID
     // signature (its as-built ad-hoc signature would fail notarization).
-    let cli = app.join("Contents/MacOS/openlogi");
+    let cli = app.join("Contents/MacOS").join(brand::CLI_EXECUTABLE);
     if cli.exists() {
         codesign_runtime(identity, &cli, timestamp, Some(&camera_ents))?;
     }
@@ -170,23 +173,6 @@ pub(super) enum TimestampMode {
 
 fn env_nonempty(name: &str) -> Option<String> {
     env::var(name).ok().filter(|value| !value.trim().is_empty())
-}
-
-fn first_apple_development_identity() -> Result<Option<String>> {
-    let sh = Shell::new()?;
-    let Ok(output) = cmd!(sh, "security find-identity -v -p codesigning").read() else {
-        return Ok(None);
-    };
-    Ok(output
-        .lines()
-        .filter_map(quoted_identity)
-        .find(|identity| identity.starts_with("Apple Development:")))
-}
-
-pub(crate) fn quoted_identity(line: &str) -> Option<String> {
-    let start = line.find('"')? + 1;
-    let end = line[start..].find('"')?;
-    Some(line[start..start + end].to_string())
 }
 
 #[cfg(test)]

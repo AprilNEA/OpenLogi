@@ -50,15 +50,15 @@ pub(crate) struct Args {
 }
 
 /// Newest first.
-fn delta_bases<'a>(tags: &'a [String], current: &Version, count: usize) -> Vec<&'a str> {
-    let mut bases: Vec<(Version, &str)> = tags
+fn delta_bases<'a>(tags: &'a [ReleaseTag], current: &Version, count: usize) -> Vec<&'a ReleaseTag> {
+    let mut bases: Vec<_> = tags
         .iter()
-        .filter_map(|tag| Some((ReleaseTag::stable_version(tag)?, tag.as_str())))
-        .filter(|(version, _)| *version >= FIRST_SPARKLE_RELEASE && version < current)
+        .filter(|tag| tag.channel() == UpdateChannel::Stable)
+        .filter(|tag| *tag.version() >= FIRST_SPARKLE_RELEASE && tag.version() < current)
         .collect();
     bases.sort_unstable_by(|a, b| b.cmp(a));
-    bases.dedup_by(|a, b| a.0 == b.0);
-    bases.into_iter().take(count).map(|(_, tag)| tag).collect()
+    bases.dedup();
+    bases.into_iter().take(count).collect()
 }
 
 pub(crate) fn run(args: &Args) -> Result<()> {
@@ -105,7 +105,7 @@ fn make_deltas(
     )
     .read()
     .context("could not list the earlier releases")?;
-    let tags: Vec<String> = listed.lines().map(str::to_owned).collect();
+    let tags = ReleaseTag::list(listed.lines());
     let bases = delta_bases(&tags, current, args.count);
     if bases.is_empty() {
         println!("no earlier Sparkle release to make a delta from");
@@ -152,10 +152,11 @@ struct DeltaMaker<'a> {
 }
 
 impl DeltaMaker<'_> {
-    fn make(&self, base: &str) -> Result<PathBuf> {
-        let dir = self.scratch.join(base);
+    fn make(&self, base: &ReleaseTag) -> Result<PathBuf> {
+        let dir = self.scratch.join(base.to_string());
         fs_err::create_dir_all(&dir)?;
-        let asset = format!("OpenLogi-{base}-macos-{}.dmg", self.arch.as_str());
+        let asset = self.arch.dmg_name(base);
+        let base = base.to_string();
         let (sh, repo) = (self.sh, self.repo);
         cmd!(
             sh,

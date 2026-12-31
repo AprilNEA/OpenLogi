@@ -35,7 +35,11 @@ pub(crate) struct Feed {
 }
 
 impl Feed {
-    pub(crate) fn new(public_key: &str, base_url: &str, arch: MacArch) -> Result<Self> {
+    pub(crate) fn new(
+        public_key: &str,
+        base_url: &update_feed::UpdateHost,
+        arch: MacArch,
+    ) -> Result<Self> {
         let public_key = public_key.trim();
         let decoded = BASE64
             .decode(public_key)
@@ -48,7 +52,7 @@ impl Feed {
             decoded.len()
         );
         Ok(Self {
-            url: update_feed::appcast_url(base_url, arch),
+            url: base_url.appcast_url(arch),
             public_key: public_key.to_owned(),
         })
     }

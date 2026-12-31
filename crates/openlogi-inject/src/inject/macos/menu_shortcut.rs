@@ -18,9 +18,10 @@ use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSW
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_foundation::NSString;
-use openlogi_core::binding::KeyCombo;
+use openlogi_core::binding::{KeyCombo, Modifiers};
 
 use super::ax::{attr_bool, attr_i64, attr_string, children, copy_attr};
+use super::keyboard::cg_flags;
 use super::main_thread::on_main;
 
 /// Menu bar → menu bar item → menu → item → submenu → item.
@@ -46,30 +47,17 @@ pub(super) struct MenuShortcut {
     pub(super) modifiers: Modifiers,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per modifier key, as each representation spells them"
-)]
-pub(super) struct Modifiers {
-    pub(super) command: bool,
-    pub(super) shift: bool,
-    pub(super) option: bool,
-    pub(super) control: bool,
-}
-
 impl MenuShortcut {
     /// As a menu would show `combo` without remapping.
     pub(super) fn written(combo: &KeyCombo) -> Option<Self> {
+        let mut modifiers = combo.modifiers();
+        if modifiers.contains(Modifiers::SUPER) {
+            modifiers.remove(Modifiers::SUPER);
+            modifiers.insert(Modifiers::COMMAND);
+        }
         Some(Self {
             key: combo.key().ascii_char()?.to_string(),
-            modifiers: Modifiers {
-                // Super is Command on macOS.
-                command: combo.has_command() || combo.has_super(),
-                shift: combo.has_shift(),
-                option: combo.has_option(),
-                control: combo.has_control(),
-            },
+            modifiers,
         })
     }
 
@@ -77,44 +65,39 @@ impl MenuShortcut {
         let flags = item.keyEquivalentModifierMask();
         Self {
             key: item.keyEquivalent().to_string().to_lowercase(),
-            modifiers: Modifiers {
-                command: flags.contains(NSEventModifierFlags::Command),
-                shift: flags.contains(NSEventModifierFlags::Shift),
-                option: flags.contains(NSEventModifierFlags::Option),
-                control: flags.contains(NSEventModifierFlags::Control),
-            },
+            modifiers: [
+                Modifiers::COMMAND,
+                Modifiers::SHIFT,
+                Modifiers::OPTION,
+                Modifiers::CONTROL,
+            ]
+            .into_iter()
+            .filter(|&modifier| flags.contains(event_flags(modifier)))
+            .collect(),
         }
     }
 
     /// Takes an item's `AXMenuItemCmdChar` and `AXMenuItemCmdModifiers`.
     fn of_ax(key: &str, ax_modifiers: i64) -> Self {
+        let mut modifiers = Modifiers::empty();
+        modifiers.set(Modifiers::COMMAND, ax_modifiers & AX_NO_COMMAND == 0);
+        modifiers.set(Modifiers::SHIFT, ax_modifiers & AX_SHIFT != 0);
+        modifiers.set(Modifiers::OPTION, ax_modifiers & AX_OPTION != 0);
+        modifiers.set(Modifiers::CONTROL, ax_modifiers & AX_CONTROL != 0);
         Self {
             key: key.to_lowercase(),
-            modifiers: Modifiers {
-                command: ax_modifiers & AX_NO_COMMAND == 0,
-                shift: ax_modifiers & AX_SHIFT != 0,
-                option: ax_modifiers & AX_OPTION != 0,
-                control: ax_modifiers & AX_CONTROL != 0,
-            },
+            modifiers,
         }
     }
 }
 
-impl Modifiers {
-    fn event_flags(self) -> NSEventModifierFlags {
-        let mut flags = NSEventModifierFlags::empty();
-        for (held, flag) in [
-            (self.command, NSEventModifierFlags::Command),
-            (self.shift, NSEventModifierFlags::Shift),
-            (self.option, NSEventModifierFlags::Option),
-            (self.control, NSEventModifierFlags::Control),
-        ] {
-            if held {
-                flags |= flag;
-            }
-        }
-        flags
-    }
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "cg_flags returns only device-independent modifier bits 17 through 20"
+)]
+fn event_flags(modifiers: Modifiers) -> NSEventModifierFlags {
+    // AppKit and Core Graphics share these device-independent modifier bits.
+    NSEventModifierFlags::from_bits_retain(cg_flags(modifiers).bits() as usize)
 }
 
 /// AppKit keeps a main-menu item's remapped form current as the layout changes.
@@ -135,7 +118,7 @@ pub(super) fn prepare(mtm: MainThreadMarker, combos: impl IntoIterator<Item = Ke
             };
             let item = NSMenuItem::new(mtm);
             item.setKeyEquivalent(&NSString::from_str(&shortcut.key));
-            item.setKeyEquivalentModifierMask(shortcut.modifiers.event_flags());
+            item.setKeyEquivalentModifierMask(event_flags(shortcut.modifiers));
             probes.addItem(&item);
             installed.push((combo, item));
         }
@@ -275,10 +258,7 @@ mod tests {
     fn a_menu_shows_letters_in_capitals_without_meaning_shift() {
         let remapped = MenuShortcut {
             key: "ñ".into(),
-            modifiers: Modifiers {
-                command: true,
-                ..Modifiers::default()
-            },
+            modifiers: Modifiers::COMMAND,
         };
         assert_eq!(MenuShortcut::of_ax("Ñ", 0), remapped);
         assert_ne!(MenuShortcut::of_ax("Ñ", AX_SHIFT), remapped);
@@ -287,6 +267,7 @@ mod tests {
     #[test]
     fn accessibility_modifier_bits_imply_command_unless_told_otherwise() {
         assert_eq!(MenuShortcut::of_ax("[", 0), written("Cmd+["));
+        assert_eq!(written("Super+["), written("Cmd+["));
         assert_eq!(
             MenuShortcut::of_ax("z", AX_SHIFT | AX_OPTION),
             written("Cmd+Shift+Alt+Z")

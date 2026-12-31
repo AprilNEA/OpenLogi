@@ -1,12 +1,11 @@
 //! Events emitted by the `RgbEffects` feature (`0x8071`).
 
+use super::POWER_TARGET_SHIFT;
 use super::types::{
-    ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, PowerModeTarget, RgbPersistence, be16,
+    ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, PowerModeTarget, RgbPersistence,
 };
-use crate::feature::DecodeEvent;
+use crate::{feature::DecodeEvent, protocol::v20::be16};
 
-/// Bit offset of the power-mode target in the cluster-effect flags byte.
-const POWER_TARGET_SHIFT: u8 = 2;
 /// Mask of the 2-bit fields packed into the cluster-effect flags byte.
 const FLAGS_FIELD_MASK: u8 = 0b11;
 

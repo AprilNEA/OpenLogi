@@ -11,7 +11,7 @@
 //! touches one file.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -163,6 +163,32 @@ impl Helper {
             self.executable_in(&legacy),
         ]
     }
+
+    /// Candidate images beside a running executable, including legacy macOS
+    /// bundle layouts. Missing images remain candidates for process eviction.
+    #[must_use]
+    pub fn images_beside(self, executable: &Path) -> Vec<PathBuf> {
+        let sibling = executable.parent().map(|directory| {
+            directory.join(format!(
+                "{}{}",
+                self.executable(),
+                std::env::consts::EXE_SUFFIX
+            ))
+        });
+        let bundled = executable
+            .ancestors()
+            .filter(|path| {
+                cfg!(target_os = "macos")
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+            })
+            .flat_map(|app| {
+                self.executable_candidates()
+                    .map(|relative| app.join(relative))
+            });
+        sibling.into_iter().chain(bundled).collect()
+    }
 }
 
 /// `None` for a bare binary such as a cargo build output.
@@ -227,12 +253,6 @@ fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
         && haystack
             .get(haystack.len() - suffix.len()..)
             .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
-}
-
-/// The release page for a specific version tag (e.g. the running build).
-#[must_use]
-pub fn release_tag_url(version: &str) -> String {
-    format!("{REPO_URL}/releases/tag/v{version}")
 }
 
 /// macOS delivers the URL to the running GUI via an Apple Event. Building and
@@ -499,6 +519,21 @@ mod tests {
         assert_eq!(
             Helper::Agent.executable_candidates()[2],
             "Contents/Library/LoginItems/OpenLogiAgent.app/Contents/MacOS/openlogi-agent"
+        );
+    }
+
+    #[test]
+    fn unbundled_helpers_are_siblings_with_the_host_executable_suffix() {
+        let directory = Path::new("target").join("debug");
+        let executable = directory.join("openlogi-desktop");
+        let expected = if cfg!(windows) {
+            "openlogi-agent.exe"
+        } else {
+            "openlogi-agent"
+        };
+        assert_eq!(
+            Helper::Agent.images_beside(&executable),
+            vec![directory.join(expected)]
         );
     }
 

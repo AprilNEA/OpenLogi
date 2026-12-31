@@ -171,3 +171,81 @@ fn an_admission_shows_the_previous_result_until_its_session_is_live() {
         .expect("the start command is delivered");
     assert_eq!(owner.phase(), Some(PairingPhase::Searching));
 }
+
+#[test]
+fn closing_cancels_an_admission_and_refuses_the_next_until_reopened() {
+    let mut owner = SessionOwner::default();
+    let admitted = owner.begin_admission().expect("the owner is idle");
+
+    owner.close();
+    assert_eq!(
+        owner.activate(admitted, lease(), |_| panic!("the watcher got a start")),
+        Err(PairingCommandError::WatcherUnavailable)
+    );
+    // The abandoned admission rolls itself back when it is dropped.
+    owner.roll_back_admission(admitted);
+    assert_eq!(
+        owner.begin_admission(),
+        Err(PairingCommandError::ReceiverBusy)
+    );
+
+    owner.reopen();
+    live(&mut owner);
+}
+
+#[test]
+fn a_live_session_outlasts_closing_and_leaves_its_owner_closed() {
+    let mut owner = SessionOwner::default();
+    let id = live(&mut owner);
+    owner.apply(on(id, PairingEvent::DeviceFound(device(1))));
+
+    owner.close();
+    assert_eq!(owner.phase(), Some(PairingPhase::Found(vec![found(1)])));
+    assert_eq!(owner.subscribe_completion().map(|(id, _)| id), Some(id));
+    assert_eq!(
+        owner.begin_admission(),
+        Err(PairingCommandError::ReceiverBusy)
+    );
+    assert_eq!(
+        owner.select(device(1).address, |_, _| panic!("the watcher got a device")),
+        Err(PairingCommandError::NoActiveSession)
+    );
+
+    // The receiver did not answer in time, and then the agent stayed.
+    owner.reopen();
+    assert_eq!(
+        owner.begin_admission(),
+        Err(PairingCommandError::AlreadyActive)
+    );
+
+    owner.close();
+    owner.apply(on(id, PairingEvent::Paired { slot: 1 }));
+    assert_eq!(owner.phase(), Some(PairingPhase::Paired { slot: 1 }));
+    assert_eq!(
+        owner.begin_admission(),
+        Err(PairingCommandError::ReceiverBusy)
+    );
+    owner.reopen();
+    assert_eq!(owner.phase(), Some(PairingPhase::Paired { slot: 1 }));
+    live(&mut owner);
+}
+
+#[test]
+fn a_dead_watcher_ends_a_closing_session_without_reopening() {
+    let mut owner = SessionOwner::default();
+    live(&mut owner);
+    let (_, completion) = owner.subscribe_completion().expect("a live session");
+    owner.close();
+
+    owner.abort();
+
+    assert!(
+        completion.has_changed().is_err(),
+        "the exit waiting for the session goes on"
+    );
+    assert_eq!(owner.phase(), None);
+    assert_eq!(
+        owner.begin_admission(),
+        Err(PairingCommandError::ReceiverBusy)
+    );
+}

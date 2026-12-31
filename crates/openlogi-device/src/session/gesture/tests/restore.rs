@@ -90,8 +90,16 @@ fn plain_and_raw_xy_diversion_leave_raw_wheel_unset() {
             divert_change(reporting(false, None), divert).raw_wheel,
             None
         );
-        let armed = ArmedReporting::pointer(0x0053, reporting(true, None), divert);
-        assert_eq!(armed.undivert_change().raw_wheel, None, "{divert:?}");
+        let armed = ArmedReporting::pointer(
+            crate::reprog_controls::ControlId(0x0053),
+            reporting(true, None),
+            divert,
+        );
+        assert_eq!(
+            armed.undivert_change(&TEST_ROUTE).raw_wheel,
+            None,
+            "{divert:?}"
+        );
     }
 }
 
@@ -101,11 +109,11 @@ fn plain_and_raw_xy_diversion_leave_raw_wheel_unset() {
 fn a_raw_wheel_control_hands_the_wheel_back_on_restore() {
     let remap = reprog_controls::ControlId(0x0053);
     let armed = ArmedReporting::pointer(
-        0x0053,
+        crate::reprog_controls::ControlId(0x0053),
         reporting(true, Some(remap)),
         PointerDivert::RawWheel,
     );
-    let restore = armed.undivert_change();
+    let restore = armed.undivert_change(&TEST_ROUTE);
     assert_eq!(restore.diverted, Some(false));
     assert_eq!(restore.raw_xy, Some(false));
     assert_eq!(restore.raw_wheel, Some(false));
@@ -126,9 +134,12 @@ fn restore_keeps_the_kernels_m650_side_button_diversion() {
         product_id: 0xb034,
     };
     let restore = |cid, diverted, route: &DeviceRoute| {
-        ArmedReporting::pointer(cid, reporting(diverted, None), PointerDivert::Plain)
-            .kernel_diversion_on(route)
-            .undivert_change()
+        ArmedReporting::pointer(
+            crate::reprog_controls::ControlId(cid),
+            reporting(diverted, None),
+            PointerDivert::Plain,
+        )
+        .undivert_change(route)
     };
 
     for cid in [0x0053, 0x0056] {

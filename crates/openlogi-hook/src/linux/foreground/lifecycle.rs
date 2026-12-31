@@ -118,11 +118,6 @@ enum Session {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Published {
-    /// Orders the active session's changes from 1, so a subscriber drops a
-    /// change older than one it already received. Versions restart with
-    /// each session: one ends only after its last subscriber left, and none
-    /// joins until it has, so no subscriber sees two sessions.
-    pub(super) version: u64,
     pub(super) app: Option<ForegroundApp>,
 }
 
@@ -153,12 +148,13 @@ impl Feed {
         let Session::Active { latest } = &mut self.session else {
             return None;
         };
-        let version = match latest {
-            Some(published) if published.app == app => return None,
-            Some(published) => published.version + 1,
-            None => 1,
-        };
-        Some(latest.insert(Published { version, app }))
+        if latest
+            .as_ref()
+            .is_some_and(|published| published.app == app)
+        {
+            return None;
+        }
+        Some(latest.insert(Published { app }))
     }
 
     pub(super) const fn latest(&self) -> Option<&Published> {

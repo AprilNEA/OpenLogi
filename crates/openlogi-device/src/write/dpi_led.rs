@@ -5,14 +5,13 @@
 //! to the firmware. [`set_dpi_led_on`] does the same.
 
 use hidpp::{
-    device::Device,
     feature::CreatableFeature,
     feature::led_control::{LedControlFeature, LedKind, LedState},
     protocol::v20::Hidpp20Error,
 };
 use tracing::debug;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature};
+use super::{HidppOperation, WriteError, classify_hidpp_error, find_feature};
 use crate::SharedChannel;
 
 /// What [`set_dpi_led_on`] did.
@@ -27,13 +26,9 @@ pub enum DpiLed {
 /// Light (`on`) or darken the DPI LED of the mouse.
 pub async fn set_dpi_led_on(shared: &SharedChannel, on: bool) -> Result<DpiLed, WriteError> {
     let index = shared.device_index();
-    let mut device = Device::new(std::sync::Arc::clone(shared.channel()), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let leds = match open_feature::<LedControlFeature>(&mut device).await {
-        Ok(leds) => leds,
-        Err(WriteError::FeatureUnsupported { .. }) => return Ok(DpiLed::Missing),
-        Err(error) => return Err(error),
+    let mut device = shared.open().await?;
+    let Some(leds) = find_feature::<LedControlFeature>(&mut device).await? else {
+        return Ok(DpiLed::Missing);
     };
     let Some(led) = dpi_led(&leds).await.map_err(led_error)? else {
         return Ok(DpiLed::Missing);

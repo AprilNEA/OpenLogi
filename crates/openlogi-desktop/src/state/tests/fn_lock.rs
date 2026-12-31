@@ -1,5 +1,6 @@
 use super::*;
-use crate::services::ipc::{Command, SetFnLock};
+use crate::services::ipc::{Command, ReadFnLock, SetFnLock};
+use crate::state::FnLockLoad;
 use openlogi_core::hid::FnLockState;
 
 pub(super) fn keyboard_inventory(fn_lock: bool) -> DeviceInventory {
@@ -75,6 +76,7 @@ fn fn_lock_toggle_persists_the_setting_and_writes_the_keyboard_directly() {
             route: written_route,
             fn_lock,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -103,19 +105,35 @@ fn fn_lock_toggle_is_inert_on_a_keyboard_without_the_control() {
 
 #[test]
 fn the_keyboards_answer_repaints_the_device_tab_either_way() {
-    let (mut state, _receiver) = keyboard_state(true);
+    let (mut state, mut receiver) = keyboard_state(true);
     let key = state.current_record().expect("keyboard").device_key();
     let echoed = FnLockState {
         fn_lock: true,
         default_fn_lock: Some(false),
     };
 
+    let _ = state.commit_fn_lock(true);
+    let write = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetFnLock(write) => Some(write.write),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(
-        state.apply_fn_lock_written(&key, Ok(echoed)),
+        state.apply_fn_lock_written(&key, write, Ok(echoed)),
         [StateEvent::FnLockChanged(key.clone())]
     );
+    let _ = state.commit_fn_lock(false);
+    let write = drain(&mut receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetFnLock(write) => Some(write.write),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(
-        state.apply_fn_lock_written(&key, Err(WriteError::AgentUnavailable)),
+        state.apply_fn_lock_written(&key, write, Err(WriteError::AgentUnavailable)),
         [StateEvent::FnLockChanged(key)]
     );
 }
@@ -177,4 +195,177 @@ fn only_a_device_still_on_its_route_is_re_read_for_a_moved_revision() {
         })
         .is_empty()
     );
+}
+
+pub(crate) fn take_read(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Option<ReadFnLock> {
+    drain(receiver)
+        .into_iter()
+        .find_map(|command| match command {
+            Command::ReadFnLock(read) => Some(read),
+            _ => None,
+        })
+}
+
+fn fail_fn_lock_reads(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    cx: &mut gpui::TestAppContext,
+) {
+    while let Some(read) = take_read(receiver) {
+        let _ = read.reply.send(Err(WriteError::AgentUnavailable));
+        cx.run_until_parked();
+    }
+    assert!(matches!(current_load(cx), FnLockLoad::Failed(_)));
+}
+
+/// Installed as the app's state, with the one keyboard selected.
+pub(crate) fn keyboard_with_an_unread_fn_lock(
+    cx: &mut gpui::TestAppContext,
+) -> tokio::sync::mpsc::UnboundedReceiver<Command> {
+    let (state, mut receiver) = keyboard_state(true);
+    super::pointer_speed::install(state, cx);
+    fail_fn_lock_reads(&mut receiver, cx);
+    receiver
+}
+
+fn current_load(cx: &gpui::TestAppContext) -> FnLockLoad {
+    cx.read(|cx| {
+        AppState::try_read(cx)
+            .expect("state installed")
+            .current_fn_lock_load()
+    })
+}
+
+#[gpui::test]
+fn an_older_fn_lock_answer_cannot_replace_a_newer_choice(cx: &mut gpui::TestAppContext) {
+    let mut receiver = keyboard_with_an_unread_fn_lock(cx);
+    cx.update(|cx| {
+        AppState::apply(cx, |state| state.commit_fn_lock(true));
+        AppState::apply(cx, |state| state.commit_fn_lock(false));
+    });
+    let writes: Vec<_> = drain(&mut receiver)
+        .into_iter()
+        .filter_map(|command| {
+            if let Command::SetFnLock(write) = command {
+                Some(write)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let [older, newer] = writes.as_slice() else {
+        panic!("two writes")
+    };
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.apply_fn_lock_written(
+                &newer.key,
+                newer.write,
+                Ok(FnLockState {
+                    fn_lock: false,
+                    default_fn_lock: None,
+                }),
+            )
+        });
+        AppState::apply(cx, |state| {
+            state.apply_fn_lock_written(
+                &older.key,
+                older.write,
+                Ok(FnLockState {
+                    fn_lock: true,
+                    default_fn_lock: None,
+                }),
+            )
+        });
+    });
+    assert!(matches!(current_load(cx), FnLockLoad::Ready(state) if !state.fn_lock));
+}
+
+#[gpui::test]
+fn sleeping_keyboards_are_not_read_and_waking_retries_a_failed_read(cx: &mut gpui::TestAppContext) {
+    let resolver = AssetResolver::new();
+    let mut inventory = keyboard_inventory(true);
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[inventory.clone()],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    inventory.paired[0].online = false;
+    let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
+    super::pointer_speed::install(state, cx);
+    assert!(
+        take_read(&mut receiver).is_none(),
+        "sleep keeps the route but cannot answer"
+    );
+
+    let mut refresh = |online, cx: &mut gpui::TestAppContext| {
+        inventory.paired[0].online = online;
+        cx.update(|cx| {
+            AppState::apply(cx, |state| {
+                state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[])
+            });
+            AppState::load_current_device_reads(cx);
+        });
+        cx.run_until_parked();
+    };
+    refresh(true, cx);
+    assert_eq!(current_load(cx), FnLockLoad::Loading);
+    fail_fn_lock_reads(&mut receiver, cx);
+    refresh(false, cx);
+    refresh(true, cx);
+    let read = take_read(&mut receiver).expect("wake grants another attempt on the same route");
+    let reading = FnLockState {
+        fn_lock: true,
+        default_fn_lock: Some(false),
+    };
+    read.reply.send(Ok(reading)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), FnLockLoad::Ready(Arc::new(reading)));
+}
+
+#[gpui::test]
+fn reselecting_a_keyboard_reads_again_a_fn_lock_it_failed_to_read(cx: &mut gpui::TestAppContext) {
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut other = keyboard_inventory(false);
+    other.receiver.unique_id = Some("OL-BOLT-0002".to_string());
+    other.paired[0]
+        .model_info
+        .as_mut()
+        .expect("the fixture keyboard has a model")
+        .unit_id = [1, 2, 3, 4];
+    let mut state = AppState::new(Sources {
+        inventories: &[keyboard_inventory(true), other],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let index = |state: &AppState, fn_lock: bool| {
+        state
+            .devices()
+            .iter()
+            .position(|record| record.capabilities.is_some_and(|c| c.fn_lock) == fn_lock)
+            .expect("one keyboard of each kind")
+    };
+    let (keyboard, other) = (index(&state, true), index(&state, false));
+    let _ = state.select_device(keyboard);
+    super::pointer_speed::install(state, cx);
+    fail_fn_lock_reads(&mut receiver, cx);
+
+    for selected in [other, keyboard] {
+        cx.update(|cx| {
+            AppState::apply(cx, |state| state.select_device(selected));
+            AppState::load_current_device_reads(cx);
+        });
+    }
+
+    assert_eq!(current_load(cx), FnLockLoad::Loading);
+    cx.run_until_parked();
+    let read = take_read(&mut receiver).expect("the keyboard is asked again");
+    let reading = FnLockState {
+        fn_lock: true,
+        default_fn_lock: None,
+    };
+    let _ = read.reply.send(Ok(reading));
+    cx.run_until_parked();
+    assert_eq!(current_load(cx), FnLockLoad::Ready(Arc::new(reading)));
 }

@@ -545,8 +545,13 @@ impl RawHidChannel for WindowsHidppChannel {
         self.connected.load(Ordering::Acquire)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((self.short.is_some(), true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(if self.short.is_some() {
+            HidppReportSupport::ShortAndLong
+        } else {
+            HidppReportSupport::Long
+        })
     }
 
     async fn get_report_descriptor(

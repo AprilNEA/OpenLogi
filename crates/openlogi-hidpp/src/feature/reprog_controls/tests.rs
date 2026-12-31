@@ -191,7 +191,7 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
             )
             .await
             .unwrap();
-        assert_eq!(echo.diverted, Some(true));
+        assert_eq!(echo.change.diverted, Some(true));
 
         // Unmatched, but not another client's change: a late response with
         // this channel's id, another client's read, and a short report that
@@ -217,13 +217,15 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
             events.recv().await.unwrap(),
             ReprogControlsEvent::ReportingChangedElsewhere(CidReportingChangeEcho {
                 cid: ControlId(0x00c3),
-                diverted: Some(false),
-                persistently_diverted: None,
-                force_raw_xy: None,
-                raw_xy: None,
-                remap: None,
-                analytics_key_events: None,
-                raw_wheel: None,
+                change: CidReportingChange {
+                    diverted: Some(false),
+                    persistently_diverted: None,
+                    force_raw_xy: None,
+                    raw_xy: None,
+                    remap: None,
+                    analytics_key_events: None,
+                    raw_wheel: None,
+                },
             })
         );
         assert_eq!(

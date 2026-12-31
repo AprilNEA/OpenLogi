@@ -1,17 +1,19 @@
 //! Synthetic scroll on macOS: the one-tick scroll actions, the fractional wheel, and the continuous smooth-scroll phases.
 
 use crate::inject::{QuantizedScroll, ScrollQuantizer, SmoothScrollPhase};
-use core_graphics::event::{CGEvent, CGEventTapLocation, EventField, ScrollEventUnit};
-use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::event::{CGEvent, EventField, ScrollEventUnit};
 use objc2::AnyThread;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 use objc2_foundation::{NSUserDefaults, ns_string};
+use openlogi_core::binding::ScrollDirection;
 use openlogi_core::scroll::ScrollDelta;
 use std::sync::{LazyLock, Mutex};
 
-use super::{post_event, tag_synthetic};
+use super::event::SyntheticEvent;
 
+// Ordinary and smoothed pixel streams keep independent fractional remainders;
+// merging them would let one stream's fraction change the other's next event.
 static PIXEL_SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
     LazyLock::new(|| Mutex::new(ScrollQuantizer::default()));
 static SMOOTH_SCROLL_QUANTIZER: LazyLock<Mutex<ScrollQuantizer>> =
@@ -142,27 +144,18 @@ impl ZoomGesture {
 /// A phaseless event stands in for a wheel's and zooms as one would; a
 /// phased event is a gesture whose phases an app must see, and stays a
 /// scroll.
-fn post_wheel_event(event: &CGEvent, phase: Option<SmoothScrollPhase>) {
+fn post_wheel_event(event: &SyntheticEvent, phase: Option<SmoothScrollPhase>) {
     if phase.is_none() {
         WheelEventKind::current().stamp(event);
     }
-    post_event(event, CGEventTapLocation::HID);
+    event.post();
 }
 
-/// `dx` and `dy` are unit directions (-1/0/1).
-pub(super) fn dispatch_scroll(dx: i8, dy: i8) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for scroll");
-        return;
-    };
-    let v = i32::from(dy) * 3;
-    let h = i32::from(dx) * 3;
-    let Ok(ev) = CGEvent::new_scroll_event(src, ScrollEventUnit::PIXEL, 2, v, h, 0) else {
-        tracing::warn!("CGEvent::new_scroll_event failed");
-        return;
-    };
-    tag_synthetic(&ev);
-    post_wheel_event(&ev, None);
+pub(super) fn dispatch_scroll(direction: ScrollDirection) {
+    let (horizontal, vertical) = direction.components(3);
+    if let Some(event) = SyntheticEvent::scroll(ScrollEventUnit::PIXEL, vertical, horizontal) {
+        post_wheel_event(&event, None);
+    }
 }
 
 pub(in crate::inject) fn post_scroll(delta: ScrollDelta) {
@@ -173,32 +166,25 @@ pub(in crate::inject) fn post_scroll(delta: ScrollDelta) {
         return;
     }
 
-    let Ok(mut quantizer) = PIXEL_SCROLL_QUANTIZER.lock() else {
-        tracing::warn!("macOS scroll quantizer mutex poisoned");
-        return;
-    };
-    let delta = quantizer.quantize(delta, 1.0);
-    drop(quantizer);
-    if delta == QuantizedScroll::default() {
-        return;
-    }
-    if let Some(event) = continuous_scroll_event(delta, None) {
-        post_wheel_event(&event, None);
-    }
+    post_continuous_scroll(delta, None, &PIXEL_SCROLL_QUANTIZER);
 }
 
-pub(in crate::inject) fn post_smooth_scroll(delta: ScrollDelta, _phase: SmoothScrollPhase) {
-    post_continuous_scroll(delta, None);
+pub(in crate::inject) fn post_smooth_scroll(delta: ScrollDelta) {
+    post_continuous_scroll(delta, None, &SMOOTH_SCROLL_QUANTIZER);
 }
 
 pub(in crate::inject) fn post_phased_scroll(delta: ScrollDelta, phase: SmoothScrollPhase) {
-    post_continuous_scroll(delta, Some(phase));
+    post_continuous_scroll(delta, Some(phase), &SMOOTH_SCROLL_QUANTIZER);
 }
 
 /// Phaseless is the default for smoothed wheel output (see
 /// [`SmoothScrollPhase`]). A phase is stamped only where a gesture is the
 /// point, such as a horizontal swipe AppKit's recognisers must see.
-fn post_continuous_scroll(delta: ScrollDelta, phase: Option<SmoothScrollPhase>) {
+fn post_continuous_scroll(
+    delta: ScrollDelta,
+    phase: Option<SmoothScrollPhase>,
+    quantizer: &Mutex<ScrollQuantizer>,
+) {
     let delta = frame_distance(delta, phase);
     if let ScrollDelta::WheelTicks { x, y } = delta {
         if phase.is_none() && x == 0.0 && y == 0.0 {
@@ -210,8 +196,8 @@ fn post_continuous_scroll(delta: ScrollDelta, phase: Option<SmoothScrollPhase>) 
         return;
     }
 
-    let Ok(mut quantizer) = SMOOTH_SCROLL_QUANTIZER.lock() else {
-        tracing::warn!("macOS smooth-scroll quantizer mutex poisoned");
+    let Ok(mut quantizer) = quantizer.lock() else {
+        tracing::warn!("macOS scroll quantizer mutex poisoned");
         return;
     };
     let delta = quantizer.quantize(delta, 1.0);
@@ -245,20 +231,11 @@ fn frame_distance(delta: ScrollDelta, phase: Option<SmoothScrollPhase>) -> Scrol
 fn continuous_scroll_event(
     delta: QuantizedScroll,
     phase: Option<SmoothScrollPhase>,
-) -> Option<CGEvent> {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for smooth scroll");
-        return None;
-    };
-    let Ok(ev) = CGEvent::new_scroll_event(src, ScrollEventUnit::PIXEL, 2, delta.y, delta.x, 0)
-    else {
-        tracing::warn!("CGEvent::new_scroll_event failed for smooth scroll");
-        return None;
-    };
-    set_continuous_scroll_fields(&ev, delta);
-    set_scroll_phase(&ev, phase);
-    tag_synthetic(&ev);
-    Some(ev)
+) -> Option<SyntheticEvent> {
+    let event = SyntheticEvent::scroll(ScrollEventUnit::PIXEL, delta.y, delta.x)?;
+    set_continuous_scroll_fields(&event, delta);
+    set_scroll_phase(&event, phase);
+    Some(event)
 }
 
 /// Carries the fraction to the next event so the ticks of a stream add up to
@@ -285,23 +262,15 @@ fn wheel_scroll_event(
     y: f64,
     ticks: QuantizedScroll,
     phase: Option<SmoothScrollPhase>,
-) -> Option<CGEvent> {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for wheel scroll");
-        return None;
-    };
-    let Ok(ev) = CGEvent::new_scroll_event(src, ScrollEventUnit::LINE, 2, 0, 0, 0) else {
-        tracing::warn!("CGEvent::new_scroll_event failed for wheel scroll");
-        return None;
-    };
-    ev.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1, ticks.y.into());
-    ev.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2, ticks.x.into());
-    ev.set_double_value_field(EventField::SCROLL_WHEEL_EVENT_FIXED_POINT_DELTA_AXIS_1, y);
-    ev.set_double_value_field(EventField::SCROLL_WHEEL_EVENT_FIXED_POINT_DELTA_AXIS_2, x);
-    ev.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS, 0);
-    set_scroll_phase(&ev, phase);
-    tag_synthetic(&ev);
-    Some(ev)
+) -> Option<SyntheticEvent> {
+    let event = SyntheticEvent::scroll(ScrollEventUnit::LINE, 0, 0)?;
+    event.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1, ticks.y.into());
+    event.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2, ticks.x.into());
+    event.set_double_value_field(EventField::SCROLL_WHEEL_EVENT_FIXED_POINT_DELTA_AXIS_1, y);
+    event.set_double_value_field(EventField::SCROLL_WHEEL_EVENT_FIXED_POINT_DELTA_AXIS_2, x);
+    event.set_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS, 0);
+    set_scroll_phase(&event, phase);
+    Some(event)
 }
 
 fn set_scroll_phase(event: &CGEvent, phase: Option<SmoothScrollPhase>) {

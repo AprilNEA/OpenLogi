@@ -38,10 +38,10 @@ pub(crate) struct Repo {
     /// Committed on `HEAD`.
     pub(crate) workspace: String,
     /// The `v*` tags reachable from `HEAD`.
-    pub(crate) merged: Vec<String>,
+    pub(crate) merged: Vec<ReleaseTag>,
     /// Every `v*` tag.
-    pub(crate) tags: Vec<String>,
-    pub(crate) on_head: Vec<String>,
+    pub(crate) tags: Vec<ReleaseTag>,
+    pub(crate) on_head: Vec<ReleaseTag>,
 }
 
 #[derive(Debug)]
@@ -60,11 +60,12 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     let tag = next.tag.to_string();
     let version = next.tag.version().to_string();
     let build = next.build.to_string();
+    let stable_base = next.base.tag.to_string();
     let outputs = [
         ("tag", tag.as_str()),
         ("version", version.as_str()),
         ("build_version", build.as_str()),
-        ("stable_base", next.base.tag.as_str()),
+        ("stable_base", stable_base.as_str()),
         ("commit", head.as_str()),
     ];
     for (key, value) in outputs {
@@ -88,7 +89,7 @@ fn next_beta(sh: &Shell, release_ref: &str) -> Result<(NextBeta, String)> {
     let head = cmd!(sh, "git rev-parse --verify {head_commit}")
         .quiet()
         .read()?;
-    let lines = |text: String| -> Vec<String> { text.lines().map(str::to_owned).collect() };
+    let lines = |text: String| ReleaseTag::list(text.lines());
     let repo = Repo {
         release: workspace_version(sh, release_ref).context("reading the release PR's version")?,
         workspace: workspace_version(sh, &head).context("reading HEAD's version")?,
@@ -119,7 +120,7 @@ fn workspace_version(sh: &Shell, commit: &str) -> Result<String> {
     let manifest = format!("{commit}:Cargo.toml");
     let text = cmd!(sh, "git show {manifest}").quiet().read()?;
     let package = parse_workspace_package(&text).with_context(|| format!("parsing {manifest}"))?;
-    Ok(package.version)
+    Ok(package.version.to_string())
 }
 
 /// `commits_since` counts the commits from a tag to `HEAD`.
@@ -154,7 +155,7 @@ pub(crate) fn plan(
         repo.workspace
     );
 
-    let commits = commits_since(&base.tag)?;
+    let commits = commits_since(&base.tag.to_string())?;
     ensure!(
         commits >= 1,
         "HEAD is {}; a beta needs at least one commit after it",
@@ -162,36 +163,32 @@ pub(crate) fn plan(
     );
     let tag = ReleaseTag::beta(&release, commits)?;
 
-    if let Some(beta) = repo.on_head.iter().find(|name| is_beta(name)) {
+    if let Some(beta) = repo
+        .on_head
+        .iter()
+        .find(|tag| tag.channel() == UpdateChannel::Beta)
+    {
         bail!("HEAD is already {beta}; a commit gets one beta");
     }
-    ensure!(
-        !repo.tags.iter().any(|name| *name == tag.to_string()),
-        "{tag} exists already"
-    );
-    if let Some((newest, name)) = repo
+    ensure!(!repo.tags.contains(&tag), "{tag} exists already");
+    if let Some(newest) = repo
         .tags
         .iter()
-        .filter_map(|name| Some((ReleaseTag::parse(name).ok()?, name)))
-        .filter(|(parsed, _)| parsed.channel() == UpdateChannel::Beta)
-        .max_by(|(left, _), (right, _)| left.version().cmp(right.version()))
+        .filter(|parsed| parsed.channel() == UpdateChannel::Beta)
+        .max()
     {
         ensure!(
             newest.version() < tag.version(),
             "{tag} is not above {newest}, the newest beta; betas only rise"
         );
         ensure!(
-            repo.merged.contains(name),
+            repo.merged.contains(newest),
             "{newest}, the newest beta, is not on HEAD's history"
         );
     }
 
     let build = BuildVersion::of(&tag, Some((&base, commits)))?;
     Ok(NextBeta { tag, base, build })
-}
-
-fn is_beta(name: &str) -> bool {
-    ReleaseTag::parse(name).is_ok_and(|tag| tag.channel() == UpdateChannel::Beta)
 }
 
 #[cfg(test)]

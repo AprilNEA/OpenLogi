@@ -16,7 +16,7 @@
 use gpui::rgb;
 use gpui::{
     App, BoxShadow, FontWeight, Hsla, Pixels, Rems, Rgba, StatefulInteractiveElement, Styled,
-    Window, hsla, px, relative, rems,
+    Window, px, relative, rems,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Theme, ThemeMode, ThemeRegistry, scroll::ScrollbarMode,
@@ -97,8 +97,7 @@ impl ContentWidth {
 }
 
 /// Uniform across detail tabs so the content's start doesn't shift when
-/// switching tabs (the pointer tab's two-column grid is sized against this
-/// exact value; see its card min-width).
+/// switching tabs.
 pub const SCREEN_PAD: DynamicSpacing = DynamicSpacing::Base20;
 /// Shared so surfaces that must agree do not each hand-pick a `p_*` / `gap_*`
 /// step.
@@ -477,20 +476,19 @@ pub fn apply_from_settings(window: Option<&mut Window>, cx: &mut App) {
 
 /// Tinted, not painted, so it reads on both palettes while the label stays in
 /// `text_primary` (a blue label fails AA contrast on the light surface).
-/// Hand-matched to [`accent`] (hue 0.6 / sat 0.9 / light 0.6).
 #[must_use]
 pub fn accent_tint() -> Hsla {
-    hsla(0.6, 0.9, 0.6, 0.12)
+    accent().opacity(0.12)
 }
 
 /// [`accent_tint`] deepened for hover on an already-selected row.
 #[must_use]
 pub fn accent_tint_hover() -> Hsla {
-    hsla(0.6, 0.9, 0.6, 0.18)
+    accent().opacity(0.18)
 }
 
 fn accent_tint_active() -> Hsla {
-    hsla(0.6, 0.9, 0.6, 0.24)
+    accent().opacity(0.24)
 }
 
 /// A GPUI element cannot scale, so the fill is the only press feedback a
@@ -951,44 +949,5 @@ mod tests {
             panic!("{key} should be a six-digit hex color");
         };
         color.into()
-    }
-
-    /// `accent_tint` is hand-written `hsla`, and selected chips must match the
-    /// accent borders and text they sit beside.
-    #[test]
-    fn accent_tint_matches_accent() {
-        let a = accent();
-        let t = accent_tint();
-        assert!((a.h - t.h).abs() < 0.02, "hue {} vs {}", a.h, t.h);
-        assert!((a.s - t.s).abs() < 0.05, "sat {} vs {}", a.s, t.s);
-        assert!((a.l - t.l).abs() < 0.05, "light {} vs {}", a.l, t.l);
-    }
-
-    #[test]
-    fn accent_tint_hover_matches_accent() {
-        let a = accent();
-        let th = accent_tint_hover();
-        assert!((a.h - th.h).abs() < 0.02, "hue {} vs {}", a.h, th.h);
-        assert!((a.s - th.s).abs() < 0.05, "sat {} vs {}", a.s, th.s);
-        assert!((a.l - th.l).abs() < 0.05, "light {} vs {}", a.l, th.l);
-        assert!(
-            th.a > accent_tint().a,
-            "hover tint should sit deeper than the resting tint"
-        );
-    }
-
-    /// The same accent, deeper than hover, so a press on a selected row reads as a
-    /// press and not as a colour change.
-    #[test]
-    fn accent_tint_active_sits_deeper_than_hover() {
-        let a = accent();
-        let ta = accent_tint_active();
-        assert!((a.h - ta.h).abs() < 0.02, "hue {} vs {}", a.h, ta.h);
-        assert!((a.s - ta.s).abs() < 0.05, "sat {} vs {}", a.s, ta.s);
-        assert!((a.l - ta.l).abs() < 0.05, "light {} vs {}", a.l, ta.l);
-        assert!(
-            ta.a > accent_tint_hover().a,
-            "pressed tint should sit deeper than the hover tint"
-        );
     }
 }

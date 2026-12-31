@@ -211,6 +211,12 @@ pub struct Capabilities {
     /// the slots' names.
     #[serde(default)]
     pub change_host: bool,
+    /// Back or Forward in the device's `0x1b04` control table can be diverted
+    /// with raw-XY reporting, so a drag-hold binding can play a trackpad
+    /// swipe from the hand's motion while the pointer stays put. Appended:
+    /// crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub drag_hold: bool,
 }
 
 impl Capabilities {
@@ -268,6 +274,8 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            // Measured from the control table, not a feature ID.
+            drag_hold: false,
         }
     }
 
@@ -325,6 +333,19 @@ pub enum BatteryLevel {
     Unknown,
 }
 
+impl BatteryLevel {
+    /// Catalog key for a coarse reading, or no label when firmware reports no level.
+    #[must_use]
+    pub const fn label_key(self) -> Option<&'static str> {
+        match self {
+            Self::Full => Some("device.full"),
+            Self::Good => Some("device.battery_good"),
+            Self::Low | Self::Critical => Some("device.low_battery"),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// Mirrors `hidpp 0.2`'s `BatteryStatus` plus `Unknown` for values added in
 /// future protocol versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -344,13 +365,35 @@ pub enum BatteryStatus {
     Unknown,
 }
 
+impl BatteryStatus {
+    /// Whether the device is taking a charge, excluding a completed charge.
+    #[must_use]
+    pub const fn is_charging(self) -> bool {
+        matches!(self, Self::Charging | Self::ChargingSlow)
+    }
+
+    /// Catalog key for a charging state worth displaying beside the reading.
+    #[must_use]
+    pub const fn label_key(self) -> Option<&'static str> {
+        if self.is_charging() {
+            return Some("device.charging");
+        }
+        match self {
+            Self::Full => Some("device.full"),
+            Self::Error => Some("device.battery_error"),
+            _ => None,
+        }
+    }
+}
+
 /// Battery snapshot for one paired device, as last polled over HID++.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatteryInfo {
     /// In `0..=100`. `None` is not an empty battery. Some devices only report a
     /// coarse [`level`](Self::level), such as a `0x1004` device without the
     /// state-of-charge capability. Others have no reading yet, such as a device
-    /// first seen while it charges. Read `level` in that case.
+    /// first seen while it charges. Read `level` in that case. A reported zero
+    /// remains a reading while the device charges.
     pub percentage: Option<u8>,
     /// Coarse bucket for UI that doesn't want the raw percentage.
     pub level: BatteryLevel,
@@ -376,10 +419,7 @@ impl BatteryInfo {
     /// levels stand in. Every battery cue asks this one rule.
     #[must_use]
     pub fn attention(&self) -> Option<BatteryAttention> {
-        if matches!(
-            self.status,
-            BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
-        ) {
+        if self.status.is_charging() || self.status == BatteryStatus::Full {
             return None;
         }
         match (self.percentage, self.level) {
@@ -568,7 +608,7 @@ pub struct PairedDevice {
     pub slot: u8,
     /// Firmware codename (e.g. `"MX Master 3S"`), when reported.
     pub codename: Option<String>,
-    /// Wireless product ID. `None` for offline / unreachable devices on hidpp 0.2.
+    /// Wireless product ID. `None` for a device that is not on a receiver.
     pub wpid: Option<u16>,
     /// Best-guess identity; panel gating uses [`Self::capabilities`] instead.
     pub kind: DeviceKind,
@@ -802,29 +842,7 @@ mod tests {
                 capabilities: Some(Capabilities {
                     buttons: true,
                     pointer: true,
-                    lighting: false,
-                    scroll_inversion: false,
-                    hires_wheel: false,
-                    thumbwheel: false,
-                    haptic_feedback: false,
-                    haptic_panel: false,
-                    dpi_gestures: false,
-                    fn_lock: false,
-                    os_layout: false,
-                    report_rate: false,
-                    backlight: false,
-                    easy_switch: false,
-                    virtual_thumbwheel: false,
-                    pointer_scaling: false,
-                    force_sensing: false,
-                    disable_keys: false,
-                    onboard_profiles: false,
-                    button_spy: false,
-                    sidetone: false,
-                    g_keys: false,
-                    m_keys: false,
-                    macro_record: false,
-                    change_host: false,
+                    ..Capabilities::default()
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -930,29 +948,9 @@ mod tests {
             Capabilities {
                 buttons: true,
                 pointer: true,
-                lighting: false,
-                scroll_inversion: false,
                 hires_wheel: true,
                 thumbwheel: true,
-                haptic_feedback: false,
-                haptic_panel: false,
-                dpi_gestures: false,
-                fn_lock: false,
-                os_layout: false,
-                report_rate: false,
-                backlight: false,
-                easy_switch: false,
-                virtual_thumbwheel: false,
-                pointer_scaling: false,
-                force_sensing: false,
-                disable_keys: false,
-                onboard_profiles: false,
-                button_spy: false,
-                sidetone: false,
-                g_keys: false,
-                m_keys: false,
-                macro_record: false,
-                change_host: false,
+                ..Capabilities::default()
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -961,31 +959,8 @@ mod tests {
         assert_eq!(
             keyboard,
             Capabilities {
-                buttons: false,
-                pointer: false,
                 lighting: true,
-                scroll_inversion: false,
-                hires_wheel: false,
-                thumbwheel: false,
-                haptic_feedback: false,
-                haptic_panel: false,
-                dpi_gestures: false,
-                fn_lock: false,
-                os_layout: false,
-                report_rate: false,
-                backlight: false,
-                easy_switch: false,
-                virtual_thumbwheel: false,
-                pointer_scaling: false,
-                force_sensing: false,
-                disable_keys: false,
-                onboard_profiles: false,
-                button_spy: false,
-                sidetone: false,
-                g_keys: false,
-                m_keys: false,
-                macro_record: false,
-                change_host: false,
+                ..Capabilities::default()
             }
         );
         // A G713: the gaming-key features and onboard profiles, no

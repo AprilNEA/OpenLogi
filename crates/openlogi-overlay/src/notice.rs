@@ -15,14 +15,15 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, Styled,
-    Task, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div,
-    prelude::FluentBuilder as _, px, size, svg,
+    Task, Window, WindowHandle, WindowOptions, div, prelude::FluentBuilder as _, px, size, svg,
 };
 use openlogi_ipc::{Notice, NoticeKind};
 use openlogi_ui::action_icons::LOW_BATTERY_ICON;
 use openlogi_ui::color::neutral;
 use tracing::warn;
 
+use crate::backlight::BacklightView;
+use crate::lock_key::LockKeyView;
 use crate::platform::NoticePlacement;
 
 /// Older notices wait out their time unseen rather than push the stack up the
@@ -114,16 +115,52 @@ pub(crate) fn stack_size(count: usize) -> Size<Pixels> {
     )
 }
 
+/// How far an indicator sits above the bottom of the usable area: level with the
+/// notices, or on top of the stack while one shows on the same display. Both
+/// cards are translucent, so an indicator over a notice would leave neither
+/// readable.
+pub(crate) fn indicator_margin(cx: &mut App) -> Pixels {
+    // Notices follow the pointer; indicators open on the primary display. Wayland
+    // names no primary display, and there the compositor places both.
+    let primary = cx.primary_display().map(|display| display.id());
+    let stack = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<NoticeView>())
+        .find_map(|notice| {
+            notice
+                .update(cx, |notice, window, cx| {
+                    let display = window.display(cx).map(|display| display.id());
+                    (primary.is_none() || display == primary)
+                        .then(|| stack_size(notice.cards.len()).height)
+                })
+                .ok()
+                .flatten()
+        });
+    px(BOTTOM_MARGIN) + stack.unwrap_or_default()
+}
+
+/// Where the lock-key and backlight indicators open on the primary display.
+pub(crate) fn indicator_bounds(cx: &mut App, size: Size<Pixels>) -> gpui::Bounds<Pixels> {
+    let margin = indicator_margin(cx);
+    let origin = cx
+        .primary_display()
+        .map_or_else(gpui::Point::default, |display| {
+            bottom_centre(display.visible_bounds(), size, margin)
+        });
+    gpui::Bounds::new(origin, size)
+}
+
 /// Windows places the notice in physical pixels instead (see
-/// `platform/windows.rs`), so only the other platforms and the tests use this.
-#[cfg(any(not(windows), test))]
+/// `platform/windows.rs`).
 pub(crate) fn bottom_centre(
     area: gpui::Bounds<Pixels>,
     window: Size<Pixels>,
+    margin: Pixels,
 ) -> gpui::Point<Pixels> {
     let desired = gpui::point(
         area.origin.x + (area.size.width - window.width) / 2.0,
-        area.bottom() - window.height - px(BOTTOM_MARGIN),
+        area.bottom() - window.height - margin,
     );
     let max = gpui::point(
         (area.right() - window.width).max(area.origin.x),
@@ -133,18 +170,7 @@ pub(crate) fn bottom_centre(
 }
 
 pub(crate) fn notice_window_options() -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some(NOTICE_APP_ID.to_string()),
-        ..WindowOptions::default()
-    }
+    crate::platform::window_options(NOTICE_APP_ID)
 }
 
 /// The charge stays apart from the name so a long name truncates without taking
@@ -206,7 +232,7 @@ pub(crate) async fn open_window(
 }
 
 pub(crate) fn present(cx: &mut App, shelf: &Rc<RefCell<NoticeShelf>>, cards: Vec<Notice>) {
-    close_notice_windows(cx);
+    close_windows::<NoticeView>(cx);
     let opening = (!cards.is_empty()).then(|| {
         let shelf = Rc::clone(shelf);
         cx.spawn(async move |cx| open_and_place(cx, &shelf, &cards).await)
@@ -244,12 +270,20 @@ async fn open_and_place(cx: &mut AsyncApp, shelf: &Rc<RefCell<NoticeShelf>>, car
         warn!(%error, "could not position the notice window");
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+    // An indicator that was already up is now under the notice. Its time is
+    // nearly over, and the next key press opens it above.
+    cx.update(|cx| {
+        if indicator_margin(cx) > px(BOTTOM_MARGIN) {
+            close_windows::<LockKeyView>(cx);
+            close_windows::<BacklightView>(cx);
+        }
+    });
 }
 
-fn close_notice_windows(cx: &mut gpui::App) {
+fn close_windows<V: Render>(cx: &mut App) {
     for handle in cx.windows() {
-        if let Some(notice) = handle.downcast::<NoticeView>() {
-            let _ = notice.update(cx, |_, window, _| window.remove_window());
+        if let Some(window) = handle.downcast::<V>() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
 }

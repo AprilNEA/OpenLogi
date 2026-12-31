@@ -57,8 +57,8 @@ const AUTOSTART_ENTRY_NAME: &str = "openlogi-agent.desktop";
 /// user-mode load path in `systemd.unit(5)` rather than a fixed set of absolute
 /// paths: `$XDG_CONFIG_DIRS`, `$XDG_RUNTIME_DIR`, and `$XDG_DATA_DIRS` all
 /// contribute directories that differ per session, and a unit in the runtime
-/// tier outranks the one this app generates. The two tiers this app writes to
-/// are omitted here and filtered again by [`user_unit_dirs`].
+/// tier outranks the one this app generates. [`user_unit_dirs`] filters the
+/// two tiers this app writes to, including the data-home entry returned here.
 fn fallback_unit_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     push_xdg_dirs(&mut dirs, "XDG_CONFIG_DIRS", "/etc/xdg");
@@ -67,7 +67,11 @@ fn fallback_unit_dirs() -> Vec<PathBuf> {
         dirs.push(Path::new(&runtime).join("systemd").join("user"));
     }
     dirs.push(PathBuf::from("/run/systemd/user"));
-    push_xdg_dirs(&mut dirs, "XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+    dirs.extend(
+        openlogi_core::paths::xdg_data_dirs()
+            .into_iter()
+            .map(|base| base.join("systemd/user")),
+    );
     dirs.push(PathBuf::from("/usr/local/lib/systemd/user"));
     dirs.push(PathBuf::from("/usr/lib/systemd/user"));
     dirs
@@ -547,43 +551,10 @@ fn reconcile_xdg_autostart(enabled: bool) -> io::Result<()> {
     reconcile_xdg_autostart_at(&path, enabled)
 }
 
-/// The process id and a per-process counter keep concurrent publishers from
-/// sharing a staged file. The `.tmp` suffix keeps it out of the `*.desktop` set
-/// autostart scans.
-fn staged_xdg_autostart_path(path: &Path) -> PathBuf {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    PathBuf::from(staged)
-}
-
 /// Staged and renamed, so a reader never sees a partial entry and a failed
 /// publish leaves the final path absent or unchanged.
 fn publish_xdg_autostart_at(path: &Path, contents: &str) -> io::Result<()> {
-    let staged = staged_xdg_autostart_path(path);
-    let write_result = (|| -> io::Result<()> {
-        use std::io::Write as _;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staged)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&staged);
-        return Err(error);
-    }
-    if let Err(error) = std::fs::rename(&staged, path) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(error);
-    }
-    Ok(())
+    openlogi_core::fs::write_atomic(path, contents.as_bytes(), None)
 }
 
 fn reconcile_xdg_autostart_at(path: &Path, enabled: bool) -> io::Result<()> {

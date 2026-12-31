@@ -105,13 +105,11 @@ fn config_backups_rotate_between_generations() {
     super::backup_existing_config(&path, b"second").expect("back up second generation");
 
     assert_eq!(
-        fs::read(super::config_backup_path(&path, 1).expect("backup path"))
-            .expect("read newest backup"),
+        fs::read(super::config_backup_path(&path, 1)).expect("read newest backup"),
         b"second"
     );
     assert_eq!(
-        fs::read(super::config_backup_path(&path, 2).expect("backup path"))
-            .expect("read older backup"),
+        fs::read(super::config_backup_path(&path, 2)).expect("read older backup"),
         b"first"
     );
 }
@@ -472,11 +470,7 @@ fn symlink_aliases_share_the_target_writer_lock() {
                 .expect("stat alias")
                 .is_symlink()
         );
-        assert!(
-            !super::config_backup_path(alias, 1)
-                .expect("backup path")
-                .exists()
-        );
+        assert!(!super::config_backup_path(alias, 1).exists());
         assert!(!alias.with_added_extension("v6.bak").exists());
     }
     drop(lock);
@@ -565,4 +559,16 @@ fn a_saved_file_reads_back_at_the_revision_of_its_save() {
     fs::write(&path, edited).expect("edit the save");
     let (_, reader) = ConfigFile::load_from_path(&path).expect("load the edit");
     assert_ne!(reader.revision(), writer.revision());
+}
+
+#[test]
+fn documented_config_schema() {
+    // The configuration guide states the schema version the build writes,
+    // so a bump that forgets the guide fails here.
+    let guide = include_str!("../../../../../docs/CONFIGURATION.md");
+    let stated = format!("`schema_version` is required and currently `{SCHEMA_VERSION}`");
+    assert!(
+        guide.contains(&stated),
+        "docs/CONFIGURATION.md must say: {stated}"
+    );
 }

@@ -1,7 +1,6 @@
 //! Events emitted by the `ColorLedEffects` feature (`0x8070`).
 
-use super::types::be16;
-use crate::feature::DecodeEvent;
+use crate::{feature::DecodeEvent, protocol::v20::be16};
 
 /// An event emitted by [`ColorLedEffectsFeature`](super::ColorLedEffectsFeature).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -33,7 +33,8 @@
     unsafe_code,
     reason = "AVFoundation / CoreMedia / CoreVideo capture FFI"
 )]
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,7 +61,7 @@ use objc2_foundation::{NSDictionary, NSNumber, NSString};
 pub use crate::capture_types::{CaptureError, Frame};
 use crate::macos::formats::{self, FrameTiming, Selection};
 use crate::macos::video_media_type;
-use crate::{StreamMode, StreamModes};
+use crate::{CameraAuthorization, StreamMode, StreamModes};
 
 /// Owned per session, so which session a frame belongs to is carried by
 /// ownership: two live sessions (a preview plus a snapshot, or an in-flight
@@ -73,11 +74,11 @@ struct FrameSink {
     /// Lets a poller tell a new frame from a repeat without comparing pixel
     /// buffers.
     generation: AtomicU64,
-    /// 0 = full resolution. A preview on the fixed 720p preset sets this so a
+    /// A preview on the fixed 720p preset sets this so a
     /// camera that streams wider than asked decimates down in one strided pass
     /// instead of copying (and uploading) pixels the preview does not need. A
-    /// preview at a chosen mode leaves it 0: the size picked is the size shown.
-    target_width: AtomicU32,
+    /// preview at a chosen mode leaves it unset: the size picked is the size shown.
+    target_width: Option<NonZeroU32>,
 }
 
 impl FrameSink {
@@ -89,7 +90,7 @@ impl FrameSink {
             return;
         }
         // SAFETY: the base address is locked until the unlock below.
-        let frame = unsafe { copy_frame(pixels, self.target_width.load(Ordering::Relaxed)) };
+        let frame = unsafe { copy_frame(pixels, self.target_width) };
         // SAFETY: pairs the successful lock above, with the same flags.
         unsafe { CVPixelBufferUnlockBaseAddress(pixels, CVPixelBufferLockFlags::ReadOnly) };
         if let Some(frame) = frame
@@ -101,21 +102,16 @@ impl FrameSink {
     }
 }
 
-/// A `target_width` of 0 is full resolution.
+/// An absent `target_width` keeps full resolution.
 ///
 /// # Safety
 /// `pixels` is a 32BGRA buffer whose base address is locked for the call.
-unsafe fn copy_frame(pixels: &CVPixelBuffer, target_width: u32) -> Option<Frame> {
+unsafe fn copy_frame(pixels: &CVPixelBuffer, target_width: Option<NonZeroU32>) -> Option<Frame> {
     let base = CVPixelBufferGetBaseAddress(pixels).cast::<u8>();
     let bytes_per_row = CVPixelBufferGetBytesPerRow(pixels);
     let width = CVPixelBufferGetWidth(pixels);
     let height = CVPixelBufferGetHeight(pixels);
-    let target = target_width as usize;
-    let step = if target > 0 && width > target {
-        width.div_ceil(target)
-    } else {
-        1
-    };
+    let step = target_width.map_or(1, |target| width.div_ceil(target.get() as usize).max(1));
     let out_w = width / step;
     let out_h = height / step;
     if base.is_null() || out_w == 0 || out_h == 0 {
@@ -197,14 +193,20 @@ impl FrameDelegate {
     }
 }
 
-/// `Some(false)` denied, `None` undetermined (caller should request access).
-fn authorization() -> Option<bool> {
+/// Never prompts. Lets the Settings window distinguish denied from not-yet-asked.
+#[must_use]
+pub fn camera_authorization() -> CameraAuthorization {
+    let Some(media_type) = video_media_type() else {
+        return CameraAuthorization::Undetermined;
+    };
     // SAFETY: the video media type is one the call accepts; others raise.
-    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(video_media_type()?) };
+    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) };
     match status {
-        AVAuthorizationStatus::Authorized => Some(true),
-        AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted => Some(false),
-        _ => None,
+        AVAuthorizationStatus::Authorized => CameraAuthorization::Granted,
+        AVAuthorizationStatus::Denied | AVAuthorizationStatus::Restricted => {
+            CameraAuthorization::Denied
+        }
+        _ => CameraAuthorization::Undetermined,
     }
 }
 
@@ -245,9 +247,9 @@ fn request_access(timeout: Duration) -> bool {
 }
 
 fn ensure_access() -> Result<(), CaptureError> {
-    match authorization() {
-        Some(true) => Ok(()),
-        None if request_access(Duration::from_secs(30)) => Ok(()),
+    match camera_authorization() {
+        CameraAuthorization::Granted => Ok(()),
+        CameraAuthorization::Undetermined if request_access(Duration::from_secs(30)) => Ok(()),
         _ => Err(CaptureError::AccessDenied),
     }
 }
@@ -256,23 +258,12 @@ fn ensure_access() -> Result<(), CaptureError> {
 /// granted and never blocks the UI thread on the permission dialog.
 #[must_use]
 pub fn camera_access_granted() -> bool {
-    matches!(authorization(), Some(true))
+    camera_authorization() == CameraAuthorization::Granted
 }
 
 /// Does not block; poll [`camera_authorization`] to observe the outcome.
 pub fn request_camera_access() {
     prompt_for_access(|_granted| {});
-}
-
-/// Never prompts. Lets the Settings window distinguish Denied from
-/// not-yet-asked.
-#[must_use]
-pub fn camera_authorization() -> crate::CameraAuthorization {
-    match authorization() {
-        Some(true) => crate::CameraAuthorization::Granted,
-        Some(false) => crate::CameraAuthorization::Denied,
-        None => crate::CameraAuthorization::Undetermined,
-    }
 }
 
 /// Pump the current thread's run loop briefly so AVFoundation callbacks fire.
@@ -451,7 +442,7 @@ fn set_preview_format(
             // The size the user picked reaches the preview as it is: a stride
             // decimation of a 1080p frame would hand over 960x540, which is
             // less than the 720p it is meant to beat.
-            max_width: 0,
+            max_width: None,
         });
     }
     // SAFETY: reads a constant AVFoundation exports and never changes.
@@ -463,7 +454,7 @@ fn set_preview_format(
     }
     Ok(PreviewFormat {
         lock: None,
-        max_width: PRESET_PREVIEW_WIDTH,
+        max_width: NonZeroU32::new(PRESET_PREVIEW_WIDTH),
     })
 }
 
@@ -471,8 +462,8 @@ struct PreviewFormat {
     /// A chosen mode needs the lock held while the session runs (see
     /// [`DeviceLock`]); the preset fallback needs none.
     lock: Option<DeviceLock>,
-    /// In pixels (0 = as delivered).
-    max_width: u32,
+    /// In pixels; absent means as delivered.
+    max_width: Option<NonZeroU32>,
 }
 
 const PRESET_PREVIEW_WIDTH: u32 = 1280;
@@ -483,12 +474,6 @@ fn open_session(unique_id: &str, purpose: Purpose) -> Result<Session, CaptureErr
     ensure_access()?;
     let device = device_with_unique_id(unique_id).ok_or(CaptureError::NotFound)?;
     let preview = matches!(purpose, Purpose::Preview(_));
-    let sink = Arc::new(FrameSink {
-        latest: Mutex::new(None),
-        generation: AtomicU64::new(0),
-        target_width: AtomicU32::new(0),
-    });
-
     // SAFETY: a plain initializer.
     let session = unsafe { AVCaptureSession::new() };
     // SAFETY: a live device.
@@ -504,14 +489,19 @@ fn open_session(unique_id: &str, purpose: Purpose) -> Result<Session, CaptureErr
     // After `addInput`: the device must belong to the session for the format set
     // here to be applied. The early `return` below drops the lock, which releases
     // the device.
-    let format_lock = match purpose {
-        Purpose::Preview(requested) => {
-            let format = set_preview_format(&session, &device, requested)?;
-            sink.target_width.store(format.max_width, Ordering::Relaxed);
-            format.lock
-        }
-        Purpose::Snapshot => None,
+    let format = match purpose {
+        Purpose::Preview(requested) => set_preview_format(&session, &device, requested)?,
+        Purpose::Snapshot => PreviewFormat {
+            lock: None,
+            max_width: None,
+        },
     };
+    let format_lock = format.lock;
+    let sink = Arc::new(FrameSink {
+        latest: Mutex::new(None),
+        generation: AtomicU64::new(0),
+        target_width: format.max_width,
+    });
 
     let delegate = FrameDelegate::new(Arc::clone(&sink));
     let output = bgra_output(&delegate);
@@ -606,17 +596,6 @@ pub struct CameraStream {
 }
 
 impl CameraStream {
-    /// Shared, so polling at preview rate never copies the pixel buffer.
-    #[must_use]
-    pub fn latest_frame(&self) -> Option<Arc<Frame>> {
-        self.session
-            .sink
-            .latest
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
-    }
-
     /// A sole consumer that unwraps the [`Arc`] gets the pixel buffer without
     /// copying it.
     #[must_use]
@@ -665,7 +644,7 @@ mod tests {
         let delegate = FrameDelegate::new(Arc::new(FrameSink {
             latest: Mutex::new(None),
             generation: AtomicU64::new(0),
-            target_width: AtomicU32::new(0),
+            target_width: None,
         }));
         let (released, on_release) = mpsc::channel();
         // The pool drains what the framework autoreleases, so the output and

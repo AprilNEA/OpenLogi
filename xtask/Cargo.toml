@@ -41,7 +41,7 @@ quote = "1.0.47"
 # `release channels` reads the release records' appcasts the way an XML
 # parser (Sparkle's) sees them, and copies their items byte for byte.
 roxmltree = "0.20.0"
-semver = "1.0.28"
+semver = { version = "1.0.28", features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2_hasher = { version = "0.3.2", features = ["sync"] }

@@ -2,8 +2,7 @@
 //! saved DPI again at every reconnect, so saving a value the device refused or
 //! did not apply would show that value and re-send it at each reconnect.
 
-use gpui::Context;
-use openlogi_core::hid::{Dpi, DpiCapabilities, WriteError};
+use openlogi_core::hid::{Dpi, DpiCapabilities, DpiInfo, WriteError};
 use tracing::{debug, warn};
 
 use crate::state::devices::DeviceRecord;
@@ -21,23 +20,8 @@ impl AppState {
         self.current_record().is_some_and(has_adjustable_dpi)
     }
 
-    pub(super) fn load_current_dpi(&mut self, cx: &mut Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| has_adjustable_dpi(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_dpi(key.clone(), route, self.ipc_sender(), cx);
-        self.apply_dpi_read(&key);
-    }
-
     pub(crate) fn retry_dpi_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_dpi(key);
-        StateEvent::DpiChanged(key.clone()).into()
+        self.retry_read::<DpiInfo>(key)
     }
 
     /// Replace the DPI preset list for the currently selected device: persist
@@ -77,7 +61,7 @@ impl AppState {
         let Some(record) = self.current_record() else {
             return DEFAULT_DPI;
         };
-        let live = self.pointer.reads.dpi_load(&record.device_key());
+        let live = self.pointer.reads.load::<DpiInfo>(&record.device_key());
         let configured = record
             .persistent_config_key()
             .and_then(|key| self.config.devices.get(key))
@@ -90,7 +74,7 @@ impl AppState {
         if !self.is_current_device(key) {
             return;
         }
-        if let Some(DpiLoad::Ready(info)) = self.pointer.reads.dpi_load(key) {
+        if let Some(DpiLoad::Ready(info)) = self.pointer.reads.load::<DpiInfo>(key) {
             self.pointer.dpi = info.current;
         }
     }
@@ -98,7 +82,7 @@ impl AppState {
     #[must_use]
     pub fn active_dpi_capabilities(&self) -> Option<&DpiCapabilities> {
         self.current_record()
-            .and_then(|record| self.pointer.reads.dpi_load(&record.device_key()))
+            .and_then(|record| self.pointer.reads.load::<DpiInfo>(&record.device_key()))
             .and_then(|status| match status {
                 DpiLoad::Ready(info) => Some(&info.capabilities),
                 DpiLoad::Unknown
@@ -129,9 +113,7 @@ impl AppState {
             debug!(key = %key, "device unreachable — DPI change kept in memory only");
             return events;
         };
-        let write = self.pointer.next_dpi_write;
-        self.pointer.next_dpi_write = write.saturating_add(1);
-        self.pointer.pending_dpi_writes.insert(key.clone(), write);
+        let write = self.begin_device_write::<DpiInfo>(&key);
         self.send_ipc(crate::services::ipc::SetDpi {
             route,
             dpi,
@@ -158,14 +140,13 @@ impl AppState {
     pub fn apply_dpi_written(
         &mut self,
         key: &DeviceKey,
-        write: u64,
+        write: super::WriteId,
         dpi: Dpi,
         result: Result<(), WriteError>,
     ) -> StateEvents {
-        let newest = self.pointer.pending_dpi_writes.get(key) == Some(&write);
-        if newest {
-            self.pointer.pending_dpi_writes.remove(key);
-        }
+        let Some(newest) = self.finish_ordered_device_write::<DpiInfo>(key, write) else {
+            return StateEvents::none();
+        };
         // `None` shows the DPI the device is known to run at.
         let reported = match result {
             Ok(()) => {
@@ -184,7 +165,7 @@ impl AppState {
             }
             Err(error) => {
                 warn!(%error, key = %key, requested = %dpi, "DPI write did not land — not saving it, re-reading the device");
-                self.pointer.reads.refresh_dpi(key);
+                self.pointer.reads.refresh::<DpiInfo>(key);
                 None
             }
         };
@@ -228,7 +209,7 @@ impl AppState {
     pub(crate) fn dpi_load_for(&self, key: &DeviceKey) -> DpiLoad {
         self.pointer
             .reads
-            .dpi_load(key)
+            .load::<DpiInfo>(key)
             .cloned()
             .unwrap_or_default()
     }

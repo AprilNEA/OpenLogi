@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use hidpp::{
-    channel::{HidppChannel, LONG_REPORT_LENGTH},
-    device::Device,
+    channel::LONG_REPORT_LENGTH,
     feature::CreatableFeature,
     feature::FeatureType,
     feature::adc_measurement::AdcMeasurementFeature,
@@ -18,13 +17,14 @@ use hidpp::{
     protocol::v20::{self, ErrorType, Hidpp20Error},
 };
 
+use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 use crate::reprog_controls::{
-    self, CidFlags, CidInfo, CidReporting, CidReportingChange, CtrlIdInfo, ReprogControlsV4,
+    self, CidFlags, CidInfo, CidReporting, CidReportingChange, ControlId, ReprogControlsV4,
 };
 use crate::session::capture_restore::release_change;
-use crate::write::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use crate::write::{HidppOperation, WriteError, classify_hidpp_error, with_route};
 
 /// Snapshot of one HID++ feature exposed by a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,16 +61,6 @@ impl From<CidInfo> for ReprogControlEntry {
     }
 }
 
-impl ReprogControlEntry {
-    fn identity(self) -> CtrlIdInfo {
-        CtrlIdInfo {
-            cid: self.cid,
-            task_id: self.task_id,
-            flags: self.flags.raw(),
-        }
-    }
-}
-
 /// Holds the volatile diversion bits a capture session writes and a process that
 /// never tore down leaks, so a dead pointer can be traced to the control holding
 /// it rather than guessed at.
@@ -97,7 +87,12 @@ impl ReprogControlReporting {
     }
 
     fn release_on(&self, route: &DeviceRoute) -> Option<CidReportingChange> {
-        release_change(route, self.control.identity(), self.reporting?)
+        release_change(
+            route,
+            ControlId(self.control.cid),
+            self.control.flags,
+            self.reporting?,
+        )
     }
 }
 
@@ -111,20 +106,16 @@ pub async fn dump_features(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<FeatureEntry>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        dump_features_on_channel(&channel, index).await
+        dump_features_on(&channel).await
     })
     .await
 }
 
-pub(crate) async fn dump_features_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn dump_features_on(
+    shared: &SharedChannel,
 ) -> Result<Vec<FeatureEntry>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     // The root feature exposes the FeatureSet (0x0001) at a fixed
     // address; we look it up directly rather than going through
     // `enumerate_features` so the iteration is observable.
@@ -178,11 +169,8 @@ impl RawFeatureCall {
     /// larger one would go out as a different function.
     #[must_use]
     pub fn new(function: u8, params: [u8; RAW_FEATURE_PARAMS]) -> Option<Self> {
-        if function > 0x0f {
-            return None;
-        }
         Some(Self {
-            function: U4::from_lo(function),
+            function: U4::new(function)?,
             params,
         })
     }
@@ -234,22 +222,20 @@ pub async fn raw_feature_calls(
     feature_id: u16,
     calls: &[RawFeatureCall],
 ) -> Result<Option<RawFeatureAnswers>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        raw_feature_calls_on_channel(&channel, index, feature_id, calls).await
+        raw_feature_calls_on(&channel, feature_id, calls).await
     })
     .await
 }
 
-pub(crate) async fn raw_feature_calls_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn raw_feature_calls_on(
+    shared: &SharedChannel,
     feature_id: u16,
     calls: &[RawFeatureCall],
 ) -> Result<Option<RawFeatureAnswers>, WriteError> {
-    let device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let channel = shared.channel();
+    let index = shared.device_index();
+    let device = shared.open().await?;
     // The root answers a lookup of itself with index 0, which reads as
     // absent, but it lives at index 0 on every HID++ 2.0 device.
     let feature_index = if feature_id == RootFeature::ID {
@@ -300,9 +286,8 @@ pub async fn dump_reprog_controls(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<ReprogControlEntry>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        let rc = open_reprog_controls(&channel, index).await?;
+        let rc = open_reprog_controls(&channel).await?;
         read_control_identities(&rc).await
     })
     .await
@@ -322,18 +307,16 @@ pub async fn dump_reprog_reporting(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        dump_reprog_reporting_on_channel(&channel, index).await
+        dump_reprog_reporting_on(&channel).await
     })
     .await
 }
 
-pub(crate) async fn dump_reprog_reporting_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn dump_reprog_reporting_on(
+    shared: &SharedChannel,
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
-    let rc = open_reprog_controls(channel, index).await?;
+    let rc = open_reprog_controls(shared).await?;
     read_control_table(&rc).await
 }
 
@@ -356,23 +339,23 @@ pub async fn release_reprog_controls(
     route: &DeviceRoute,
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
     with_route(backend, route, move |channel| async move {
-        release_reprog_controls_on_channel(&channel, route).await
+        release_reprog_controls_on(&channel).await
     })
     .await
 }
 
-pub(crate) async fn release_reprog_controls_on_channel(
-    channel: &Arc<HidppChannel>,
-    route: &DeviceRoute,
+pub(crate) async fn release_reprog_controls_on(
+    shared: &SharedChannel,
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
-    let rc = open_reprog_controls(channel, route.device_index()).await?;
+    let route = shared.route();
+    let rc = open_reprog_controls(shared).await?;
     let mut released = Vec::new();
     for found in read_control_table(&rc).await? {
         let Some(change) = found.release_on(route) else {
             continue;
         };
         let cid = found.control.cid;
-        rc.set_cid_reporting_full(cid, change)
+        rc.set_cid_reporting(ControlId(cid), change)
             .await
             .map_err(|e| WriteError::Hidpp(format!("setCidReporting {cid:#06x}: {e:?}")))?;
         released.push(found);
@@ -380,13 +363,8 @@ pub(crate) async fn release_reprog_controls_on_channel(
     Ok(released)
 }
 
-async fn open_reprog_controls(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<ReprogControlsV4, WriteError> {
-    let device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+async fn open_reprog_controls(shared: &SharedChannel) -> Result<ReprogControlsV4, WriteError> {
+    let device = shared.open().await?;
     let info = device
         .root()
         .get_feature(reprog_controls::FEATURE_ID)
@@ -398,8 +376,8 @@ async fn open_reprog_controls(
             feature_hex: reprog_controls::FEATURE_ID,
         })?;
     Ok(ReprogControlsV4::new(
-        Arc::clone(channel),
-        index,
+        Arc::clone(shared.channel()),
+        shared.device_index(),
         info.index,
     ))
 }
@@ -427,7 +405,7 @@ async fn read_control_table(
 ) -> Result<Vec<ReprogControlReporting>, WriteError> {
     let mut table = Vec::new();
     for control in read_control_identities(rc).await? {
-        let reporting = match rc.get_cid_reporting(control.cid).await {
+        let reporting = match rc.get_cid_reporting(ControlId(control.cid)).await {
             Ok(reporting) => Some(reporting),
             Err(Hidpp20Error::Feature(_) | Hidpp20Error::UnsupportedResponse) => None,
             Err(e) => {
@@ -453,75 +431,55 @@ pub async fn read_battery_raw(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<String, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        read_battery_raw_on_channel(&channel, index).await
+        read_battery_raw_on(&channel).await
     })
     .await
 }
 
-pub(crate) async fn read_battery_raw_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<String, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+pub(crate) async fn read_battery_raw_on(shared: &SharedChannel) -> Result<String, WriteError> {
+    let mut device = shared.open().await?;
 
-    match super::open_feature_with_version::<UnifiedBatteryFeature>(&mut device).await {
-        Ok((feature, version)) => {
-            let info = feature
-                .get_battery_info()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(unified_battery_line(version, info));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some((feature, version)) =
+        super::find_feature_with_version::<UnifiedBatteryFeature>(&mut device).await?
+    {
+        let info = feature
+            .get_battery_info()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(unified_battery_line(version, info));
     }
 
-    match open_feature::<BatteryStatusFeature>(&mut device).await {
-        Ok(feature) => {
-            let info = feature
-                .get_battery_level_status()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!(
-                "0x1000 BatteryStatus: discharge_level={} next_level={} status={:?}",
-                info.discharge_level, info.next_level, info.status
-            ));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<BatteryStatusFeature>(&mut device).await? {
+        let info = feature
+            .get_battery_level_status()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!(
+            "0x1000 BatteryStatus: discharge_level={} next_level={} status={:?}",
+            info.discharge_level, info.next_level, info.status
+        ));
     }
 
     // The measured voltage, not the percentage the inventory interpolates from
     // it: checking that estimate against the wire is what this command is for.
-    match open_feature::<BatteryVoltageFeature>(&mut device).await {
-        Ok(feature) => {
-            let info = feature
-                .get_battery_info()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!(
-                "0x1001 BatteryVoltage: voltage_mv={} critical={} status={:?}",
-                info.voltage_mv, info.critical, info.status
-            ));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<BatteryVoltageFeature>(&mut device).await? {
+        let info = feature
+            .get_battery_info()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!(
+            "0x1001 BatteryVoltage: voltage_mv={} critical={} status={:?}",
+            info.voltage_mv, info.critical, info.status
+        ));
     }
 
-    match open_feature::<AdcMeasurementFeature>(&mut device).await {
-        Ok(feature) => {
-            let measurement = feature
-                .get_adc_measurement()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!("0x1F20 AdcMeasurement: {measurement:?}"));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<AdcMeasurementFeature>(&mut device).await? {
+        let measurement = feature
+            .get_adc_measurement()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!("0x1F20 AdcMeasurement: {measurement:?}"));
     }
 
     // Reached only when none of the read features is present; report the
@@ -628,21 +586,16 @@ pub async fn dump_firmware_entities(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<FirmwareEntity>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        dump_firmware_entities_on_channel(&channel, index).await
+        dump_firmware_entities_on(&channel).await
     })
     .await
 }
 
-pub(crate) async fn dump_firmware_entities_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn dump_firmware_entities_on(
+    shared: &SharedChannel,
 ) -> Result<Vec<FirmwareEntity>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let feature = open_feature::<DeviceInformationFeature>(&mut device).await?;
+    let feature = shared.open_feature::<DeviceInformationFeature>().await?;
     let info = feature.get_device_info().await.map_err(|e| {
         classify_hidpp_error(
             e,

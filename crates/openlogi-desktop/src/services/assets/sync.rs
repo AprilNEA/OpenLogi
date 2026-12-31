@@ -13,8 +13,9 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use openlogi_assets::http;
+use openlogi_assets::manifest::DepotResource;
 use openlogi_assets::{
-    AssetRegistry, AssetSource, BUTTONS_RENDER_FILES, DepotManifest, DeviceEntry, FetchOutcome,
+    AssetRegistry, AssetSource, BUTTONS_RENDER_FILES, DeviceEntry, FetchOutcome,
 };
 use openlogi_core::config::AssetSourcePreference;
 use openlogi_core::device::DeviceModelInfo;
@@ -151,16 +152,17 @@ fn sync_depot(
     // no render for them at all, and `image_metadata` is the only place a depot
     // with handed variants names its metadata file. Failure is non-fatal —
     // `AssetResolver.load_files` falls back to whatever landed.
-    let manifest_path = dir.join("manifest.json");
-    for resource_key in [
-        "device_image",
-        "device_buttons_image",
-        super::SIDE_VIEW_KEY,
-        "device_camera_image",
-        "image_metadata",
+    let manifest = super::images::load_manifest(&dir);
+    for resource in [
+        DepotResource::Front,
+        DepotResource::Buttons,
+        DepotResource::Side,
+        DepotResource::Camera,
+        DepotResource::Metadata,
     ] {
-        let Some(variant) = pick_variant_filename(&manifest_path, entry, depot, ext, resource_key)
-        else {
+        let Some(variant) = manifest.as_ref().and_then(|manifest| {
+            super::images::find_variant_in_manifest(manifest, entry, depot, ext, resource)
+        }) else {
             continue;
         };
         if fetched.contains(&variant.as_str()) {
@@ -194,37 +196,6 @@ fn fetch_to_cache(
         );
     }
     Ok(())
-}
-
-/// `ext == 0` resolves the base-model entry — needed for depots whose base
-/// render isn't a baseline `front*.png`.
-///
-/// Every model id the depot answers to is tried as the variant base: a manifest
-/// is keyed on whichever pid Logi authored it against, which isn't always the
-/// index primary.
-fn pick_variant_filename(
-    manifest_path: &Path,
-    entry: &DeviceEntry,
-    depot: &str,
-    ext: u8,
-    resource_key: &str,
-) -> Option<String> {
-    if !manifest_path.exists() {
-        return None;
-    }
-    let manifest = DepotManifest::load_from(manifest_path)
-        .map_err(|e| warn!(error = %e, path = %manifest_path.display(), "manifest unreadable"))
-        .ok()?;
-    if resource_key == "device_image" {
-        return super::images::find_front_in_manifest(&manifest, entry, depot, ext);
-    }
-    let candidates = super::images::candidate_manifest_bases(entry, depot);
-    for base in candidates {
-        if let Some(src) = manifest.resource_for_variant(&base, ext, resource_key) {
-            return Some(src.to_string());
-        }
-    }
-    None
 }
 
 /// A manual asset action requested from the Settings → Assets tab, pushed to
@@ -362,15 +333,23 @@ mod tests {
             files: Vec::new(),
         };
         for (key, expected) in [
-            ("device_image", "front_ext6.png"),
-            ("image_metadata", "metadata.json"),
+            (
+                openlogi_assets::manifest::DepotResource::Front,
+                "front_ext6.png",
+            ),
+            (
+                openlogi_assets::manifest::DepotResource::Metadata,
+                "metadata.json",
+            ),
         ] {
+            let manifest = openlogi_assets::DepotManifest::load_from(&manifest).unwrap();
             assert_eq!(
-                super::pick_variant_filename(&manifest, &entry, "g513", 6, key).as_deref(),
+                super::super::images::find_variant_in_manifest(&manifest, &entry, "g513", 6, key)
+                    .as_deref(),
                 Some(expected)
             );
             assert_eq!(
-                super::pick_variant_filename(&manifest, &entry, "g513", 5, key),
+                super::super::images::find_variant_in_manifest(&manifest, &entry, "g513", 5, key),
                 None
             );
         }
@@ -397,13 +376,14 @@ mod tests {
             asset_path: "assets/pro_keyboard_ext1/".into(),
             files: Vec::new(),
         };
+        let manifest = openlogi_assets::DepotManifest::load_from(&manifest).unwrap();
         let render = |ext| {
-            super::pick_variant_filename(
+            super::super::images::find_variant_in_manifest(
                 &manifest,
                 &entry,
                 "pro_keyboard_ext1",
                 ext,
-                "device_image",
+                openlogi_assets::manifest::DepotResource::Front,
             )
         };
         assert_eq!(render(9).as_deref(), Some("front_mx.png"));
