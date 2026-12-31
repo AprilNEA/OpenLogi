@@ -37,7 +37,7 @@ use openlogi_core::microphone::{
 use openlogi_device_registry::microphone::{MicrophoneDescriptor, find_microphone};
 use tracing::info;
 
-use crate::identity::{device_stem, usb_ids_from_model_uid};
+use crate::identity::{device_stem, usb_id_from_model_uid};
 use crate::{Control, ControlValue, control_for};
 
 /// An `OSStatus`: CoreAudio's error code, `0` on success.
@@ -80,8 +80,8 @@ impl Group {
     fn read(&self) -> Microphone {
         Microphone {
             id: self.id.clone(),
-            vendor_id: self.descriptor.vendor_id,
-            product_id: self.descriptor.product_id,
+            vendor_id: self.descriptor.usb.vendor,
+            product_id: self.descriptor.usb.product,
             name: self.descriptor.name.to_owned(),
             registry_model_id: Some(self.descriptor.registry_model_id.to_owned()),
             controls: MicrophoneControls {
@@ -260,9 +260,7 @@ fn scan(
             Err(status) if status == kAudioHardwareUnknownPropertyError => continue,
             Err(status) => return Err(status),
         };
-        let Some(descriptor) = usb_ids_from_model_uid(&model)
-            .and_then(|(vendor, product)| find_microphone(vendor, product))
-        else {
+        let Some(descriptor) = usb_id_from_model_uid(&model).and_then(find_microphone) else {
             continue;
         };
         // A read that succeeds without a UID has no error status to pass on.

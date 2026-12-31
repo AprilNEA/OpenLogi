@@ -7,15 +7,13 @@
 //! (the Yeti has an input-only Consumer/Telephony collection for its mute
 //! button), but it carries no settings and is not part of this identity.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::UsbId;
 
 /// A known USB microphone identity and its static product metadata.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MicrophoneDescriptor {
-    /// USB vendor ID.
-    pub vendor_id: u16,
-    /// USB product ID.
-    pub product_id: u16,
+    /// USB vendor and product identity.
+    pub usb: UsbId,
     /// Marketed product name.
     pub name: &'static str,
     /// Model ID the openlogi-org/assets index lists for this microphone, used
@@ -30,8 +28,7 @@ impl MicrophoneDescriptor {
         registry_model_id: &'static str,
     ) -> Self {
         Self {
-            vendor_id: LOGITECH_VENDOR_ID,
-            product_id,
+            usb: UsbId::logitech(product_id),
             name,
             registry_model_id,
         }
@@ -48,34 +45,32 @@ pub const MICROPHONES: &[MicrophoneDescriptor] = &[
 
 /// Finds a microphone descriptor by its USB identity.
 #[must_use]
-pub fn find_microphone(vendor_id: u16, product_id: u16) -> Option<&'static MicrophoneDescriptor> {
-    MICROPHONES
-        .iter()
-        .find(|device| device.vendor_id == vendor_id && device.product_id == product_id)
+pub fn find_microphone(usb: UsbId) -> Option<&'static MicrophoneDescriptor> {
+    MICROPHONES.iter().find(|device| device.usb == usb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MICROPHONES, find_microphone};
-    use crate::LOGITECH_VENDOR_ID;
+    use crate::UsbId;
 
     #[test]
     fn microphone_identities_are_unique() {
         for (index, device) in MICROPHONES.iter().enumerate() {
             assert!(
-                MICROPHONES[..index].iter().all(|other| {
-                    (other.vendor_id, other.product_id) != (device.vendor_id, device.product_id)
-                }),
+                MICROPHONES[..index]
+                    .iter()
+                    .all(|other| other.usb != device.usb),
                 "duplicate microphone identity {:04x}:{:04x}",
-                device.vendor_id,
-                device.product_id
+                device.usb.vendor,
+                device.usb.product
             );
         }
     }
 
     #[test]
     fn product_id_selects_the_yeti() {
-        let yeti = find_microphone(LOGITECH_VENDOR_ID, 0x0ab7).expect("Yeti identity");
+        let yeti = find_microphone(UsbId::logitech(0x0ab7)).expect("Yeti identity");
 
         assert_eq!(yeti.name, "Yeti");
         assert_eq!(yeti.registry_model_id, "0ab7");
@@ -83,7 +78,13 @@ mod tests {
 
     #[test]
     fn lookup_requires_the_complete_identity() {
-        assert!(find_microphone(0xffff, 0x0ab7).is_none());
-        assert!(find_microphone(LOGITECH_VENDOR_ID, 0x0ab8).is_none());
+        assert!(
+            find_microphone(UsbId {
+                vendor: 0xffff,
+                product: 0x0ab7
+            })
+            .is_none()
+        );
+        assert!(find_microphone(UsbId::logitech(0x0ab8)).is_none());
     }
 }

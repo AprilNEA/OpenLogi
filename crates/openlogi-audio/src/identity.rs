@@ -7,15 +7,17 @@
 //! `LogiGamingAudio` driver, which replaces Apple's for Logitech audio devices
 //! when installed, keeps both shapes.
 
-/// The USB vendor and product ID at the end of a model UID, or `None` when the
-/// model UID does not end in two 4-digit hex fields.
-pub(crate) fn usb_ids_from_model_uid(model_uid: &str) -> Option<(u16, u16)> {
+use openlogi_device_registry::UsbId;
+
+/// The USB identity at the end of a model UID, or `None` when the model UID does
+/// not end in two 4-digit hex fields.
+pub(crate) fn usb_id_from_model_uid(model_uid: &str) -> Option<UsbId> {
     let mut fields = model_uid.rsplit(':');
     let product = hex_id(fields.next()?)?;
     let vendor = hex_id(fields.next()?)?;
     // A bare "VID:PID" carries no product name; the driver always writes one.
     fields.next()?;
-    Some((vendor, product))
+    Some(UsbId { vendor, product })
 }
 
 fn hex_id(field: &str) -> Option<u16> {
@@ -42,18 +44,20 @@ pub(crate) fn device_stem(uid: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{device_stem, usb_ids_from_model_uid};
+    use openlogi_device_registry::UsbId;
+
+    use super::{device_stem, usb_id_from_model_uid};
 
     #[test]
     fn a_usb_model_uid_yields_its_ids() {
         assert_eq!(
-            usb_ids_from_model_uid("Yeti Stereo Microphone:046D:0AB7"),
-            Some((0x046d, 0x0ab7))
+            usb_id_from_model_uid("Yeti Stereo Microphone:046D:0AB7"),
+            Some(UsbId::logitech(0x0ab7))
         );
         // A product name may itself contain colons.
         assert_eq!(
-            usb_ids_from_model_uid("Mic: Pro:046d:0aaf"),
-            Some((0x046d, 0x0aaf))
+            usb_id_from_model_uid("Mic: Pro:046d:0aaf"),
+            Some(UsbId::logitech(0x0aaf))
         );
     }
 
@@ -68,7 +72,7 @@ mod tests {
             "Yeti:GGGG:0AB7",
             "BlackHole2ch_UID",
         ] {
-            assert_eq!(usb_ids_from_model_uid(model), None, "{model:?}");
+            assert_eq!(usb_id_from_model_uid(model), None, "{model:?}");
         }
     }
 
