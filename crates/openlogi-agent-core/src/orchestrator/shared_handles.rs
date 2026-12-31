@@ -344,9 +344,16 @@ impl SharedHandles {
     ) -> Result<FnLockState, WriteError> {
         let ticket = self.write_orders.fn_lock.request(route);
         self.keyboard_device(route)
-            .run_unless_superseded(HidppOperation::WriteFnLock, &ticket, |c| async move {
-                openlogi_hid::set_fn_lock_on(&c, fn_lock).await
-            })
+            .run_in_turn(
+                HidppOperation::WriteFnLock,
+                &ticket,
+                |c| async move { openlogi_hid::set_fn_lock_on(&c, fn_lock).await },
+                |_| async {
+                    Err(WriteError::WriteSuperseded {
+                        operation: HidppOperation::WriteFnLock,
+                    })
+                },
+            )
             .await
     }
 
@@ -547,15 +554,24 @@ impl SharedHandles {
         let sensor_dpis = self.sensor_dpis.clone();
         let result = self
             .device(route)
-            .run_unless_superseded(HidppOperation::WriteDpi, &ticket, |c| async move {
-                let started = tokio::time::Instant::now();
-                sensor_dpis.write(&c, DpiTarget::Value(dpi)).await?;
-                if let Some(on) = precision.led() {
-                    show_precision_led(&c, on, started).await;
-                }
-                precision.applied(&speeds);
-                Ok(())
-            })
+            .run_in_turn(
+                HidppOperation::WriteDpi,
+                &ticket,
+                |c| async move {
+                    let started = tokio::time::Instant::now();
+                    sensor_dpis.write(&c, DpiTarget::Value(dpi)).await?;
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
+                    }
+                    precision.applied(&speeds);
+                    Ok(())
+                },
+                |_| async {
+                    Err(WriteError::WriteSuperseded {
+                        operation: HidppOperation::WriteDpi,
+                    })
+                },
+            )
             .await;
         // A rejected write leaves the mouse where it was, and a superseded
         // one where the newer write puts it, which only a reading of it can
