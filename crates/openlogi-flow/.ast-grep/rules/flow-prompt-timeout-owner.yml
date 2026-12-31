@@ -15,3 +15,20 @@ rule:
           has:
             field: name
             regex: '^prompt_timeout$'
+---
+id: flow-protocol-range-owner
+language: rust
+severity: error
+message: Validate and intersect protocol versions through negotiation::ProtocolRange.
+files:
+  - crates/openlogi-flow/src/**/*.rs
+  - crates/openlogi-agent-core/src/flow/**/*.rs
+ignores:
+  - crates/openlogi-flow/src/negotiation.rs
+rule:
+  all:
+    - kind: binary_expression
+    - any:
+        - pattern: $HELLO.proto_min == 0
+        - pattern: $HELLO.proto_min > $HELLO.proto_max
+        - pattern: $MIN == 0 || $MIN > $MAX

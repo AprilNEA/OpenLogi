@@ -26,7 +26,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{
     frame::{Envelope, FrameError, FrameKind, InboundRole, InvalidDecision},
     generated as proto,
-    negotiation::{HelloRejection, Negotiated, SendGate, negotiate},
+    negotiation::{HelloRejection, Negotiated, ProtocolRange, SendGate, negotiate},
     pairing::{PairingSession, PairingState},
     sas::{HelloDigest, PublicKey, RandomError, SessionNonce},
 };
@@ -1122,11 +1122,8 @@ fn validate_local_hello(hello: &proto::Hello, public_key: PublicKey) -> Result<(
             "session nonce must be empty; the endpoint draws one per connection",
         ));
     }
-    if hello.proto_min == 0 || hello.proto_min > hello.proto_max {
-        return Err(TransportError::InvalidLocalHello(
-            "protocol version range is invalid",
-        ));
-    }
+    ProtocolRange::try_from(hello)
+        .map_err(|_| TransportError::InvalidLocalHello("protocol version range is invalid"))?;
     Ok(())
 }
 
@@ -1299,7 +1296,7 @@ fn payload_decodes(envelope: &Envelope) -> bool {
 }
 
 impl FrameKind {
-    const fn is_pretrust(self) -> bool {
+    fn is_pretrust(self) -> bool {
         matches!(self.wire_value(), 0x0001..=0x001f)
     }
 }

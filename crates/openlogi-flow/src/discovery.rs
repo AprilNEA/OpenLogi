@@ -23,7 +23,7 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use crate::{generated as proto, sas::PublicKey};
+use crate::{generated as proto, negotiation::ProtocolRange, sas::PublicKey};
 
 /// DNS-SD service type advertised by Flow peers.
 pub const SERVICE_TYPE: &str = "_openlogi-flow._udp.local.";
@@ -193,39 +193,18 @@ impl CandidateSource for ManualCandidateSource {
 pub struct MdnsRecord {
     /// Advertised machine identity.
     pub public_key: PublicKey,
-    /// Lowest protocol version the peer can receive.
-    pub proto_min: u32,
-    /// Highest protocol version the peer can receive.
-    pub proto_max: u32,
+    /// Protocol versions the peer can receive.
+    pub protocols: ProtocolRange,
 }
 
 impl MdnsRecord {
-    /// Creates and validates a record.
-    pub fn new(
-        public_key: PublicKey,
-        proto_min: u32,
-        proto_max: u32,
-    ) -> Result<Self, DiscoveryError> {
-        if proto_min == 0 || proto_min > proto_max {
-            return Err(DiscoveryError::InvalidProtocolRange {
-                proto_min,
-                proto_max,
-            });
-        }
-        Ok(Self {
-            public_key,
-            proto_min,
-            proto_max,
-        })
-    }
-
     /// Encodes this record into canonical DNS-SD TXT key/value pairs.
     #[must_use]
     pub fn properties(self) -> HashMap<String, String> {
         HashMap::from([
             (TXT_PUBLIC_KEY.to_owned(), public_key_hex(self.public_key)),
-            (TXT_PROTO_MIN.to_owned(), self.proto_min.to_string()),
-            (TXT_PROTO_MAX.to_owned(), self.proto_max.to_string()),
+            (TXT_PROTO_MIN.to_owned(), self.protocols.min().to_string()),
+            (TXT_PROTO_MAX.to_owned(), self.protocols.max().to_string()),
         ])
     }
 
@@ -254,11 +233,10 @@ impl MdnsRecord {
         let proto_max = proto_max
             .parse()
             .map_err(|_| DiscoveryError::InvalidTxtProperty(TXT_PROTO_MAX))?;
-        Self::new(public_key, proto_min, proto_max)
-    }
-
-    fn overlaps(self, local_min: u32, local_max: u32) -> bool {
-        self.proto_max.min(local_max) >= self.proto_min.max(local_min)
+        Ok(Self {
+            public_key,
+            protocols: ProtocolRange::new(proto_min, proto_max)?,
+        })
     }
 }
 
@@ -341,13 +319,7 @@ impl fmt::Debug for PairingBrowser {
 
 impl PairingBrowser {
     /// Starts browsing for compatible machines with pairing open.
-    pub fn browse(local_min: u32, local_max: u32) -> Result<Self, DiscoveryError> {
-        if local_min == 0 || local_min > local_max {
-            return Err(DiscoveryError::InvalidProtocolRange {
-                proto_min: local_min,
-                proto_max: local_max,
-            });
-        }
+    pub fn browse(protocols: ProtocolRange) -> Result<Self, DiscoveryError> {
         let daemon = ServiceDaemon::new()?;
         let receiver = daemon.browse(PAIRING_SERVICE_TYPE)?;
         let (sender, candidates) = watch::channel(Vec::new());
@@ -361,7 +333,7 @@ impl PairingBrowser {
                             .ok()
                             .filter(|advert| {
                                 service.get_port() != 0
-                                    && advert.record.overlaps(local_min, local_max)
+                                    && advert.record.protocols.highest_common(protocols).is_some()
                             })
                             .map(|advert| PairingCandidate {
                                 advert,
@@ -520,13 +492,7 @@ impl fmt::Debug for MdnsCandidateSource {
 
 impl MdnsCandidateSource {
     /// Starts browsing for compatible Flow services.
-    pub fn browse(local_min: u32, local_max: u32) -> Result<Self, DiscoveryError> {
-        if local_min == 0 || local_min > local_max {
-            return Err(DiscoveryError::InvalidProtocolRange {
-                proto_min: local_min,
-                proto_max: local_max,
-            });
-        }
+    pub fn browse(protocols: ProtocolRange) -> Result<Self, DiscoveryError> {
         let daemon = ServiceDaemon::new()?;
         let receiver = daemon.browse(SERVICE_TYPE)?;
         let services = Arc::new(RwLock::new(BTreeMap::new()));
@@ -535,7 +501,7 @@ impl MdnsCandidateSource {
             while let Ok(event) = receiver.recv_async().await {
                 match event {
                     ServiceEvent::ServiceResolved(service) => {
-                        update_resolved_service(&browser_services, &service, local_min, local_max);
+                        update_resolved_service(&browser_services, &service, protocols);
                     }
                     ServiceEvent::ServiceRemoved(_, fullname) => {
                         if let Ok(mut services) = browser_services.write() {
@@ -601,13 +567,8 @@ pub enum DiscoveryError {
     #[error("invalid manual address {0}")]
     InvalidManualAddress(String),
     /// An advertised protocol range is malformed.
-    #[error("invalid protocol range {proto_min}..={proto_max}")]
-    InvalidProtocolRange {
-        /// Advertised lower bound.
-        proto_min: u32,
-        /// Advertised upper bound.
-        proto_max: u32,
-    },
+    #[error(transparent)]
+    InvalidProtocolRange(#[from] crate::negotiation::InvalidProtocolRange),
     /// A required TXT property is absent.
     #[error("mDNS TXT record is missing {0}")]
     MissingTxtProperty(&'static str),
@@ -679,8 +640,7 @@ async fn resolve_manual_address(
 fn update_resolved_service(
     services: &RwLock<BTreeMap<String, DiscoveredService>>,
     service: &mdns_sd::ResolvedService,
-    local_min: u32,
-    local_max: u32,
+    protocols: ProtocolRange,
 ) {
     let Ok(mut services) = services.write() else {
         return;
@@ -689,7 +649,7 @@ fn update_resolved_service(
     let Ok(record) = MdnsRecord::from_txt(service.get_properties()) else {
         return;
     };
-    if service.get_port() == 0 || !record.overlaps(local_min, local_max) {
+    if service.get_port() == 0 || record.protocols.highest_common(protocols).is_none() {
         return;
     }
     let addresses = resolved_addresses(service);
@@ -799,7 +759,10 @@ mod tests {
 
     #[test]
     fn mdns_record_round_trips_canonical_txt_properties() {
-        let record = MdnsRecord::new(PublicKey::new([0xab; 32]), 1, 3).unwrap();
+        let record = MdnsRecord {
+            public_key: PublicKey::new([0xab; 32]),
+            protocols: ProtocolRange::new(1, 3).unwrap(),
+        };
         let properties = record.properties();
         assert_eq!(properties[TXT_PUBLIC_KEY], "ab".repeat(32));
         let parse = |properties| {
@@ -826,9 +789,15 @@ mod tests {
 
     #[test]
     fn protocol_overlap_filters_disjoint_records() {
-        let record = MdnsRecord::new(PublicKey::new([1; 32]), 2, 4).unwrap();
-        assert!(record.overlaps(1, 2));
-        assert!(!record.overlaps(5, 6));
+        let protocols = ProtocolRange::new(2, 4).unwrap();
+        assert_eq!(
+            protocols.highest_common(ProtocolRange::new(1, 2).unwrap()),
+            Some(2)
+        );
+        assert_eq!(
+            protocols.highest_common(ProtocolRange::new(5, 6).unwrap()),
+            None
+        );
     }
 
     /// A long multi-byte name is cut at a character boundary that fits one TXT
@@ -836,7 +805,10 @@ mod tests {
     #[test]
     fn pairing_advert_round_trips_through_its_txt_record() {
         let advert = PairingAdvert {
-            record: MdnsRecord::new(PublicKey::new([0xab; 32]), 1, 1).unwrap(),
+            record: MdnsRecord {
+                public_key: PublicKey::new([0xab; 32]),
+                protocols: crate::negotiation::PROTOCOL_RANGE,
+            },
             machine_name: "客厅".repeat(40),
             platform: proto::Platform::LinuxWayland,
         };
@@ -858,7 +830,10 @@ mod tests {
     #[test]
     fn mdns_cache_evicts_oldest_service_at_capacity() {
         let now = Instant::now();
-        let record = MdnsRecord::new(PublicKey::new([1; 32]), 1, 1).unwrap();
+        let record = MdnsRecord {
+            public_key: PublicKey::new([1; 32]),
+            protocols: crate::negotiation::PROTOCOL_RANGE,
+        };
         let mut services = BTreeMap::new();
         for index in 0..MAX_MDNS_SERVICES {
             insert_discovered_service(
@@ -969,9 +944,15 @@ mod tests {
     #[ignore = "requires multicast-capable host networking"]
     async fn live_mdns_round_trip() {
         let key = PublicKey::new([0x42; 32]);
-        let source = MdnsCandidateSource::browse(1, 1).unwrap();
-        let _advertiser =
-            MdnsAdvertiser::start(MdnsRecord::new(key, 1, 1).unwrap(), 42_424).unwrap();
+        let source = MdnsCandidateSource::browse(crate::negotiation::PROTOCOL_RANGE).unwrap();
+        let _advertiser = MdnsAdvertiser::start(
+            MdnsRecord {
+                public_key: key,
+                protocols: crate::negotiation::PROTOCOL_RANGE,
+            },
+            42_424,
+        )
+        .unwrap();
 
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {

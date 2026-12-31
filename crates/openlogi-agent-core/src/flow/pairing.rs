@@ -37,7 +37,7 @@ use openlogi_flow::discovery::{
 };
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
-use openlogi_flow::negotiation::{PROTOCOL_MAX, PROTOCOL_MIN};
+use openlogi_flow::negotiation::PROTOCOL_RANGE;
 use openlogi_flow::pairing::{
     PairingAbortReason, PairingError, PairingSession, PairingState, PersistPeerKeyError,
     prompt_timeout,
@@ -1307,7 +1307,10 @@ fn bind_pairing(
 
 fn advertise(local_key: PublicKey, port: u16) -> Option<MdnsAdvertiser> {
     let advert = PairingAdvert {
-        record: MdnsRecord::new(local_key, PROTOCOL_MIN, PROTOCOL_MAX).ok()?,
+        record: MdnsRecord {
+            public_key: local_key,
+            protocols: PROTOCOL_RANGE,
+        },
         machine_name: machine_name(),
         platform: platform(),
     };
@@ -1319,7 +1322,7 @@ fn advertise(local_key: PublicKey, port: u16) -> Option<MdnsAdvertiser> {
 }
 
 fn browse() -> Option<PairingBrowser> {
-    PairingBrowser::browse(PROTOCOL_MIN, PROTOCOL_MAX)
+    PairingBrowser::browse(PROTOCOL_RANGE)
         .inspect_err(|error| {
             warn!(%error, "Flow pairing cannot browse; pairing by address still works");
         })

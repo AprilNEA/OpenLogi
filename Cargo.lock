@@ -6617,6 +6617,7 @@ dependencies = [
  "buffa-build",
  "hkdf 0.12.4",
  "mdns-sd",
+ "num_enum",
  "protox",
  "quinn",
  "rcgen",
