@@ -12,7 +12,7 @@ use super::{
     Camera, Capabilities, DeviceIdentity, DeviceKind, DeviceModelInfo, DeviceRecord,
     DeviceTransports, Link, Presence, adopt_transient_record, append_offline_known,
     build_device_list, direct_key_prefix, effective_kind, fold_by_inventory_key, offline_record,
-    pick_initial_device,
+    saved_device_index,
 };
 use crate::state::inventory::adopt_routes;
 use openlogi_core::hid::{DeviceRoute, Dpi, ReceiverBrand};
@@ -610,11 +610,11 @@ fn persisted_selection_does_not_target_transient_identity() {
     let list = vec![stable, transient];
 
     assert_eq!(
-        pick_initial_device(
+        saved_device_index(
             &list,
-            Some(&ConfigKey::legacy_model("direct:046d:b023:unit:00000000"))
+            &ConfigKey::legacy_model("direct:046d:b023:unit:00000000")
         ),
-        0
+        None
     );
 }
 

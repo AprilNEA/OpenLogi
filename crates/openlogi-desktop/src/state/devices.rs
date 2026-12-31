@@ -1128,13 +1128,9 @@ fn effective_kind(hid_kind: DeviceKind, asset_kind: Option<DeviceKind>) -> Devic
     asset_kind
 }
 
-pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&ConfigKey>) -> usize {
-    saved
-        .and_then(|key| {
-            list.iter()
-                .position(|record| record.is_persistent() && &record.config_key == key)
-        })
-        .unwrap_or(0)
+pub(super) fn saved_device_index(list: &[DeviceRecord], saved: &ConfigKey) -> Option<usize> {
+    list.iter()
+        .position(|record| record.persistent_config_key() == Some(saved))
 }
 
 #[cfg(test)]

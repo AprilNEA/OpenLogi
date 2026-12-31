@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use openlogi_core::hid::{DeviceRoute, ReceiverProtocol};
 
 use super::device_session::{DeviceSession, ObservedConnection};
-use super::devices::{DeviceRecord, pick_initial_device};
+use super::devices::{DeviceRecord, saved_device_index};
 use openlogi_core::config::ConfigKey;
 
 /// Keeps the active index valid.
@@ -58,14 +58,12 @@ impl DeviceStore {
     /// stack and the camera scan each report on their own time, so the `saved`
     /// device takes the selection the first time it is listed, and only then.
     pub(super) fn refresh(&mut self, records: Vec<DeviceRecord>, saved: Option<&ConfigKey>) {
-        let initial = pick_initial_device(&records, saved);
-        let saved_is_listed = records
-            .get(initial)
-            .and_then(DeviceRecord::persistent_config_key)
-            .is_some_and(|key| Some(key) == saved);
-        let selected = if self.awaiting_saved && saved_is_listed {
+        let restored = saved
+            .filter(|_| self.awaiting_saved)
+            .and_then(|key| saved_device_index(&records, key));
+        let selected = if let Some(index) = restored {
             self.awaiting_saved = false;
-            initial
+            index
         } else {
             self.current()
                 .map(DeviceRecord::inventory_key)
