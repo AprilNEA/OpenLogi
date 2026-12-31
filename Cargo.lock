@@ -6736,13 +6736,17 @@ dependencies = [
  "objc2-io-kit",
  "opener",
  "openlogi-core",
+ "rustix 1.1.4",
  "serde",
  "shellexpand",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
  "windows 0.62.2",
  "windows-sys 0.61.2",
+ "x11rb",
+ "xkbcommon 0.9.0",
  "zbus 5.19.2",
 ]
 

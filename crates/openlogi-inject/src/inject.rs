@@ -12,9 +12,11 @@ use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use openlogi_core::binding::KeyboardUsage;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use openlogi_core::binding::{KeyboardUsage, Modifiers};
+use openlogi_core::binding::Modifiers;
+use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
 use openlogi_core::scroll::ScrollDelta;
@@ -79,8 +81,16 @@ enum HeldKey {
     Control,
     Shift,
     Alt,
-    Key(KeyboardUsage),
+    Key(PressedKey),
 }
+
+/// On Linux the user's keyboard layout decides which key a usage presses, and
+/// two usages can share one: QWERTZ has `7` and `/` on the same key. A hold owns
+/// the key itself there, so the first of two such holds to end leaves it down.
+#[cfg(target_os = "linux")]
+type PressedKey = evdev::KeyCode;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+type PressedKey = KeyboardUsage;
 
 /// Ungated even though [`HeldKey`] is not: `hold_transition` and
 /// [`HeldChord`] name this type on every target, and a platform without a
@@ -91,28 +101,53 @@ enum HeldKey {
     expect(dead_code, reason = "only a synthesis backend reads the hold")
 )]
 enum HeldChordKind {
+    #[cfg(not(target_os = "linux"))]
     Chord(KeyCombo, HeldKeys),
+    /// Resolved under the keyboard layout of the press, so a layout switched
+    /// during the hold releases the keys that went down.
+    #[cfg(target_os = "linux")]
+    Chord {
+        held: Vec<HeldKey>,
+        tap: Option<HeldKey>,
+    },
     Modifiers(BareModifiers),
+}
+
+impl HeldChordKind {
+    fn chord(combo: &KeyCombo, keys: HeldKeys) -> Self {
+        cfg_select! {
+            target_os = "linux" => { linux::held_chord(combo, keys, &linux::INJECTOR_LAYOUT) }
+            _ => { Self::Chord(combo.clone(), keys) }
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldChordKind {
     fn held_keys(&self) -> Vec<HeldKey> {
         match self {
+            #[cfg(not(target_os = "linux"))]
             Self::Chord(combo, keys) => held_keys(combo, *keys),
+            #[cfg(target_os = "linux")]
+            Self::Chord { held, .. } => held.clone(),
             Self::Modifiers(mods) => held_keys_for_modifiers(mods.modifiers()),
         }
     }
 
     fn tapped_key(&self) -> Option<HeldKey> {
         match self {
+            #[cfg(not(target_os = "linux"))]
             Self::Chord(combo, HeldKeys::ModifiersOnly) => Some(HeldKey::key(combo.key())),
-            Self::Chord(_, HeldKeys::WholeChord) | Self::Modifiers(_) => None,
+            #[cfg(not(target_os = "linux"))]
+            Self::Chord(_, HeldKeys::WholeChord) => None,
+            #[cfg(target_os = "linux")]
+            Self::Chord { tap, .. } => *tap,
+            Self::Modifiers(_) => None,
         }
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl HeldKey {
     /// A usage the platform presses as another key shares that key's owner, as Cmd
     /// shares Control's on Linux and Windows: macOS presses F13 for Print Screen.
@@ -261,11 +296,6 @@ impl HeldOutput {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn owns(&self, key: HeldKey) -> bool {
-        self.owners.contains_key(&key)
-    }
-
     #[cfg(target_os = "macos")]
     fn modifiers(&self) -> HeldModifiers {
         let mut modifiers = HeldModifiers::default();
@@ -285,7 +315,7 @@ impl HeldOutput {
 static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
     LazyLock::new(|| Mutex::new(HeldOutput::default()));
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
     let mut keys = held_keys_for_modifiers(combo.modifiers());
     if held == HeldKeys::WholeChord {
@@ -509,7 +539,7 @@ impl HeldChord {
     /// A replacement is a fresh hold of `combo`, so a [`HeldKeys::ModifiersOnly`]
     /// replacement taps its ordinary key the same way the original press did.
     pub fn replace(&mut self, combo: &KeyCombo, keys: HeldKeys) {
-        let old = std::mem::replace(&mut self.kind, HeldChordKind::Chord(combo.clone(), keys));
+        let old = std::mem::replace(&mut self.kind, HeldChordKind::chord(combo, keys));
         hold_transition(Some(&old), Some(&self.kind));
     }
 
@@ -533,7 +563,7 @@ pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
     // Construct the owner before posting the edge so unwinding from the
     // platform backend still balances any ownership transition it completed.
     let held = HeldChord {
-        kind: HeldChordKind::Chord(combo.clone(), keys),
+        kind: HeldChordKind::chord(combo, keys),
     };
     hold_transition(None, Some(&held.kind));
     held
@@ -1387,14 +1417,48 @@ mod tests {
         label.parse().expect("test shortcut must be valid")
     }
 
+    /// A session without a keymap: every key keeps its US position.
+    #[cfg(target_os = "linux")]
+    pub(super) struct NoLayout;
+
+    #[cfg(target_os = "linux")]
+    impl super::linux::LayoutLookup for NoLayout {
+        fn layout_key(
+            &self,
+            _: char,
+        ) -> Result<Option<super::linux::LayoutKey>, super::linux::LayoutUnknown> {
+            Ok(None)
+        }
+    }
+
+    /// The ordinary key of `combo` as a hold owns it.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    fn ordinary_key(combo: &KeyCombo) -> HeldKey {
+        cfg_select! {
+            target_os = "linux" => {
+                tapping(combo).tapped_key().expect("the test key must be mapped")
+            }
+            _ => { HeldKey::Key(combo.key()) }
+        }
+    }
+
+    /// A chord that does not depend on the layout of the machine under test.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(super) fn held_chord(combo: &KeyCombo, keys: HeldKeys) -> HeldChordKind {
+        cfg_select! {
+            target_os = "linux" => { super::linux::held_chord(combo, keys, &NoLayout) }
+            _ => { HeldChordKind::Chord(combo.clone(), keys) }
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn whole(combo: &KeyCombo) -> HeldChordKind {
-        HeldChordKind::Chord(combo.clone(), HeldKeys::WholeChord)
+        held_chord(combo, HeldKeys::WholeChord)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     fn tapping(combo: &KeyCombo) -> HeldChordKind {
-        HeldChordKind::Chord(combo.clone(), HeldKeys::ModifiersOnly)
+        held_chord(combo, HeldKeys::ModifiersOnly)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -1413,7 +1477,7 @@ mod tests {
             output.transition(None, Some(&whole(&control_a))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Control, HeldKey::Key(control_a.key())],
+                down: vec![HeldKey::Control, ordinary_key(&control_a)],
                 tap: None,
             }
         );
@@ -1421,14 +1485,14 @@ mod tests {
             output.transition(None, Some(&whole(&control_b))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Key(control_b.key())],
+                down: vec![ordinary_key(&control_b)],
                 tap: None,
             }
         );
         assert_eq!(
             output.transition(Some(&whole(&control_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Key(control_a.key())],
+                up: vec![ordinary_key(&control_a)],
                 down: vec![],
                 tap: None,
             }
@@ -1436,7 +1500,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&control_b)), None),
             HoldTransition {
-                up: vec![HeldKey::Control, HeldKey::Key(control_b.key())],
+                up: vec![HeldKey::Control, ordinary_key(&control_b)],
                 down: vec![],
                 tap: None,
             }
@@ -1455,7 +1519,7 @@ mod tests {
             output.transition(None, Some(&whole(&print_screen))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Key(f13.key())],
+                down: vec![ordinary_key(&f13)],
                 tap: None,
             }
         );
@@ -1470,7 +1534,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&f13)), None),
             HoldTransition {
-                up: vec![HeldKey::Key(f13.key())],
+                up: vec![ordinary_key(&f13)],
                 down: vec![],
                 tap: None,
             }
@@ -1489,14 +1553,14 @@ mod tests {
             output.transition(None, Some(&whole(&control_b))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Key(control_b.key())],
+                down: vec![ordinary_key(&control_b)],
                 tap: None,
             }
         );
         assert_eq!(
             output.transition(Some(&whole(&command_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Key(command_a.key())],
+                up: vec![ordinary_key(&command_a)],
                 down: vec![],
                 tap: None,
             }
@@ -1515,14 +1579,14 @@ mod tests {
             output.transition(None, Some(&whole(&control_b))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Control, HeldKey::Key(control_b.key())],
+                down: vec![HeldKey::Control, ordinary_key(&control_b)],
                 tap: None,
             }
         );
         assert_eq!(
             output.transition(Some(&whole(&command_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Command, HeldKey::Key(command_a.key())],
+                up: vec![HeldKey::Command, ordinary_key(&command_a)],
                 down: vec![],
                 tap: None,
             }
@@ -1540,7 +1604,7 @@ mod tests {
             output.transition(None, Some(&whole(&super_a))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Command, HeldKey::Key(super_a.key())],
+                down: vec![HeldKey::Command, ordinary_key(&super_a)],
                 tap: None,
             }
         );
@@ -1548,14 +1612,14 @@ mod tests {
             output.transition(None, Some(&whole(&command_b))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Key(command_b.key())],
+                down: vec![ordinary_key(&command_b)],
                 tap: None,
             }
         );
         assert_eq!(
             output.transition(Some(&whole(&super_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Key(super_a.key())],
+                up: vec![ordinary_key(&super_a)],
                 down: vec![],
                 tap: None,
             }
@@ -1563,7 +1627,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&command_b)), None),
             HoldTransition {
-                up: vec![HeldKey::Command, HeldKey::Key(command_b.key())],
+                up: vec![HeldKey::Command, ordinary_key(&command_b)],
                 down: vec![],
                 tap: None,
             }
@@ -1576,7 +1640,7 @@ mod tests {
         let chord = combo("Cmd+Super+A");
         assert_eq!(
             super::held_keys(&chord, HeldKeys::WholeChord),
-            vec![HeldKey::Command, HeldKey::Key(chord.key())]
+            vec![HeldKey::Command, ordinary_key(&chord)]
         );
     }
 
@@ -1591,7 +1655,7 @@ mod tests {
             output.transition(None, Some(&whole(&super_a))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Super, HeldKey::Key(super_a.key())],
+                down: vec![HeldKey::Super, ordinary_key(&super_a)],
                 tap: None,
             }
         );
@@ -1599,14 +1663,14 @@ mod tests {
             output.transition(None, Some(&whole(&command_b))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Control, HeldKey::Key(command_b.key())],
+                down: vec![HeldKey::Control, ordinary_key(&command_b)],
                 tap: None,
             }
         );
         assert_eq!(
             output.transition(Some(&whole(&super_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Super, HeldKey::Key(super_a.key())],
+                up: vec![HeldKey::Super, ordinary_key(&super_a)],
                 down: vec![],
                 tap: None,
             }
@@ -1625,14 +1689,14 @@ mod tests {
             output.transition(None, Some(&whole(&command_b))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Key(command_b.key())],
+                down: vec![ordinary_key(&command_b)],
                 tap: None,
             }
         );
         assert_eq!(
             output.transition(Some(&whole(&command_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Key(command_a.key())],
+                up: vec![ordinary_key(&command_a)],
                 down: vec![],
                 tap: None,
             }
@@ -1640,7 +1704,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&command_b)), None),
             HoldTransition {
-                up: vec![HeldKey::Command, HeldKey::Key(command_b.key())],
+                up: vec![HeldKey::Command, ordinary_key(&command_b)],
                 down: vec![],
                 tap: None,
             }
@@ -1660,7 +1724,7 @@ mod tests {
             HoldTransition {
                 up: vec![],
                 down: vec![HeldKey::Control],
-                tap: Some(HeldKey::Key(control_tab.key())),
+                tap: Some(ordinary_key(&control_tab)),
             }
         );
         assert_eq!(
@@ -1683,7 +1747,7 @@ mod tests {
             output.transition(None, Some(&whole(&control_tab))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Control, HeldKey::Key(control_tab.key())],
+                down: vec![HeldKey::Control, ordinary_key(&control_tab)],
                 tap: None,
             }
         );
@@ -1696,7 +1760,7 @@ mod tests {
     fn a_modifiers_only_hold_skips_its_tap_while_another_hold_owns_the_key() {
         let shift_tab = combo("Shift+Tab");
         let alt_tab = combo("Alt+Tab");
-        let tab = HeldKey::Key(alt_tab.key());
+        let tab = ordinary_key(&alt_tab);
         let mut output = HeldOutput::default();
 
         output.transition(None, Some(&whole(&shift_tab)));
@@ -1741,7 +1805,7 @@ mod tests {
     fn a_modifiers_only_hold_never_blocks_another_hold_of_the_same_key() {
         let alt_tab = combo("Alt+Tab");
         let shift_tab = combo("Shift+Tab");
-        let tab = HeldKey::Key(alt_tab.key());
+        let tab = ordinary_key(&alt_tab);
         let mut output = HeldOutput::default();
 
         output.transition(None, Some(&tapping(&alt_tab)));
@@ -1778,7 +1842,7 @@ mod tests {
     fn replacing_a_whole_chord_hold_frees_the_key_for_the_tap() {
         let shift_tab = combo("Shift+Tab");
         let alt_tab = combo("Alt+Tab");
-        let tab = HeldKey::Key(alt_tab.key());
+        let tab = ordinary_key(&alt_tab);
         let mut output = HeldOutput::default();
 
         output.transition(None, Some(&whole(&shift_tab)));
@@ -1803,8 +1867,8 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&old)), Some(&whole(&new))),
             HoldTransition {
-                up: vec![HeldKey::Key(old.key())],
-                down: vec![HeldKey::Key(new.key())],
+                up: vec![ordinary_key(&old)],
+                down: vec![ordinary_key(&new)],
                 tap: None,
             }
         );
@@ -1816,7 +1880,7 @@ mod tests {
     #[test]
     fn a_hold_leaves_a_modifier_already_down_out_of_both_edges() {
         let chord = combo("Ctrl+Shift+Tab");
-        let tab = HeldKey::Key(chord.key());
+        let tab = ordinary_key(&chord);
         let mut output = HeldOutput::default();
 
         assert_eq!(
@@ -1863,8 +1927,8 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&control_a)), Some(&whole(&control_b))),
             HoldTransition {
-                up: vec![HeldKey::Key(control_a.key())],
-                down: vec![HeldKey::Key(control_b.key())],
+                up: vec![ordinary_key(&control_a)],
+                down: vec![ordinary_key(&control_b)],
                 tap: None,
             },
             "a replacement keeps the Ctrl it never pressed unpressed"
@@ -1872,7 +1936,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&control_b)), None),
             HoldTransition {
-                up: vec![HeldKey::Key(control_b.key())],
+                up: vec![ordinary_key(&control_b)],
                 down: vec![],
                 tap: None,
             }
@@ -1901,7 +1965,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&control_b)), None),
             HoldTransition {
-                up: vec![HeldKey::Control, HeldKey::Key(control_b.key())],
+                up: vec![HeldKey::Control, ordinary_key(&control_b)],
                 down: vec![],
                 tap: None,
             }
@@ -1980,7 +2044,7 @@ mod tests {
             output.transition(None, Some(&whole(&control_a))),
             HoldTransition {
                 up: vec![],
-                down: vec![HeldKey::Control, HeldKey::Key(control_a.key())],
+                down: vec![HeldKey::Control, ordinary_key(&control_a)],
                 tap: None,
             }
         );
@@ -2006,7 +2070,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&control_a)), None),
             HoldTransition {
-                up: vec![HeldKey::Control, HeldKey::Key(control_a.key())],
+                up: vec![HeldKey::Control, ordinary_key(&control_a)],
                 down: vec![],
                 tap: None,
             }
@@ -2023,7 +2087,7 @@ mod tests {
         assert_eq!(
             output.transition(Some(&whole(&control_a)), Some(&bare("Ctrl"))),
             HoldTransition {
-                up: vec![HeldKey::Key(control_a.key())],
+                up: vec![ordinary_key(&control_a)],
                 down: vec![],
                 tap: None,
             }
@@ -2050,7 +2114,7 @@ mod tests {
             HoldTransition {
                 up: vec![],
                 down: vec![],
-                tap: Some(HeldKey::Key(alt_tab.key())),
+                tap: Some(ordinary_key(&alt_tab)),
             }
         );
     }
