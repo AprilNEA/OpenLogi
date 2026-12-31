@@ -135,9 +135,10 @@ async fn bolt_host(
     let receiver_access = hardware.receiver_access.clone();
     let (inventory, snapshot) = watch::channel(listed);
     let observable = Arc::new(ObservableState::new("test".to_owned()));
+    let config = Arc::new(FlowConfig::try_from(parts).unwrap());
     let runtime = FlowRuntime::start_on(
         FlowStart {
-            config: Arc::new(FlowConfig::try_from(parts).unwrap()),
+            config: Arc::clone(&config),
             inventory: snapshot,
             observable: Arc::clone(&observable),
             hardware,
@@ -152,6 +153,7 @@ async fn bolt_host(
     .expect("start the Bolt host");
     Host {
         runtime,
+        config,
         inventory,
         observable,
         receiver_access,
@@ -225,8 +227,12 @@ impl Pair {
 }
 
 async fn cross(host: &Host) {
+    cross_at(host, EdgeSide::Right).await;
+}
+
+async fn cross_at(host: &Host, side: EdgeSide) {
     let crossing = EdgeCrossing {
-        side: EdgeSide::Right,
+        side,
         t: 0.5,
         velocity: Velocity { x: 300.0, y: 0.0 },
     };
@@ -286,6 +292,51 @@ async fn bolt_round_trip_with_both_inventories_still_online() {
     // Flow had no offline-to-online inventory transition on either host.
     assert!(pair.left.inventory.borrow()[0].online && pair.right.inventory.borrow()[0].online);
     pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// The user moves the other computer to the left side and hands over only the
+/// mouse from now on. Both apply to the next crossing, on the connection that is
+/// already there.
+#[tokio::test]
+async fn an_edited_layout_and_device_list_apply_without_reconnecting() {
+    let mut pair = Pair::start().await;
+    let mut parts = (*pair.left.config).clone().into_parts();
+    parts.layout[0].edge = FlowEdge::Left;
+    parts.devices.retain(|device| *device.key() == key(MOUSE));
+    pair.left
+        .runtime
+        .reconfigure(Arc::new(FlowConfig::try_from(parts).unwrap()));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
+
+    cross(&pair.left).await;
+    pair.assert_no_switch().await;
+    cross_at(&pair.left, EdgeSide::Left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+/// The user takes the mouse out of Flow on the computer it is on its way to. It
+/// was accepted, so it still arrives, and the other computer hears of it.
+#[tokio::test]
+async fn a_mouse_taken_out_of_flow_while_it_crosses_still_arrives() {
+    let mut pair = Pair::start().await;
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+
+    let mut parts = (*pair.right.config).clone().into_parts();
+    parts.devices.retain(|device| *device.key() != key(MOUSE));
+    pair.right
+        .runtime
+        .reconfigure(Arc::new(FlowConfig::try_from(parts).unwrap()));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+    // The edit applies once the mouse arrived.
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, false).await;
     pair.stop().await;
 }
 

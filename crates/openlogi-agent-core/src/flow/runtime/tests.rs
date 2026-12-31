@@ -97,6 +97,7 @@ async fn wait_for_link(observable: &ObservableState, state: FlowLinkState) {
 
 struct Host {
     runtime: FlowRuntime,
+    config: Arc<FlowConfig>,
     inventory: watch::Sender<Arc<[InventoryDevice]>>,
     observable: Arc<ObservableState>,
     receiver_access: ReceiverAccess,
@@ -117,14 +118,14 @@ impl Host {
         )
         .into_parts();
         parts.peers[0].addresses = peer_address.iter().map(ToString::to_string).collect();
-        let config = FlowConfig::try_from(parts).expect("valid Flow config");
+        let config = Arc::new(FlowConfig::try_from(parts).expect("valid Flow config"));
         let (inventory_tx, inventory_rx) = watch::channel(inventory(online));
         let observable = Arc::new(ObservableState::new("test".to_owned()));
         let (device_io, hardware) = no_hardware();
         let receiver_access = hardware.receiver_access.clone();
         let runtime = FlowRuntime::start_on(
             FlowStart {
-                config: Arc::new(config),
+                config: Arc::clone(&config),
                 inventory: inventory_rx,
                 observable: Arc::clone(&observable),
                 hardware,
@@ -141,6 +142,7 @@ impl Host {
         .expect("start the runtime");
         Self {
             runtime,
+            config,
             inventory: inventory_tx,
             observable,
             receiver_access,

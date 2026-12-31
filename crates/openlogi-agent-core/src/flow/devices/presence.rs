@@ -134,6 +134,14 @@ impl Presence {
             )
     }
 
+    /// Applies from the next inventory on. Forgets where a device was that is not
+    /// part of Flow any more: its next move would go unseen.
+    pub(crate) fn set_config(&mut self, config: Arc<FlowConfig>) {
+        self.sightings
+            .retain(|key, _| config.devices().iter().any(|device| device.key() == key));
+        self.config = config;
+    }
+
     /// A device that connects here is held here, whatever a peer said before.
     pub(crate) fn inventory_changed(&mut self, inventory: &[InventoryDevice]) {
         let joined = LocalDevices::join(&self.config, inventory);
