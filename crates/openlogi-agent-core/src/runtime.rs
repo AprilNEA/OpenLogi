@@ -49,6 +49,41 @@ fn receive_command<T>(
     )
 }
 
+/// Bounds graceful exit when a native output handler stops returning.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+
+struct ShutdownRequest {
+    done: mpsc::SyncSender<()>,
+}
+
+fn stop_worker(
+    worker: &mut Option<std::thread::JoinHandle<()>>,
+    timeout: Duration,
+    label: &str,
+    request: impl FnOnce(ShutdownRequest) -> bool,
+    wake: impl FnOnce(),
+) -> bool {
+    let Some(worker) = worker.take() else {
+        return true;
+    };
+    let (done, wait) = mpsc::sync_channel(0);
+    if !request(ShutdownRequest { done }) {
+        let _ = worker.join();
+        return false;
+    }
+    // Publish shutdown before waking an idle worker, or it could block again.
+    wake();
+    if wait.recv_timeout(timeout).is_err() {
+        warn!(label, "worker did not shut down before the deadline");
+        return false;
+    }
+    if worker.join().is_err() {
+        warn!(label, "worker panicked during shutdown");
+        return false;
+    }
+    true
+}
+
 /// Which way a keypad page action turns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageTurn {
@@ -163,53 +198,27 @@ fn holds_output(action: &Action) -> bool {
         || matches!(action.effect(), Effect::Click(_))
 }
 
-impl HeldOutput {
-    fn replace(
-        &mut self,
-        combo: &openlogi_core::binding::KeyCombo,
-        keys: openlogi_core::binding::HeldKeys,
-    ) {
-        match self {
-            Self::Chord(chord) => chord.replace(combo, keys),
-            held @ Self::Mouse(_) => {
-                *held = Self::Chord(openlogi_inject::press_hold(combo, keys));
-            }
-        }
-    }
-
-    fn replace_modifier(&mut self, mods: openlogi_core::binding::BareModifiers) {
-        match self {
-            Self::Chord(chord) => chord.replace_modifier(mods),
-            held @ Self::Mouse(_) => {
-                *held = Self::Chord(openlogi_inject::press_hold_modifier(mods));
-            }
-        }
-    }
-}
-
 impl HeldShortcuts {
     fn start(&mut self, press: &PressToken, action: &Action) -> bool {
         if let Some(mods) = action.held_modifier() {
-            match self.by_press.entry(press.clone()) {
-                std::collections::hash_map::Entry::Occupied(mut held) => {
-                    held.get_mut().replace_modifier(mods);
-                }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(HeldOutput::Chord(openlogi_inject::press_hold_modifier(
-                        mods,
-                    )));
-                }
+            if let Some(HeldOutput::Chord(chord)) = self.by_press.get_mut(press) {
+                chord.replace_modifier(mods);
+            } else {
+                self.by_press.insert(
+                    press.clone(),
+                    HeldOutput::Chord(openlogi_inject::press_hold_modifier(mods)),
+                );
             }
             return true;
         }
         if let Some((combo, keys)) = action.held_chord() {
-            match self.by_press.entry(press.clone()) {
-                std::collections::hash_map::Entry::Occupied(mut held) => {
-                    held.get_mut().replace(combo, keys);
-                }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(HeldOutput::Chord(openlogi_inject::press_hold(combo, keys)));
-                }
+            if let Some(HeldOutput::Chord(chord)) = self.by_press.get_mut(press) {
+                chord.replace(combo, keys);
+            } else {
+                self.by_press.insert(
+                    press.clone(),
+                    HeldOutput::Chord(openlogi_inject::press_hold(combo, keys)),
+                );
             }
             return true;
         }

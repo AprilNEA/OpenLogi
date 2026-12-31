@@ -13,12 +13,12 @@ use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
 
 use super::{HidppWheel, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
-use crate::runtime::{HidppSessionId, receive_command};
+use crate::runtime::{
+    HidppSessionId, SHUTDOWN_TIMEOUT, ShutdownRequest, receive_command, stop_worker,
+};
 
 /// OS-hook callbacks must fail open rather than wait for the worker.
 const INPUT_QUEUE_CAPACITY: usize = 128;
-/// Bounds graceful process shutdown if platform injection stops returning.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const SMOOTH_SCROLL_FLAG: u8 = 0x80;
 const SENSITIVITY_MASK: u8 = !SMOOTH_SCROLL_FLAG;
 
@@ -165,10 +165,6 @@ enum ScrollCommand {
     Input(ScrollInput),
     CancelSession(HidppSessionId),
     Wake,
-}
-
-struct ShutdownRequest {
-    done: mpsc::SyncSender<()>,
 }
 
 /// Lossless fallback for overflow cancellation and graceful shutdown.
@@ -454,31 +450,14 @@ impl ScrollRuntime {
     }
 
     fn shutdown_with_timeout(&mut self, timeout: Duration) -> bool {
-        let Some(worker) = self.worker.take() else {
-            return true;
-        };
         self.input.stop_accepting();
-        let (done, wait) = mpsc::sync_channel(0);
-        if self
-            .controls
-            .send(ScrollControl::Shutdown(ShutdownRequest { done }))
-            .is_err()
-        {
-            let _ = worker.join();
-            return false;
-        }
-        // Send the wake only after the shutdown request is visible. Otherwise
-        // an idle worker could consume it first and block again on `commands`.
-        self.input.wake();
-        if wait.recv_timeout(timeout).is_err() {
-            warn!("smooth-scroll worker did not shut down before the deadline");
-            return false;
-        }
-        if worker.join().is_err() {
-            warn!("smooth-scroll worker panicked during shutdown");
-            return false;
-        }
-        true
+        stop_worker(
+            &mut self.worker,
+            timeout,
+            "smooth-scroll",
+            |request| self.controls.send(ScrollControl::Shutdown(request)).is_ok(),
+            || self.input.wake(),
+        )
     }
 }
 
