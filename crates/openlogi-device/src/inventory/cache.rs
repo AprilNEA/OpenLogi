@@ -153,20 +153,20 @@ async fn refresh_battery(
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
-) -> (Option<BatteryInfo>, bool) {
+) -> BatteryRead {
     match read_battery(channel, index, probe, registers).await {
-        BatteryRead::Reading(battery) => (
-            Some(hold_percentage_while_charging(
-                battery,
-                previous.and_then(|known| known.battery.as_ref()),
-                probe,
-            )),
-            false,
-        ),
-        BatteryRead::Unlinked => (None, true),
-        BatteryRead::Unavailable => previous.map_or((None, false), |known| {
-            (known.battery.clone(), known.unlinked)
-        }),
+        BatteryRead::Reading(battery) => BatteryRead::Reading(hold_percentage_while_charging(
+            battery,
+            previous.and_then(|known| match &known.battery {
+                BatteryRead::Reading(info) => Some(info),
+                BatteryRead::Unlinked | BatteryRead::Unavailable => None,
+            }),
+            probe,
+        )),
+        BatteryRead::Unlinked => BatteryRead::Unlinked,
+        BatteryRead::Unavailable => {
+            previous.map_or(BatteryRead::Unavailable, |known| known.battery.clone())
+        }
     }
 }
 
@@ -289,7 +289,7 @@ async fn probe_or_reuse_registered(
         };
         let (mut fresh, battery, events) = probed;
         if let Some(probe) = battery {
-            (fresh.battery, fresh.unlinked) = refresh_battery(
+            fresh.battery = refresh_battery(
                 channel,
                 index,
                 probe,
@@ -361,7 +361,7 @@ async fn probe_or_reuse_registered(
                     entry.probed_at = now;
                 }
                 if let Some(probe) = battery {
-                    (entry.probe.battery, entry.probe.unlinked) =
+                    entry.probe.battery =
                         refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
                 }
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));

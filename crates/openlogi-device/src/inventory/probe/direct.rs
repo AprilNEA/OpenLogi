@@ -12,7 +12,7 @@ use super::{NodeProbe, PassContext, ProbeResult};
 use crate::backend::NodeInfo;
 use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
-use crate::inventory::features::Refresh;
+use crate::inventory::features::{BatteryRead, Refresh};
 use crate::inventory::mappings::{
     direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
 };
@@ -124,8 +124,10 @@ pub(super) async fn probe_direct(
     let caps = capabilities.unwrap_or_default();
     // An unlinked answer came from a battery feature too: a headset dongle
     // whose headset is off.
-    let is_peripheral =
-        probe.battery.is_some() || probe.unlinked || caps.buttons || caps.pointer || caps.lighting;
+    let is_peripheral = !matches!(probe.battery, BatteryRead::Unavailable)
+        || caps.buttons
+        || caps.pointer
+        || caps.lighting;
     // A walk that never completed says nothing about what this node is: the
     // discriminator below would read "no battery, no config feature" off an
     // empty probe and reject a real mouse as a receiver's secondary interface.
@@ -177,8 +179,8 @@ pub(super) async fn probe_direct(
             ),
             // The HID node is present, but for a headset dongle that says
             // nothing about the headset: its battery feature does.
-            online: !probe.unlinked,
-            battery: probe.battery,
+            online: !matches!(probe.battery, BatteryRead::Unlinked),
+            battery: probe.battery.into(),
             model_info: probe.model_info,
             capabilities,
             settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),

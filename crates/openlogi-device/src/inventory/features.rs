@@ -44,11 +44,10 @@ use super::mappings::{
     voltage_battery_percentage,
 };
 
-/// A field is `None` when the device doesn't expose that feature or the read
-/// failed.
+/// Optional identity fields stay empty when unsupported or unanswered.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct ProbedFeatures {
-    pub(super) battery: Option<BatteryInfo>,
+    pub(super) battery: BatteryRead,
     pub(super) model_info: Option<DeviceModelInfo>,
     /// Marketing type from HID++ `0x0005` — an identity hint only.
     pub(super) kind: Option<DeviceKind>,
@@ -68,11 +67,6 @@ pub(super) struct ProbedFeatures {
     /// persisted: the walk of a restored entry is repeated regardless.
     #[serde(skip)]
     pub(super) marketing_incomplete: bool,
-    /// The battery feature answered that the battery-powered end is not
-    /// linked: a headset dongle whose headset is switched off. Volatile like
-    /// `battery`, so never persisted. `true` implies `battery` is `None`.
-    #[serde(skip)]
-    pub(super) unlinked: bool,
     /// Only the cache marks a stand-in, so this is never persisted.
     #[serde(skip)]
     pub(super) refresh: Refresh,
@@ -137,13 +131,31 @@ pub(super) enum ProbedProtocol {
     Hidpp10,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+// Keep the persisted Option<BatteryInfo> shape. Link state is volatile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Option<BatteryInfo>", into = "Option<BatteryInfo>")]
 pub(super) enum BatteryRead {
     Reading(BatteryInfo),
-    /// The battery-powered end is not linked (see [`ProbedFeatures::unlinked`]).
+    /// The battery-powered end is not linked: a dongle whose headset is off.
     Unlinked,
     /// Asleep, mid-host-switch, or a timeout. Says nothing about presence.
+    #[default]
     Unavailable,
+}
+
+impl From<Option<BatteryInfo>> for BatteryRead {
+    fn from(reading: Option<BatteryInfo>) -> Self {
+        reading.map_or(Self::Unavailable, Self::Reading)
+    }
+}
+
+impl From<BatteryRead> for Option<BatteryInfo> {
+    fn from(reading: BatteryRead) -> Self {
+        match reading {
+            BatteryRead::Reading(info) => Some(info),
+            BatteryRead::Unlinked | BatteryRead::Unavailable => None,
+        }
+    }
 }
 
 /// Newer devices answer the unified `0x1004`; MX2S-era ones only the legacy
@@ -549,7 +561,7 @@ async fn probe_hidpp20(
 
     (
         ProbedFeatures {
-            battery: None,
+            battery: BatteryRead::Unavailable,
             model_info,
             kind: marketing.kind,
             marketing_name: marketing.name,
@@ -561,7 +573,6 @@ async fn probe_hidpp20(
             }),
             identity_incomplete,
             marketing_incomplete: marketing.incomplete,
-            unlinked: false,
             refresh: Refresh::Answered,
         },
         battery_probe,
