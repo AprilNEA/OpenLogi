@@ -23,6 +23,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
+use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 use openlogi_hid::{
     CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
@@ -182,12 +183,13 @@ const RGB_SETTLE_BUDGET: Duration = Duration::from_secs(2);
 const RGB_RELEASE_BUDGET: Duration = Duration::from_secs(2);
 
 fn authoritative_channel(
-    capture: Option<&CaptureChannelSlot>,
+    capture: &CaptureChannelSlot,
     registry: &ChannelRegistry,
     route: &DeviceRoute,
 ) -> Result<SharedChannel, WriteError> {
     let capture = capture
-        .and_then(|capture| capture.read().ok())
+        .read()
+        .ok()
         .and_then(|slot| (*slot).clone())
         .filter(|channel| channel.matches(route));
     choose_authoritative(
@@ -340,12 +342,8 @@ impl DeviceOp {
         if !self.access.device_io.allows_io() {
             return Err(Unresolved::IoSuspended);
         }
-        authoritative_channel(
-            Some(&self.access.channel),
-            &self.access.registry,
-            &self.route,
-        )
-        .map_err(|_| Unresolved::NoChannel)
+        authoritative_channel(&self.access.channel, &self.access.registry, &self.route)
+            .map_err(|_| Unresolved::NoChannel)
     }
 
     async fn reach(&self, operation: HidppOperation) -> Result<SharedChannel, WriteError> {
@@ -469,10 +467,18 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
-        let (r, g, b) = lighting_rgb(lighting);
+        let color = if lighting.enabled {
+            let (r, g, b) = lighting.color.components();
+            let scale = |c: u8| {
+                u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c)
+            };
+            Rgb::new(scale(r), scale(g), scale(b))
+        } else {
+            Rgb::new(0, 0, 0)
+        };
         let write = openlogi_hid::write::LightingWrite {
             method: openlogi_hid::LightingMethod::Auto,
-            color: openlogi_core::color::Rgb::new(r, g, b),
+            color,
         };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             let _lease =
@@ -484,7 +490,7 @@ impl DeviceOp {
             if !device_io.allows_io() {
                 return Err(WriteError::DeviceNotFound);
             }
-            let channel = authoritative_channel(Some(&capture), &registry, &route)?;
+            let channel = authoritative_channel(&capture, &registry, &route)?;
             let lease = write
                 .apply_on(
                     &channel,
@@ -541,22 +547,6 @@ impl DeviceOp {
     /// immediately. The write resolves the current channel again only after it
     /// holds the transport turn, so a connection retired while it is queued is not
     /// pinned and not written.
-    pub fn detach<F, Fut, T>(self, label: &'static str, f: F)
-    where
-        F: FnOnce(SharedChannel) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<T, WriteError>>,
-    {
-        let index = self.route.device_index();
-        self.spawn_write(label, f, move |result| {
-            log_outcome(index, label, result, |_| {
-                debug!(index, label, "background write completed");
-            });
-        });
-    }
-
-    /// Used directly (bypassing [`Self::detach`]) by any write whose input carries
-    /// a value worth logging, so that value stays in the log line instead of
-    /// collapsing to the generic `label`-only outcome message.
     fn spawn_write<F, Fut, T>(
         self,
         label: &'static str,
@@ -1209,7 +1199,7 @@ impl VolatileMouseSettings {
     }
 }
 
-/// This deliberately does NOT decompose into one [`DeviceOp::detach`] call per
+/// This deliberately does NOT decompose into one [`DeviceOp::spawn_write`] call per
 /// setting. Concurrent opens of the same Bolt/Unifying node share the OS input
 /// stream while correlating responses only by software id — they cross-talk and
 /// produce the intermittent SmartShift `InvalidArgument` seen in #485. So the
@@ -1589,19 +1579,6 @@ pub fn set_lighting_in_background(op: DeviceOp, lighting: &Lighting) {
     }
 }
 
-/// Resolve a [`Lighting`] config to an `(r, g, b)` triple: the configured
-/// colour scaled by brightness, or black when lighting is off.
-#[must_use]
-pub fn lighting_rgb(lighting: &Lighting) -> (u8, u8, u8) {
-    if !lighting.enabled {
-        return (0, 0, 0);
-    }
-    let (r, g, b) = lighting.color.components();
-    let scale =
-        |c: u8| u8::try_from(u16::from(c) * u16::from(lighting.brightness) / 100).unwrap_or(c);
-    (scale(r), scale(g), scale(b))
-}
-
 /// An asleep / unresponsive device must not hang the awaiting IPC handler
 /// indefinitely.
 async fn timed<T>(
@@ -1814,7 +1791,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn detach_on_a_registry_miss_never_calls_f() {
+    async fn a_background_write_on_a_registry_miss_never_calls_f() {
         let capture: CaptureChannelSlot = std::sync::Arc::new(RwLock::new(None));
         let registry = ChannelRegistry::default();
         let receiver_access = ReceiverAccess::default();
@@ -1823,12 +1800,13 @@ mod tests {
         let called = std::sync::Arc::new(AtomicBool::new(false));
         let called_for_closure = std::sync::Arc::clone(&called);
 
-        device_op(&capture, &registry, &receiver_access, &device_io, &route).detach(
+        device_op(&capture, &registry, &receiver_access, &device_io, &route).spawn_write(
             "test write",
             move |_shared| {
                 called_for_closure.store(true, Ordering::SeqCst);
                 async move { Ok::<(), WriteError>(()) }
             },
+            |_| panic!("a skipped write has no outcome"),
         );
 
         assert!(

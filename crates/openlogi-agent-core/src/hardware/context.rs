@@ -44,13 +44,6 @@ impl HardwareContext {
         Self::from_parts(backend, device_io, None)
     }
 
-    /// Supply an explicit persistent probe-cache store.
-    #[must_use]
-    pub fn with_probe_cache(mut self, store: Arc<dyn ProbeCacheStore>) -> Self {
-        self.probe_cache = Some(store);
-        self
-    }
-
     /// A read capability for the shared host-lifecycle gate.
     #[must_use]
     pub fn device_io(&self) -> DeviceIoGate {
