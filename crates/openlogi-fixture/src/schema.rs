@@ -584,9 +584,7 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
             ));
         }
         if let Some(name) = &slot.name
-            && (name.is_empty()
-                || name.contains('\0')
-                || name.len() > usize::from(slot.name_max_len))
+            && slot.validate_name(name).is_err()
         {
             return invalid(format!(
                 "slot {} name does not fit its {} bytes",
@@ -913,7 +911,7 @@ impl HidCassette {
     }
 }
 
-fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError> {
+pub(super) fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError> {
     if actual == FIXTURE_SCHEMA_VERSION {
         Ok(())
     } else {
@@ -925,7 +923,11 @@ fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError
     }
 }
 
-fn validate_name(asset: &'static str, field: &str, value: &str) -> Result<(), FixtureError> {
+pub(super) fn validate_name(
+    asset: &'static str,
+    field: &str,
+    value: &str,
+) -> Result<(), FixtureError> {
     if value.trim().is_empty() {
         Err(FixtureError::invalid(
             asset,

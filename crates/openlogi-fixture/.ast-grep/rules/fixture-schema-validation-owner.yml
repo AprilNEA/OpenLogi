@@ -1,0 +1,15 @@
+id: fixture-schema-validation-owner
+language: rust
+severity: error
+message: Reuse the fixture name and version validators owned by schema.rs.
+files:
+  - crates/openlogi-fixture/src/**/*.rs
+ignores:
+  - crates/openlogi-fixture/src/schema.rs
+rule:
+  any:
+    - kind: function_item
+      has:
+        field: name
+        regex: '^(validate_name|validate_version)$'
+    - pattern: self.schema_version != FIXTURE_SCHEMA_VERSION

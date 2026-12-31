@@ -1,0 +1,10 @@
+id: core-easy-switch-name-owner
+language: rust
+severity: error
+message: Use EasySwitchSlot::validate_name to apply the slot's UTF-8 name budget.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/hid/easy_switch.rs
+rule:
+  pattern: $NAME.len() > usize::from($SLOT.name_max_len)
