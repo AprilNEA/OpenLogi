@@ -25,7 +25,7 @@ use hidpp::{
     feature::{
         CreatableFeature as _,
         hosts_info::{
-            HOST_NAME_CHUNK_LEN, HostBusType, HostIndex, HostOsType, HostSlotStatus,
+            HOST_NAME_CHUNK_LEN, HostBusType, HostIndex, HostInfo, HostOsType, HostSlotStatus,
             HostsInfoCapabilities, HostsInfoFeature,
         },
     },
@@ -44,6 +44,12 @@ use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with
 /// must not use up that operation's budget: the agent gives a whole
 /// `switch_host` or Fn-lock access 5 s, and Flow 1 s to prepare each device.
 pub(crate) const HOSTS_INFO_BUDGET: Duration = Duration::from_millis(500);
+
+/// An MX Vertical reports `Empty` even for paired slots (#1709). A stored
+/// name is independent evidence of pairing and overrides that status.
+pub(crate) fn host_slot_is_paired(slot: HostInfo) -> bool {
+    slot.status != HostSlotStatus::Empty || slot.name_len != 0
+}
 
 fn connection(bus: HostBusType) -> HostConnection {
     match bus {
@@ -140,7 +146,7 @@ async fn read_hosts(
             .get_host_info(HostIndex::Slot(index))
             .await
             .map_err(classify)?;
-        let paired = host.status == HostSlotStatus::Paired;
+        let paired = host_slot_is_paired(host);
         let (name, os) = if paired {
             (
                 read_name(feature, index, host.name_len)

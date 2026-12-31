@@ -59,7 +59,9 @@ pub use dpi::{
     set_dpi_on, set_dpi_target_on,
 };
 pub use dpi_led::{DpiLed, set_dpi_led_on};
-pub(crate) use easy_switch::{HOSTS_INFO_BUDGET, read_name as read_host_friendly_name};
+pub(crate) use easy_switch::{
+    HOSTS_INFO_BUDGET, host_slot_is_paired, read_name as read_host_friendly_name,
+};
 pub use easy_switch::{
     get_easy_switch_hosts, get_easy_switch_hosts_on, rename_easy_switch_host,
     rename_easy_switch_host_on,
