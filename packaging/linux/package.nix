@@ -50,6 +50,8 @@ let
       (src + "/LICENSE-MIT")
       (src + "/crates")
       (src + "/design/icon")
+      # An openlogi-core test reads the guide with include_str!.
+      (src + "/docs/CONFIGURATION.md")
       (src + "/docs/config.example.toml")
       # Workspace tests require the recorded corpus in the filtered source.
       (src + "/fixtures/devices")
