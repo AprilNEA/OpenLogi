@@ -1,16 +1,19 @@
-//! The sender-id lookup and the registry walk rest on symbols no crate binds,
-//! so their `extern` declarations live here.
+//! Resolve a private HID sender ID through the typed IOKit registry APIs.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use core_foundation::base::{CFTypeRef, TCFType as _};
-use core_foundation::number::CFNumber;
-use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::base::CFRelease;
 use core_graphics::event::CGEvent;
 use foreign_types_shared::ForeignType as _;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_io_kit::{
+    IOObjectRelease, IORegistryEntryIDMatching, IORegistryEntrySearchCFProperty,
+    IOServiceGetMatchingService, io_object_t, kIOMainPortDefault, kIORegistryIterateParents,
+    kIORegistryIterateRecursively,
+};
 
 use tracing::{debug, warn};
 
@@ -31,10 +34,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn IOHIDEventGetSenderID(event: IOHIDEventRef) -> u64;
 }
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFRelease(cf: *const std::ffi::c_void);
-}
 
 /// `None` for events with no HID backing (e.g. synthetic ones).
 pub(super) fn event_sender_id(event: &CGEvent) -> Option<u64> {
@@ -51,54 +50,34 @@ pub(super) fn event_sender_id(event: &CGEvent) -> Option<u64> {
     Some(sender)
 }
 
-/// `IORegistryEntrySearchCFProperty` searches parents so a property on the
-/// owning `IOHIDDevice` is found.
-type IoObjectT = u32;
-#[link(name = "IOKit", kind = "framework")]
-unsafe extern "C" {
-    fn IORegistryEntryIDMatching(entry_id: u64) -> *mut std::ffi::c_void;
-    fn IOServiceGetMatchingService(main_port: u32, matching: *const std::ffi::c_void) -> IoObjectT;
-    fn IORegistryEntrySearchCFProperty(
-        entry: IoObjectT,
-        plane: *const std::ffi::c_char,
-        key: CFStringRef,
-        allocator: CFTypeRef,
-        options: u32,
-    ) -> CFTypeRef;
-    fn IOObjectRelease(object: IoObjectT) -> i32;
-}
-
-const IO_REGISTRY_ITERATE_RECURSIVELY: u32 = 1;
-const IO_REGISTRY_ITERATE_PARENTS: u32 = 2;
-
 /// Caller must `IOObjectRelease` the result.
-fn open_service(sender_id: u64) -> Option<IoObjectT> {
+fn open_service(sender_id: u64) -> Option<io_object_t> {
     // SAFETY: returns a +1 matching dict; `IOServiceGetMatchingService` consumes it.
-    let matching = unsafe { IORegistryEntryIDMatching(sender_id) };
-    if matching.is_null() {
-        return None;
-    }
-    // SAFETY: `matching` is a valid +1 dict (consumed here); 0 = default main port.
-    let service = unsafe { IOServiceGetMatchingService(0, matching) };
+    let matching = unsafe { IORegistryEntryIDMatching(sender_id) }?;
+    let matching = CFRetained::<CFDictionary>::from(&*matching);
+    // SAFETY: `matching` is a valid +1 dictionary consumed by the lookup.
+    let service = unsafe { IOServiceGetMatchingService(kIOMainPortDefault, Some(matching)) };
     (service != 0).then_some(service)
 }
 
-/// A `+1` CFTypeRef the caller owns.
-fn service_property(service: IoObjectT, key: &str) -> Option<CFTypeRef> {
-    let cf_key = CFString::new(key);
-    let plane = c"IOService";
+/// Search parents so a property on the owning `IOHIDDevice` is found.
+fn service_property(service: io_object_t, key: &str) -> Option<CFRetained<CFType>> {
+    let cf_key = CFString::from_str(key);
+    let mut plane = [0; 128];
+    for (slot, byte) in plane.iter_mut().zip(c"IOService".to_bytes_with_nul()) {
+        *slot = byte.cast_signed();
+    }
     // SAFETY: `service` is live; `cf_key` is a valid CFStringRef; null allocator is
     // the documented default; returns a +1 CF value (or null).
-    let prop = unsafe {
+    unsafe {
         IORegistryEntrySearchCFProperty(
             service,
-            plane.as_ptr(),
-            cf_key.as_concrete_TypeRef(),
-            std::ptr::null(),
-            IO_REGISTRY_ITERATE_RECURSIVELY | IO_REGISTRY_ITERATE_PARENTS,
+            &raw mut plane,
+            Some(&cf_key),
+            None,
+            kIORegistryIterateRecursively | kIORegistryIterateParents,
         )
-    };
-    (!prop.is_null()).then_some(prop)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -116,19 +95,14 @@ pub(super) struct SenderDeviceInfo {
 fn read_sender_device_info(sender_id: u64) -> Option<SenderDeviceInfo> {
     let service = open_service(sender_id)?;
     let string_prop = |k| {
-        // SAFETY: a String property is a +1 CFString; wrap takes ownership.
         service_property(service, k)
-            .map(|p| unsafe { CFString::wrap_under_create_rule(p.cast()) }.to_string())
+            .and_then(|p| p.downcast::<CFString>().ok())
+            .map(|p| p.to_string())
     };
     let num_prop = |k| {
         service_property(service, k)
-            .and_then(|p| {
-                // SAFETY: `service_property` only yields a non-null, +1 CF
-                // value, and every key passed below is published by IOKit as
-                // a CFNumber, so the cast keeps the type; the create rule
-                // hands that retain to the wrapper, which releases it on drop.
-                unsafe { CFNumber::wrap_under_create_rule(p.cast()) }.to_i64()
-            })
+            .and_then(|p| p.downcast::<CFNumber>().ok())
+            .and_then(|p| p.as_i64())
             .and_then(|n| u32::try_from(n).ok())
     };
     let product_name = string_prop("Product");
@@ -142,8 +116,7 @@ fn read_sender_device_info(sender_id: u64) -> Option<SenderDeviceInfo> {
             product_name,
         },
     };
-    // SAFETY: `service` is a live io_object_t we own.
-    unsafe { IOObjectRelease(service) };
+    let _ = IOObjectRelease(service);
     Some(info)
 }
 
