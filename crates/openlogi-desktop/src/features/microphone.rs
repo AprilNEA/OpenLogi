@@ -16,7 +16,7 @@ use openlogi_core::microphone::{
 };
 
 use crate::state::{AppState, DeviceKey, StateEvent};
-use crate::ui::commit_slider::{DeviceSlider, SliderRange, SliderUnit};
+use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::components::{Toggle, toggle_row};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{self, Palette, Typography as _};
@@ -25,20 +25,6 @@ use crate::ui::theme::{self, Palette, Typography as _};
 /// value on its own grid (1.5 dB for the Yeti's gain) and the slider follows
 /// what it read back.
 const SLIDER_STEP_DB: f32 = 0.5;
-
-impl SliderUnit for MilliDecibels {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a gain in dB fits f32 with room to spare"
-    )]
-    fn to_slider(self) -> f32 {
-        self.decibels() as f32
-    }
-
-    fn from_slider(raw: f32) -> Self {
-        Self::from_decibels(f64::from(raw)).unwrap_or_default()
-    }
-}
 
 /// The three level controls, each a slider shaped by the range the
 /// microphone reported.

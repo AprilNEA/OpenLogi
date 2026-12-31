@@ -11,6 +11,7 @@ use crate::services::i18n::LOCALE_LOCK;
 use crate::services::ipc::{Command, SetMicrophone};
 use crate::state::tests::host_microphone::{BLUE_YETI_ID, blue_yeti_state};
 use crate::state::tests::install;
+use crate::ui::commit_slider::SliderUnit as _;
 use crate::ui::test_pointer::{click, draw, slide};
 
 struct TestContext<'a> {
