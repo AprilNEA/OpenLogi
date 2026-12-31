@@ -18,7 +18,6 @@ use crate::write::diagnostics::{
     dump_firmware_entities_on, dump_reprog_reporting_on, raw_feature_calls_on, read_battery_raw_on,
     release_reprog_controls_on,
 };
-use crate::write::dpi::expand_dpi_ranges;
 use crate::write::lighting::{collect_present_zones, per_key_commit, per_key_frames};
 use crate::write::smartshift::{
     is_transient_smartshift_error, smartshift_to_wheel, status_matches_desired,
@@ -419,11 +418,12 @@ async fn shared_read_and_lighting_apis_use_the_supplied_channel() -> Result<(), 
 #[test]
 fn stepped_dpi_ranges_expand_onto_their_step_grid() {
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 400,
             to: 800,
             step: 100,
-        }]),
+        }])
+        .unwrap(),
         [400, 500, 600, 700, 800]
     );
 }
@@ -434,11 +434,12 @@ fn a_stepped_range_always_offers_its_high_endpoint() {
     // high endpoint selectable regardless — dropping it would put a device's
     // maximum DPI out of reach.
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 100,
             to: 1000,
             step: 300,
-        }]),
+        }])
+        .unwrap(),
         [100, 400, 700, 1000]
     );
 }
@@ -446,7 +447,7 @@ fn a_stepped_range_always_offers_its_high_endpoint() {
 #[test]
 fn fixed_and_stepped_ranges_mix_in_one_description() {
     assert_eq!(
-        expand_dpi_ranges(&[
+        DpiRange::expand(&[
             DpiRange::Fixed(200),
             DpiRange::Stepped {
                 from: 400,
@@ -454,7 +455,8 @@ fn fixed_and_stepped_ranges_mix_in_one_description() {
                 step: 100,
             },
             DpiRange::Fixed(1600),
-        ]),
+        ])
+        .unwrap(),
         [200, 400, 500, 600, 1600]
     );
 }
@@ -464,7 +466,7 @@ fn adjacent_ranges_may_share_an_endpoint() {
     // The device reports one range's high value as the next one's low value;
     // `DpiCapabilities::new` is what deduplicates, so the raw expansion is
     // allowed to repeat it.
-    let values = expand_dpi_ranges(&[
+    let values = DpiRange::expand(&[
         DpiRange::Stepped {
             from: 100,
             to: 300,
@@ -475,7 +477,8 @@ fn adjacent_ranges_may_share_an_endpoint() {
             to: 500,
             step: 100,
         },
-    ]);
+    ])
+    .unwrap();
     assert_eq!(values, [100, 200, 300, 300, 400, 500]);
     assert_eq!(
         DpiCapabilities::new(values).expect("non-empty").values(),
@@ -492,11 +495,12 @@ fn adjacent_ranges_may_share_an_endpoint() {
 #[test]
 fn a_single_value_range_yields_just_that_value() {
     assert_eq!(
-        expand_dpi_ranges(&[DpiRange::Stepped {
+        DpiRange::expand(&[DpiRange::Stepped {
             from: 800,
             to: 800,
             step: 50,
-        }]),
+        }])
+        .unwrap(),
         [800]
     );
 }

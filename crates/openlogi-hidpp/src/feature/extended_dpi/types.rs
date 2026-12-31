@@ -109,6 +109,28 @@ pub enum DpiRange {
     },
 }
 
+impl DpiRange {
+    /// Expands fixed values and inclusive stepped ranges in their reported order.
+    /// Adjacent ranges may repeat a shared endpoint.
+    /// A zero step or descending range is an unsupported response.
+    pub fn expand(ranges: &[Self]) -> Result<Vec<u16>, Hidpp20Error> {
+        let mut values = Vec::new();
+        for &range in ranges {
+            match range {
+                Self::Fixed(value) => values.push(value),
+                Self::Stepped { from, to, step } => {
+                    if step == 0 || to < from {
+                        return Err(Hidpp20Error::UnsupportedResponse);
+                    }
+                    values.extend((from..to).step_by(usize::from(step)));
+                    values.push(to);
+                }
+            }
+        }
+        Ok(values)
+    }
+}
+
 /// Current and default DPI parameters of a sensor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -263,6 +285,13 @@ pub(super) fn terminated_word_len(stream: &[u8]) -> Option<usize> {
 /// surrounding literal values.
 pub(super) fn parse_dpi_ranges(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Error> {
     let len = terminated_word_len(stream).ok_or(Hidpp20Error::UnsupportedResponse)?;
+    parse_range_words(&stream[..len])
+}
+
+/// Shared x2201/x2202 hyphen grammar. Only x2202 pagination requires a
+/// terminator; x2201 also permits a full response without one.
+pub(crate) fn parse_range_words(stream: &[u8]) -> Result<Vec<DpiRange>, Hidpp20Error> {
+    let len = terminated_word_len(stream).unwrap_or(stream.len() & !1);
     let word = |offset: usize| u16::from_be_bytes([stream[offset], stream[offset + 1]]);
 
     let mut ranges = Vec::new();
