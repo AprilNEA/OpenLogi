@@ -19,9 +19,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::KeypadPage;
 use openlogi_core::config::{Config, MouseProfileTarget};
-use openlogi_core::device::{
-    BatteryInfo, Capabilities, ChangedOnLight, DeviceKind, LightCapabilities, LightState,
-};
+use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 use openlogi_ipc::LockKeyChange;
@@ -61,6 +59,7 @@ pub use shared_handles::SharedHandles;
 
 use devices::{FollowerCookieState, is_hidpp_device, stable_id};
 use inventory::InventoryState;
+use lights::Lights;
 use reapply::ForcedReapply;
 use reload::desktop_switch;
 
@@ -134,21 +133,7 @@ pub struct Orchestrator {
     /// DPI action the mouse, without a firmware broadcast, so clients need this
     /// move to read again.
     settings_epochs: Vec<(DeviceRoute, u64)>,
-    /// `None` means the macOS watcher has not produced its first usable observation
-    /// yet.
-    camera_active: Option<bool>,
-    /// A camera-use transition clears these transient choices; they are never
-    /// written to the config.
-    manual_light_overrides: BTreeMap<String, bool>,
-    light_states: BTreeMap<String, (DeviceRoute, LightState)>,
-    /// Stand in for the saved values until a save or a GUI write of that control
-    /// replaces them.
-    lights_changed_on_light: BTreeMap<String, ChangedOnLight>,
-    /// A reload replaces these as it replaces the changes above, and a failed write
-    /// puts back what is left. A write whose RPC is cancelled before it settles
-    /// leaves its claim here; it is never put back.
-    light_writes: BTreeMap<u64, TakenLightChange>,
-    next_light_write: u64,
+    lights: Lights,
     /// Shared with the layout writes queued for these keyboards so a write
     /// withdraws itself once a reload turns the setting off or disables the device.
     kept_os_layouts: Arc<KeptOsLayouts>,
@@ -269,12 +254,7 @@ impl Orchestrator {
             reapply_followup: BTreeMap::new(),
             disabled_keys_recovery: BTreeMap::new(),
             settings_epochs: Vec::new(),
-            camera_active: None,
-            manual_light_overrides: BTreeMap::new(),
-            light_states: BTreeMap::new(),
-            lights_changed_on_light: BTreeMap::new(),
-            light_writes: BTreeMap::new(),
-            next_light_write: 0,
+            lights: Lights::default(),
             kept_os_layouts: Arc::default(),
             follower_cookies: Arc::default(),
             keypad_pages: BTreeMap::new(),

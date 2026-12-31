@@ -58,8 +58,6 @@ impl Orchestrator {
         let previous_lights = self.effective_online_lights();
         let previous = std::mem::replace(&mut self.config, config);
         self.forget_saved_light_changes(&previous, source);
-        // Parameter-only edits must not erase a transient manual choice while
-        // the light remains camera-linked. Changing the policy invalidates it.
         self.shared.scroll_preferences.publish(
             self.config.app_settings.smooth_scroll,
             self.config.app_settings.vertical_scroll_sensitivity,
@@ -67,18 +65,7 @@ impl Orchestrator {
         openlogi_inject::set_desktop_switch(desktop_switch(&self.config.app_settings));
         self.observable
             .set_launch_at_login(self.config.app_settings.launch_at_login);
-        let retained_overrides: HashSet<String> = self
-            .manual_light_overrides
-            .keys()
-            .filter(|key| {
-                self.config
-                    .light(key)
-                    .is_some_and(|light| light.auto_camera)
-            })
-            .cloned()
-            .collect();
-        self.manual_light_overrides
-            .retain(|key, _| retained_overrides.contains(key));
+        self.forget_unlinked_manual_power();
         self.current = pick_current(&self.devices, self.config.selected_device());
         self.rebuild();
         self.apply_native_wheel_modes();
