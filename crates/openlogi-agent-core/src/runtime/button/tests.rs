@@ -459,7 +459,11 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             )
             .expect("new down");
         let keyboard = input
-            .try_hook_key_down(42, &Action::Copy, ActionDispatchTarget::Keyboard)
+            .try_hook_key_down(
+                FunctionKey::F2,
+                &Action::Copy,
+                ActionDispatchTarget::Keyboard,
+            )
             .expect("key down");
         for _ in 0..3 {
             assert!(matches!(
@@ -478,7 +482,7 @@ fn pointer_change_cancels_old_target_but_preserves_keyboard_and_new_target() {
             panic!("new target must survive");
         };
         assert_eq!(press.token(), &new_press);
-        assert!(input.try_hook_key_up(42));
+        assert!(input.try_hook_key_up(FunctionKey::F2));
         let ButtonRuntimeEvent::Ended { press, .. } = recv_event(&received) else {
             panic!("keyboard must survive");
         };
@@ -1448,15 +1452,15 @@ fn function_key_hold_has_one_balanced_lifecycle() {
     let input = owner.input();
     let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
     let token = input
-        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .try_hook_key_down(FunctionKey::F1, &action, ActionDispatchTarget::Keyboard)
         .expect("key down should be queued");
 
     let ButtonRuntimeEvent::Started(started) = recv_event(&received) else {
         panic!("function key must start its lifecycle");
     };
     assert_eq!(started.token, token);
-    assert_eq!(started.control(), &PressControl::Key(0x7a));
-    assert!(input.try_hook_key_up(0x7a));
+    assert_eq!(started.control(), &PressControl::Key(FunctionKey::F1));
+    assert!(input.try_hook_key_up(FunctionKey::F1));
     let ButtonRuntimeEvent::Ended { press, reason } = recv_event(&received) else {
         panic!("function key must end its lifecycle");
     };
@@ -1479,7 +1483,7 @@ fn capture_stop_releases_function_key_hold() {
     let input = owner.input();
     let action = Action::HoldShortcut("Ctrl+Space".parse().expect("valid shortcut"));
     let token = input
-        .try_hook_key_down(0x7a, &action, ActionDispatchTarget::Keyboard)
+        .try_hook_key_down(FunctionKey::F1, &action, ActionDispatchTarget::Keyboard)
         .expect("key down should be queued");
     assert!(matches!(
         recv_event(&received),
@@ -1493,7 +1497,7 @@ fn capture_stop_releases_function_key_hold() {
     assert_eq!(press.token, token);
     assert!(matches!(reason, EndReason::Canceled(_)), "{reason:?}");
     // The physical key-up still arrives later; it has no press left to end.
-    assert!(input.try_hook_key_up(0x7a));
+    assert!(input.try_hook_key_up(FunctionKey::F1));
     assert!(owner.shutdown());
     assert!(
         received

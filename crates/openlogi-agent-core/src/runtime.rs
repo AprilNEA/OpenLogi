@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, Effect};
+use openlogi_core::config::FunctionKey;
 use tracing::{debug, info, warn};
 
 use self::button::{
@@ -547,8 +548,8 @@ fn log_bound_action(control: &PressControl, action: &Action) {
         PressControl::Button(button) => {
             info!(button = %button, action = %action.label(), "button → executing bound action");
         }
-        PressControl::Key(keycode) => {
-            info!(keycode, action = %action.label(), "key → executing bound action");
+        PressControl::Key(key) => {
+            info!(keycode = key.keycode(), action = %action.label(), "key → executing bound action");
         }
     }
 }
@@ -723,8 +724,8 @@ impl ButtonEventHandler {
                         PressControl::Button(button) => {
                             info!(button = %button, ?reason, "button lifecycle canceled");
                         }
-                        PressControl::Key(keycode) => {
-                            info!(keycode, ?reason, "key lifecycle canceled");
+                        PressControl::Key(key) => {
+                            info!(keycode = key.keycode(), ?reason, "key lifecycle canceled");
                         }
                     }
                 }
@@ -855,17 +856,17 @@ impl ActionDispatcher {
 
     pub(crate) fn try_hook_key_down(
         &self,
-        keycode: u16,
+        key: FunctionKey,
         action: &Action,
         target: ActionDispatchTarget,
     ) -> bool {
         self.buttons
-            .try_hook_key_down(keycode, action, target)
+            .try_hook_key_down(key, action, target)
             .is_some()
     }
 
-    pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
-        self.buttons.try_hook_key_up(keycode)
+    pub(crate) fn try_hook_key_up(&self, key: FunctionKey) -> bool {
+        self.buttons.try_hook_key_up(key)
     }
 
     pub(crate) fn try_dispatch_while_pressed(&self, press: &PressToken, action: &Action) -> bool {

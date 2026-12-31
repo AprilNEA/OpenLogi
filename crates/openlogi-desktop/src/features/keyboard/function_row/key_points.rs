@@ -560,7 +560,7 @@ fn function_key_slots(points: Vec<KeyPoint>) -> Vec<KeySlotLayout> {
         .zip(points)
         .map(|(key, point)| KeySlotLayout {
             target: KeyTarget::FunctionKey(KeyTrigger {
-                keycode: key.keycode(),
+                key,
                 modifiers: KeyModifiers::default(),
             }),
             legend: key.label().to_owned(),

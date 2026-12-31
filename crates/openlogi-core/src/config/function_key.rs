@@ -1,5 +1,5 @@
 //! Every process speaks the same three vocabularies for these keys: the macOS
-//! virtual keycode the OS hook reports on every platform, the lowercase name a
+//! virtual keycode used at the macOS boundary, the lowercase name a
 //! trigger is written with in `config.toml`, and the legend printed on the key.
 //! The table lives here once — a second copy that drifts makes every saved
 //! binding miss.
@@ -74,8 +74,7 @@ impl FunctionKey {
         Self::F19,
     ];
 
-    /// The macOS `kVK_*`. Key events and triggers carry this keycode on every
-    /// platform, so a config written on one host binds the same key on another.
+    /// The macOS `kVK_*`, also the persisted ordering of key triggers.
     #[must_use]
     pub const fn keycode(self) -> u16 {
         match self {

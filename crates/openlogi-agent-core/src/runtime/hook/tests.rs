@@ -389,10 +389,10 @@ fn rejected_key_edges_fail_open() {
 #[test]
 fn queued_key_action_retains_its_press_time_target() {
     let (dispatcher, mut owner, _events) = test_dispatcher();
-    let keycode = 0x7a;
+    let key = FunctionKey::F1;
     let modifiers = KeyModifiers::default();
     let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-        KeyTrigger { keycode, modifiers },
+        KeyTrigger { key, modifiers },
         Action::BrowserBack,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
@@ -401,7 +401,7 @@ fn queued_key_action_retains_its_press_time_target() {
     assert_eq!(
         handle_key(
             KeyEvent {
-                keycode,
+                key,
                 pressed: true,
                 modifiers: KeyModifiers::default(),
             },
@@ -414,7 +414,7 @@ fn queued_key_action_retains_its_press_time_target() {
     );
     assert_eq!(
         queued.recv().expect("action should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(keycode))
+        (Action::BrowserBack, target, PressControl::Key(key))
     );
     assert!(owner.shutdown());
 }
@@ -432,17 +432,17 @@ fn held_actions_on_a_key_run_as_held_presses() {
         Action::HoldModifier("Ctrl+Shift".parse().expect("valid modifiers")),
     ] {
         let (dispatcher, mut owner, events) = test_dispatcher();
-        let keycode = 0x7a;
+        let key = FunctionKey::F1;
         let modifiers = KeyModifiers::default();
         let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-            KeyTrigger { keycode, modifiers },
+            KeyTrigger { key, modifiers },
             action,
         )])));
         let (actions, queued) = mpsc::sync_channel(1);
         let key = |pressed| {
             handle_key(
                 KeyEvent {
-                    keycode,
+                    key,
                     pressed,
                     modifiers,
                 },
@@ -473,10 +473,10 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
     // A function key carries no device, so dispatching an Easy-Switch action
     // from it would move the selected device instead of the keyboard pressed.
     let (dispatcher, mut owner, _events) = test_dispatcher();
-    let keycode = 0x7a;
+    let key = FunctionKey::F1;
     let modifiers = KeyModifiers::default();
     let bindings = Arc::new(RwLock::new(BTreeMap::from([(
-        KeyTrigger { keycode, modifiers },
+        KeyTrigger { key, modifiers },
         Action::EasySwitchChannel2,
     )])));
     let (actions, queued) = mpsc::sync_channel(1);
@@ -484,7 +484,7 @@ fn key_bound_to_easy_switch_passes_through_without_a_firing_device() {
     assert_eq!(
         handle_key(
             KeyEvent {
-                keycode,
+                key,
                 pressed: true,
                 modifiers,
             },

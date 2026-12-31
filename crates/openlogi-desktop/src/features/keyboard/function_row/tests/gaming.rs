@@ -50,7 +50,7 @@ fn the_g913_render_shows_its_f_row_and_the_gaming_cluster_only_once_taken_over()
         .iter()
         .map(|key| {
             KeyTarget::FunctionKey(openlogi_core::config::KeyTrigger {
-                keycode: key.keycode(),
+                key: *key,
                 modifiers: openlogi_core::config::KeyModifiers::default(),
             })
         })
@@ -176,7 +176,7 @@ fn m_key_row_takes_a_lane_of_its_own(mode: GamingKeyMode) {
     // F1–F4 sit under M1–M3 and MR; profile mode shows no MR over F4.
     for f_key in &FunctionKey::ALL[1..=m_row.len()] {
         let target = KeyTarget::FunctionKey(openlogi_core::config::KeyTrigger {
-            keycode: f_key.keycode(),
+            key: *f_key,
             modifiers: openlogi_core::config::KeyModifiers::default(),
         });
         assert_eq!(

@@ -34,6 +34,7 @@ use thiserror::Error;
 
 pub use openlogi_core::app::ForegroundApp;
 pub use openlogi_core::binding::ButtonId;
+use openlogi_core::config::FunctionKey;
 /// The same type a [`KeyTrigger`](openlogi_core::config::KeyTrigger) is written
 /// with, so an event's modifiers compare against a binding's without a
 /// conversion.
@@ -305,8 +306,8 @@ pub fn source_is_remappable(device: Option<&EventDevice>) -> bool {
 /// A keyboard event observed by the hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyEvent {
-    /// macOS `kVK_*` on every platform, e.g. 122 = F1, 53 = Escape.
-    pub keycode: u16,
+    /// The programmable function-row key, independent of platform keycodes.
+    pub key: FunctionKey,
     /// `true` = key down; `false` = key up.
     pub pressed: bool,
     /// Which modifiers were held.

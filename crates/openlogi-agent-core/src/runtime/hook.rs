@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use openlogi_core::binding::{
     Action, Binding, ButtonId, GestureDirection, SwipeAccumulator, default_binding,
 };
-use openlogi_core::config::KeyTrigger;
+use openlogi_core::config::{FunctionKey, KeyTrigger};
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::{
     EventDevice, EventDisposition, Hook, HookEvent, KeyEvent, MouseEvent, source_is_remappable,
@@ -365,7 +365,7 @@ thread_local! {
     /// Repeated key-down events are auto-repeat, not replacement presses; their
     /// first matching key-up ends the lifecycle. A button's repeated press is
     /// the opposite, a lost release, which is why keys stay out of `PRESSES`.
-    static HELD_KEYS: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
+    static HELD_KEYS: RefCell<HashSet<FunctionKey>> = RefCell::new(HashSet::new());
 }
 
 /// macOS fails closed because its hook is global: only a known Logitech,
@@ -618,23 +618,23 @@ fn handle_key(
     capture_target: impl FnOnce() -> ActionDispatchTarget,
 ) -> EventDisposition {
     let KeyEvent {
-        keycode,
+        key,
         pressed,
         modifiers,
     } = event;
     if !pressed {
         return HELD_KEYS.with_borrow_mut(|keys| {
-            if keys.remove(&keycode) {
-                queued_event_disposition(dispatcher.try_hook_key_up(keycode))
+            if keys.remove(&key) {
+                queued_event_disposition(dispatcher.try_hook_key_up(key))
             } else {
                 EventDisposition::PassThrough
             }
         });
     }
-    if HELD_KEYS.with_borrow(|keys| keys.contains(&keycode)) {
+    if HELD_KEYS.with_borrow(|keys| keys.contains(&key)) {
         return EventDisposition::Suppress;
     }
-    let trigger = KeyTrigger { keycode, modifiers };
+    let trigger = KeyTrigger { key, modifiers };
     let Some(action) = bindings
         .try_read()
         .ok()
@@ -645,21 +645,21 @@ fn handle_key(
     // The hook cannot say which keyboard sent the key, and the selected
     // device is not a stand-in for it.
     if action.needs_firing_device() {
-        info!(keycode, action = %action.label(), "key bound to a device-scoped action — passing through");
+        info!(keycode = key.keycode(), action = %action.label(), "key bound to a device-scoped action — passing through");
         return EventDisposition::PassThrough;
     }
 
     let action_target = capture_target();
     let queued = if action.is_held() {
-        let queued = dispatcher.try_hook_key_down(keycode, &action, action_target);
+        let queued = dispatcher.try_hook_key_down(key, &action, action_target);
         if queued {
             HELD_KEYS.with_borrow_mut(|keys| {
-                keys.insert(keycode);
+                keys.insert(key);
             });
         }
         queued
     } else {
-        try_queue_action(action_tx, action, action_target, PressControl::Key(keycode))
+        try_queue_action(action_tx, action, action_target, PressControl::Key(key))
     };
     queued_event_disposition(queued)
 }

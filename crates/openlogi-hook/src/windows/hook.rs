@@ -568,22 +568,20 @@ fn translate_key(
         _ => return None,
     };
     Some(KeyEvent {
-        keycode: mac_keycode(data.vkCode)?,
+        key: function_key(data.vkCode)?,
         pressed,
         modifiers: modifiers(),
     })
 }
 
-/// The macOS keycode is what [`KeyEvent`] carries on every platform. Windows
-/// numbers `VK_F1`.. consecutively.
-fn mac_keycode(vk: u32) -> Option<u16> {
+/// Windows numbers `VK_F1`.. consecutively.
+fn function_key(vk: u32) -> Option<FunctionKey> {
     let vk = u16::try_from(vk).ok()?;
-    let key = if vk == VK_ESCAPE {
-        FunctionKey::Esc
+    if vk == VK_ESCAPE {
+        Some(FunctionKey::Esc)
     } else {
-        FunctionKey::nth_f(vk.checked_sub(VK_F1)?.checked_add(1)?)?
-    };
-    Some(key.keycode())
+        FunctionKey::nth_f(vk.checked_sub(VK_F1)?.checked_add(1)?)
+    }
 }
 
 /// `WH_KEYBOARD_LL` events carry no modifier flags of their own.
@@ -666,24 +664,15 @@ mod tests {
 
     #[test]
     fn virtual_keys_map_onto_the_function_row() {
+        assert_eq!(function_key(u32::from(VK_ESCAPE)), Some(FunctionKey::Esc));
+        assert_eq!(function_key(u32::from(VK_F1)), Some(FunctionKey::F1));
+        assert_eq!(function_key(u32::from(VK_F1 + 18)), Some(FunctionKey::F19));
         assert_eq!(
-            mac_keycode(u32::from(VK_ESCAPE)),
-            Some(FunctionKey::Esc.keycode())
-        );
-        assert_eq!(
-            mac_keycode(u32::from(VK_F1)),
-            Some(FunctionKey::F1.keycode())
-        );
-        assert_eq!(
-            mac_keycode(u32::from(VK_F1 + 18)),
-            Some(FunctionKey::F19.keycode())
-        );
-        assert_eq!(
-            mac_keycode(u32::from(VK_F1 + 19)),
+            function_key(u32::from(VK_F1 + 19)),
             None,
             "F20 is off the row"
         );
-        assert_eq!(mac_keycode(u32::from(VK_F1 - 1)), None);
+        assert_eq!(function_key(u32::from(VK_F1 - 1)), None);
     }
 
     #[test]
@@ -694,7 +683,7 @@ mod tests {
         assert!(matches!(
             down,
             Some(KeyEvent {
-                keycode: 0x4F,
+                key: FunctionKey::F18,
                 pressed: true,
                 ..
             })
@@ -713,7 +702,7 @@ mod tests {
         assert!(matches!(
             down,
             Some(KeyEvent {
-                keycode: 0x7A,
+                key: FunctionKey::F1,
                 pressed: true,
                 ..
             })

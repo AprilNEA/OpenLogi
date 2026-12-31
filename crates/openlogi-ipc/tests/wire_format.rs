@@ -492,6 +492,19 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("PrintScreen"), "0046");
 }
 
+#[test]
+fn key_triggers_keep_their_text_encoding_and_map_order() {
+    use openlogi_core::config::KeyTrigger;
+
+    let trigger: KeyTrigger = "shift+command+f17".parse().unwrap();
+    assert_wire(&trigger, "1173686966742b636f6d6d616e642b663137");
+    let bindings: BTreeMap<KeyTrigger, bool> = BTreeMap::from([
+        ("f1".parse().unwrap(), true),
+        ("f17".parse().unwrap(), false),
+    ]);
+    assert_wire(&bindings, "02036631370002663101");
+}
+
 /// A bare-modifier hold crosses the wire as its variant index and one byte of
 /// modifier bits. Appended at the end of `Action`, so every earlier index is
 /// unchanged.
