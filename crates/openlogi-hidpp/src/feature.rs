@@ -254,6 +254,20 @@ impl FeatureEndpoint {
             .await
     }
 
+    pub(crate) async fn call_with_completion(
+        &self,
+        function: u8,
+        args: [u8; 3],
+        completion: crate::protocol::WriteCompletion,
+    ) -> Result<v20::Message, Hidpp20Error> {
+        match completion {
+            crate::protocol::WriteCompletion::Bounded => self.call(function, args).await,
+            crate::protocol::WriteCompletion::Drain => {
+                self.call_write_through(function, args).await
+            }
+        }
+    }
+
     /// Short-report call that drains its native write before the response
     /// deadline. The owner must drive it to completion after cancellation.
     /// Unlike RGB ownership commands, it does not require a payload echo.
