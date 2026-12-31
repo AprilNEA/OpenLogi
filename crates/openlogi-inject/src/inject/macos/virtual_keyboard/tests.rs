@@ -6,10 +6,9 @@ use core_graphics::event::CGEventFlags;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
 
 use super::{
-    Installed, KEY_SLOTS, Keyboard, LEFT_COMMAND, LEFT_CONTROL, LEFT_OPTION, LEFT_SHIFT, Offer,
-    PRODUCT, PRODUCT_ID, Pressed, REPORT_DESCRIPTOR, REPORT_LEN, Report, Routed, SendError, Sink,
-    VENDOR_ID, device, holds, is_virtual_keyboard_product, modifier_bits, modifier_flags, offer,
-    repress_edges,
+    HidModifiers, Installed, KEY_SLOTS, Keyboard, Offer, PRODUCT, PRODUCT_ID, Pressed,
+    REPORT_DESCRIPTOR, REPORT_LEN, Report, Routed, SendError, Sink, VENDOR_ID, device, holds,
+    is_virtual_keyboard_product, modifier_bits, modifier_flags, offer, repress_edges,
 };
 use crate::inject::KeyPhase;
 
@@ -65,14 +64,14 @@ impl Sink for Recorder {
     }
 }
 
-fn report(modifiers: u8, keys: &[u8]) -> Report {
+fn report(modifiers: HidModifiers, keys: &[u8]) -> Report {
     let mut bytes = [0; REPORT_LEN];
-    bytes[0] = modifiers;
+    bytes[0] = modifiers.bits();
     bytes[2..2 + keys.len()].copy_from_slice(keys);
     Report(bytes)
 }
 
-fn pressed(modifiers: u8, keys: &[u8]) -> Pressed {
+fn pressed(modifiers: HidModifiers, keys: &[u8]) -> Pressed {
     let mut pressed = Pressed::EMPTY;
     pressed.modifiers = modifiers;
     pressed.keys[..keys.len()].copy_from_slice(keys);
@@ -90,14 +89,17 @@ fn installed(recorder: &Recorder) -> Installed<Recorder> {
 fn a_tap_presses_its_modifiers_around_the_key() {
     let recorder = Recorder::default();
     let mut keyboard = Keyboard::new(recorder.clone());
-    assert_eq!(keyboard.tap(KEY_C, LEFT_COMMAND), Routed::Sent);
+    assert_eq!(
+        keyboard.tap(KEY_C, HidModifiers::LEFT_COMMAND),
+        Routed::Sent
+    );
     assert_eq!(
         recorder.reports(),
         [
-            report(LEFT_COMMAND, &[]),
-            report(LEFT_COMMAND, &[KEY_C]),
-            report(LEFT_COMMAND, &[]),
-            report(0, &[]),
+            report(HidModifiers::LEFT_COMMAND, &[]),
+            report(HidModifiers::LEFT_COMMAND, &[KEY_C]),
+            report(HidModifiers::LEFT_COMMAND, &[]),
+            report(HidModifiers::empty(), &[]),
         ]
     );
     assert!(keyboard.pressed.is_empty());
@@ -107,10 +109,16 @@ fn a_tap_presses_its_modifiers_around_the_key() {
 fn a_tap_without_modifiers_is_one_press_and_release() {
     let recorder = Recorder::default();
     let mut keyboard = Keyboard::new(recorder.clone());
-    assert_eq!(keyboard.tap(LEFT_ARROW, 0), Routed::Sent);
+    assert_eq!(
+        keyboard.tap(LEFT_ARROW, HidModifiers::empty()),
+        Routed::Sent
+    );
     assert_eq!(
         recorder.reports(),
-        [report(0, &[LEFT_ARROW]), report(0, &[])]
+        [
+            report(HidModifiers::empty(), &[LEFT_ARROW]),
+            report(HidModifiers::empty(), &[])
+        ]
     );
 }
 
@@ -123,15 +131,15 @@ fn keypad_enter_does_not_release_a_held_main_return() {
     let main = macos_to_hid_usage(0x24).expect("Return usage");
     let keypad = macos_to_hid_usage(0x4c).expect("keypad Enter usage");
     assert_eq!(keyboard.edge(main, KeyPhase::Down), Routed::Sent);
-    assert_eq!(keyboard.tap(keypad, 0), Routed::Sent);
+    assert_eq!(keyboard.tap(keypad, HidModifiers::empty()), Routed::Sent);
     assert_eq!(keyboard.edge(main, KeyPhase::Up), Routed::Sent);
     assert_eq!(
         recorder.reports(),
         [
-            report(0, &[0x28]),
-            report(0, &[0x28, 0x58]),
-            report(0, &[0x28]),
-            report(0, &[]),
+            report(HidModifiers::empty(), &[0x28]),
+            report(HidModifiers::empty(), &[0x28, 0x58]),
+            report(HidModifiers::empty(), &[0x28]),
+            report(HidModifiers::empty(), &[]),
         ]
     );
 }
@@ -141,16 +149,19 @@ fn a_tap_leaves_the_modifiers_a_held_chord_holds_down() {
     let recorder = Recorder::default();
     let mut keyboard = Keyboard::new(recorder.clone());
     assert_eq!(keyboard.edge(COMMAND_USAGE, KeyPhase::Down), Routed::Sent);
-    assert_eq!(keyboard.tap(KEY_C, LEFT_COMMAND | LEFT_SHIFT), Routed::Sent);
-    let both = LEFT_COMMAND | LEFT_SHIFT;
+    assert_eq!(
+        keyboard.tap(KEY_C, HidModifiers::LEFT_COMMAND | HidModifiers::LEFT_SHIFT),
+        Routed::Sent
+    );
+    let both = HidModifiers::LEFT_COMMAND | HidModifiers::LEFT_SHIFT;
     assert_eq!(
         recorder.reports(),
         [
-            report(LEFT_COMMAND, &[]),
+            report(HidModifiers::LEFT_COMMAND, &[]),
             report(both, &[]),
             report(both, &[KEY_C]),
             report(both, &[]),
-            report(LEFT_COMMAND, &[]),
+            report(HidModifiers::LEFT_COMMAND, &[]),
         ]
     );
     assert!(keyboard.pressed.holds(COMMAND_USAGE));
@@ -161,8 +172,14 @@ fn a_tap_of_a_key_the_device_holds_is_declined() {
     let recorder = Recorder::default();
     let mut keyboard = Keyboard::new(recorder.clone());
     assert_eq!(keyboard.edge(KEY_C, KeyPhase::Down), Routed::Sent);
-    assert_eq!(keyboard.tap(KEY_C, LEFT_COMMAND), Routed::Declined);
-    assert_eq!(recorder.reports(), [report(0, &[KEY_C])]);
+    assert_eq!(
+        keyboard.tap(KEY_C, HidModifiers::LEFT_COMMAND),
+        Routed::Declined
+    );
+    assert_eq!(
+        recorder.reports(),
+        [report(HidModifiers::empty(), &[KEY_C])]
+    );
 }
 
 #[test]
@@ -183,16 +200,16 @@ fn held_edges_press_and_release_in_pairs() {
             "{usage:#04x} {phase:?}"
         );
     }
-    let both = LEFT_COMMAND | LEFT_SHIFT;
+    let both = HidModifiers::LEFT_COMMAND | HidModifiers::LEFT_SHIFT;
     assert_eq!(
         recorder.reports(),
         [
-            report(LEFT_COMMAND, &[]),
+            report(HidModifiers::LEFT_COMMAND, &[]),
             report(both, &[]),
             report(both, &[KEY_V]),
             report(both, &[]),
-            report(LEFT_COMMAND, &[]),
-            report(0, &[]),
+            report(HidModifiers::LEFT_COMMAND, &[]),
+            report(HidModifiers::empty(), &[]),
         ]
     );
 }
@@ -216,9 +233,12 @@ fn a_press_past_the_rollover_is_declined_and_so_is_its_release() {
         assert_eq!(keyboard.edge(key, KeyPhase::Down), Routed::Sent);
     }
     assert_eq!(keyboard.edge(KEY_V, KeyPhase::Down), Routed::Declined);
-    assert_eq!(keyboard.tap(KEY_V, 0), Routed::Declined);
+    assert_eq!(keyboard.tap(KEY_V, HidModifiers::empty()), Routed::Declined);
     assert_eq!(keyboard.edge(KEY_V, KeyPhase::Up), Routed::Declined);
-    assert_eq!(recorder.reports().last(), Some(&report(0, &keys)));
+    assert_eq!(
+        recorder.reports().last(),
+        Some(&report(HidModifiers::empty(), &keys))
+    );
 }
 
 #[test]
@@ -228,9 +248,15 @@ fn releasing_a_key_keeps_the_others_in_press_order() {
         assert!(pressed.press(key));
     }
     pressed.release(0x05);
-    assert_eq!(pressed.report(), report(0, &[0x04, 0x06]));
+    assert_eq!(
+        pressed.report(),
+        report(HidModifiers::empty(), &[0x04, 0x06])
+    );
     assert!(pressed.press(0x07));
-    assert_eq!(pressed.report(), report(0, &[0x04, 0x06, 0x07]));
+    assert_eq!(
+        pressed.report(),
+        report(HidModifiers::empty(), &[0x04, 0x06, 0x07])
+    );
 }
 
 #[test]
@@ -240,7 +266,10 @@ fn dropping_the_keyboard_releases_every_held_key() {
     assert_eq!(keyboard.edge(COMMAND_USAGE, KeyPhase::Down), Routed::Sent);
     assert_eq!(keyboard.edge(KEY_C, KeyPhase::Down), Routed::Sent);
     drop(keyboard);
-    assert_eq!(recorder.reports().last(), Some(&report(0, &[])));
+    assert_eq!(
+        recorder.reports().last(),
+        Some(&report(HidModifiers::empty(), &[]))
+    );
 }
 
 #[test]
@@ -254,7 +283,8 @@ fn dropping_an_idle_keyboard_sends_nothing() {
 fn an_empty_slot_leaves_every_edge_to_the_cgevent_path() {
     let mut slot: Option<Installed<Recorder>> = None;
     assert_eq!(
-        offer(&mut slot, |keyboard| keyboard.tap(KEY_C, 0)),
+        offer(&mut slot, |keyboard| keyboard
+            .tap(KEY_C, HidModifiers::empty())),
         Offer::routed(false)
     );
 }
@@ -317,7 +347,7 @@ fn holding_command_and_left_arrow() -> Option<Installed<Recorder>> {
 /// down again as `CGEvent`s, or their chords' releases would find them up.
 #[test]
 fn a_failure_during_a_hold_strands_the_keys_other_chords_hold() {
-    let held = pressed(LEFT_COMMAND, &[LEFT_ARROW]);
+    let held = pressed(HidModifiers::LEFT_COMMAND, &[LEFT_ARROW]);
 
     let mut slot = holding_command_and_left_arrow();
     assert_eq!(
@@ -332,7 +362,8 @@ fn a_failure_during_a_hold_strands_the_keys_other_chords_hold() {
 
     let mut slot = holding_command_and_left_arrow();
     assert_eq!(
-        offer(&mut slot, |keyboard| keyboard.tap(KEY_V, LEFT_SHIFT)),
+        offer(&mut slot, |keyboard| keyboard
+            .tap(KEY_V, HidModifiers::LEFT_SHIFT)),
         Offer {
             carried: false,
             stranded: held,
@@ -346,7 +377,7 @@ fn a_failure_during_a_hold_strands_the_keys_other_chords_hold() {
             .edge(LEFT_ARROW, KeyPhase::Up)),
         Offer {
             carried: true,
-            stranded: pressed(LEFT_COMMAND, &[]),
+            stranded: pressed(HidModifiers::LEFT_COMMAND, &[]),
         },
         "a failed up edge leaves out its own key"
     );
@@ -357,7 +388,10 @@ fn stranded_keys_go_down_modifiers_first_with_the_flags_so_far() {
     let control = CGEventFlags::CGEventFlagControl;
     let both = control | CGEventFlags::CGEventFlagCommand;
     assert_eq!(
-        repress_edges(pressed(LEFT_COMMAND | LEFT_CONTROL, &[LEFT_ARROW, KEY_C])),
+        repress_edges(pressed(
+            HidModifiers::LEFT_COMMAND | HidModifiers::LEFT_CONTROL,
+            &[LEFT_ARROW, KEY_C]
+        )),
         [(0x3b, control), (0x37, both), (0x7b, both), (0x08, both)]
     );
     assert!(repress_edges(Pressed::EMPTY).is_empty());
@@ -371,7 +405,7 @@ fn a_failed_tap_falls_back_only_when_its_key_never_went_down() {
         let recorder = Recorder::failing_from(fail_from);
         let mut keyboard = Keyboard::new(recorder.clone());
         assert_eq!(
-            keyboard.tap(KEY_C, LEFT_COMMAND),
+            keyboard.tap(KEY_C, HidModifiers::LEFT_COMMAND),
             Routed::Failed {
                 delivered,
                 stranded: Pressed::EMPTY,
@@ -381,7 +415,9 @@ fn a_failed_tap_falls_back_only_when_its_key_never_went_down() {
         );
         let mut slot = Some(Installed { id: 0, keyboard });
         assert!(
-            !offer(&mut slot, |keyboard| keyboard.tap(KEY_V, 0)).carried,
+            !offer(&mut slot, |keyboard| keyboard
+                .tap(KEY_V, HidModifiers::empty()))
+            .carried,
             "the device is still failing"
         );
         assert!(slot.is_none());
@@ -390,17 +426,25 @@ fn a_failed_tap_falls_back_only_when_its_key_never_went_down() {
 
 #[test]
 fn flags_map_to_the_left_modifier_bits() {
-    assert_eq!(modifier_bits(CGEventFlags::CGEventFlagNull), 0);
+    assert_eq!(
+        modifier_bits(CGEventFlags::CGEventFlagNull),
+        HidModifiers::empty()
+    );
     assert_eq!(
         modifier_bits(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift),
-        LEFT_COMMAND | LEFT_SHIFT
+        HidModifiers::LEFT_COMMAND | HidModifiers::LEFT_SHIFT
     );
     assert_eq!(
         modifier_bits(CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagAlternate),
-        LEFT_CONTROL | LEFT_OPTION
+        HidModifiers::LEFT_CONTROL | HidModifiers::LEFT_OPTION
     );
     for bits in 0..=0x0f {
-        assert_eq!(modifier_bits(modifier_flags(bits)), bits, "{bits:#06b}");
+        let modifiers = HidModifiers::from_bits_retain(bits);
+        assert_eq!(
+            modifier_bits(modifier_flags(modifiers)),
+            modifiers,
+            "{bits:#06b}"
+        );
     }
 }
 
