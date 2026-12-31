@@ -26,6 +26,7 @@ use tracing::debug;
 use crate::state::{AppState, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::{control_input, save_cancel_footer};
+use crate::ui::section::{section_label, settings_group};
 use crate::ui::theme::{self, Typography as _};
 
 mod hardware;
@@ -805,10 +806,17 @@ impl Render for CameraControlsPanel {
             return div();
         }
         if self.sliders.is_empty() {
-            return div()
-                .text_body()
-                .text_color(pal.text_muted)
-                .child(tr!("camera.camera_controls_unavailable"));
+            return v_flex()
+                .w_full()
+                .gap_2()
+                .child(section_label(ControlGroup::Image.title(), pal).px_4())
+                .child(
+                    settings_group(pal)
+                        .p_4()
+                        .text_body()
+                        .text_color(pal.text_muted)
+                        .child(tr!("camera.camera_controls_unavailable")),
+                );
         }
 
         v_flex()

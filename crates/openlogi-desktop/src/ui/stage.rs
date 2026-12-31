@@ -11,12 +11,13 @@ use super::theme::{Palette, STAGE_ICE, STAGE_VIOLET, brand_light};
 const CELL: f32 = 28.;
 const GRID_OPACITY: f32 = 0.12;
 
-/// Fills its parent, which must be positioned and must clip its overflow.
+/// The workspace backdrop. Fills its parent, which must be positioned and must
+/// clip its overflow.
 pub(crate) fn stage(pal: Palette) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            paint_light(bounds, pal, window);
+            paint_light(bounds, brand_hues(pal), window);
             paint_grid(bounds, pal.text_primary, window);
         },
     )
@@ -24,22 +25,45 @@ pub(crate) fn stage(pal: Palette) -> impl IntoElement {
     .inset_0()
 }
 
+/// The stage's light without its grid, for a small photo or behind text.
+pub(crate) fn stage_light(pal: Palette) -> impl IntoElement {
+    lit_by(brand_hues(pal))
+}
+
+/// Light in one color: what a lit device casts on its surroundings.
+pub(crate) fn stage_glow(color: Hsla) -> impl IntoElement {
+    lit_by([color; 2])
+}
+
+fn brand_hues(pal: Palette) -> [Hsla; 2] {
+    [STAGE_ICE, STAGE_VIOLET].map(|hue| brand_light(hue, pal))
+}
+
+fn lit_by(hues: [Hsla; 2]) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| paint_light(bounds, hues, window),
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Two soft pools, ice at the upper left and violet at the lower right, as the
 /// light falls across the icon.
-fn paint_light(bounds: Bounds<Pixels>, pal: Palette, window: &mut Window) {
+fn paint_light(bounds: Bounds<Pixels>, hues: [Hsla; 2], window: &mut Window) {
     let Bounds { size: room, .. } = bounds;
     // A tall pane keeps its light around the device instead of filling with it.
     let height = room.height.min(room.width * 0.75);
     let pool = size(room.width * 0.3, height * 0.36);
-    for (hue, side) in [(STAGE_ICE, -1.), (STAGE_VIOLET, 1.)] {
-        let center = bounds.center() + point(room.width * 0.17 * side, height * 0.1 * side);
+    for (color, side) in hues.into_iter().zip([-1., 1.]) {
+        let center = bounds.center() + point(room.width * 0.13 * side, height * 0.06 * side);
         window.paint_drop_shadows(
             Bounds::centered_at(center, pool),
             Corners::all(pool.height / 2.),
             &[BoxShadow {
-                color: brand_light(hue, pal),
+                color,
                 offset: point(px(0.), px(0.)),
-                blur_radius: height * 0.17,
+                blur_radius: height * 0.24,
                 spread_radius: px(0.),
                 inset: false,
             }],

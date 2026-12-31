@@ -59,7 +59,7 @@ impl ControlGroup {
         }
     }
 
-    fn title(self) -> SharedString {
+    pub(super) fn title(self) -> SharedString {
         match self {
             Self::Lens => tr!("camera.lens"),
             Self::Exposure => tr!("camera.exposure"),

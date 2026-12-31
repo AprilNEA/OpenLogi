@@ -2,7 +2,7 @@
 //! is and the switch that hands it to OpenLogi.
 
 use gpui::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
+    AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
     SharedString, Styled as _, div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Selectable as _, h_flex};
@@ -15,7 +15,7 @@ use crate::state::{AppState, DeviceRecord, StateEvents};
 use crate::ui::battery::glance_hint;
 use crate::ui::components::{Toggle, control_button, divided_rows, toggle_row};
 use crate::ui::section::settings_group;
-use crate::ui::stage::stage;
+use crate::ui::stage::{stage_glow, stage_light};
 use crate::ui::theme::{self, Palette, Typography as _};
 
 const PHOTO_W: Rems = rems(21.25);
@@ -24,6 +24,32 @@ pub(super) fn overview_card(columns: TabColumns, cx: &App) -> Option<AnyElement>
     let pal = theme::palette(cx);
     let state = AppState::try_read(cx)?;
     let record = state.current_record()?;
+    let facts = divided_rows(
+        identity_rows(record, pal).chain([device_enabled_row(
+            state.device_enabled(&record.config_key),
+            pal,
+        )
+        .into_any_element()]),
+        pal,
+    );
+    Some(device_card(columns, None, facts, cx))
+}
+
+/// The selected device beside `content`: the frame every tab about the device
+/// as a whole opens with, so its picture and edges stay put between them. A lit
+/// device casts its `glow` over the backdrop.
+pub(super) fn device_card(
+    columns: TabColumns,
+    glow: Option<Hsla>,
+    content: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    let pal = theme::palette(cx);
+    let picture = AppState::try_read(cx).and_then(|state| {
+        state
+            .current_record()
+            .map(|record| device_photo(state, record, pal))
+    });
     // One pixel inside the card's corner: the photo's backdrop sits within the
     // card's border, and an overflow clip is square.
     let corner = (pal.card_radius - px(1.)).max(px(0.));
@@ -33,49 +59,38 @@ pub(super) fn overview_card(columns: TabColumns, cx: &App) -> Option<AnyElement>
         .flex_none()
         .overflow_hidden()
         .border_color(pal.border)
-        .child(stage(pal))
-        .child(
-            div()
-                .absolute()
-                .inset_4()
-                .child(device_photo(state, record, pal)),
-        );
+        .child(match glow {
+            Some(color) => stage_glow(color).into_any_element(),
+            None => stage_light(pal).into_any_element(),
+        })
+        .child(div().absolute().inset_4().children(picture));
     let facts = div()
         .debug_selector(|| "device-facts".into())
         .p(theme::CARD_PAD.rems())
-        .child(divided_rows(
-            identity_rows(record, pal).chain([device_enabled_row(
-                state.device_enabled(&record.config_key),
-                pal,
-            )
-            .into_any_element()]),
-            pal,
-        ));
+        .child(content);
     let card = settings_group(pal);
-    Some(
-        match columns {
-            TabColumns::SideBySide => card
-                .flex_row()
-                .child(
-                    photo
-                        .w(PHOTO_W)
-                        .min_h(px(theme::GALLERY_PHOTO_H))
-                        .rounded_l(corner)
-                        .border_r_1(),
-                )
-                .child(facts.flex_1().min_w_0()),
-            TabColumns::Stacked => card
-                .child(
-                    photo
-                        .w_full()
-                        .h(px(theme::GALLERY_PHOTO_H))
-                        .rounded_t(corner)
-                        .border_b_1(),
-                )
-                .child(facts.w_full()),
-        }
-        .into_any_element(),
-    )
+    match columns {
+        TabColumns::SideBySide => card
+            .flex_row()
+            .child(
+                photo
+                    .w(PHOTO_W)
+                    .min_h(px(theme::GALLERY_PHOTO_H))
+                    .rounded_l(corner)
+                    .border_r_1(),
+            )
+            .child(facts.flex_1().min_w_0()),
+        TabColumns::Stacked => card
+            .child(
+                photo
+                    .w_full()
+                    .h(px(theme::GALLERY_PHOTO_H))
+                    .rounded_t(corner)
+                    .border_b_1(),
+            )
+            .child(facts.w_full()),
+    }
+    .into_any_element()
 }
 
 /// Ends with the identifier a support question asks for: the serial, or the

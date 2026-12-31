@@ -60,8 +60,8 @@ mod tests;
 
 // In rems, like the card that frames it, so the interface scale sizes both:
 // a fixed-pixel preview overflows the card below 100 % and leaves a gap above.
-pub(crate) const PREVIEW_W: Rems = rems(30.); // 480 px at the standard 16 px rem
-const PREVIEW_H: Rems = rems(16.875); // 16:9
+pub(crate) const PREVIEW_W: Rems = rems(28.); // two, and the gap between them, fill the tab
+const PREVIEW_H: Rems = rems(15.75); // 16:9
 /// A camera another application holds becomes free when that application lets go
 /// of it, which raises no event to wait on — so poll, slowly enough that a
 /// camera left busy costs one activation attempt every couple of seconds.
