@@ -34,10 +34,12 @@ use super::retry::{RetryBackoff, wait_for_deadline};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 
+mod pictures;
 pub mod render;
 
+use pictures::Pictures;
 pub use render::{KeyFace, KeyPicture, StyledFace};
-use render::{RenderError, render_tile};
+use render::{PictureLayer, RenderError, render_tile};
 
 /// What one keypad's LCD keys should show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,12 +222,18 @@ struct Tiles {
 const MAX_TILES: usize = 512;
 
 impl Tiles {
-    fn get(&mut self, face: &KeyFace, size: u16) -> Result<Arc<KeyImageJpeg>, RenderError> {
+    /// `picture` is what `face` is drawn over, if it names a picture.
+    fn get(
+        &mut self,
+        face: &KeyFace,
+        size: u16,
+        picture: Option<&PictureLayer>,
+    ) -> Result<Arc<KeyImageJpeg>, RenderError> {
         let key = (face.clone(), size);
         if let Some(tile) = self.rendered.get(&key) {
             return Ok(Arc::clone(tile));
         }
-        let tile = Arc::new(render_tile(face, size)?);
+        let tile = Arc::new(render_tile(face, size, picture)?);
         if self.rendered.len() >= MAX_TILES {
             self.rendered.clear();
         }
@@ -240,12 +248,17 @@ impl Tiles {
     /// A render failure is a defect in the artwork, not the device: rendering
     /// again cannot fix it, so the blank stands in for `face` until the
     /// binding changes.
-    fn get_or_blank(&mut self, face: &KeyFace, size: u16) -> Option<Arc<KeyImageJpeg>> {
-        match self.get(face, size) {
+    fn get_or_blank(
+        &mut self,
+        face: &KeyFace,
+        size: u16,
+        picture: Option<&PictureLayer>,
+    ) -> Option<Arc<KeyImageJpeg>> {
+        match self.get(face, size, picture) {
             Ok(tile) => Some(tile),
             Err(error) => {
                 warn!(%error, ?face, "key image could not be rendered — showing it blank");
-                self.get(&KeyFace::Blank, size)
+                self.get(&KeyFace::Blank, size, None)
                     .inspect_err(|error| warn!(%error, "blank key image could not be rendered"))
                     .ok()
             }
@@ -258,13 +271,14 @@ impl Tiles {
 pub fn spawn(specs: &SharedKeyDisplaySpecs, access: DeviceAccess) -> WatcherHandle {
     let specs = specs.clone();
     WatcherHandle::spawn("openlogi-key-display-watcher", move |shutdown| {
-        manage(specs, access, shutdown)
+        manage(specs, access, Pictures::default(), shutdown)
     })
 }
 
 async fn manage(
     mut specs: SharedKeyDisplaySpecs,
     access: DeviceAccess,
+    mut pictures: Pictures,
     mut shutdown: oneshot::Receiver<()>,
 ) -> ManagerCompletion {
     let mut painted = Painted::default();
@@ -272,9 +286,15 @@ async fn manage(
     let writes = KeyImageWrites::default();
     let completion = loop {
         let wanted = Arc::clone(&specs.borrow_and_update());
+        // A picture still being read leaves its key drawn without it; once it
+        // arrives, that key's face differs from the painted one.
+        let wanted = tokio::select! {
+            drawable = pictures.drawable(&wanted) => drawable,
+            _ = &mut shutdown => break ManagerCompletion::Graceful,
+        };
         let pending = painted.plan(&wanted, Instant::now());
         tokio::select! {
-            () = paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
+            () = paint_all(&pending, &mut painted, (&mut tiles, &pictures), &access, &writes, || {
                 specs.has_changed().unwrap_or(true)
             }) => {}
             _ = &mut shutdown => break ManagerCompletion::Graceful,
@@ -287,12 +307,13 @@ async fn manage(
                 }
             }
             () = wait_for_deadline(retry) => {}
+            () = pictures.arrived() => {}
             _ = &mut shutdown => break ManagerCompletion::Graceful,
         }
     };
     // An image that stopped being awaited still holds the channel's request
-    // pause until the keypad acknowledges it or its deadline passes, on a
-    // task of this worker's runtime. The runtime is dropped once this
+    // pause until its native write has ended and the keypad acknowledged it or
+    // let the time for that pass, on a task of this worker's runtime. The runtime is dropped once this
     // returns, which would cancel that task and release the pause early —
     // letting teardown's HID++ requests reach a keypad still taking the
     // image. Every image ends first.
@@ -309,7 +330,7 @@ async fn manage(
 async fn paint_all(
     pending: &[Paint<'_>],
     painted: &mut Painted,
-    tiles: &mut Tiles,
+    (tiles, pictures): (&mut Tiles, &Pictures),
     access: &DeviceAccess,
     writes: &KeyImageWrites,
     outdated: impl Fn() -> bool,
@@ -320,7 +341,9 @@ async fn paint_all(
         if failed.contains(&route) {
             continue;
         }
-        let Some(tile) = tiles.get_or_blank(&paint.face, paint.spec.display.key_size) else {
+        let size = paint.spec.display.key_size;
+        let picture = pictures.layer(&paint.face, size);
+        let Some(tile) = tiles.get_or_blank(&paint.face, size, picture.as_deref()) else {
             continue;
         };
         let (display, key) = (paint.spec.display, paint.key);

@@ -141,8 +141,13 @@ const FONT_FAMILIES: &str =
 /// down until it fits.
 const JPEG_QUALITIES: [u8; 9] = [90, 80, 70, 60, 50, 40, 30, 20, 10];
 
-/// Render `face` as a `size`-square tile.
-pub fn render_tile(face: &KeyFace, size: u16) -> Result<KeyImageJpeg, RenderError> {
+/// Render `face` as a `size`-square tile, over the `picture` read for it at
+/// that size. Touches no file.
+pub fn render_tile(
+    face: &KeyFace,
+    size: u16,
+    picture: Option<&PictureLayer>,
+) -> Result<KeyImageJpeg, RenderError> {
     let mut pixmap = tiny_skia::Pixmap::new(u32::from(size), u32::from(size))
         .ok_or(RenderError::TileSize(size))?;
     let tile = f32::from(size);
@@ -152,7 +157,7 @@ pub fn render_tile(face: &KeyFace, size: u16) -> Result<KeyImageJpeg, RenderErro
             pixmap.fill(tiny_skia::Color::BLACK);
             draw_icon(&mut pixmap, *icon, Rgb::WHITE, centred(tile, GLYPH_SCALE))?;
         }
-        KeyFace::Styled(styled) => draw_styled(&mut pixmap, styled, tile)?,
+        KeyFace::Styled(styled) => draw_styled(&mut pixmap, styled, picture, tile)?,
     }
     encode(&pixmap, size)
 }
@@ -177,14 +182,22 @@ fn centred(tile: f32, scale: f32) -> IconBox {
 fn draw_styled(
     pixmap: &mut tiny_skia::Pixmap,
     face: &StyledFace,
+    picture: Option<&PictureLayer>,
     side: f32,
 ) -> Result<(), RenderError> {
     match face.gradient {
         Some(gradient) => fill_gradient(pixmap, gradient, side),
         None => pixmap.fill(color(face.background, 255)),
     }
-    if let Some(picture) = &face.image {
-        draw_picture(pixmap, picture.path());
+    if let Some(PictureLayer(layer)) = picture {
+        pixmap.draw_pixmap(
+            0,
+            0,
+            layer.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            None,
+        );
     }
     let lines = face.label.as_deref().map_or_default(label_lines);
     let glyph = face
@@ -389,20 +402,23 @@ fn fonts() -> &'static Arc<usvg::fontdb::Database> {
     })
 }
 
-/// Draw the picture at `path` cropped to fill the tile. A picture that cannot
-/// be read or decoded is logged and left out, so the rest of the face still
+/// A key picture cropped to fill one tile, ready to draw.
+pub struct PictureLayer(tiny_skia::Pixmap);
+
+/// Read the picture at `path` for a `size`-square tile. A picture that cannot
+/// be read or decoded is logged and `None`, so the rest of the face still
 /// shows.
-fn draw_picture(pixmap: &mut tiny_skia::Pixmap, path: &Path) {
-    let picture = match load_picture(path) {
-        Ok(picture) => picture,
-        Err(error) => {
+///
+/// Blocks on the file, for as long as an unavailable share takes to answer.
+pub(super) fn read_picture(path: &Path, size: u16) -> Option<PictureLayer> {
+    let picture = load_picture(path)
+        .inspect_err(|error| {
             warn!(path = %path.display(), %error, "key picture could not be read — drawn without it");
-            return;
-        }
-    };
-    let (width, height) = (pixmap.width(), pixmap.height());
+        })
+        .ok()?;
+    let pixels = u32::from(size);
     let mut rgba = picture
-        .resize_to_fill(width, height, FilterType::Triangle)
+        .resize_to_fill(pixels, pixels, FilterType::Triangle)
         .to_rgba8();
     // tiny-skia stores premultiplied alpha.
     for pixel in rgba.pixels_mut() {
@@ -410,20 +426,8 @@ fn draw_picture(pixmap: &mut tiny_skia::Pixmap, path: &Path) {
         let premultiply = |c: u8| u8::try_from(u16::from(c) * u16::from(a) / 255).unwrap_or(c);
         pixel.0 = [premultiply(r), premultiply(g), premultiply(b), a];
     }
-    let Some(size) = tiny_skia::IntSize::from_wh(width, height) else {
-        return;
-    };
-    let Some(layer) = tiny_skia::Pixmap::from_vec(rgba.into_raw(), size) else {
-        return;
-    };
-    pixmap.draw_pixmap(
-        0,
-        0,
-        layer.as_ref(),
-        &tiny_skia::PixmapPaint::default(),
-        tiny_skia::Transform::identity(),
-        None,
-    );
+    let size = tiny_skia::IntSize::from_wh(pixels, pixels)?;
+    tiny_skia::Pixmap::from_vec(rgba.into_raw(), size).map(PictureLayer)
 }
 
 /// The most characters of a label a key face lays out.
@@ -437,7 +441,7 @@ const MAX_PICTURE_SIDE: u32 = 8192;
 const MAX_PICTURE_ALLOC: u64 = 128 * 1024 * 1024;
 
 /// Read the picture a key face names, within bounds: the path comes from a
-/// hand-editable config and is read by the agent on every repaint. A network
+/// hand-editable config. A network
 /// or device path is refused before anything touches it (on Windows, opening
 /// `\\host\share\…` would connect to that host), only a regular file of
 /// at most [`MAX_PICTURE_BYTES`] is read — a FIFO would block the panel —

@@ -166,12 +166,12 @@ fn panels_are_tracked_independently() {
 fn identical_faces_render_once() {
     let mut tiles = Tiles::default();
     let face = KeyFace::Icon(ActionRingIcon::Copy);
-    let first = tiles.get(&face, 118).unwrap();
-    let second = tiles.get(&face, 118).unwrap();
+    let first = tiles.get(&face, 118, None).unwrap();
+    let second = tiles.get(&face, 118, None).unwrap();
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(
         &first,
-        &tiles.get(&KeyFace::Blank, 118).unwrap()
+        &tiles.get(&KeyFace::Blank, 118, None).unwrap()
     ));
 }
 
@@ -332,7 +332,7 @@ fn the_tile_cache_stays_bounded_as_live_values_change() {
             progress: None,
             highlight: false,
         }));
-        tiles.get(&face, 32).expect("a label renders");
+        tiles.get(&face, 32, None).expect("a label renders");
         assert!(tiles.rendered.len() <= MAX_TILES);
     }
 }
@@ -376,9 +376,14 @@ async fn outdated_faces_are_not_painted_to_the_end() {
     let writes = KeyImageWrites::default();
 
     let pending = painted.plan(&specs, Instant::now());
-    paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
-        true
-    })
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || true,
+    )
     .await;
 
     let images = reports
@@ -421,9 +426,14 @@ async fn image_deadline_covers_pause_write_and_ack() {
 
     // Written once to learn its bytes, then again with a write that hangs.
     let mut painted = Painted::default();
-    paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
-        false
-    })
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || false,
+    )
     .await;
     let image = reports
         .written_reports()
@@ -433,9 +443,14 @@ async fn image_deadline_covers_pause_write_and_ack() {
 
     let native_write = reports.hold_next_write_completion(RequestMatch::Exact, &image);
     let mut painted = Painted::default();
-    paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
-        false
-    })
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || false,
+    )
     .await;
     assert!(painted.next_retry().is_some(), "the stuck image failed");
 
@@ -444,9 +459,14 @@ async fn image_deadline_covers_pause_write_and_ack() {
         written.iter().filter(|report| **report == image).count()
     };
     let sent = images();
-    paint_all(&pending, &mut painted, &mut tiles, &access, &writes, || {
-        false
-    })
+    paint_all(
+        &pending,
+        &mut painted,
+        (&mut tiles, &Pictures::default()),
+        &access,
+        &writes,
+        || false,
+    )
     .await;
     assert_eq!(
         images(),
@@ -458,4 +478,43 @@ async fn image_deadline_covers_pause_write_and_ack() {
     tokio::time::timeout(KEY_IMAGE_DEADLINE, writes.settled())
         .await
         .expect("the image ends once its native write has");
+}
+
+/// A picture on a share that stopped answering blocks its read for as long
+/// as the share is gone. The watcher still stops when asked: replacing the
+/// agent waits for that without a deadline.
+#[tokio::test]
+async fn stalled_picture_does_not_block_display_shutdown() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use super::super::shutdown::StopOutcome;
+
+    let (_io, access) = device_access();
+    let (stall, stalled) = channel::<()>();
+    let stalled = Mutex::new(stalled);
+    let (reading, read_started) = channel();
+    let pictures = Pictures::read_with(move |_, _| {
+        let _ = reading.send(());
+        let _ = stalled.lock().unwrap().recv();
+        None
+    });
+    let mut spec = spec(keypad(0xc354), 0, &[]);
+    spec.faces
+        .insert(GridKey::Middle, pictures::tests::face("gone.png"));
+    let (_specs, specs) = watch::channel(Arc::new(vec![spec]));
+    let watcher = WatcherHandle::spawn("openlogi-test-key-display", move |shutdown| {
+        manage(specs, access, pictures, shutdown)
+    });
+    read_started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the picture is read");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), watcher.stop_and_wait("test")).await;
+    drop(stall);
+    assert_eq!(
+        outcome.expect("the stalled picture held up the watcher's stop"),
+        StopOutcome::Stopped
+    );
 }

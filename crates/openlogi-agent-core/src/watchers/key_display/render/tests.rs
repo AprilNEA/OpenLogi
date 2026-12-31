@@ -18,7 +18,7 @@ fn luma(pixel: Rgb<u8>) -> u16 {
 #[test]
 fn every_ring_icon_renders_to_a_key_sized_jpeg() {
     for icon in ActionRingIcon::ALL {
-        let tile = render_tile(&KeyFace::Icon(icon), KEY)
+        let tile = render_tile(&KeyFace::Icon(icon), KEY, None)
             .unwrap_or_else(|error| panic!("{icon:?}: {error}"));
         assert_eq!(decode(&tile).dimensions(), (118, 118), "{icon:?}");
     }
@@ -26,7 +26,7 @@ fn every_ring_icon_renders_to_a_key_sized_jpeg() {
 
 #[test]
 fn a_blank_face_is_dark_everywhere() {
-    let image = decode(&render_tile(&KeyFace::Blank, KEY).unwrap());
+    let image = decode(&render_tile(&KeyFace::Blank, KEY, None).unwrap());
     assert!(image.pixels().all(|pixel| luma(*pixel) < 16));
 }
 
@@ -34,7 +34,7 @@ fn a_blank_face_is_dark_everywhere() {
 /// half, a mis-scaled glyph would bleed into the second.
 #[test]
 fn an_icon_is_drawn_bright_and_centred_inside_dark_margins() {
-    let image = decode(&render_tile(&KeyFace::Icon(ActionRingIcon::Copy), KEY).unwrap());
+    let image = decode(&render_tile(&KeyFace::Icon(ActionRingIcon::Copy), KEY, None).unwrap());
     let margin = u32::from(KEY) / 8;
     let (width, height) = image.dimensions();
 
@@ -59,9 +59,21 @@ fn an_icon_is_drawn_bright_and_centred_inside_dark_margins() {
 #[test]
 fn a_zero_sized_tile_is_refused() {
     assert!(matches!(
-        render_tile(&KeyFace::Blank, 0),
+        render_tile(&KeyFace::Blank, 0, None),
         Err(RenderError::TileSize(0))
     ));
+}
+
+/// `face` as the watcher draws it, over the picture it names.
+fn tile(face: &KeyFace) -> Result<KeyImageJpeg, RenderError> {
+    let layer = match face {
+        KeyFace::Styled(styled) => styled
+            .image
+            .as_ref()
+            .and_then(|p| read_picture(p.path(), KEY)),
+        KeyFace::Blank | KeyFace::Icon(_) => None,
+    };
+    render_tile(face, KEY, layer.as_ref())
 }
 
 /// `path` as a key picture with its version read now.
@@ -100,7 +112,7 @@ fn a_live_face_draws_its_bar_and_its_frame() {
         icon_color: Color::new(0, 0xff, 0),
         ..plain(Color::new(0, 0, 0))
     };
-    let jpeg = render_tile(&KeyFace::Styled(std::sync::Arc::new(face)), 118).expect("renders");
+    let jpeg = tile(&KeyFace::Styled(std::sync::Arc::new(face))).expect("renders");
     assert!(!jpeg.as_bytes().is_empty());
 }
 
@@ -114,7 +126,7 @@ fn near(pixel: Rgb<u8>, expected: [u8; 3]) -> bool {
 
 #[test]
 fn a_styled_background_fills_the_tile() {
-    let image = decode(&render_tile(&styled(plain(Color::new(0x20, 0x60, 0xc0))), KEY).unwrap());
+    let image = decode(&tile(&styled(plain(Color::new(0x20, 0x60, 0xc0)))).unwrap());
     assert!(near(*image.get_pixel(5, 5), [0x20, 0x60, 0xc0]));
     assert!(near(*image.get_pixel(59, 59), [0x20, 0x60, 0xc0]));
 }
@@ -130,7 +142,7 @@ fn a_picture_fills_the_tile_and_an_unreadable_one_is_left_out() {
         image: Some(picture(&path)),
         ..plain(Color::new(0, 0, 0))
     };
-    let image = decode(&render_tile(&styled(face), KEY).unwrap());
+    let image = decode(&tile(&styled(face)).unwrap());
     // Cropped to fill: even the corners of a wide picture are covered.
     assert!(near(*image.get_pixel(2, 2), [0xe0, 0x10, 0x10]));
     assert!(near(*image.get_pixel(115, 115), [0xe0, 0x10, 0x10]));
@@ -139,7 +151,7 @@ fn a_picture_fills_the_tile_and_an_unreadable_one_is_left_out() {
         image: Some(picture(&dir.path().join("missing.png"))),
         ..plain(Color::new(0, 0x80, 0))
     };
-    let image = decode(&render_tile(&styled(missing), KEY).unwrap());
+    let image = decode(&tile(&styled(missing)).unwrap());
     assert!(near(*image.get_pixel(59, 59), [0, 0x80, 0]));
 }
 
@@ -155,7 +167,7 @@ fn a_label_draws_text_in_the_foreground_colour() {
         foreground: Color::new(0xff, 0xff, 0x00),
         ..plain(Color::new(0, 0, 0))
     };
-    let image = decode(&render_tile(&styled(face), KEY).unwrap());
+    let image = decode(&tile(&styled(face)).unwrap());
     let yellow = image
         .pixels()
         .filter(|pixel| pixel.0[0] > 180 && pixel.0[1] > 180 && pixel.0[2] < 90)
@@ -170,7 +182,7 @@ fn an_icon_and_a_label_share_the_key() {
         label: Some("Copy it".into()),
         ..plain(Color::new(0, 0, 0))
     };
-    let tile = render_tile(&styled(face), KEY).unwrap();
+    let tile = tile(&styled(face)).unwrap();
     assert_eq!(decode(&tile).dimensions(), (118, 118));
 }
 
@@ -198,7 +210,7 @@ fn a_detailed_picture_still_fits_one_image_packet() {
         label: Some("Noise".into()),
         ..plain(Color::new(0, 0, 0))
     };
-    let tile = render_tile(&styled(face), KEY).unwrap();
+    let tile = tile(&styled(face)).unwrap();
     assert!(tile.as_bytes().len() <= KEY_IMAGE_SINGLE_PACKET_MAX);
 }
 
@@ -210,7 +222,7 @@ fn a_lucide_symbol_replaces_the_action_icon_in_the_text_colour() {
         icon_color: Color::new(0x00, 0xff, 0x00),
         ..plain(Color::new(0, 0, 0))
     };
-    let image = decode(&render_tile(&styled(face), KEY).unwrap());
+    let image = decode(&tile(&styled(face)).unwrap());
     let green = image
         .pixels()
         .filter(|pixel| pixel.0[1] > 180 && pixel.0[0] < 90 && pixel.0[2] < 90)
@@ -224,7 +236,7 @@ fn an_unknown_lucide_name_leaves_the_key_without_a_symbol() {
         symbol: Some(KeySymbol::Lucide("no-such-icon".into())),
         ..plain(Color::new(0, 0, 0))
     };
-    let image = decode(&render_tile(&styled(face), KEY).unwrap());
+    let image = decode(&tile(&styled(face)).unwrap());
     assert!(image.pixels().all(|pixel| luma(*pixel) < 16));
 }
 
@@ -237,7 +249,7 @@ fn an_emoji_symbol_draws_in_colour() {
         symbol: Some(KeySymbol::Emoji("🍎".into())),
         ..plain(Color::new(0, 0, 0))
     };
-    let image = decode(&render_tile(&styled(face), KEY).unwrap());
+    let image = decode(&tile(&styled(face)).unwrap());
     let inked = image.pixels().filter(|pixel| luma(**pixel) > 40).count();
     assert!(inked > 200, "only {inked} emoji pixels");
 }
@@ -253,7 +265,7 @@ fn a_gradient_runs_from_its_start_colour_to_its_end_colour() {
         }),
         ..plain(Color::new(0, 0, 0))
     };
-    let image = decode(&render_tile(&styled(face), KEY).unwrap());
+    let image = decode(&tile(&styled(face)).unwrap());
     let left = image.get_pixel(2, 59).0;
     let right = image.get_pixel(115, 59).0;
     assert!(left[0] > 200 && left[2] < 60, "{left:?}");
@@ -316,7 +328,7 @@ fn replacing_key_picture_invalidates_tile() {
         .unwrap();
     let red = face(picture(&path));
     assert_ne!(missing, red, "a picture that became readable is a new face");
-    let pixel = |face: &KeyFace| *decode(&render_tile(face, KEY).unwrap()).get_pixel(59, 59);
+    let pixel = |face: &KeyFace| *decode(&tile(face).unwrap()).get_pixel(59, 59);
     assert!(near(pixel(&red), [0xe0, 0x10, 0x10]));
 
     RgbImage::from_pixel(16, 16, Rgb([0x10, 0x10, 0xe0]))
