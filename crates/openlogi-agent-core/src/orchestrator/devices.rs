@@ -577,10 +577,9 @@ pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) 
     {
         return false;
     }
-    if let (DeviceIdentity::Serial(before), DeviceIdentity::Serial(after)) = (
-        DeviceIdentity::from_parts(previous.serial.as_deref(), previous.unit_id),
-        DeviceIdentity::from_parts(next.serial.as_deref(), next.unit_id),
-    ) && before != after
+    if let (DeviceIdentity::Serial(before), DeviceIdentity::Serial(after)) =
+        (previous.identity(), next.identity())
+        && before != after
     {
         return false;
     }

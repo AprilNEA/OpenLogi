@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::KeypadPage;
-use openlogi_core::config::{Config, MouseProfileTarget};
+use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
 use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
 use openlogi_hid::DeviceRoute;
@@ -77,12 +77,25 @@ struct AgentDevice {
 }
 
 impl AgentDevice {
+    fn identity(&self) -> DeviceIdentity {
+        DeviceIdentity::from_parts(self.serial.as_deref(), self.unit_id)
+    }
+
+    /// A device that reports no identity is known by its route's key, or else by the
+    /// one its settings are saved under.
+    fn physical_key(&self) -> Option<PhysicalDeviceKey> {
+        canonical_device_key(&stable_id(self), Some(&self.identity()))
+            .or_else(|| PhysicalDeviceKey::parse(&self.config_key))
+    }
+
     /// A reload may adopt the remembered route into a physical key without
     /// another inventory pass. Resolve against the supplied config, not the
     /// key cached when this inventory record was built.
     fn resolve_config_key(&self, config: &Config) -> Option<PhysicalDeviceKey> {
-        let identity = DeviceIdentity::from_parts(self.serial.as_deref(), self.unit_id);
-        config.resolve_device_key(&stable_id(self), self.online.then_some(&identity))
+        config.resolve_device_key(
+            &stable_id(self),
+            self.online.then(|| self.identity()).as_ref(),
+        )
     }
 }
 

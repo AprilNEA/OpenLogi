@@ -8,8 +8,8 @@ use std::sync::{Arc, RwLock};
 
 use openlogi_core::binding::{ButtonId, GamingButtons, GamingLayout};
 use openlogi_core::bindings::{button_bindings_for, oshook_gestures_for};
-use openlogi_core::config::{MouseProfileTarget, canonical_device_key};
-use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
+use openlogi_core::config::MouseProfileTarget;
+use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::{DeviceRoute, Dpi};
 use tokio::sync::watch;
 use tracing::warn;
@@ -243,11 +243,8 @@ impl Orchestrator {
 
     /// Keyed like [`Self::capture_identity`].
     fn flow_inventory_device(dev: &AgentDevice) -> Option<InventoryDevice> {
-        let identity = DeviceIdentity::from_parts(dev.serial.as_deref(), dev.unit_id);
-        let key = canonical_device_key(&stable_id(dev), Some(&identity))
-            .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
         Some(InventoryDevice {
-            key,
+            key: dev.physical_key()?,
             route: dev.route.clone(),
             serial: dev.serial.clone(),
             unit_id: dev.unit_id,
@@ -399,11 +396,7 @@ impl Orchestrator {
         if !dev.online {
             return None;
         }
-        let route = dev.route.clone()?;
-        let identity = DeviceIdentity::from_parts(dev.serial.as_deref(), dev.unit_id);
-        let physical_key = canonical_device_key(&stable_id(dev), Some(&identity))
-            .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
-        Some((physical_key, route))
+        Some((dev.physical_key()?, dev.route.clone()?))
     }
 }
 
