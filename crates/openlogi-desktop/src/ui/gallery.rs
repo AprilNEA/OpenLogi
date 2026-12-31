@@ -26,7 +26,7 @@ use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
     Confirmation, MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows,
-    stacked_row, toggle_row,
+    list_fade, stacked_row, toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
@@ -276,6 +276,17 @@ impl ComponentGallery {
                 pal,
             ))
             .child(self.menu_panel(pal, cx))
+            .child(gallery_panel(
+                "List fade",
+                IconName::LayoutDashboard,
+                div()
+                    .relative()
+                    .h_16()
+                    .overflow_hidden()
+                    .child(v_flex().children((0..5).map(|_| div().child("List row"))))
+                    .child(list_fade(pal)),
+                pal,
+            ))
             .child(self.profile_panel(pal, cx))
             .child(self.preset_panel(pal, cx))
             .child(self.pill_panel(pal, cx))

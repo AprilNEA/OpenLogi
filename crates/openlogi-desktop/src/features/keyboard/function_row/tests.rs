@@ -2,6 +2,7 @@ use super::callout_layout::{CalloutLayout, CardRect, callout_layout, side_bands_
 use super::key_points::{KeyPoint, key_slots, photo_key_shape};
 use super::*;
 use crate::ui::callouts::routes_cross;
+use gpui::point;
 use openlogi_assets::{Assignment, ImageEntry, Metadata, Origin, Point};
 use openlogi_core::binding::{ButtonId, Cid, GridKey, WorkflowStep};
 use openlogi_core::config::FunctionKey;

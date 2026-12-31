@@ -6,8 +6,9 @@
 use super::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    IntoElement, ParentElement, PathBuilder, Pixels, Point, RenderOnce, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, hsla, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
@@ -24,6 +25,49 @@ use gpui_kit::component::{
 };
 
 use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography as _};
+
+/// Padding lets the final list row scroll clear of the bottom fade.
+pub(crate) const LIST_FADE_H: f32 = 24.;
+
+/// Fade a clipped list into its containing panel.
+pub(crate) fn list_fade(pal: theme::Palette) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(LIST_FADE_H))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(pal.panel.opacity(0.), 0.),
+            linear_color_stop(pal.panel, 1.),
+        ))
+}
+
+/// Paint a routed callout in canvas-local coordinates without changing its route.
+pub(crate) fn paint_leader(
+    origin: Point<Pixels>,
+    corners: &[(f32, f32)],
+    highlighted: bool,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(if highlighted { px(2.) } else { px(1.) });
+    for (i, &(x, y)) in corners.iter().enumerate() {
+        let corner = origin + point(px(x), px(y));
+        if i == 0 {
+            path.move_to(corner);
+        } else {
+            path.line_to(corner);
+        }
+    }
+    if let Ok(path) = path.build() {
+        if highlighted {
+            window.paint_path(path, rgb(theme::ACCENT_BLUE));
+        } else {
+            window.paint_path(path, hsla(0., 0., 0.55, 0.35));
+        }
+    }
+}
 
 /// gpui-component's size ladder (20/24/32/44 px) has no step at the app's 30 px
 /// control rhythm, and this rev's custom `Size::Size` is broken for heights
