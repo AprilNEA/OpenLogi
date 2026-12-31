@@ -13,6 +13,9 @@
 //! a render that cannot be read. Measuring decodes and flood-fills a full image,
 //! so it runs in the background, once per file.
 
+mod paint;
+pub(crate) use self::paint::release_retired_glow;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -84,12 +87,6 @@ struct SoftKey {
     opacity: u32,
 }
 
-#[derive(Debug)]
-struct SoftGlow {
-    key: SoftKey,
-    image: Arc<RenderImage>,
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -154,7 +151,7 @@ pub(crate) struct GlowGeometry {
     legend_h: u32,
     /// Owned by the geometry it was built from, so no other render can hit it.
     coverage: Mutex<Option<Coverage>>,
-    soft: Mutex<Option<SoftGlow>>,
+    paint: Mutex<paint::PaintCache>,
 }
 
 /// What reading one render's holes came to.
@@ -227,6 +224,11 @@ impl GlowSlots {
 
     /// Forgets every measurement and disowns the ones still running.
     fn clear(&mut self) {
+        for slot in self.slots.values() {
+            if let GlowSlot::Ready { geometry } = slot {
+                lock(&geometry.paint).invalidate();
+            }
+        }
         self.slots.clear();
     }
 }
@@ -284,6 +286,20 @@ fn request_from(
 pub(crate) fn measured_aspect(image_path: &Path) -> Option<f32> {
     match lock(&GLOW_GEOMETRY_CACHE).slots.get(image_path) {
         Some(GlowSlot::Ready { geometry }) => Some(geometry.aspect),
+        _ => None,
+    }
+}
+
+/// The settled measurement at the given path, without starting any work: its first
+/// hole and whether a detail-view glow has been prepared.
+#[cfg(test)]
+pub(crate) fn glow_snapshot(image_path: &Path) -> Option<(Option<GlowSeg>, bool)> {
+    match lock(&GLOW_GEOMETRY_CACHE).slots.get(image_path) {
+        Some(GlowSlot::Ready { geometry }) => Some((
+            geometry.segments.first().copied(),
+            !lock(&geometry.paint).is_empty(),
+        )),
+        Some(GlowSlot::Unlit) => Some((None, false)),
         _ => None,
     }
 }
@@ -614,7 +630,7 @@ impl GlowGeometry {
             legend_w: 0,
             legend_h: 0,
             coverage: Mutex::new(None),
-            soft: Mutex::new(None),
+            paint: Mutex::new(paint::PaintCache::default()),
         }
     }
 
@@ -627,7 +643,7 @@ impl GlowGeometry {
         clippy::cast_sign_loss,
         reason = "drawn size is positive and capped at 4096"
     )]
-    pub(crate) fn soft_image(
+    fn soft_image(
         &self,
         width: f32,
         height: f32,
@@ -639,16 +655,6 @@ impl GlowGeometry {
         }
         let iw = width as u32;
         let ih = height as u32;
-        let key = SoftKey {
-            width: width.to_bits(),
-            height: height.to_bits(),
-            color,
-            opacity: opacity.to_bits(),
-        };
-        let mut slot = lock(&self.soft);
-        if let Some(hit) = slot.as_ref().filter(|hit| hit.key == key) {
-            return Some(Arc::clone(&hit.image));
-        }
         let alpha = self.soft_alpha(iw, ih);
         let mut pixels = image::RgbaImage::new(iw, ih);
         for (i, pixel) in pixels.pixels_mut().enumerate() {
@@ -656,12 +662,7 @@ impl GlowGeometry {
             // RenderImage consumes BGRA.
             pixel.0 = [color[2], color[1], color[0], a];
         }
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
-        *slot = Some(SoftGlow {
-            key,
-            image: Arc::clone(&image),
-        });
-        Some(image)
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
     }
 
     #[expect(
@@ -774,7 +775,7 @@ impl GlowGeometry {
         clippy::cast_precision_loss,
         reason = "drawn size is positive and capped at 4096"
     )]
-    pub(crate) fn legend_spans(&self, width: f32, height: f32) -> Vec<GlowSpan> {
+    fn legend_spans(&self, width: f32, height: f32) -> Vec<GlowSpan> {
         if !(1.0..=4096.0).contains(&width) || !(1.0..=4096.0).contains(&height) {
             return Vec::new();
         }

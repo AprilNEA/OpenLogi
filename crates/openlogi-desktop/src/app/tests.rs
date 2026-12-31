@@ -1,3 +1,5 @@
+mod glow_review;
+
 use super::home::{ConnectionGlyph, connection_glyph, ordered_device_indices};
 use super::{DetailTab, DeviceKind, DeviceRecord};
 use crate::services::assets::ResolvedAsset;
@@ -2242,6 +2244,9 @@ fn lit_list_thumbnail_fits_minimum_window_at_125_percent(cx: &mut gpui::TestAppC
     use crate::services::i18n::LOCALE_LOCK;
     use crate::state::{AgentLink, AppState, Sources, tests::direct_inventory};
 
+    let _glow = glow_review::GLOBAL_GLOW
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
 

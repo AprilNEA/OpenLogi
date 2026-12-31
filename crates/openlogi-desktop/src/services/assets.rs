@@ -26,8 +26,8 @@ pub(crate) mod queries;
 pub mod sync;
 
 #[cfg(test)]
-pub(crate) use self::glow::measured_aspect;
-pub(crate) use self::glow::request_glow_geometry;
+pub(crate) use self::glow::{glow_snapshot, measured_aspect};
+pub(crate) use self::glow::{release_retired_glow, request_glow_geometry};
 
 use std::cell::RefCell;
 use std::collections::HashMap;

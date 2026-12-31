@@ -141,7 +141,7 @@ impl RenderOnce for KeyboardGlow {
         } = self;
         canvas(
             move |_, _, cx| request_glow_geometry(&image_path, cx),
-            move |bounds, geometry, window, _| {
+            move |bounds, geometry, window, cx| {
                 let Some(geometry) = geometry else {
                     return;
                 };
@@ -177,29 +177,36 @@ impl RenderOnce for KeyboardGlow {
                     }
                     return;
                 }
-                if let Some(image) = geometry.soft_image(dw, dh, rgb, GLOW_OPACITY) {
-                    let drawn = gpui::Bounds {
-                        origin: point(left, top),
-                        size: gpui::size(px(dw / scale), px(dh / scale)),
-                    };
-                    let _ = window.paint_image(drawn, drawn, Corners::default(), image, 0, false);
-                    let legend_color = color;
-                    for span in geometry.legend_spans(dw, dh) {
-                        let quad = gpui::Bounds {
-                            origin: point(left + px(span.x / scale), top + px(span.y / scale)),
-                            size: gpui::size(px(span.len / scale), px(1. / scale)),
-                        };
-                        window.paint_quad(fill(quad, legend_color));
-                    }
+                let Some(prepared) = geometry.request_paint(dw, dh, rgb, GLOW_OPACITY, cx) else {
                     return;
+                };
+                let drawn = gpui::Bounds {
+                    origin: point(left, top),
+                    size: gpui::size(px(dw / scale), px(dh / scale)),
+                };
+                if let Some(image) = &prepared.image {
+                    let _ = window.paint_image(
+                        drawn,
+                        drawn,
+                        Corners::default(),
+                        std::sync::Arc::clone(image),
+                        0,
+                        false,
+                    );
                 }
-                for span in geometry
-                    .lit_spans(f32::from(width).round(), f32::from(height).round())
-                    .iter()
-                {
+                // While resizing, stretch the last ready glow to the new size.
+                let (sx, sy) = if prepared.matches(dw, dh) {
+                    (1., 1.)
+                } else {
+                    (dw / prepared.width, dh / prepared.height)
+                };
+                for span in prepared.spans.iter() {
                     let quad = gpui::Bounds {
-                        origin: point(left + px(span.x / scale), top + px(span.y / scale)),
-                        size: gpui::size(px(span.len / scale), px(1. / scale)),
+                        origin: point(
+                            left + px(span.x * sx / scale),
+                            top + px(span.y * sy / scale),
+                        ),
+                        size: gpui::size(px(span.len * sx / scale), px(sy / scale)),
                     };
                     window.paint_quad(fill(quad, color));
                 }
@@ -635,8 +642,29 @@ pub(super) fn device_photo(state: &AppState, record: &DeviceRecord, pal: Palette
             div()
                 .debug_selector(|| "device-photo-render".into())
                 .size_full()
+                // Lights keep a fixed-size face; centre it in the stage as the
+                // outer photo did before this wrapper.
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(device_image(record, light_enabled, light_settings, pal)),
         )
+}
+
+#[cfg(test)]
+pub(super) fn test_keyboard_glow(image_path: PathBuf) -> AnyElement {
+    KeyboardGlow {
+        image_path,
+        color: gpui::Rgba {
+            r: 1.,
+            g: 32. / 255.,
+            b: 32. / 255.,
+            a: GLOW_OPACITY,
+        }
+        .into(),
+        rgb: [255, 32, 32],
+    }
+    .into_any_element()
 }
 
 /// The render the gallery draws for `record`.
