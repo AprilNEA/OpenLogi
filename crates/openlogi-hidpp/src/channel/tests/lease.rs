@@ -73,12 +73,10 @@ fn record_sw_id_release(id: u8) {
 fn request_sw_ids_hold_exactly_the_ids_a_policy_can_send() {
     let fixed = SwIdPolicy::Fixed(RequestSwId::new(U4::from_lo(3)).unwrap()).request_sw_ids();
     let leased = leased_policy(7, |_| {}).request_sw_ids();
-    let rotating = SwIdPolicy::rotating().request_sw_ids();
     for raw in 0..16 {
         let id = U4::from_lo(raw);
         assert_eq!(fixed.contains(id), raw == 3, "fixed, id {raw}");
         assert_eq!(leased.contains(id), raw == 7, "leased, id {raw}");
-        assert_eq!(rotating.contains(id), raw != 0, "rotating, id {raw}");
     }
 }
 

@@ -1,6 +1,6 @@
 # openlogi-hidpp
 
-OpenLogi's vendored fork of the [`hidpp`](https://crates.io/crates/hidpp) crate —
+OpenLogi's hard fork of the [`hidpp`](https://crates.io/crates/hidpp) crate —
 an implementation of the Logitech HID++ protocol.
 
 - **Upstream:** <https://github.com/lus/logy> (crate `hidpp`)
@@ -8,8 +8,8 @@ an implementation of the Logitech HID++ protocol.
 - **License:** 0BSD © Lukas Schulte Pelkum (see [`LICENSE`](./LICENSE))
 
 The library target is named `hidpp`, so dependents `use hidpp::…` unchanged.
-OpenLogi-specific changes live here; the source is otherwise kept close to
-upstream to ease future syncs.
+Upstream records the code's provenance, not a merge target. The fork follows
+OpenLogi's architecture and coding standards independently.
 
 The crate is versioned with the OpenLogi workspace (unified versioning), not
 upstream's `0.3.0` — that number is provenance, recorded above.

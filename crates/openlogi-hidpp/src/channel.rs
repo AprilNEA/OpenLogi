@@ -21,7 +21,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -185,9 +185,6 @@ impl RequestSwId {
 pub enum SwIdPolicy {
     /// Every request carries the same id.
     Fixed(RequestSwId),
-    /// Walk `1..=15`, one id per request — eases mapping responses to
-    /// requests for a single exclusive user of a node.
-    Rotating(AtomicU8),
     /// A fixed id held for the channel's lifetime, so concurrent opens of one
     /// HID node never share a correlation id. The `lease` is whatever the
     /// allocator hands out to back it — an entry in a table, an OS file lock —
@@ -202,16 +199,9 @@ pub enum SwIdPolicy {
 }
 
 impl SwIdPolicy {
-    /// A fresh rotation, starting at id `1`.
-    #[must_use]
-    pub fn rotating() -> Self {
-        Self::Rotating(AtomicU8::new(0x01))
-    }
-
     pub(crate) fn request_sw_ids(&self) -> RequestSwIds {
         match self {
             Self::Fixed(id) | Self::Leased { id, .. } => RequestSwIds::only(*id),
-            Self::Rotating(_) => RequestSwIds::ALL,
         }
     }
 }
@@ -232,9 +222,6 @@ impl Default for SwIdPolicy {
 pub(crate) struct RequestSwIds(u16);
 
 impl RequestSwIds {
-    /// Every request id, `1..=15`: the ids a rotating channel may have sent.
-    const ALL: Self = Self(0xfffe);
-
     fn only(id: RequestSwId) -> Self {
         Self(1 << id.get().to_lo())
     }
@@ -394,21 +381,10 @@ impl HidppChannel {
         self.sw_id_policy = policy;
     }
 
-    /// This method should be called separately for every message to send, as a
-    /// [`SwIdPolicy::Rotating`] policy advances per call.
+    /// The software id held by this channel's policy.
     pub fn get_sw_id(&self) -> U4 {
         match &self.sw_id_policy {
             SwIdPolicy::Fixed(id) | SwIdPolicy::Leased { id, .. } => id.get(),
-            SwIdPolicy::Rotating(counter) => {
-                let previous = counter.update(Ordering::SeqCst, Ordering::SeqCst, |old| {
-                    if old & 0x0f == 0x0f {
-                        0x01
-                    } else {
-                        old.wrapping_add(1)
-                    }
-                });
-                U4::from_lo(previous)
-            }
         }
     }
 
@@ -677,11 +653,6 @@ impl HidppChannel {
         }
     }
 
-    /// Removes a previously registered message listener.
-    pub fn remove_msg_listener(&self, hdl: u32) -> bool {
-        lock(&self.message_listeners).remove(&hdl).is_some()
-    }
-
     /// Registers a listener for every raw report, whatever its protocol, and
     /// returns its handle.
     pub fn add_raw_report_listener(&self, listener: impl Fn(&[u8]) + Send + Sync + 'static) -> u32 {
@@ -700,11 +671,6 @@ impl HidppChannel {
             raw_listeners: Arc::downgrade(&self.raw_listeners),
             hdl,
         }
-    }
-
-    /// Removes a previously registered raw report listener.
-    pub fn remove_raw_report_listener(&self, hdl: u32) -> bool {
-        lock(&self.raw_listeners).remove(&hdl).is_some()
     }
 }
 
