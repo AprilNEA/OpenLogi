@@ -1,6 +1,8 @@
 //! Controls not being interacted with keep muted lines so their mapping remains
 //! visible.
 
+use std::cmp::Ordering;
+
 use gpui::{Bounds, PathBuilder, Pixels, Point, Window, hsla, point, px, rgb};
 
 use super::hotspots::{Hotspot, MouseControlId};
@@ -16,6 +18,16 @@ pub(crate) const STUB: f32 = 10.;
 pub enum Side {
     Left,
     Right,
+}
+
+impl Side {
+    /// Between a mouse-local x and the distance from this side's edge inward.
+    pub(super) fn mirror(self, x: f32, mouse_w: f32) -> f32 {
+        match self {
+            Self::Left => x,
+            Self::Right => mouse_w - x,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -121,22 +133,43 @@ pub fn route(
     mouse_w: f32,
     card_edge_inset: f32,
 ) -> Vec<(f32, f32)> {
-    let rise = (label_y - hy).abs();
-    if rise < 0.5 {
-        let anchor_x = match side {
-            Side::Left => -card_edge_inset,
-            Side::Right => mouse_w + card_edge_inset,
-        };
+    let anchor_x = side.mirror(-card_edge_inset, mouse_w);
+    if label_y - hy == 0. {
         return vec![(hx, hy), (anchor_x, label_y)];
     }
-    let (turn_x, anchor_x) = match side {
-        Side::Left => ((hx - rise).max((-STUB).min(hx)), -card_edge_inset),
-        Side::Right => (
-            (hx + rise).min((mouse_w + STUB).max(hx)),
-            mouse_w + card_edge_inset,
-        ),
-    };
-    vec![(hx, hy), (turn_x, label_y), (anchor_x, label_y)]
+    let run = Run::new((side.mirror(hx, mouse_w), hy), label_y);
+    vec![
+        (hx, hy),
+        (side.mirror(run.turn, mouse_w), label_y),
+        (anchor_x, label_y),
+    ]
+}
+
+/// The slanted part of a leader, with x counted from the silhouette's edge on
+/// the card's side into the model.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Run {
+    /// Where the leader reaches its card's height.
+    turn: f32,
+    /// How far inward the leader lies per unit of height away from the card.
+    slope: f32,
+}
+
+impl Run {
+    pub(super) fn new((x, y): (f32, f32), label_y: f32) -> Self {
+        let rise = (label_y - y).abs();
+        let turn = (x - rise).max((-STUB).min(x));
+        let slope = if rise == 0. { 1. } else { (x - turn) / rise };
+        Self { turn, slope }
+    }
+
+    /// Of two runs to one height from the same side of it, the lesser one lies
+    /// nowhere inward of the other.
+    pub(super) fn total_cmp(self, other: Self) -> Ordering {
+        self.turn
+            .total_cmp(&other.turn)
+            .then(self.slope.total_cmp(&other.slope))
+    }
 }
 
 #[cfg(test)]

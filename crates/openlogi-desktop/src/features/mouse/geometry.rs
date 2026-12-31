@@ -231,15 +231,15 @@ fn main_view_hotspots(asset: &ResolvedAsset, mouse_w: f32, mouse_h: f32) -> Vec<
     hotspots
 }
 
-/// Back and Forward stay adjacent when both are on the same side because they
-/// form one navigation pair, even when another marker sits between them. That
-/// grouping is kept only while every leader on the side can still reach its
-/// card without crossing another; otherwise the side falls back to plain
-/// height order, which never crosses.
+/// Cards read in the order of their controls' heights, except that Back and
+/// Forward stay adjacent when both are on the same side: they form one
+/// navigation pair, even when another marker sits between them. A side keeps
+/// that order only while every leader can reach its card without crossing
+/// another; otherwise [`uncrossed`] deals out its cards.
 ///
 /// `room_h` is the height the cards may use, centred on the model and at least
 /// `mouse_h`: a model shrunk to fit a narrow window leaves height beside it
-/// that a crowded side needs (see [`place_side`]).
+/// that a crowded side needs (see [`card_heights`]).
 pub fn labels_from_hotspots(
     hotspots: &[Hotspot],
     mouse_w: f32,
@@ -278,11 +278,17 @@ pub fn labels_from_hotspots(
             .enumerate()
             .filter_map(|(index, label)| (label.side == side).then_some(index))
             .collect();
+        let place = |order: &[usize]| -> Vec<(usize, f32)> {
+            let ys = card_heights(hotspots, order, mouse_h, room_h, card_h);
+            order.iter().copied().zip(ys).collect()
+        };
         let by_height = height_order(hotspots, &on_side);
-        let grouped = with_navigation_pair(by_height.clone(), &labels);
-        place_side(&mut labels, hotspots, &grouped, mouse_h, room_h, card_h);
-        if side_leaders_cross(hotspots, &labels, &grouped, mouse_w) {
-            place_side(&mut labels, hotspots, &by_height, mouse_h, room_h, card_h);
+        let mut placed = place(&with_navigation_pair(by_height.clone(), &labels));
+        if side_leaders_cross(hotspots, side, &placed, mouse_w) {
+            placed = uncrossed(hotspots, side, &place(&by_height), mouse_w);
+        }
+        for (index, y) in placed {
+            labels[index].y = y;
         }
     }
 
@@ -332,6 +338,8 @@ fn with_navigation_pair(mut order: Vec<usize>, labels: &[Label]) -> Vec<usize> {
     order
 }
 
+/// Where the cards of `order`, top to bottom, are centred.
+///
 /// A side that does not fit the model's height reaches past its top and bottom
 /// into `room_h`, only as far as it needs; one that does not fit `room_h`
 /// either closes its gaps, so every card stays on screen.
@@ -339,14 +347,13 @@ fn with_navigation_pair(mut order: Vec<usize>, labels: &[Label]) -> Vec<usize> {
     clippy::cast_precision_loss,
     reason = "a side holds a handful of cards — well within f32 mantissa"
 )]
-fn place_side(
-    labels: &mut [Label],
+fn card_heights(
     hotspots: &[Hotspot],
     order: &[usize],
     mouse_h: f32,
     room_h: f32,
     card_h: f32,
-) {
+) -> Vec<f32> {
     let ideal: Vec<f32> = order.iter().map(|&i| hotspots[i].center().1).collect();
     let pitch = card_h + LABEL_GAP;
     let span = order.len().saturating_sub(1) as f32 * pitch;
@@ -357,10 +364,57 @@ fn place_side(
         0 | 1 => pitch,
         count => pitch.min((hi - lo) / (count - 1) as f32),
     };
-    let ys = spread_in_order(&ideal, spacing, lo, hi);
-    for (&index, y) in order.iter().zip(ys) {
-        labels[index].y = y;
+    spread_in_order(&ideal, spacing, lo, hi)
+}
+
+/// Deals the cards of `placed`, top to bottom, out to its controls again, so
+/// that no two leaders cross. `proofs/OpenLogi/LabelLeaders` proves that it
+/// works for any controls on the model; change the model there with this
+/// function.
+///
+/// The lowest card goes first, to a control whose leader leaves every other
+/// control on one side:
+///
+/// - While controls sit below the card, their leaders all have to pass its
+///   height. The one that passes nearest the cards takes it.
+/// - A lowest control that is level with or below the next card takes it: every
+///   other leader stays above that control.
+/// - Otherwise the control whose leader lies furthest inward takes it.
+fn uncrossed(
+    hotspots: &[Hotspot],
+    side: Side,
+    placed: &[(usize, f32)],
+    mouse_w: f32,
+) -> Vec<(usize, f32)> {
+    let spot = |index: usize| {
+        let (x, y) = hotspots[index].center();
+        (side.mirror(x, mouse_w), y)
+    };
+    let mut left: Vec<usize> = placed.iter().map(|&(index, _)| index).collect();
+    let mut dealt = Vec::with_capacity(placed.len());
+    for (card, &(_, y)) in placed.iter().enumerate().rev() {
+        let by_run = |a: &usize, b: &usize| {
+            leader_lines::Run::new(spot(*a), y).total_cmp(leader_lines::Run::new(spot(*b), y))
+        };
+        let next_y = card.checked_sub(1).map(|next| placed[next].1);
+        let pick = left
+            .iter()
+            .copied()
+            .filter(|&index| spot(index).1 > y)
+            .min_by(by_run)
+            .or_else(|| {
+                left.iter()
+                    .copied()
+                    .max_by(|&a, &b| spot(a).1.total_cmp(&spot(b).1))
+                    .filter(|&lowest| next_y.is_none_or(|next_y| spot(lowest).1 >= next_y))
+            })
+            .or_else(|| left.iter().copied().max_by(by_run));
+        if let Some(pick) = pick {
+            left.retain(|&index| index != pick);
+            dealt.push((pick, y));
+        }
     }
+    dealt
 }
 
 /// Only the part over the model and the first [`leader_lines::STUB`] of the
@@ -368,17 +422,17 @@ fn place_side(
 /// height.
 fn side_leaders_cross(
     hotspots: &[Hotspot],
-    labels: &[Label],
-    order: &[usize],
+    side: Side,
+    placed: &[(usize, f32)],
     mouse_w: f32,
 ) -> bool {
-    let routes: Vec<Vec<(f32, f32)>> = order
+    let routes: Vec<Vec<(f32, f32)>> = placed
         .iter()
-        .map(|&i| {
+        .map(|&(index, y)| {
             leader_lines::route(
-                hotspots[i].center(),
-                labels[i].side,
-                labels[i].y,
+                hotspots[index].center(),
+                side,
+                y,
                 mouse_w,
                 leader_lines::STUB,
             )
@@ -881,6 +935,30 @@ mod tests {
                 MouseControlId::Button(ButtonId::Back),
             ]
         );
+    }
+
+    /// Height order would lead the inner control of each crowd across the
+    /// others: two controls near the top edge, and a G502 without an image.
+    #[test]
+    fn leaders_of_a_crowded_side_never_cross() {
+        let near_the_top = vec![
+            hotspot(ButtonId::MiddleClick, 200., 0.),
+            hotspot(ButtonId::DpiToggle, 100., 5.),
+        ];
+        let g502 = fallback_hotspots(GamingLayout::for_model_key("0407f"), false);
+        for hotspots in [near_the_top, g502] {
+            for distribution in [LabelDistribution::LeftOnly, LabelDistribution::BothSides] {
+                let labels = labels_from_hotspots(
+                    &hotspots,
+                    MOUSE_MODEL_SIZE.0,
+                    MOUSE_MODEL_SIZE.1,
+                    700.,
+                    distribution,
+                    LABEL_H,
+                );
+                assert_clean_layout(&hotspots, &labels, MOUSE_MODEL_SIZE.0);
+            }
+        }
     }
 
     #[test]
