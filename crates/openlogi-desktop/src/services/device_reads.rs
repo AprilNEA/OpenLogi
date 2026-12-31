@@ -13,8 +13,8 @@ use openlogi_core::hid::{
     WriteError,
 };
 use swr_core::{
-    MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy, Runtime,
-    SwrClient,
+    IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
+    Runtime, SwrClient,
 };
 use swr_gpui::Query;
 use tokio::sync::mpsc;
@@ -182,7 +182,7 @@ impl DeviceReads {
         )
         .retry_if(|error| !dpi_error_is_permanent(error));
         let handle = client.subscribe(query_key(DPI, &key), fetcher, QueryOptions::immutable());
-        read_through(&client, DPI, &key, &handle);
+        read_through(&client, query_key(DPI, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), dpi_error_is_permanent);
         let observed_key = key.clone();
@@ -281,7 +281,7 @@ impl DeviceReads {
             // rather than waited for.
             client.invalidate(query_key(SMARTSHIFT, &key));
         } else {
-            read_through(&client, SMARTSHIFT, &key, &handle);
+            read_through(&client, query_key(SMARTSHIFT, &key), &handle);
         }
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), smartshift_error_is_permanent);
@@ -344,7 +344,7 @@ impl DeviceReads {
         )
         .retry_if(|error| !fn_lock_error_is_permanent(error));
         let handle = client.subscribe(query_key(FN_LOCK, &key), fetcher, QueryOptions::immutable());
-        read_through(&client, FN_LOCK, &key, &handle);
+        read_through(&client, query_key(FN_LOCK, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
@@ -400,7 +400,7 @@ impl DeviceReads {
         )
         .retry_if(|error| !fn_lock_error_is_permanent(error));
         let handle = client.subscribe(query_key(ONBOARD, &key), fetcher, QueryOptions::immutable());
-        read_through(&client, ONBOARD, &key, &handle);
+        read_through(&client, query_key(ONBOARD, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), fn_lock_error_is_permanent);
         let observed_key = key.clone();
@@ -497,7 +497,7 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, REPORT_RATE, &key, &handle);
+        read_through(&client, query_key(REPORT_RATE, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), report_rate_error_is_permanent);
         let observed_key = key.clone();
@@ -617,7 +617,7 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, POINTER_SPEED, &key, &handle);
+        read_through(&client, query_key(POINTER_SPEED, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
@@ -715,7 +715,7 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, SIDETONE, &key, &handle);
+        read_through(&client, query_key(SIDETONE, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
@@ -816,7 +816,7 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, FORCE_SENSING, &key, &handle);
+        read_through(&client, query_key(FORCE_SENSING, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
@@ -914,7 +914,7 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, BACKLIGHT, &key, &handle);
+        read_through(&client, query_key(BACKLIGHT, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), unsupported_error_is_permanent);
         let observed_key = key.clone();
@@ -1081,7 +1081,7 @@ impl DeviceReads {
             fetcher,
             QueryOptions::immutable(),
         );
-        read_through(&client, EASY_SWITCH, &key, &handle);
+        read_through(&client, query_key(EASY_SWITCH, &key), &handle);
         let query = Query::from_handle(handle, cx);
         let load = project_load(query.read(cx), easy_switch_error_is_permanent);
         let observed_key = key.clone();
@@ -1634,16 +1634,15 @@ fn query_key(kind: &'static str, key: &DeviceKey) -> (&'static str, &'static str
 /// subscribing has made this fetcher the entry's — fetchers are last-wins —
 /// does invalidating read over the subscription's own route rather than the
 /// last one.
-fn read_through<T>(
+pub(super) fn read_through<T>(
     client: &SwrClient,
-    kind: &'static str,
-    key: &DeviceKey,
+    key: impl IntoKeyPrefix,
     handle: &QueryHandle<Cached<T>, WriteError>,
 ) where
     T: MaybeSend + MaybeSync + 'static,
 {
     if !handle.snapshot().is_validating {
-        client.invalidate(query_key(kind, key));
+        client.invalidate(key);
     }
 }
 
