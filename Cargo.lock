@@ -6734,6 +6734,7 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "shellexpand",
+ "strum 0.28.0",
  "tokio",
  "tracing",
  "tracing-subscriber",

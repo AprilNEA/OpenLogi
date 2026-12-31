@@ -135,9 +135,9 @@ pub(super) fn hold_keys(keys: &[HeldKey], phase: KeyPhase) {
 /// system mixer (PulseAudio/PipeWire) which is what users expect.
 fn dispatch_media(key: MediaKey) {
     match key {
-        MediaKey::PlayPause => mpris_command("PlayPause"),
-        MediaKey::NextTrack => mpris_command("Next"),
-        MediaKey::PrevTrack => mpris_command("Previous"),
+        MediaKey::PlayPause => mpris_command(MprisCommand::PlayPause),
+        MediaKey::NextTrack => mpris_command(MprisCommand::Next),
+        MediaKey::PrevTrack => mpris_command(MprisCommand::Previous),
         MediaKey::VolumeUp => press_key(&[], KeyCode::KEY_VOLUMEUP),
         MediaKey::VolumeDown => press_key(&[], KeyCode::KEY_VOLUMEDOWN),
         MediaKey::Mute => press_key(&[], KeyCode::KEY_MUTE),
@@ -1190,6 +1190,30 @@ fn kwin_switch_desktop(method: &str) -> Option<()> {
 /// app cannot hold the command up.
 const MPRIS_STATUS_DEADLINE: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::AsRefStr)]
+enum MprisCommand {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+impl MprisCommand {
+    fn fallback(self) -> KeyCode {
+        match self {
+            Self::PlayPause => KeyCode::KEY_PLAYPAUSE,
+            Self::Next => KeyCode::KEY_NEXTSONG,
+            Self::Previous => KeyCode::KEY_PREVIOUSSONG,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, strum::EnumString)]
+enum PlaybackStatus {
+    Playing,
+    Paused,
+    Stopped,
+}
+
 /// Falls back to the corresponding XF86 multimedia key when no player is
 /// clearly the one in use, so the desktop's media-key daemon picks it. When a
 /// player is chosen but the call fails, the fallback is suppressed to avoid
@@ -1197,7 +1221,7 @@ const MPRIS_STATUS_DEADLINE: Duration = Duration::from_millis(250);
 ///
 /// The bus calls run on their own thread, in press order, so a slow player
 /// never holds up the button worker that dispatched the action.
-fn mpris_command(command: &'static str) {
+fn mpris_command(command: MprisCommand) {
     if !MEDIA_QUEUE
         .as_ref()
         .is_some_and(|queue| queue.push(command))
@@ -1220,14 +1244,14 @@ pub(super) fn flush_media(timeout: Duration) {
 }
 
 enum MediaJob {
-    Command(&'static str),
+    Command(MprisCommand),
     Flush(mpsc::SyncSender<()>),
 }
 
 struct MediaQueue(Mutex<mpsc::Sender<MediaJob>>);
 
 impl MediaQueue {
-    fn spawn(run: impl Fn(&'static str) + Send + 'static) -> Option<Self> {
+    fn spawn(run: impl Fn(MprisCommand) + Send + 'static) -> Option<Self> {
         let (tx, rx) = mpsc::channel::<MediaJob>();
         std::thread::Builder::new()
             .name("openlogi-mpris".into())
@@ -1252,7 +1276,7 @@ impl MediaQueue {
             .is_ok()
     }
 
-    fn push(&self, command: &'static str) -> bool {
+    fn push(&self, command: MprisCommand) -> bool {
         self.send(MediaJob::Command(command))
     }
 
@@ -1262,18 +1286,12 @@ impl MediaQueue {
     }
 }
 
-fn run_mpris_command(command: &'static str) {
+fn run_mpris_command(command: MprisCommand) {
     let sent = SESSION_BUS.as_ref().and_then(|conn| {
         try_mpris_command(&SessionMpris(conn.clone()), command, MPRIS_STATUS_DEADLINE)
     });
     if sent.is_none() {
-        let fallback = match command {
-            "PlayPause" => KeyCode::KEY_PLAYPAUSE,
-            "Next" => KeyCode::KEY_NEXTSONG,
-            "Previous" => KeyCode::KEY_PREVIOUSSONG,
-            _ => return,
-        };
-        press_key(&[], fallback);
+        press_key(&[], command.fallback());
     }
 }
 
@@ -1282,8 +1300,8 @@ trait MprisBus: Clone + Send + 'static {
     /// `None` when the bus does not answer.
     fn names(&self) -> Option<Vec<String>>;
     /// `Playing`, `Paused` or `Stopped`, or `None` when the player does not answer.
-    fn playback_status(&self, player: &str) -> Option<String>;
-    fn send(&self, player: &str, command: &str) -> Result<(), String>;
+    fn playback_status(&self, player: &str) -> Option<PlaybackStatus>;
+    fn send(&self, player: &str, command: MprisCommand) -> Result<(), String>;
 }
 
 #[derive(Clone)]
@@ -1304,7 +1322,7 @@ impl MprisBus for SessionMpris {
         reply.body().deserialize::<Vec<String>>().ok()
     }
 
-    fn playback_status(&self, player: &str) -> Option<String> {
+    fn playback_status(&self, player: &str) -> Option<PlaybackStatus> {
         let reply = self
             .0
             .call_method(
@@ -1317,16 +1335,16 @@ impl MprisBus for SessionMpris {
             .ok()?;
         let body = reply.body();
         let value = body.deserialize::<zbus::zvariant::Value<'_>>().ok()?;
-        value.downcast::<String>().ok()
+        value.downcast::<String>().ok()?.parse().ok()
     }
 
-    fn send(&self, player: &str, command: &str) -> Result<(), String> {
+    fn send(&self, player: &str, command: MprisCommand) -> Result<(), String> {
         self.0
             .call_method(
                 Some(player),
                 "/org/mpris/MediaPlayer2",
                 Some("org.mpris.MediaPlayer2.Player"),
-                command,
+                command.as_ref(),
                 &(),
             )
             .map(drop)
@@ -1336,7 +1354,7 @@ impl MprisBus for SessionMpris {
 
 /// `None` means no player was chosen and the caller should press the XF86 key
 /// instead.
-fn try_mpris_command(bus: &impl MprisBus, command: &str, deadline: Duration) -> Option<()> {
+fn try_mpris_command(bus: &impl MprisBus, command: MprisCommand, deadline: Duration) -> Option<()> {
     let names: Vec<String> = bus
         .names()?
         .into_iter()
@@ -1346,13 +1364,13 @@ fn try_mpris_command(bus: &impl MprisBus, command: &str, deadline: Duration) -> 
     let Some(player) = pick_player(&players) else {
         tracing::debug!(
             players = players.len(),
-            "no MPRIS player clearly in use — {command} via XF86 key fallback"
+            "no MPRIS player clearly in use — {command:?} via XF86 key fallback"
         );
         return None;
     };
     match bus.send(player, command) {
-        Ok(()) => tracing::debug!("MPRIS {command} via {player}"),
-        Err(e) => tracing::warn!("MPRIS {command} on {player} failed: {e}"),
+        Ok(()) => tracing::debug!("MPRIS {command:?} via {player}"),
+        Err(e) => tracing::warn!("MPRIS {command:?} on {player} failed: {e}"),
     }
     Some(())
 }
@@ -1362,13 +1380,15 @@ fn playback_statuses<B: MprisBus>(
     bus: &B,
     names: Vec<String>,
     deadline: Duration,
-) -> Vec<(String, Option<String>)> {
+) -> Vec<(String, Option<PlaybackStatus>)> {
     let (tx, rx) = mpsc::channel();
     for (index, name) in names.iter().enumerate() {
         let (bus, name, tx) = (bus.clone(), name.clone(), tx.clone());
         let spawned = std::thread::Builder::new()
             .name("openlogi-mpris-status".into())
-            .spawn(move || drop(tx.send((index, bus.playback_status(&name)))));
+            .spawn(move || {
+                let _ = tx.send((index, bus.playback_status(&name)));
+            });
         if let Err(e) = spawned {
             tracing::debug!("MPRIS status query not started: {e}");
         }
@@ -1389,18 +1409,18 @@ fn playback_statuses<B: MprisBus>(
 /// `ListNames` order is arbitrary, so with several paused or stopped players
 /// there is no telling which one is in use: `None` hands the key to the
 /// desktop, which tracks the last-used player.
-fn pick_player(players: &[(String, Option<String>)]) -> Option<&str> {
-    let named = |status: &str| {
+fn pick_player(players: &[(String, Option<PlaybackStatus>)]) -> Option<&str> {
+    let named = |status| {
         players
             .iter()
-            .filter(|(_, s)| s.as_deref() == Some(status))
+            .filter(|(_, s)| *s == Some(status))
             .map(|(n, _)| n.as_str())
             .collect::<Vec<_>>()
     };
-    if let Some(playing) = named("Playing").first() {
+    if let Some(playing) = named(PlaybackStatus::Playing).first() {
         return Some(playing);
     }
-    if let [only] = named("Paused")[..] {
+    if let [only] = named(PlaybackStatus::Paused)[..] {
         return Some(only);
     }
     match players {
@@ -1666,14 +1686,14 @@ mod tests {
 
     use super::{
         HELPER_PREFIXES, InjectorLayout, KEY_CAPABILITIES, Launch, LayoutKey, LayoutLookup,
-        LayoutUnknown, MediaQueue, MprisBus, PhysicalChord, ScrollOutput, Spawn, action_scroll,
-        capture_region_mods, classify, combo, desktop_switch_mods, find_entry_in,
-        generic_linux_lock_fallback_chord, held_chord, held_key, hid_usage_to_linux,
-        hyprland_helper, hyprland_lock_fallback_chord, hyprland_lock_helper,
-        hyprland_session_from_signature, is_executable, key_ev, key_phase_events, keycode,
-        launch_entry_with, launch_program, mouse_edge_events, on_path, pick_player, rel_ev,
-        resolve_allowlisted_under, scroll_events, spawn_first, syn, try_mpris_command,
-        unheld_press, wait_with_retry,
+        LayoutUnknown, MediaQueue, MprisBus, MprisCommand, PhysicalChord, PlaybackStatus,
+        ScrollOutput, Spawn, action_scroll, capture_region_mods, classify, combo,
+        desktop_switch_mods, find_entry_in, generic_linux_lock_fallback_chord, held_chord,
+        held_key, hid_usage_to_linux, hyprland_helper, hyprland_lock_fallback_chord,
+        hyprland_lock_helper, hyprland_session_from_signature, is_executable, key_ev,
+        key_phase_events, keycode, launch_entry_with, launch_program, mouse_edge_events, on_path,
+        pick_player, rel_ev, resolve_allowlisted_under, scroll_events, spawn_first, syn,
+        try_mpris_command, unheld_press, wait_with_retry,
     };
     use crate::inject::tests::NoLayout;
     use crate::inject::{HeldKey, HeldOutput, HoldTransition, KeyPhase};
@@ -1706,9 +1726,14 @@ mod tests {
         }
     }
 
-    fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+    fn players(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<PlaybackStatus>)> {
         list.iter()
-            .map(|(n, s)| (format!("org.mpris.MediaPlayer2.{n}"), s.map(str::to_owned)))
+            .map(|(n, s)| {
+                (
+                    format!("org.mpris.MediaPlayer2.{n}"),
+                    s.and_then(|s| s.parse().ok()),
+                )
+            })
             .collect()
     }
 
@@ -1749,17 +1774,17 @@ mod tests {
             Some(names)
         }
 
-        fn playback_status(&self, player: &str) -> Option<String> {
+        fn playback_status(&self, player: &str) -> Option<PlaybackStatus> {
             let (_, status, delay) = self.players.iter().find(|(n, ..)| player.ends_with(n))?;
             std::thread::sleep(*delay);
-            status.map(str::to_owned)
+            status.and_then(|s| s.parse().ok())
         }
 
-        fn send(&self, player: &str, command: &str) -> Result<(), String> {
+        fn send(&self, player: &str, command: MprisCommand) -> Result<(), String> {
             self.sent
                 .lock()
                 .unwrap()
-                .push((player.to_owned(), command.to_owned()));
+                .push((player.to_owned(), command.as_ref().to_owned()));
             Ok(())
         }
     }
@@ -1772,7 +1797,10 @@ mod tests {
             ("spotify", None, 0),
         ]);
         let deadline = std::time::Duration::from_secs(5);
-        assert_eq!(try_mpris_command(&bus, "PlayPause", deadline), Some(()));
+        assert_eq!(
+            try_mpris_command(&bus, MprisCommand::PlayPause, deadline),
+            Some(())
+        );
         assert_eq!(
             bus.sent(),
             [(
@@ -1782,7 +1810,10 @@ mod tests {
         );
 
         let unclear = FakeBus::new(&[("chromium.instance1", None, 0), ("spotify", None, 0)]);
-        assert_eq!(try_mpris_command(&unclear, "Next", deadline), None);
+        assert_eq!(
+            try_mpris_command(&unclear, MprisCommand::Next, deadline),
+            None
+        );
         assert!(unclear.sent().is_empty());
     }
 
@@ -1797,12 +1828,15 @@ mod tests {
             log.lock().unwrap().push(command);
         })
         .expect("worker starts");
-        assert!(queue.push("PlayPause"));
-        assert!(queue.push("Next"));
+        assert!(queue.push(MprisCommand::PlayPause));
+        assert!(queue.push(MprisCommand::Next));
         assert!(queue.flush(std::time::Duration::from_secs(5)));
-        assert_eq!(*ran.lock().unwrap(), ["PlayPause", "Next"]);
+        assert_eq!(
+            *ran.lock().unwrap(),
+            [MprisCommand::PlayPause, MprisCommand::Next]
+        );
 
-        assert!(queue.push("Previous"));
+        assert!(queue.push(MprisCommand::Previous));
         assert!(!queue.flush(std::time::Duration::from_millis(10)));
     }
 
@@ -1815,7 +1849,11 @@ mod tests {
         ]);
         let started = std::time::Instant::now();
         assert_eq!(
-            try_mpris_command(&bus, "PlayPause", std::time::Duration::from_millis(200)),
+            try_mpris_command(
+                &bus,
+                MprisCommand::PlayPause,
+                std::time::Duration::from_millis(200)
+            ),
             Some(())
         );
         assert!(
