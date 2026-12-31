@@ -391,12 +391,11 @@ mod tests {
                 }
                 _ => return None,
             };
-            let mut response = vec![0u8; if long { 20 } else { 7 }];
-            response[0] = if long { 0x11 } else { 0x10 };
-            response[1..4].copy_from_slice(&request[1..4]);
-            let payload_len = response.len() - 4;
-            response[4..].copy_from_slice(&payload[..payload_len]);
-            Some(response)
+            Some(if long {
+                crate::channel::scripted::long_reply(request, payload)
+            } else {
+                crate::channel::scripted::short_reply(request, [payload[0], payload[1], payload[2]])
+            })
         })
     }
 

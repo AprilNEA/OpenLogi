@@ -23,8 +23,8 @@ use openlogi_device::backend::HidBackend;
 use openlogi_device::inventory::InventoryError;
 use openlogi_device::inventory::hid_only::HidOnlyProduct;
 use openlogi_device::write::{
-    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, LightingMethod, LitraModel,
-    PointerScaling, ReprogControlReporting, ScrollResolution, ScrollWheelMode, SidetoneLevel,
+    self as device, Dpi, DpiInfo, FeatureEntry, FirmwareEntity, LightingMethod, PointerScaling,
+    ReprogControlReporting, ScrollResolution, ScrollWheelMode, SidetoneLevel,
 };
 use openlogi_device::{ButtonSpyError, ButtonSpyWatch, LightWatch};
 use openlogi_device::{DeviceIoGate, DeviceIoSignal, DeviceRoute};
@@ -152,25 +152,20 @@ pub async fn watch_button_spy(route: &DeviceRoute) -> Result<ButtonSpyWatch, But
 pub async fn set_keyboard_color_with(
     route: &DeviceRoute,
     method: LightingMethod,
-    r: u8,
-    g: u8,
-    b: u8,
+    color: openlogi_core::color::Rgb,
 ) -> Result<(), WriteError> {
     let target = route.clone();
     let gate = device_io_gate();
     crate::lighting::LightingJob::spawn(route, move |cancel| async move {
-        device::LightingWrite {
-            method,
-            color: openlogi_core::color::Rgb::new(r, g, b),
-        }
-        .apply(
-            &*native_backend(),
-            &target,
-            || cancel.is_cancelled(),
-            || gate.allows_io(),
-        )
-        .await
-        .map(drop)
+        device::LightingWrite { method, color }
+            .apply(
+                &*native_backend(),
+                &target,
+                || cancel.is_cancelled(),
+                || gate.allows_io(),
+            )
+            .await
+            .map(drop)
     })?
     .finish()
     .await
@@ -188,27 +183,20 @@ pub async fn walk_per_key_zones(
 /// `None` when only the Litra's raw report reaches it.
 pub async fn apply_litra(
     route: &DeviceRoute,
-    model: LitraModel,
     command: LightCommand,
 ) -> Result<Option<LightState>, WriteError> {
-    device::apply_litra(&*native_backend(), route, model, command).await
+    device::apply_litra(&*native_backend(), route, command).await
 }
 
 /// `None` when only the Litra's raw report reaches it, which reads nothing
 /// back.
-pub async fn read_litra_state(
-    route: &DeviceRoute,
-    model: LitraModel,
-) -> Result<Option<LightState>, WriteError> {
-    device::read_litra_state(&*native_backend(), route, model).await
+pub async fn read_litra_state(route: &DeviceRoute) -> Result<Option<LightState>, WriteError> {
+    device::read_litra_state(&*native_backend(), route).await
 }
 
 /// `None` when only the Litra's raw report reaches it, which announces nothing.
-pub async fn watch_litra(
-    route: &DeviceRoute,
-    model: LitraModel,
-) -> Result<Option<LightWatch>, WriteError> {
-    device::watch_litra(&*native_backend(), route, model).await
+pub async fn watch_litra(route: &DeviceRoute) -> Result<Option<LightWatch>, WriteError> {
+    device::watch_litra(&*native_backend(), route).await
 }
 
 /// Walk the HID++ feature table of the device `route` reaches.

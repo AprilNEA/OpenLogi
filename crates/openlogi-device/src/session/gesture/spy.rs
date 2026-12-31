@@ -105,7 +105,14 @@ struct ArmedSpy {
     captured: Vec<(u8, ButtonId)>,
     /// Behind a `Mutex` because a rearm, which takes `&self`, replaces it when a
     /// power cycle put the mouse back onboard.
-    baseline: Mutex<Option<Vec<u8>>>,
+    baseline: Mutex<Baseline>,
+}
+
+#[derive(Clone, Debug)]
+enum Baseline {
+    Unread,
+    NoSlots,
+    Mapping(Vec<u8>),
 }
 
 impl ArmedSpy {
@@ -173,9 +180,10 @@ impl ArmedOnboard {
     ) -> Result<(), CaptureError> {
         let feature = spy.map(|spy| spy.feature(self.shared.channel(), self.shared.device_index()));
         if let (Some(spy), Some(feature)) = (spy, &feature)
-            && let Some(found) = read_baseline(onboard, feature, &host.mapping()).await
+            && let found @ (Baseline::NoSlots | Baseline::Mapping(_)) =
+                read_baseline(onboard, feature, &host.mapping()).await
         {
-            *spy.baseline.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+            *spy.baseline.lock().unwrap_or_else(PoisonError::into_inner) = found;
         }
         onboard.set_mode(OnboardMode::Host).await?;
         if let Some(feature) = &feature {
@@ -213,22 +221,22 @@ impl ArmedOnboard {
 /// Read over the mouse's whole slot count, because the write pads to sixteen
 /// with zeros. An empty read is a mouse with no slots: returned as it is, so
 /// the exit knows nothing is owed, and never written. Any failure warns and
-/// yields `None`: a mapping that cannot be restored costs less than a mouse
+/// yields `Unread`: a mapping that cannot be restored costs less than a mouse
 /// that cannot arm.
 async fn read_baseline(
     onboard: &OnboardProfilesFeature,
     spy: &MouseButtonSpyFeature,
     ours: &[u8],
-) -> Option<Vec<u8>> {
+) -> Baseline {
     match onboard.get_mode().await {
         Ok(OnboardMode::Onboard) => {}
         Ok(OnboardMode::Host) => {
             debug!("mouse already in host mode: its 0x8110 mapping is not a baseline");
-            return None;
+            return Baseline::Unread;
         }
         Err(error) => {
             warn!(?error, "reading the onboard mode before host mode failed");
-            return None;
+            return Baseline::Unread;
         }
     }
     let read = match spy.get_button_count().await {
@@ -238,12 +246,13 @@ async fn read_baseline(
     match read {
         Ok(found) if !found.is_empty() && is_ours(&found, ours) => {
             warn!("0x8110 mapping found onboard is the one host mode writes: not a baseline");
-            None
+            Baseline::Unread
         }
-        Ok(found) => Some(found),
+        Ok(found) if found.is_empty() => Baseline::NoSlots,
+        Ok(found) => Baseline::Mapping(found),
         Err(error) => {
             warn!(?error, "reading the 0x8110 button mapping failed");
-            None
+            Baseline::Unread
         }
     }
 }
@@ -271,18 +280,18 @@ struct HostExit {
 /// baseline is a mouse with no slots, which has nothing to restore.
 async fn leave_host_mode(
     onboard: &OnboardProfilesFeature,
-    spy: Option<(&MouseButtonSpyFeature, Option<&[u8]>)>,
+    spy: Option<(&MouseButtonSpyFeature, &Baseline)>,
 ) -> HostExit {
     let mapped = match spy {
-        None | Some((_, Some([]))) => true,
-        Some((spy, Some(mapping))) => {
+        None | Some((_, Baseline::NoSlots)) => true,
+        Some((spy, Baseline::Mapping(mapping))) => {
             let written = spy.set_mapping(mapping).await;
             if let Err(error) = &written {
                 warn!(?error, "restoring the 0x8110 button mapping failed");
             }
             written.is_ok()
         }
-        Some((_, None)) => {
+        Some((_, Baseline::Unread)) => {
             warn!("no 0x8110 baseline: the button mapping could not be restored");
             true
         }
@@ -338,7 +347,7 @@ pub(super) async fn arm_onboard(
                 Some(ArmedSpy {
                     index: spy_info.index,
                     captured: host.captured().collect(),
-                    baseline: Mutex::new(None),
+                    baseline: Mutex::new(Baseline::Unread),
                 })
             };
             ArmedMode::Host {
@@ -376,7 +385,7 @@ pub(crate) struct HostRestore {
 #[derive(Debug)]
 struct SpyRestore {
     index: u8,
-    baseline: Option<Vec<u8>>,
+    baseline: Baseline,
 }
 
 impl HostRestore {
@@ -387,7 +396,7 @@ impl HostRestore {
         let spy = self.spy.as_ref().map(|spy| {
             (
                 MouseButtonSpyFeature::new(Arc::clone(chan), device_index, spy.index),
-                spy.baseline.as_deref(),
+                &spy.baseline,
             )
         });
         let onboard =

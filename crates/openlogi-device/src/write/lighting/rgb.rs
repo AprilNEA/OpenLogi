@@ -13,7 +13,8 @@ use openlogi_core::color::Rgb;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error, open_feature,
+    EffectTarget, FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error,
+    open_feature,
 };
 use crate::SharedChannel;
 use crate::write::unit_id::unit_id;
@@ -56,7 +57,7 @@ impl RgbControlLease {
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
     unit: Option<[u8; 4]>,
-    statics: Vec<(u8, u8)>,
+    statics: Vec<EffectTarget>,
     complete: bool,
 }
 
@@ -161,12 +162,12 @@ impl RgbEngine {
         let (r, g, b) = color.components();
         let mut params = [0; CLUSTER_EFFECT_PARAM_COUNT];
         params[..3].copy_from_slice(&[r, g, b]);
-        for &(cluster, effect) in &self.statics {
+        for target in &self.statics {
             scope.check()?;
             self.feature
                 .set_rgb_cluster_effect(
-                    cluster,
-                    effect,
+                    target.area,
+                    target.effect,
                     params,
                     RgbPersistence::VOLATILE,
                     PowerModeTarget::FullPower,
@@ -284,12 +285,12 @@ pub(super) async fn release(
     Ok(())
 }
 
-/// `(cluster, effect index)` pairs, and whether every cluster has one. A device
+/// Static effect targets, and whether every cluster has one. A device
 /// that reports no clusters is never complete.
 async fn discover(
     feature: &RgbEffectsFeature,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
-) -> Result<(Vec<(u8, u8)>, bool), WriteError> {
+) -> Result<(Vec<EffectTarget>, bool), WriteError> {
     let info = scope
         .read(async { feature.get_device_info().await.map_err(classify) })
         .await?;
@@ -315,7 +316,10 @@ async fn discover(
             }
         }
         match found {
-            Some(effect) => statics.push((cluster, effect)),
+            Some(effect) => statics.push(EffectTarget {
+                area: cluster,
+                effect,
+            }),
             None => complete = false,
         }
     }

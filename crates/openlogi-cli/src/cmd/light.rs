@@ -8,7 +8,6 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Args, Subcommand};
 use openlogi_core::device::{LightState, StandaloneDevice};
 use openlogi_core::hid::Percent;
-use openlogi_device::write::litra_model_for_route;
 use openlogi_hid::LightCommand;
 
 #[derive(Debug, Subcommand)]
@@ -123,8 +122,7 @@ async fn status(query: Option<&str>) -> Result<()> {
     let devices = standalone().await?;
     let device = select(&devices, query)?;
     let route = device.route();
-    let model = litra_model_for_route(&route).context("unsupported light route")?;
-    let state = openlogi_hid::read_litra_state(&route, model)
+    let state = openlogi_hid::read_litra_state(&route)
         .await
         .context("failed to read the light")?;
     print_state(device, state.as_ref());
@@ -204,8 +202,7 @@ async fn set_temperature(args: TemperatureArgs) -> Result<()> {
 
 async fn apply(device: &StandaloneDevice, command: LightCommand) -> Result<()> {
     let route = device.route();
-    let model = litra_model_for_route(&route).context("unsupported light route")?;
-    let state = openlogi_hid::apply_litra(&route, model, command)
+    let state = openlogi_hid::apply_litra(&route, command)
         .await
         .context("failed to write the light command")?;
     print_state(device, state.as_ref());

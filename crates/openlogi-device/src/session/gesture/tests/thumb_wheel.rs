@@ -1,7 +1,6 @@
 use hidpp::nibble::U4;
 
 use super::*;
-use thumbwheel::RotationStatus;
 
 /// The resolutions an MX Master 4 reports: 20 ratchets natively, 120
 /// increments diverted, so one increment is a sixth of a native scroll unit.
@@ -14,14 +13,15 @@ fn thumb_event(
     rotation: i16,
     rotation_status: RotationStatus,
     single_tap: bool,
-) -> thumbwheel::ThumbwheelEvent {
-    thumbwheel::ThumbwheelEvent {
-        rotation,
-        rotation_status,
-        single_tap,
-        touch: true,
-        proxy: true,
-    }
+) -> ThumbwheelStatusUpdate {
+    let Some(ThumbwheelEvent::StatusUpdate(event)) = thumbwheel_feature::decode_event(
+        &wheel_report(rotation, rotation_status.into(), single_tap),
+        0xff,
+        3,
+    ) else {
+        panic!("a thumbwheel event is decoded");
+    };
+    event
 }
 
 /// The wheel's touch sensor flags a tap on the same contact that rolled it, so

@@ -3,20 +3,22 @@ use std::sync::{Arc, RwLock};
 
 use openlogi_core::binding::ButtonId;
 use openlogi_core::hid::PairingError;
-use openlogi_fixture::{
-    CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
-};
+use openlogi_fixture::{CassetteExchange, HidCassette, RequestMatch};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::test_support::{
+    cassette, exact_echo as exact_echo_exchange, h20 as hidpp20_exchange, hidpp20_long,
+    hidpp20_short, node_info, replay_channel,
+};
 use super::{
-    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend,
-    ReplayChannel, ReplayNode, ReplayResponseBarrier, ReplayTopology,
+    NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode,
+    ReplayResponseBarrier, ReplayTopology,
 };
 use crate::session::gesture::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::{
     CaptureChannelSlot, CaptureHost, CaptureSessionFailure, CaptureSessionOutcome,
     CaptureSessionStop, CapturedInput, ChannelRegistry, DeviceIoGate, DeviceIoSignal, DeviceRoute,
-    Enumerator, GamingWanted, KeyboardWanted, NodeId, NodeInfo, PairingCommand, PairingEvent,
+    Enumerator, GamingWanted, KeyboardWanted, NodeId, PairingCommand, PairingEvent,
     ReceiverSelector, SharedChannel, device_io_channel, reprog_controls, run_capture_session,
     run_keyboard_capture_session, run_pairing,
 };
@@ -721,16 +723,7 @@ fn bolt_pairing_node(id: NodeId) -> ReplayNode {
 
 fn replay_node(id: NodeId, product_id: u16, name: &str) -> ReplayNode {
     ReplayNode {
-        info: NodeInfo {
-            id,
-            vendor_id: crate::LOGITECH_VENDOR_ID,
-            product_id,
-            usage_page: 0xff00,
-            usage_id: 0x0002,
-            name: name.to_string(),
-            manufacturer: Some("Logitech".to_string()),
-            serial_number: None,
-        },
+        info: node_info(id, product_id, name),
         presence: NodePresence::Present,
         open_outcome: OpenOutcome::Hidpp,
         channel: Some(if product_id == BOLT_PRODUCT_ID {
@@ -746,11 +739,7 @@ fn replay_node(id: NodeId, product_id: u16, name: &str) -> ReplayNode {
 fn replay_topology(node: ReplayNode, channel: &str) -> ReplayTopology {
     ReplayTopology {
         nodes: vec![node],
-        channels: vec![ReplayChannel {
-            id: channel.to_string(),
-            connection: ChannelConnection::Connected,
-            report_support: ReportSupport::ShortAndLong,
-        }],
+        channels: vec![replay_channel(channel)],
     }
 }
 
@@ -864,16 +853,6 @@ fn bolt_pairing_cancel_cassette() -> HidCassette {
         )
         .collect(),
     )
-}
-
-fn cassette(name: &str, channel: &str, exchanges: Vec<CassetteExchange>) -> HidCassette {
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: name.to_string(),
-        channel: channel.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
 }
 
 fn root_ping_exchange() -> CassetteExchange {
@@ -990,40 +969,4 @@ fn hidpp10_register_write(address: u8, payload: [u8; 3]) -> Vec<u8> {
     vec![
         0x10, 0xff, 0x80, address, payload[0], payload[1], payload[2],
     ]
-}
-
-fn exact_echo_exchange(report: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Exact,
-        request: report.clone(),
-        response: Some(report),
-        required: true,
-    }
-}
-
-fn hidpp20_exchange(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-fn hidpp20_short(device_index: u8, feature_index: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10,
-        device_index,
-        feature_index,
-        function << 4,
-        payload[0],
-        payload[1],
-        payload[2],
-    ]
-}
-
-fn hidpp20_long(device_index: u8, feature_index: u8, function: u8, payload: [u8; 16]) -> Vec<u8> {
-    let mut report = vec![0x11, device_index, feature_index, function << 4];
-    report.extend_from_slice(&payload);
-    report
 }

@@ -7,7 +7,13 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use hidpp::feature::{
-    CreatableFeature as _, gestures2::Gestures2Feature, hires_wheel::HiResWheelFeature,
+    CreatableFeature as _,
+    gestures2::Gestures2Feature,
+    hires_wheel::HiResWheelFeature,
+    thumbwheel::{
+        ThumbwheelCapabilities, ThumbwheelDirection, ThumbwheelFeature, ThumbwheelInfo,
+        ThumbwheelReportingMode, ThumbwheelStatus,
+    },
 };
 use hidpp::protocol::v20::Hidpp20Error;
 use hidpp::{channel::HidppChannel, device::Device};
@@ -27,9 +33,7 @@ use crate::session::capture_restore::{
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
-use crate::thumbwheel::{
-    self, ReportingMode, Thumbwheel, ThumbwheelInfo, WheelDirection, WheelResolution,
-};
+use crate::thumbwheel::WheelResolution;
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
@@ -67,14 +71,23 @@ impl ArmedThumb {
 
     fn restore(&self) -> ThumbwheelRestore {
         match self {
-            Self::Thumbwheel(thumb) => thumb.restore,
+            Self::Thumbwheel(thumb) => ThumbwheelRestore::new(thumb.feature_index, thumb.original),
             Self::Gesture46(_) => ThumbwheelRestore::Gesture46,
         }
     }
 
     async fn divert(&self) -> Result<(), Hidpp20Error> {
         match self {
-            Self::Thumbwheel(thumb) => thumb.wheel.divert(thumb.direction()).await,
+            Self::Thumbwheel(thumb) => {
+                thumb
+                    .feature
+                    .set_thumbwheel_reporting(
+                        ThumbwheelReportingMode::Diverted,
+                        thumb.info.default_direction
+                            != ThumbwheelDirection::PositiveWhenRightOrFront,
+                    )
+                    .await
+            }
             Self::Gesture46(gesture) => gesture
                 .feature
                 .set_thumbwheel_diverted(true)
@@ -85,22 +98,18 @@ impl ArmedThumb {
 }
 
 pub(super) struct ArmedThumbwheel {
-    pub(super) wheel: Thumbwheel,
+    feature: ThumbwheelFeature,
+    pub(super) feature_index: u8,
     /// Read before diverting: a wheel whose info cannot be read stays native.
     info: ThumbwheelInfo,
-    restore: ThumbwheelRestore,
+    original: Option<ThumbwheelStatus>,
 }
 
 impl ArmedThumbwheel {
     pub(super) fn resolution(&self) -> WheelResolution {
-        self.info.resolution
-    }
-
-    fn direction(&self) -> WheelDirection {
-        if self.info.positive_is_forward() {
-            WheelDirection::Default
-        } else {
-            WheelDirection::Inverted
+        WheelResolution {
+            native_res: self.info.native_resolution,
+            diverted_res: self.info.diverted_resolution,
         }
     }
 }
@@ -357,9 +366,9 @@ pub(super) async fn divert_controls(
     }
 
     if spec.capture_thumbwheel
-        && let Some(info) = device.root().get_feature(thumbwheel::FEATURE_ID).await?
+        && let Some(info) = device.root().get_feature(ThumbwheelFeature::ID).await?
     {
-        arm_thumbwheel(Thumbwheel::new(Arc::clone(chan), slot, info.index), armed).await?;
+        arm_thumbwheel(chan, slot, info.index, armed).await?;
     } else if spec.capture_thumbwheel {
         arm_gesture_thumbwheel(device, chan, slot, armed).await?;
     }
@@ -417,8 +426,14 @@ async fn arm_gesture_thumbwheel(
 /// unowned, and the rest of the session arms anyway, as for a main wheel that
 /// refuses. A transport failure still fails arming, so the session retries
 /// instead of diverting the wheel blind.
-async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(), CaptureError> {
-    let info = match tw.get_info().await {
+async fn arm_thumbwheel(
+    channel: &Arc<HidppChannel>,
+    slot: u8,
+    feature_index: u8,
+    armed: &mut ArmedControls,
+) -> Result<(), CaptureError> {
+    let feature = ThumbwheelFeature::new(Arc::clone(channel), slot, feature_index);
+    let info = match feature.get_thumbwheel_info().await {
         Ok(info) => info,
         Err(error @ Hidpp20Error::Channel(_)) => return Err(error.into()),
         Err(error) => {
@@ -430,27 +445,31 @@ async fn arm_thumbwheel(tw: Thumbwheel, armed: &mut ArmedControls) -> Result<(),
     // sensitivity multiplier need the diverted event stream even on wheels
     // that report no single-tap capability (e.g. MX Master 4) — lacking the
     // tap only means a bound click can never fire.
-    if !info.supports_single_tap {
+    if !info
+        .capabilities
+        .contains(ThumbwheelCapabilities::SINGLE_TAP)
+    {
         debug!("thumb wheel reports no single tap — click not capturable");
     }
     // Read before the first divert: teardown hands back the reporting state
     // found here.
-    let original = match tw.get_status().await {
+    let original = match feature.get_thumbwheel_status().await {
         Ok(status) => Some(status),
         Err(e) => {
             warn!(error = ?e, "thumb wheel getStatus failed; restore will select native reporting");
             None
         }
     };
-    if original.is_some_and(|status| status.mode == ReportingMode::Diverted) {
+    if original.is_some_and(|status| status.reporting_mode == ThumbwheelReportingMode::Diverted) {
         debug!("thumb wheel was already diverted before arming; restore will keep it diverted");
     }
     // Store ownership before the write: a transport error cannot prove
     // whether firmware applied diversion, so rollback must cover it too.
     let thumb = armed.thumb.insert(ArmedThumb::Thumbwheel(ArmedThumbwheel {
-        restore: ThumbwheelRestore::new(tw.feature_index(), original),
-        wheel: tw,
+        feature,
+        feature_index,
         info,
+        original,
     }));
     thumb.divert().await?;
     Ok(())
