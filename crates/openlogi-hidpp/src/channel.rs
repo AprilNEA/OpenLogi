@@ -51,6 +51,7 @@ pub use message::{
 pub use observation::{ChannelObservation, ChannelObserver, ObservedReport, RequestOutcome};
 pub use raw::{HidppReportSupport, RawHidChannel};
 
+use message::CorrelationKey;
 use observation::{RequestObservation, emit_report};
 use pending::{PendingQueue, PendingRequest, PendingRequestCompletion, Resolution, finish_request};
 use raw::supports_short_long_hidpp;
@@ -462,7 +463,11 @@ impl HidppChannel {
         }
 
         // Off by default; `OPENLOGI_LOG=hidpp=trace`.
-        let (dev, feat, func) = msg.header();
+        let CorrelationKey {
+            device: dev,
+            feature: feat,
+            function: func,
+        } = msg.header();
         trace!(dev, feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
@@ -533,7 +538,11 @@ impl HidppChannel {
             return Err(ChannelError::MessageTypeNotSupported);
         }
 
-        let (dev, feat, func) = msg.header();
+        let CorrelationKey {
+            device: dev,
+            feature: feat,
+            function: func,
+        } = msg.header();
         trace!(dev, feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
