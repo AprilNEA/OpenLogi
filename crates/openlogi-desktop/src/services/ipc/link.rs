@@ -44,8 +44,10 @@ pub(super) struct LiveConnection {
     generation: u64,
     observer: Observer<Observation>,
     in_flight: tokio::task::JoinSet<(u64, PendingDelivery)>,
-    /// Answers whose state the observer has not read yet.
+    /// Answers that wait for a read of the state begun after them, oldest first.
     awaiting_state: Vec<PendingDelivery>,
+    /// How many of them the read in flight was begun after.
+    covered: usize,
 }
 
 pub(super) enum ConnectionState {
@@ -203,15 +205,21 @@ impl ConnectionOwner {
     pub(super) fn refresh_state(&mut self) {
         if let ConnectionState::Up(live) = &mut self.state {
             live.observer = Observer::state(live.observer.client().clone());
+            live.covered = live.awaiting_state.len();
         }
     }
 
     /// Hand the GUI what the observer read, then the answers that waited for it.
+    /// One more read serves all the answers that came while it was in flight.
     pub(super) fn publish_state(&mut self, snapshot: Box<AgentSnapshot>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::Snapshot(snapshot));
         if let ConnectionState::Up(live) = &mut self.state {
-            for delivery in live.awaiting_state.drain(..) {
+            for delivery in live.awaiting_state.drain(..live.covered) {
                 delivery.deliver(updates);
+            }
+            live.covered = 0;
+            if !live.awaiting_state.is_empty() {
+                self.refresh_state();
             }
         }
     }
@@ -238,6 +246,7 @@ impl ConnectionOwner {
             observer: Observer::state(client),
             in_flight: tokio::task::JoinSet::new(),
             awaiting_state: Vec::new(),
+            covered: 0,
         });
     }
 
@@ -299,8 +308,12 @@ impl ConnectionOwner {
             && let ConnectionState::Up(live) = &mut self.state
         {
             live.awaiting_state.push(delivery);
-            // The observation in flight can predate the answer.
-            self.refresh_state();
+            // The observation in flight can predate the answer. One that an earlier
+            // answer waits for runs on, so answers faster than reads cannot keep
+            // cancelling it or extend its deadline.
+            if live.covered == 0 {
+                self.refresh_state();
+            }
             return ReplyVerdict::AwaitsState;
         }
         let lost = delivery.transport().is_err();
