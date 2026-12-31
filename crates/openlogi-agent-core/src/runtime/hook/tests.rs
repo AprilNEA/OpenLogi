@@ -412,12 +412,12 @@ fn queued_key_action_retains_its_press_time_target() {
     bindings.write().expect("bindings").clear();
     assert_eq!(
         queued.recv().expect("action should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(key))
+        QueuedAction::Bound(Action::BrowserBack, target, PressControl::Key(key))
     );
     assert_eq!(edge(true), EventDisposition::Suppress, "press-time action");
     assert_eq!(
         queued.recv().expect("repeat should be queued"),
-        (Action::BrowserBack, target, PressControl::Key(key))
+        QueuedAction::Bound(Action::BrowserBack, target, PressControl::Key(key))
     );
     assert_eq!(edge(false), EventDisposition::Suppress);
     bindings
@@ -426,9 +426,7 @@ fn queued_key_action_retains_its_press_time_target() {
         .insert(KeyTrigger { key, modifiers }, Action::Copy);
     assert!(try_queue_action(
         &actions,
-        Action::Copy,
-        target,
-        PressControl::Key(key),
+        QueuedAction::Bound(Action::Copy, target, PressControl::Key(key)),
     ));
     assert_eq!(edge(true), EventDisposition::PassThrough, "full first down");
     queued.recv().expect("prefilled action");
@@ -1516,7 +1514,15 @@ fn function_key_repeats_and_release_follow_the_first_down() {
             }
             assert!(owner.shutdown());
             assert_eq!(events.try_iter().count(), 0);
-            let queued: Vec<_> = queued.try_iter().map(|(action, ..)| action).collect();
+            let queued: Vec<_> = queued
+                .try_iter()
+                .map(|queued| {
+                    let QueuedAction::Bound(action, ..) = queued else {
+                        panic!("a key queues its bound action: {queued:?}");
+                    };
+                    action
+                })
+                .collect();
             if bound_first && !action.is_held() {
                 assert_eq!(queued, [action.clone(), action.clone()]);
             } else {
@@ -1524,4 +1530,99 @@ fn function_key_repeats_and_release_follow_the_first_down() {
             }
         }
     }
+}
+
+/// Wheel zoom takes its modifier held alone. Otherwise Command, Control or
+/// Option keeps a tick unanimated, so apps that act once per notch see one
+/// tick, unless Accessibility Zoom claims the keys and zooms with the
+/// smoothed stream.
+#[test]
+fn the_keys_held_decide_whether_a_wheel_tick_zooms_smooths_or_stays_unanimated() {
+    use openlogi_core::config::{Config, WheelZoom};
+
+    let mouse = ConfigKey::legacy_model("mouse");
+    let mut config = Config::default();
+    config.set_wheel_zoom(
+        &mouse,
+        WheelZoom {
+            enabled: true,
+            ..WheelZoom::default()
+        },
+    );
+    let zoom = config.wheel_zoom_for(&mouse);
+    let keys = |shift, control, command, accessibility_zoom| WheelKeys {
+        held: KeyModifiers {
+            shift,
+            control,
+            option: false,
+            command,
+        },
+        accessibility_zoom,
+    };
+    let up = ScrollDelta::wheel_ticks(0.0, 1.0);
+    let tick = |zoom, keys| wheel_tick(zoom, keys, up);
+
+    assert_eq!(
+        tick(zoom, keys(false, false, true, false)),
+        WheelTick::Zoom(ZoomStep::In)
+    );
+    assert_eq!(
+        wheel_tick(
+            zoom,
+            keys(false, false, true, false),
+            ScrollDelta::wheel_ticks(0.0, -1.0)
+        ),
+        WheelTick::Zoom(ZoomStep::Out)
+    );
+    assert_eq!(
+        tick(None, keys(false, false, true, false)),
+        WheelTick::Unanimated
+    );
+    assert_eq!(
+        tick(zoom, keys(false, true, false, false)),
+        WheelTick::Unanimated
+    );
+    assert_eq!(
+        tick(zoom, keys(true, false, true, false)),
+        WheelTick::Unanimated
+    );
+    assert_eq!(
+        tick(zoom, keys(false, false, false, false)),
+        WheelTick::Smooth
+    );
+    assert_eq!(
+        tick(zoom, keys(true, false, false, false)),
+        WheelTick::Smooth
+    );
+    assert_eq!(
+        tick(zoom, keys(false, false, true, true)),
+        WheelTick::Smooth
+    );
+    assert_eq!(
+        tick(None, keys(false, true, false, true)),
+        WheelTick::Smooth
+    );
+}
+
+/// Each notch is paced at its arrival, so spaced notches all zoom even while
+/// the worker is too busy to read them; one closer than the interval is
+/// swallowed without a step.
+#[test]
+fn spaced_zoom_notches_queue_while_the_worker_is_busy() {
+    let (tx, rx) = mpsc::sync_channel(64);
+    let mut pace = StepPace::default();
+    let start = Instant::now();
+    for at in [0, 40, 80, 90] {
+        assert_eq!(
+            queue_zoom_step(
+                &tx,
+                &mut pace,
+                ZoomStep::In,
+                start + Duration::from_millis(at)
+            ),
+            EventDisposition::Suppress,
+            "notch at {at} ms"
+        );
+    }
+    assert_eq!(rx.try_iter().count(), 3);
 }

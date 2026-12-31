@@ -3,36 +3,88 @@
 //! A chord or held key goes out through the virtual HID keyboard when that
 //! carries it, otherwise as [`SyntheticEvent`]s. A chord's events press every
 //! modifier as a key of its own, in the shape [`keystroke`] builds. Typed text
-//! always goes out as events.
+//! and a [tap under held modifiers](tap_under_held_modifiers) always go out as
+//! events.
 //!
-//! [`post_keystroke`] and [`type_text`] run under the held-chord lock
-//! ([`with_held_modifiers`]), so [`HELD_KEY_PRESSES`] cannot change under them.
+//! [`post_keystroke`], [`type_text`], and [`tap_to_app`] run under the
+//! held-chord lock ([`with_held_modifiers`]), so [`HELD_KEY_PRESSES`] cannot
+//! change under them.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use core_graphics::event::CGEventFlags;
+use objc2::rc::autoreleasepool;
 use openlogi_core::binding::{KeyCombo, KeyboardUsage, Modifiers};
 
 use super::super::{HeldKey, KeyPhase, with_held_modifiers};
 use super::event::SyntheticEvent;
 use super::keyboard_layout::layout_key;
 use super::keycode::{hid_usage_to_macos, macos_to_hid_usage};
+use super::menu_shortcut::frontmost_pid;
 use super::virtual_keyboard;
 
 #[cfg(test)]
 mod tests;
 
 pub(in crate::inject) fn press_combo(combo: &KeyCombo) {
+    if let Some(vk) = combo_key(combo) {
+        post_key(vk, cg_flags(combo.modifiers()));
+    }
+}
+
+/// Tap `combo`'s key with its modifiers carried only as event flags, for a
+/// user who is physically holding a modifier. No modifier key goes down or
+/// up: [`press_combo`] would release them as it finishes, and that synthetic
+/// release ends the user's own hold for the rest of the system.
+///
+/// The edges go to the frontmost app's process, not to a tap location.
+/// WindowServer takes the flags of an event posted at the HID or session tap
+/// as the modifiers now held, so a Command-flagged tap under Option would
+/// report Command instead of Option until the next real modifier edge.
+pub(in crate::inject) fn tap_under_held_modifiers(combo: &KeyCombo) {
+    // Read before the held-chord lock: the layout waits for the main thread.
+    let Some(vk) = combo_key(combo) else {
+        return;
+    };
+    let Some(pid) = autoreleasepool(|_| frontmost_pid()) else {
+        tracing::debug!("no frontmost app — tap skipped");
+        return;
+    };
+    tap_to_app(vk, cg_flags(combo.modifiers()), pid);
+}
+
+/// As [`type_text`] does, the tap skips a key a held chord keeps down and
+/// builds both edges before posting either.
+fn tap_to_app(vk: u16, flags: CGEventFlags, pid: i32) {
+    with_held_modifiers(|_| {
+        if held_key_down(vk) {
+            tracing::debug!(vk, "a held chord keeps the tapped key down — tap skipped");
+            return;
+        }
+        let (Some(down), Some(up)) = (
+            key_event(vk, flags, KeyPhase::Down),
+            key_event(vk, flags, KeyPhase::Up),
+        ) else {
+            return;
+        };
+        down.post_to_app(pid);
+        up.post_to_app(pid);
+    });
+}
+
+/// The key `combo` presses under the user's keyboard layout, or `None`, with
+/// a warning, for a usage macOS has no key for.
+fn combo_key(combo: &KeyCombo) -> Option<u16> {
     // Super is Command on macOS, so it selects a layout's Command layer too.
-    let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
+    let vk = key_for(combo.key(), combo.has_command() || combo.has_super());
+    if vk.is_none() {
         tracing::warn!(
             usage = combo.key().code(),
             "shortcut usage has no macOS mapping"
         );
-        return;
-    };
-    post_key(vk, cg_flags(combo.modifiers()));
+    }
+    vk
 }
 
 pub(super) fn cg_flags(modifiers: Modifiers) -> CGEventFlags {

@@ -12,8 +12,8 @@ use tracing::debug;
 
 use super::translate::modifiers_from_flags;
 use crate::{
-    CursorPosition, DesktopPoint, DisplayBounds, HookBackend, PointerProbe, PointerState, Sighting,
-    WarpError,
+    CursorPosition, DesktopPoint, DisplayBounds, HookBackend, KeyModifiers, PointerProbe,
+    PointerState, Sighting, WarpError,
 };
 
 /// macOS supports far fewer.
@@ -28,10 +28,9 @@ impl PointerProbe for Probe {
         else {
             return None;
         };
-        let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         Some(Sighting::At(PointerState {
             position: DesktopPoint { x, y },
-            modifiers: Some(modifiers_from_flags(flags.bits())),
+            modifiers: Some(held_modifiers()),
         }))
     }
 
@@ -60,6 +59,12 @@ impl PointerProbe for Probe {
         // when they already are associated.
         check(CGAssociateMouseAndMouseCursorPosition(true))
     }
+}
+
+/// The modifier keys held right now, from the HID system state. A plain
+/// read: safe to call from the tap callback.
+pub(crate) fn held_modifiers() -> KeyModifiers {
+    modifiers_from_flags(CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).bits())
 }
 
 fn bounds(rect: CGRect) -> DisplayBounds {

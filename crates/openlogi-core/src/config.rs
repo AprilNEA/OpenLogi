@@ -30,6 +30,7 @@ mod per_device;
 mod revision;
 mod settings;
 mod wheel_hold;
+mod wheel_zoom;
 
 // Stacked, not `all(test, …)`: clippy reads the combined form as a test
 // outside a test module and withdraws the `unwrap`/`expect` exemption.
@@ -65,6 +66,7 @@ pub use settings::{
     ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
     WheelMode,
 };
+pub use wheel_zoom::{WheelZoom, WheelZoomParams, ZoomModifier};
 
 use crate::app::AppAliases;
 use crate::binding::Action;
@@ -93,9 +95,9 @@ const fn is_false(value: &bool) -> bool {
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
-/// bindings.
-pub const SCHEMA_VERSION: u32 = 13;
+/// v14 adds the per-device [`DeviceConfig::wheel_zoom`] table. A file without
+/// it keeps the wheel scrolling under every modifier.
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// An exact configuration entry key, distinct from a model or live inventory identifier.
 /// Deserialization preserves every released spelling, including legacy keys.

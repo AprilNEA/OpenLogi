@@ -51,7 +51,7 @@ pub use pointer::{
 mod probe;
 pub use probe::{
     DesktopPoint, DisplayBounds, PointerProbe, PointerState, Sighting, WarpError,
-    connect_pointer_probe,
+    connect_pointer_probe, held_modifiers,
 };
 
 mod edge;

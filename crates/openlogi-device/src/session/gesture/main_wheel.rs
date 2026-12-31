@@ -188,5 +188,6 @@ pub(super) fn movement_input(
             WheelResolution::High => per_notch,
             _ => NonZeroU8::MIN,
         },
+        at: std::time::Instant::now(),
     })
 }

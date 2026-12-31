@@ -346,18 +346,24 @@ async fn movement_reports_reach_the_dispatcher_as_main_wheel_input() {
     handler(&movement(true, 0, 3));
     handler(&wheel_event(1, &[1]));
     let per_notch = |units| NonZeroU8::new(units).expect("non-zero");
-    assert_eq!(
-        std::iter::from_fn(|| inputs.try_recv().ok()).collect::<Vec<_>>(),
-        [
-            CapturedInput::MainWheel {
-                delta: 16,
-                per_notch: per_notch(8),
-            },
-            CapturedInput::MainWheel {
-                delta: -1,
-                per_notch: per_notch(1),
-            },
-        ]
+    let inputs: Vec<_> = std::iter::from_fn(|| inputs.try_recv().ok()).collect();
+    assert!(
+        matches!(
+            inputs.as_slice(),
+            [
+                CapturedInput::MainWheel {
+                    delta: 16,
+                    per_notch: high,
+                    ..
+                },
+                CapturedInput::MainWheel {
+                    delta: -1,
+                    per_notch: low,
+                    ..
+                },
+            ] if *high == per_notch(8) && *low == per_notch(1)
+        ),
+        "{inputs:?}"
     );
 }
 

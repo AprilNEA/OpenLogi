@@ -4,6 +4,29 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: Wheel zoom posts its shortcut to the frontmost app
+
+Wheel zoom sends the frontmost app `Cmd+=` or `Cmd+-` while the user holds
+Command, Control, or Option. The tap is the key's down and up edges alone,
+carrying Command as a flag, posted to the app's process.
+
+- **No modifier edges.** A synthetic Command release would end the user's own
+  Command hold for the rest of the system.
+- **Not at a tap location.** WindowServer takes the flags of an event posted
+  there as the modifiers now held, even while a key is physically down. At the
+  HID tap that is `CGEventSourceFlagsState(HIDSystemState)`, which decides
+  whether the next notch zooms; at the session tap it is the combined session
+  state, which `+[NSEvent modifierFlags]` reports to every app. Either way a
+  Command-flagged tap under Option left Command reported instead of Option
+  until the next real modifier edge. Restoring the user's modifiers after the
+  tap needs to know which they hold, and the HID state trails each post by up
+  to about 5 ms, so a modifier released meanwhile could be reported again.
+- **Posted to the process, the tap changes neither state.** Verified on macOS
+  27.3 with Option held: Terminal, VS Code, Chrome, and a Firefox-based browser
+  zoomed in and back out, and both states kept Option alone throughout. A
+  floating panel that leaves another app frontmost, such as Spotlight, gets no
+  zoom.
+
 ## 2026-12: The macOS injector posts its own events through one type
 
 Each helper that posted a key, click, or scroll used to create, tag, and post

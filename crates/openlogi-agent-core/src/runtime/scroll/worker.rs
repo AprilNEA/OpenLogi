@@ -246,6 +246,17 @@ impl ScrollInputHandle {
     /// distance directly and the callback remains injection-free.
     #[must_use]
     pub fn try_hook_scroll(&self, delta: ScrollDelta) -> bool {
+        self.try_hook_wheel(delta, true)
+    }
+
+    /// Never animated, whatever the smoothing setting: only the sensitivity
+    /// applies.
+    #[must_use]
+    pub(crate) fn try_hook_scroll_unanimated(&self, delta: ScrollDelta) -> bool {
+        self.try_hook_wheel(delta, false)
+    }
+
+    fn try_hook_wheel(&self, delta: ScrollDelta, animate: bool) -> bool {
         if !self.accepting.load(Ordering::Acquire) {
             return false;
         }
@@ -258,7 +269,7 @@ impl ScrollInputHandle {
         else {
             return false;
         };
-        let output = if preferences.smooth_scroll {
+        let output = if animate && preferences.smooth_scroll {
             ScrollOutputMode::Smooth { at: Instant::now() }
         } else if scaled != impulse {
             ScrollOutputMode::Direct
@@ -641,6 +652,24 @@ mod tests {
         let queued = queued_input(&receiver);
         assert_eq!(queued.impulse, WheelDelta { x: 2.0, y: 1.0 });
         assert!(matches!(queued.output, ScrollOutputMode::Direct));
+    }
+
+    #[test]
+    fn an_unanimated_hook_tick_keeps_its_scaling_but_not_the_smoothing() {
+        let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
+        assert!(input.try_hook_scroll_unanimated(ScrollDelta::wheel_ticks(2.0, 2.0)));
+        let queued = queued_input(&receiver);
+        assert_eq!(queued.impulse, WheelDelta { x: 2.0, y: 1.0 });
+        assert!(matches!(queued.output, ScrollOutputMode::Direct));
+
+        let (unscaled, _commands, _controls) = standalone_input(
+            1,
+            preferences(true, u8::from(VerticalScrollSensitivity::DEFAULT)),
+        );
+        assert!(
+            !unscaled.try_hook_scroll_unanimated(ScrollDelta::wheel_ticks(0.0, 1.0)),
+            "an unscaled tick passes through"
+        );
     }
 
     #[test]

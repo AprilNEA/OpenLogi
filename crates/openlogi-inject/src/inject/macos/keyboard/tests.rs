@@ -4,11 +4,11 @@ use core_graphics::event::{CGEventFlags, CGEventType, EventField};
 use openlogi_core::binding::{KeyboardUsage, Modifiers, Shortcut};
 
 use super::{
-    HELD_KEY_PRESSES, KeyEdge, TYPED_TEXT_KEYS, held_key_event, key_event, keystroke,
-    needs_arrow_flags, post_key, text_events, typed_text_key,
+    HELD_KEY_PRESSES, KeyEdge, TYPED_TEXT_KEYS, cg_flags, combo_key, held_key_event, key_event,
+    keystroke, needs_arrow_flags, post_key, tap_to_app, text_events, typed_text_key,
 };
 use crate::inject::macos::{combo, event::posted, virtual_keyboard::FakeVirtualKeyboard};
-use crate::inject::{HeldKey, KeyPhase};
+use crate::inject::{HeldKey, KeyPhase, parse_shortcut};
 
 const NONE: CGEventFlags = CGEventFlags::CGEventFlagNull;
 const COMMAND: CGEventFlags = CGEventFlags::CGEventFlagCommand;
@@ -388,4 +388,58 @@ fn keypad_events_keep_their_identity_on_both_edges() {
             assert_eq!(event.get_flags(), modifiers, "keycode {vk:#04x}");
         }
     }
+}
+
+/// The user is holding a modifier: only the key goes down and up, carrying
+/// the flag, to the frontmost app alone. A Command edge would release the
+/// user's own hold system-wide, and at a tap location the flags would replace
+/// the modifiers WindowServer reports held.
+#[test]
+fn a_tap_under_held_modifiers_posts_only_its_key_to_the_app() {
+    let zoom_in = parse_shortcut("Cmd+=");
+    let vk = combo_key(&zoom_in).expect("`=` has a macOS key");
+    posted::clear();
+    tap_to_app(vk, cg_flags(zoom_in.modifiers()), 42);
+    let posted = posted::take_with_pids();
+    let kinds: Vec<_> = posted
+        .iter()
+        .map(|(event, _)| event.get_type() as u32)
+        .collect();
+    assert_eq!(
+        kinds,
+        [CGEventType::KeyDown as u32, CGEventType::KeyUp as u32],
+        "one key-down and one key-up"
+    );
+    for (event, pid) in &posted {
+        assert_eq!(
+            event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE),
+            i64::from(vk),
+            "no modifier key edge"
+        );
+        assert!(
+            event.get_flags().contains(COMMAND),
+            "the edge carries Command"
+        );
+        assert_eq!(*pid, Some(42), "the edge goes to the app alone");
+    }
+}
+
+/// A key-up on a key a held chord keeps down would end that hold early, so a
+/// tap posts nothing while a held `Cmd+-` keeps its key down.
+#[test]
+fn a_tap_skips_a_key_a_held_chord_keeps_down() {
+    let zoom_out = parse_shortcut("Cmd+-");
+    let vk = combo_key(&zoom_out).expect("`-` has a macOS key");
+    HELD_KEY_PRESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(zoom_out.key(), vk);
+    posted::clear();
+    tap_to_app(vk, cg_flags(zoom_out.modifiers()), 42);
+    let posted = posted::take();
+    HELD_KEY_PRESSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&zoom_out.key());
+    assert!(posted.is_empty(), "no edge on the held key");
 }

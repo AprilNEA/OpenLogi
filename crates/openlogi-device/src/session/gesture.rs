@@ -129,6 +129,9 @@ pub enum CapturedInput {
         /// Units of `delta` per wheel notch: 1 for a low-resolution report,
         /// the wheel's `0x2121` multiplier for a high-resolution one.
         per_notch: NonZeroU8,
+        /// When the report arrived, read as it was decoded: a queued batch
+        /// keeps its pauses however late it is handled.
+        at: std::time::Instant,
     },
     /// The device power-cycled. Presses still held are over, but nobody let
     /// go: they end without the action a release would run. State the device

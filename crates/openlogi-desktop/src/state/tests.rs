@@ -69,6 +69,7 @@ mod smooth_wheel;
 mod transient_identity;
 mod wheel_hold;
 mod wheel_resolution;
+mod wheel_zoom;
 
 /// The transport-free identity, not the `direct:046d:b023:…` route it is
 /// reached on: a device whose unit id is known resolves to its identity key,

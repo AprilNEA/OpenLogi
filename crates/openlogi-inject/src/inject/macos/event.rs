@@ -98,7 +98,19 @@ impl SyntheticEvent {
     /// apart and no test types into the host.
     #[cfg(test)]
     fn post_at(&self, _location: CGEventTapLocation) {
-        posted::record(self);
+        posted::record(self, None);
+    }
+
+    /// To one process alone: WindowServer then keeps the event's flags out of
+    /// the modifier state it reports. Drained as [`Self::post_at`] is.
+    #[cfg(not(test))]
+    pub(super) fn post_to_app(&self, pid: i32) {
+        objc2::rc::autoreleasepool(|_| self.0.post_to_pid(pid));
+    }
+
+    #[cfg(test)]
+    pub(super) fn post_to_app(&self, pid: i32) {
+        posted::record(self, Some(pid));
     }
 }
 
@@ -117,7 +129,7 @@ pub(super) mod posted {
     use super::CGEvent;
 
     std::thread_local! {
-        static POSTED: RefCell<Vec<CGEvent>> = const { RefCell::new(Vec::new()) };
+        static POSTED: RefCell<Vec<(CGEvent, Option<i32>)>> = const { RefCell::new(Vec::new()) };
     }
 
     pub(in super::super) fn clear() {
@@ -125,11 +137,20 @@ pub(super) mod posted {
     }
 
     pub(in super::super) fn take() -> Vec<CGEvent> {
+        take_with_pids()
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect()
+    }
+
+    /// Each event with the process it went to alone, or `None` for a tap
+    /// location.
+    pub(in super::super) fn take_with_pids() -> Vec<(CGEvent, Option<i32>)> {
         POSTED.take()
     }
 
-    pub(super) fn record(event: &CGEvent) {
-        POSTED.with_borrow_mut(|events| events.push(event.clone()));
+    pub(super) fn record(event: &CGEvent, pid: Option<i32>) {
+        POSTED.with_borrow_mut(|events| events.push((event.clone(), pid)));
     }
 }
 

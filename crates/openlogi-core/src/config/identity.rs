@@ -282,6 +282,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
         scroll_resolution,
         smooth_wheel,
         momentum_scrolling,
+        wheel_zoom,
         host_switch_targets,
         fn_lock,
         keep_os_layout,
@@ -386,6 +387,7 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_option_field!(camera_stream_mode);
     fold_option_field!(thumbwheel_sensitivity);
     fold_option_field!(momentum_scrolling);
+    fold_option_field!(wheel_zoom);
     fold_option_field!(fn_lock);
     fold_option_field!(keep_os_layout);
     fold_option_field!(onboard_memory);

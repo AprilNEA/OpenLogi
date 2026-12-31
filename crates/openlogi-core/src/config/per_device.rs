@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use super::{
     Config, ConfigKey, DeviceConfig, DeviceIdentity, MomentumScrolling, OnboardMemory,
-    ThumbwheelSensitivity,
+    ThumbwheelSensitivity, WheelZoom,
 };
 use crate::binding::{
     Action, Binding, ButtonId, GKeyProfile, GamingLayout, KeypadPage, default_binding_on,
@@ -70,6 +70,24 @@ impl Config {
             return false;
         }
         self.edit_device(device_key, |device| device.momentum_scrolling = momentum);
+        true
+    }
+
+    /// `device_key`'s wheel-zoom settings
+    /// ([`DeviceConfig::wheel_zoom`]); an unconfigured device has them off.
+    #[must_use]
+    pub fn wheel_zoom(&self, device_key: &ConfigKey) -> WheelZoom {
+        self.device(device_key).wheel_zoom.unwrap_or_default()
+    }
+
+    /// The defaults clear the entry, so a device that never zooms keeps no
+    /// table in `config.toml`. Returns whether the stored settings changed.
+    pub fn set_wheel_zoom(&mut self, device_key: &ConfigKey, zoom: WheelZoom) -> bool {
+        let zoom = (zoom != WheelZoom::default()).then_some(zoom);
+        if self.device(device_key).wheel_zoom == zoom {
+            return false;
+        }
+        self.edit_device(device_key, |device| device.wheel_zoom = zoom);
         true
     }
 }
