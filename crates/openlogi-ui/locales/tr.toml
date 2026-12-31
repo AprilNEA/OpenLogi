@@ -1033,6 +1033,9 @@ device_offline_sidetone_is_unavailable = "Kulaklık çevrimdışı olduğundan y
 sidetone_unsupported = "Bu kulaklık ayarlanabilir yan ton desteği bildirmiyor."
 
 [tray]
+icon_missing = "OpenLogi simgesi menü çubuğunda görünmüyor"
+check_menu_bar = "Sistem Ayarları → Menü Çubuğu bölümünde OpenLogi'nin simgesini göstermesine izin verildiğinden emin olun ve tekrar deneyin."
+open_menu_bar_settings = "Menü Çubuğu ayarlarını aç…"
 accessibility_needed = "Erişilebilirlik izni gerekli"
 input_monitoring_needed = "Girdi İzleme izni gerekli"
 devices_unavailable = "Bazı aygıtlar açılamıyor"

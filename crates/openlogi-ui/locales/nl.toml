@@ -1033,6 +1033,9 @@ device_offline_sidetone_is_unavailable = "Sidetone is niet beschikbaar zolang de
 sidetone_unsupported = "Deze headset meldt geen ondersteuning voor instelbare sidetone."
 
 [tray]
+icon_missing = "Het OpenLogi-symbool ontbreekt in de menubalk"
+check_menu_bar = "Controleer in Systeeminstellingen → Menubalk of OpenLogi zijn symbool mag tonen. Probeer het daarna opnieuw."
+open_menu_bar_settings = "Open menubalkinstellingen…"
 accessibility_needed = "Toegankelijkheidstoestemming nodig"
 input_monitoring_needed = "Toestemming voor invoermonitoring nodig"
 devices_unavailable = "Sommige apparaten kunnen niet worden geopend"

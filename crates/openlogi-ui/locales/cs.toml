@@ -1033,6 +1033,9 @@ device_offline_sidetone_is_unavailable = "Příposlech není dostupný, když js
 sidetone_unsupported = "Tato sluchátka nehlásí podporu nastavitelného příposlechu."
 
 [tray]
+icon_missing = "Na řádku nabídek chybí ikona OpenLogi"
+check_menu_bar = "V Nastavení systému → Řádek nabídek ověřte, že OpenLogi smí zobrazovat svou ikonu. Pak to zkuste znovu."
+open_menu_bar_settings = "Otevřít nastavení řádku nabídek…"
 accessibility_needed = "Je potřeba oprávnění Zpřístupnění"
 input_monitoring_needed = "Je potřeba oprávnění Sledování vstupu"
 devices_unavailable = "Některá zařízení nelze otevřít"

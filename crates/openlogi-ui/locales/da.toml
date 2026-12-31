@@ -1033,6 +1033,9 @@ device_offline_sidetone_is_unavailable = "Sidetone er ikke tilgængelig, mens he
 sidetone_unsupported = "Dette headset oplyser ikke, at justerbar sidetone understøttes."
 
 [tray]
+icon_missing = "OpenLogi-ikonet mangler på menulinjen"
+check_menu_bar = "Kontrollér i Systemindstillinger → Menulinje, at OpenLogi har tilladelse til at vise sit ikon. Prøv derefter igen."
+open_menu_bar_settings = "Åbn indstillinger for menulinjen…"
 accessibility_needed = "Tilladelse til Tilgængelighed kræves"
 input_monitoring_needed = "Tilladelse til Inputovervågning kræves"
 devices_unavailable = "Nogle enheder kan ikke åbnes"
