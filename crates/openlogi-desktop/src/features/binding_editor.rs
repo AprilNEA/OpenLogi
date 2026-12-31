@@ -59,6 +59,11 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
         GestureDirection::Left => Icon::new(IconName::ArrowLeft),
         GestureDirection::Right => Icon::new(IconName::ArrowRight),
         GestureDirection::Click => Icon::empty().path("action-icons/circle-dot.svg"),
+        GestureDirection::ShapeL
+        | GestureDirection::ShapeC
+        | GestureDirection::ShapeV
+        | GestureDirection::ShapeZ
+        | GestureDirection::ShapeO => Icon::empty().path("action-icons/pencil.svg"),
     }
 }
 
