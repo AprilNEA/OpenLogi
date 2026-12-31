@@ -41,7 +41,7 @@ use tracing::{debug, info, warn};
 use crate::capture_plan::SharedCapturePlans;
 use crate::dpi::DpiBeforeShift;
 use crate::pointer_speed::SpeedTarget;
-use crate::receiver_access::ReceiverAccess;
+use crate::receiver_access::{ReceiverAccess, SessionReceiverLease};
 
 mod context;
 mod disable_keys;
@@ -179,7 +179,7 @@ where
     let turn = op.access.transport_turns.turn_for(&op.route);
     within_turn(
         ticket,
-        &turn,
+        turn.lock(),
         || async { write(op.resolve()?).await },
         superseded,
     )
@@ -424,7 +424,9 @@ impl DeviceOp {
     /// The wait for the device's earlier writes is not part of the deadline: a pick
     /// queued behind a reconnect write to a mouse that stopped answering still gets
     /// its full budget once that write gives up. Resolving after the wait keeps
-    /// [`Self::run`]'s rule of never queueing on an already-resolved channel.
+    /// [`Self::run`]'s rule of never queueing on an already-resolved channel. The
+    /// wait also comes before the lease, for the reason [`Self::run_in_order`]
+    /// gives.
     pub(crate) async fn run_in_turn<V, W, WriteFut, S, SupersededFut, T>(
         self,
         op: HidppOperation,
@@ -442,19 +444,28 @@ impl DeviceOp {
             return Err(WriteError::DeviceNotFound);
         }
         let turn = self.access.transport_turns.turn_for(&self.route);
-        let _lease = self
-            .access
-            .receiver_access
-            .acquire_for_io(&self.route)
-            .await;
         within_turn(
             ticket,
-            &turn,
+            self.leased_transport(&turn),
             || async { write(self.reach(op).await?).await },
             || async { superseded(self.reach(op).await?).await },
         )
         .await
         .map_err(|_| WriteError::RequestTimedOut { operation: op })?
+    }
+
+    /// The device's transport turn with the lease it needs. The turn ends first,
+    /// so the lease covers all of the I/O.
+    async fn leased_transport<'t>(
+        &self,
+        turn: &'t TransportTurn,
+    ) -> (tokio::sync::MutexGuard<'t, ()>, SessionReceiverLease) {
+        let lease = self
+            .access
+            .receiver_access
+            .acquire_for_io(&self.route)
+            .await;
+        (turn.lock().await, lease)
     }
 
     /// [`Self::run_in_turn`] for a write whose caller must learn that a newer
@@ -632,9 +643,41 @@ impl DeviceOp {
         );
     }
 
-    /// For a write that bounds its own device I/O: one that first waits its turn
-    /// behind the device's earlier writes (see [`within_turn`]) must not spend its
-    /// deadline on that wait. `f` resolves the channel itself, after that wait, and
+    /// [`Self::run_in_turn`] on the background worker, for a write that is not
+    /// safe to repeat (see [`replay`]). `write` answers `None` when it found
+    /// nothing to do because a newer write replaced it, and so does a write that
+    /// was replaced before its turn.
+    fn spawn_in_turn<T: 'static>(
+        self,
+        label: &'static str,
+        ticket: WriteTicket,
+        write: impl AsyncFnOnce(&DeviceOp) -> Result<Option<T>, WriteError> + Send + 'static,
+        log: impl FnOnce(Result<Result<Option<T>, WriteError>, Elapsed>) + Send + 'static,
+    ) {
+        let turn = self.access.transport_turns.turn_for(&self.route);
+        self.spawn_leased(
+            label,
+            |op| async move {
+                within_turn(
+                    &ticket,
+                    op.leased_transport(&turn),
+                    || async {
+                        if !op.access.device_io.allows_io() {
+                            return None;
+                        }
+                        Some(write(&op).await)
+                    },
+                    || async { Some(Ok(None)) },
+                )
+                .await
+                .transpose()
+            },
+            log,
+        );
+    }
+
+    /// For a write that bounds its own device I/O: a wait for the transport must
+    /// not spend its deadline. `f` resolves the channel itself, after that wait, and
     /// must not close over one resolved beforehand.
     fn spawn_timed_write<F, Fut, T>(
         self,
@@ -717,10 +760,11 @@ fn write_failed<T>(result: &Result<Result<T, WriteError>, Elapsed>) -> bool {
 }
 
 /// Every ordered write goes through here: neither wait is part of the deadline,
-/// and the transport turn is held only while that bounded I/O runs.
-async fn within_turn<V, T, W, WriteFut, S, SupersededFut>(
+/// and what `ready` acquires is held only while that bounded I/O runs. `ready`
+/// is the transport turn, with the receiver lease unless a [`replay`] holds one.
+async fn within_turn<V, T, Guard, W, WriteFut, S, SupersededFut>(
     ticket: &WriteTicket<V>,
-    transport: &TransportTurn,
+    ready: impl Future<Output = Guard>,
     write: W,
     superseded: S,
 ) -> Result<T, Elapsed>
@@ -732,7 +776,7 @@ where
 {
     ticket
         .write_or(
-            transport.lock(),
+            ready,
             || async { tokio::time::timeout(WRITE_TIMEOUT, write()).await },
             || async { tokio::time::timeout(WRITE_TIMEOUT, superseded()).await },
         )
@@ -1415,30 +1459,19 @@ pub(crate) fn restore_dpi_in_background(
     on_failed: impl FnOnce() + Send + 'static,
 ) {
     let index = op.route.device_index();
-    let turn = op.access.transport_turns.turn_for(&op.route);
-    op.spawn_timed_write(
+    op.spawn_in_turn(
         "DPI restore",
-        move |op| async move {
-            within_turn(
-                &ticket,
-                &turn,
-                || async move {
-                    let target = restore().map_or(DpiTarget::Default, DpiTarget::Value);
-                    let started = tokio::time::Instant::now();
-                    let shared = op.resolve()?;
-                    let dpi = op.access
-                        .sensor_dpis
-                        .write(&shared, target)
-                        .await?;
-                    if let Some(on) = led {
-                        show_precision_led(&shared, on, started).await;
-                    }
-                    before.clear();
-                    Ok(Some(dpi))
-                },
-                || async { Ok(None) },
-            )
-            .await
+        ticket,
+        async move |op: &DeviceOp| {
+            let target = restore().map_or(DpiTarget::Default, DpiTarget::Value);
+            let started = tokio::time::Instant::now();
+            let shared = op.resolve()?;
+            let dpi = op.access.sensor_dpis.write(&shared, target).await?;
+            if let Some(on) = led {
+                show_precision_led(&shared, on, started).await;
+            }
+            before.clear();
+            Ok(Some(dpi))
         },
         move |result| {
             let failed = write_failed(&result);
@@ -1471,39 +1504,35 @@ pub(crate) fn step_dpi_in_background(
     on_failed: impl FnOnce(Dpi) + Send + 'static,
 ) {
     let index = op.route.device_index();
+    let recheck = ticket.clone();
     let picked = Arc::new(Mutex::new(None));
     let picked_by_step = Arc::clone(&picked);
-    op.spawn_timed_write(
+    op.spawn_in_turn(
         "DPI step",
-        move |op| async move {
-            let recheck = ticket.clone();
-            let sensor_dpis = op.access.sensor_dpis.clone();
-            timed_in_turn(
-                &op,
-                &ticket,
-                async move |shared| {
-                    let started = tokio::time::Instant::now();
-                    let reading = openlogi_hid::get_dpi_info_on(&shared).await?.current;
-                    // A write requested during the read holds the newer DPI;
-                    // `step` must not overwrite what it cached.
-                    if !recheck.is_current() {
-                        return Ok(None);
-                    }
-                    let Some(dpi) = step(reading) else {
-                        return Ok(Some(None));
-                    };
-                    *picked_by_step
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = Some(dpi);
-                    sensor_dpis.write(&shared, DpiTarget::Value(dpi)).await?;
-                    if let Some(on) = led {
-                        show_precision_led(&shared, on, started).await;
-                    }
-                    Ok(Some(Some((reading, dpi))))
-                },
-                || async { Ok(None) },
-            )
-            .await
+        ticket,
+        async move |op: &DeviceOp| {
+            let started = tokio::time::Instant::now();
+            let shared = op.resolve()?;
+            let reading = openlogi_hid::get_dpi_info_on(&shared).await?.current;
+            // A write requested during the read holds the newer DPI;
+            // `step` must not overwrite what it cached.
+            if !recheck.is_current() {
+                return Ok(None);
+            }
+            let Some(dpi) = step(reading) else {
+                return Ok(Some(None));
+            };
+            *picked_by_step
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(dpi);
+            op.access
+                .sensor_dpis
+                .write(&shared, DpiTarget::Value(dpi))
+                .await?;
+            if let Some(on) = led {
+                show_precision_led(&shared, on, started).await;
+            }
+            Ok(Some(Some((reading, dpi))))
         },
         move |result| {
             let failed = write_failed(&result);
@@ -2060,7 +2089,7 @@ mod tests {
         let held = transport.lock().await;
         let mut queued = std::pin::pin!(within_turn(
             &ticket,
-            &transport,
+            transport.lock(),
             || async { panic!("a retired intent must not resolve a channel or write") },
             || async { "superseded" },
         ));
@@ -2084,7 +2113,7 @@ mod tests {
         let reapply = tokio::spawn(async move {
             within_turn(
                 &stalled,
-                &stalled_transport,
+                stalled_transport.lock(),
                 || async move {
                     let _ = started.send(());
                     std::future::pending::<()>().await;
@@ -2098,7 +2127,7 @@ mod tests {
         let pick = rates.request(&route);
         let picked = within_turn(
             &pick,
-            &transport,
+            transport.lock(),
             || async {
                 tokio::time::sleep(WRITE_TIMEOUT / 2).await;
                 2000
