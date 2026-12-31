@@ -244,8 +244,9 @@ fn groups() -> Result<Vec<Group>, Status> {
 
 /// Group the devices `list` answers with by the identity strings `text` reads.
 ///
-/// The caller takes a microphone that is not in the answer as unplugged, so a
-/// device that could be one and did not tell fails the scan.
+/// Callers treat a microphone missing from the result as unplugged. So the scan
+/// fails when a device's model cannot be read, or a recognized microphone has no
+/// UID, instead of returning a partial list.
 fn scan(
     list: impl FnOnce() -> Result<Vec<AudioObjectID>, Status>,
     mut text: impl FnMut(AudioObjectID, AudioObjectPropertySelector) -> Result<Option<String>, Status>,
@@ -264,8 +265,10 @@ fn scan(
         else {
             continue;
         };
-        // CoreAudio has no status for a UID it read but left empty.
-        let uid = text(device, kAudioDevicePropertyDeviceUID)?.ok_or(-1)?;
+        // A read that succeeds without a UID has no error status to pass on.
+        let uid = text(device, kAudioDevicePropertyDeviceUID)?
+            .filter(|uid| !uid.is_empty())
+            .ok_or(-1)?;
         let id = device_stem(&uid).to_owned();
         groups
             .entry(id.clone())

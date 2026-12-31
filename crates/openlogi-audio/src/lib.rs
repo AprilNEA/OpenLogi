@@ -41,9 +41,10 @@ pub use openlogi_core::microphone::{
 /// # Errors
 ///
 /// [`MicrophoneError::Rejected`] when the audio server could not list its
-/// devices or tell which of them are microphones. A microphone missing from the
-/// list is therefore not connected. One whose controls cannot be read is still
-/// listed, with those controls absent.
+/// devices or identify one of them. The error replaces a partial list, which
+/// would make a connected microphone look unplugged. A device without a
+/// recognized model is left out without an error, and a microphone whose
+/// controls cannot be read is listed with those controls absent.
 pub fn microphones() -> Result<Vec<Microphone>, MicrophoneError> {
     platform::microphones()
 }
@@ -54,8 +55,9 @@ pub fn microphones() -> Result<Vec<Microphone>, MicrophoneError> {
 ///
 /// [`MicrophoneError::NotConnected`] when no connected microphone has that
 /// identity, [`MicrophoneError::NoSuchControl`] when it lacks the control,
-/// [`MicrophoneError::Rejected`] when the audio server refuses the write, and
-/// [`MicrophoneError::PlatformUnsupported`] off macOS.
+/// [`MicrophoneError::Rejected`] when the audio server refuses the write or,
+/// before any write, fails to list or identify its devices as in
+/// [`microphones`], and [`MicrophoneError::PlatformUnsupported`] off macOS.
 pub fn apply(id: &str, change: MicrophoneChange) -> Result<Microphone, MicrophoneError> {
     platform::apply(id, change)
 }
