@@ -557,21 +557,19 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     );
 }
 
-/// On a cold start with no cached pre-charge value, a charging device's 0% is
-/// bogus. A non-zero charge, a real 0% while discharging, or a level-only
-/// reading keeps something to show.
+/// A reported percentage remains a reading even at zero while charging.
 #[test]
-fn charging_without_reading_suppresses_percentage() {
+fn charging_without_reading_requires_an_unknown_level_and_no_percentage() {
     let b = |percentage, status| BatteryInfo {
         percentage,
         level: BatteryLevel::Good,
         status,
     };
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::Charging
     )));
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::ChargingSlow
     )));

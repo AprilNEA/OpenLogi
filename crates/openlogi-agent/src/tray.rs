@@ -90,7 +90,7 @@ use crate::status_item::{self, Trailing, TrailingTitles};
 use crate::tray_model::{
     AppRow, BatteryFill, CameraRow, Change, Detail, DeviceMemory, DeviceRow, Entry, Failure,
     FlowRow, Issue, Permission, Read, Reading, Reads, RoutedDevice, SeenCamera, TrayMenu,
-    battery_text, is_charging, needs_attention,
+    battery_text, needs_attention,
 };
 
 #[derive(Clone)]
@@ -1131,7 +1131,7 @@ fn trailing(detail: Detail) -> Trailing {
 }
 
 fn battery_glyph(battery: &BatteryInfo) -> Option<Retained<NSImage>> {
-    let name = if is_charging(battery) {
+    let name = if battery.status.is_charging() {
         "battery.100.bolt"
     } else {
         match BatteryFill::of(battery) {
