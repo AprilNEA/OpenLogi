@@ -96,9 +96,9 @@ dial ──► TLS (pinned-key verifier) ──► Hello exchange ──► trus
    accepts an unknown key only while pairing mode is active → session starts
    *untrusted*. Only one untrusted connection at a time holds the **pairing
    slot**. It claims the slot after the `Hello` exchange succeeds and
-   releases it when the connection closes, so a failed or abandoned dial
-   never locks pairing out. Any other unknown peer is closed with
-   application code 3 (`pairing busy`).
+   releases it when pairing completes or the connection closes, so a failed
+   or abandoned dial never locks pairing out. Any other unknown peer is
+   closed with application code 3 (`pairing busy`).
 2. Both sides send `Hello`. `agreed = min(proto_max_A, proto_max_B)`; if
    `agreed < max(proto_min_A, proto_min_B)` → `HelloReject VERSION_DISJOINT`
    and close (the GUI names which side is stale). `Hello.public_key` must

@@ -36,6 +36,10 @@ const PAIRING_HOLD: Duration = Duration::from_secs(20);
 
 const RECEIVER_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A cancelled session writes two receiver registers. A receiver that answers
+/// neither must not hold up the agent's exit.
+const FINISH_BUDGET: Duration = Duration::from_secs(2);
+
 /// [`Self::transition`] is the only way to the owner, and it publishes
 /// [`SessionOwner::phase`] before it releases the lock. A publication is
 /// therefore never older than the state it projects: whatever order the
@@ -97,14 +101,8 @@ impl PairingManager {
         if !self.shared.device_io.allows_io() {
             return Err(PairingCommandError::ReceiverBusy);
         }
-        let admission = match SessionAdmission::new(Arc::clone(&self.session)) {
-            Ok(admission) => admission,
-            Err(error) => {
-                debug_assert_eq!(error, PairingCommandError::AlreadyActive);
-                warn!("pairing start requested while a session is already active");
-                return Err(error);
-            }
-        };
+        let admission = SessionAdmission::new(Arc::clone(&self.session))
+            .inspect_err(|error| warn!(?error, "pairing start refused"))?;
         let Ok(receiver_lease) = tokio::time::timeout(
             RECEIVER_LEASE_TIMEOUT,
             self.shared
@@ -198,6 +196,24 @@ impl PairingManager {
                 .transition(|owner| owner.dismiss_result_of(session));
         }
         Ok(())
+    }
+
+    /// Cancels the running session and starts no other until [`Self::resume`].
+    /// The receiver outlives the agent: it would go on discovering, with the
+    /// notification flags pairing set, until something else restored it.
+    pub async fn finish(&self) {
+        self.session.transition(SessionOwner::close);
+        match tokio::time::timeout(FINISH_BUDGET, self.cancel()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(?error, "could not cancel pairing before leaving"),
+            Err(_) => warn!("the receiver did not leave pairing in time"),
+        }
+    }
+
+    /// Start sessions again after [`Self::finish`]: a replacement did not
+    /// happen, and the agent stays.
+    pub fn resume(&self) {
+        self.session.transition(SessionOwner::reopen);
     }
 
     /// `None` when the hold window elapses.
