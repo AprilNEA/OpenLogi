@@ -172,7 +172,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // share this arm without its own promised single-app scope.
         NativeAction::MissionControl => {
             if is_kde() {
-                kwin_invoke_shortcut(action, "Overview");
+                kwin_invoke_shortcut("Overview");
             } else {
                 gnome_or_skip(action, || press_key(&[], KeyCode::KEY_LEFTMETA));
             }
@@ -183,7 +183,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // rather than substitute the wrong scope.
         NativeAction::AppExpose => {
             if is_kde() {
-                kwin_invoke_shortcut(action, "ExposeClass");
+                kwin_invoke_shortcut("ExposeClass");
             } else {
                 tracing::debug!(
                     action = action.label(),
@@ -194,7 +194,7 @@ fn dispatch_generic_linux_native(action: &Action, native: NativeAction) {
         // GNOME's default "Show desktop" keybinding off KDE.
         NativeAction::ShowDesktop => {
             if is_kde() {
-                kwin_toggle_show_desktop(action);
+                kwin_toggle_show_desktop();
             } else {
                 gnome_or_skip(action, || press_combo(&super::parse_shortcut("Super+D")));
             }
@@ -1081,21 +1081,14 @@ fn is_kde() -> bool {
 }
 
 fn kwin_bus() -> Option<&'static DbusConn> {
-    if !is_kde() {
-        return None;
-    }
     SESSION_BUS.as_ref().or_else(|| {
         tracing::warn!("KDE session but no D-Bus session bus — KWin action skipped");
         None
     })
 }
 
-fn kwin_invoke_shortcut(action: &Action, effect: &str) {
+fn kwin_invoke_shortcut(effect: &str) {
     let Some(conn) = kwin_bus() else {
-        tracing::debug!(
-            action = action.label(),
-            "only implemented for KDE — action skipped"
-        );
         return;
     };
     match conn.call_method(
@@ -1117,12 +1110,8 @@ fn kwin_invoke_shortcut(action: &Action, effect: &str) {
 static SHOW_DESKTOP_TOGGLE: Mutex<()> = Mutex::new(());
 
 /// Reads the current value first so the action mirrors the native toggle.
-fn kwin_toggle_show_desktop(action: &Action) {
+fn kwin_toggle_show_desktop() {
     let Some(conn) = kwin_bus() else {
-        tracing::debug!(
-            action = action.label(),
-            "only implemented for KDE — action skipped"
-        );
         return;
     };
     let _toggle = SHOW_DESKTOP_TOGGLE
@@ -1168,6 +1157,9 @@ fn kwin_toggle_show_desktop(action: &Action) {
 /// `None` when the action was not handled — off KDE, or when the D-Bus call
 /// failed — so the caller can fall back to a key combo.
 fn kwin_switch_desktop(method: &str) -> Option<()> {
+    if !is_kde() {
+        return None;
+    }
     let conn = kwin_bus()?;
     match conn.call_method(
         Some("org.kde.KWin"),
