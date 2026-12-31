@@ -40,6 +40,10 @@ fn output_inventory(headphone_volume: bool, mic_pattern: bool) -> DeviceInventor
 pub(crate) fn yeti_x_state(
     config: Config,
 ) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    state_over(yeti_x_inventory(), config)
+}
+
+fn yeti_x_inventory() -> DeviceInventory {
     let mut inventory = direct_inventory([0x0a, 0xaf, 0x00, 0x01]);
     inventory.paired[0].kind = DeviceKind::Unknown;
     inventory.paired[0].capabilities = Some(Capabilities {
@@ -50,7 +54,7 @@ pub(crate) fn yeti_x_state(
         mic_blend: true,
         ..Capabilities::default()
     });
-    state_over(inventory, config)
+    inventory
 }
 
 /// What the microphone's own controls are set to.
@@ -821,6 +825,152 @@ fn following_leaves_an_exhausted_read_to_the_retry_line(cx: &mut gpui::TestAppCo
     let (gain_route, mute_route) = answer_reads(&mut receiver, (gain(50), false));
     assert_eq!(gain_route, None);
     assert!(mute_route.is_some());
+}
+
+#[gpui::test]
+fn reselecting_a_yeti_x_reads_again_every_setting_it_failed_to_read(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = yeti_x_beside_a_mouse();
+    install(state, cx);
+    refuse_every_read(cx, &mut receiver);
+    assert!(matches!(
+        every_load(cx),
+        (
+            Load::Failed(_),
+            Load::Failed(_),
+            Load::Failed(_),
+            Load::Failed(_),
+            Load::Failed(_)
+        )
+    ));
+
+    for yeti_x in [false, true] {
+        cx.update(|cx| {
+            AppState::apply(cx, |state| select(state, yeti_x));
+            AppState::load_current_device_reads(cx);
+        });
+    }
+    cx.run_until_parked();
+
+    assert_eq!(answer_every_read(drain(&mut receiver), KNOBS), 5);
+    cx.run_until_parked();
+    assert_eq!(every_load(cx), ready(KNOBS));
+}
+
+/// While it is away, its own keys and dial can change every setting.
+#[gpui::test]
+fn a_yeti_x_that_was_away_is_read_again_before_it_shows_a_setting(cx: &mut gpui::TestAppContext) {
+    let (state, mut receiver) = yeti_x_beside_a_mouse();
+    install(state, cx);
+    assert_eq!(answer_every_read(drain(&mut receiver), KNOBS), 5);
+    cx.run_until_parked();
+    assert_eq!(every_load(cx), ready(KNOBS));
+
+    for inventories in [vec![mouse()], vec![yeti_x_inventory(), mouse()]] {
+        let _ = cx.update(|cx| {
+            AppState::update(cx, |state, _| {
+                state.refresh_inventories(&inventories, &[], &AssetResolver::new(), &[])
+            })
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|cx| {
+        AppState::apply(cx, |state| select(state, true));
+        AppState::load_current_device_reads(cx);
+    });
+
+    assert_eq!(
+        every_load(cx),
+        (
+            Load::Loading,
+            Load::Loading,
+            Load::Loading,
+            Load::Loading,
+            Load::Loading
+        )
+    );
+    cx.run_until_parked();
+    let turned = Knobs { gain: 20, ..KNOBS };
+    assert_eq!(answer_every_read(drain(&mut receiver), turned), 5);
+    cx.run_until_parked();
+    assert_eq!(every_load(cx), ready(turned));
+}
+
+/// A Yeti X, selected, in an app that shows a mouse too.
+fn yeti_x_beside_a_mouse() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+    let resolver = AssetResolver::new();
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        inventories: &[yeti_x_inventory(), mouse()],
+        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+    });
+    let _ = select(&mut state, true);
+    (state, receiver)
+}
+
+/// Select the Yeti X or the mouse beside it.
+fn select(state: &mut AppState, yeti_x: bool) -> StateEvents {
+    let device = state
+        .devices()
+        .iter()
+        .position(|record| record.capabilities.is_some_and(|c| c.mic_gain) == yeti_x)
+        .expect("both devices are listed");
+    state.select_device(device)
+}
+
+fn mouse() -> DeviceInventory {
+    direct_inventory([1, 2, 3, 4])
+}
+
+type EveryLoad = (
+    MicGainLoad,
+    MicMuteLoad,
+    HeadphoneVolumeLoad,
+    MicBlendLoad,
+    MicPatternLoad,
+);
+
+fn every_load(cx: &gpui::TestAppContext) -> EveryLoad {
+    let (gain, mute) = current_loads(cx);
+    let (volume, pattern) = current_output_loads(cx);
+    (gain, mute, volume, current_blend(cx), pattern)
+}
+
+fn ready(knobs: Knobs) -> EveryLoad {
+    (
+        Load::Ready(Arc::new(gain(knobs.gain))),
+        Load::Ready(Arc::new(knobs.muted)),
+        Load::Ready(Arc::new(volume(knobs.volume))),
+        Load::Ready(Arc::new(blend(knobs.blend))),
+        Load::Ready(Arc::new(knobs.pattern)),
+    )
+}
+
+/// Answer every microphone read with an error until its retries run out.
+fn refuse_every_read(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) {
+    let refusal = WriteError::AgentUnavailable;
+    loop {
+        let commands = drain(receiver);
+        if commands.is_empty() {
+            return;
+        }
+        for command in commands {
+            match command {
+                Command::ReadMicGain(read) => drop(read.reply.send(Err(refusal.clone()))),
+                Command::ReadMicMute(read) => drop(read.reply.send(Err(refusal.clone()))),
+                Command::ReadHeadphoneVolume(read) => drop(read.reply.send(Err(refusal.clone()))),
+                Command::ReadMicBlend(read) => drop(read.reply.send(Err(refusal.clone()))),
+                Command::ReadMicPattern(read) => drop(read.reply.send(Err(refusal.clone()))),
+                _ => {}
+            }
+        }
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(30));
+        cx.run_until_parked();
+    }
 }
 
 /// Answer every gain read with an error until its retries run out, and every
