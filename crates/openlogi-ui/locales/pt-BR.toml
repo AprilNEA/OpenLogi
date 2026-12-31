@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "O tom lateral fica indisponível enqua
 sidetone_unsupported = "O headset não informa suporte a tom lateral ajustável."
 
 [tray]
+icon_missing = "O ícone do OpenLogi não aparece na barra de menus"
+check_menu_bar = "Em Ajustes do Sistema → Barra de Menus, verifique se o OpenLogi tem permissão para mostrar o ícone. Depois, tente novamente."
 accessibility_needed = "Permissão de Acessibilidade necessária"
 input_monitoring_needed = "Permissão de Monitoramento de Entrada necessária"
 devices_unavailable = "Alguns dispositivos não podem ser abertos"

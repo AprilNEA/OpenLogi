@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "Τα ακουστικά είναι ε�
 sidetone_unsupported = "Τα ακουστικά δεν ανέφεραν υποστήριξη ρυθμιζόμενου sidetone."
 
 [tray]
+icon_missing = "Το εικονίδιο του OpenLogi λείπει από τη γραμμή μενού"
+check_menu_bar = "Στις Ρυθμίσεις συστήματος → Γραμμή μενού, βεβαιωθείτε ότι το OpenLogi επιτρέπεται να εμφανίζει το εικονίδιό του. Μετά δοκιμάστε ξανά."
 accessibility_needed = "Απαιτείται η άδεια «Προσβασιμότητα»"
 input_monitoring_needed = "Απαιτείται η άδεια «Παρακολούθηση εισόδου»"
 devices_unavailable = "Ορισμένες συσκευές δεν ανοίγουν"

@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "Sidoton är inte tillgänglig när hea
 sidetone_unsupported = "Headsetet uppger inte stöd för justerbar sidoton."
 
 [tray]
+icon_missing = "OpenLogi-symbolen saknas i menyraden"
+check_menu_bar = "Kontrollera under Systeminställningar → Menyrad att OpenLogi får visa sin symbol. Försök sedan igen."
 accessibility_needed = "Behörighet för Hjälpmedel krävs"
 input_monitoring_needed = "Behörighet för Inmatningsövervakning krävs"
 devices_unavailable = "Vissa enheter kan inte öppnas"

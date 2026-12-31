@@ -2,44 +2,81 @@
 //! used by [`crate::tray`] to host the menu-bar item from the headless agent.
 //!
 //! Ownership is a value: every object is a [`Retained<T>`] that releases on
-//! `Drop`, so a leak like issue #99's `CFString` can't be written. The only
-//! `unsafe` calls — `initWithTitle:action:keyEquivalent:` and
-//! `setTarget:` (raw selector + a *weak* target reference), and the
-//! attributed-string calls whose attribute dictionaries objc2 cannot type —
-//! are wrapped here.
+//! `Drop`, so a leak like issue #99's `CFString` can't be written.
 
 #![expect(
     unsafe_code,
-    reason = "the Objective-C calls objc2 marks unsafe (init-with-action, set-target, text attributes) are wrapped here"
+    reason = "wrap the private host getter, action selectors, weak targets and text attributes"
 )]
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, Sel};
-use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, sel};
+use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send, sel};
 use objc2_app_kit::{
-    NSAttributedStringAttachmentConveniences, NSAttributedStringNSStringDrawing, NSBezierPath,
-    NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyle, NSParagraphStyleAttributeName, NSStatusBar,
-    NSStatusItem, NSTextAlignment, NSTextAttachment, NSTextTab,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSAttributedStringAttachmentConveniences,
+    NSAttributedStringNSStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSFont,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyle,
+    NSParagraphStyleAttributeName, NSStatusBar, NSStatusItem, NSTextAlignment, NSTextAttachment,
+    NSTextTab,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSCopying, NSData, NSDictionary,
     NSMutableAttributedString, NSPoint, NSRect, NSSize, NSString,
 };
+use rust_i18n::t;
 
 /// `NSVariableStatusItemLength`.
 const VARIABLE_LENGTH: f64 = -1.0;
 
-pub(crate) fn create_status_item() -> Retained<NSStatusItem> {
-    NSStatusBar::systemStatusBar().statusItemWithLength(VARIABLE_LENGTH)
+pub(crate) fn create_status_item(menu: &NSMenu) -> Retained<NSStatusItem> {
+    let item = NSStatusBar::systemStatusBar().statusItemWithLength(VARIABLE_LENGTH);
+    item.setMenu(Some(menu));
+    item
 }
 
 /// Dropping the last [`Retained`] alone would not remove it: the status bar
 /// keeps its own reference.
 pub(crate) fn remove_status_item(item: &NSStatusItem) {
     NSStatusBar::systemStatusBar().removeStatusItem(item);
+}
+
+/// A menu bar manager can move a hosted item offscreen. Only a verified zero
+/// host ID distinguishes that case from a missing Control Center window.
+pub(crate) fn missing_host(item: &NSStatusItem, mtm: MainThreadMarker) -> bool {
+    if !item.isVisible() {
+        return false;
+    }
+    let Some(window) = item.button(mtm).and_then(|button| button.window()) else {
+        return false;
+    };
+    if window.screen().is_some()
+        || item
+            .class()
+            .verify_sel::<(), i64>(sel!(hostWindowID))
+            .is_err()
+    {
+        return false;
+    }
+    // SAFETY: The concrete AppKit class implements this no-argument getter
+    // with a signed 64-bit return type, verified above even in release builds.
+    let host: i64 = unsafe { msg_send![item, hostWindowID] };
+    host == 0
+}
+
+/// Ask the user to check the system setting. The host ID cannot tell us the
+/// user's choice, and changing the setting may leave the old item unhosted.
+pub(crate) fn confirm_retry(mtm: MainThreadMarker) -> bool {
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str(&t!("tray.icon_missing")));
+    alert.setInformativeText(&NSString::from_str(&t!("tray.check_menu_bar")));
+    alert.addButtonWithTitle(&NSString::from_str(&t!("common.try_again")));
+    alert
+        .addButtonWithTitle(&NSString::from_str(&t!("common.cancel")))
+        .setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    alert.runModal() == NSAlertFirstButtonReturn
 }
 
 /// AppKit auto-enabling is off because the agent manages item state itself.

@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "Самопрослуховування
 sidetone_unsupported = "Ця гарнітура не повідомила про підтримку регульованого самопрослуховування."
 
 [tray]
+icon_missing = "Іконка OpenLogi не відображається на смузі меню"
+check_menu_bar = "У розділі «Системні параметри» → «Смуга меню» переконайтеся, що OpenLogi дозволено показувати іконку, і повторіть спробу."
 accessibility_needed = "Потрібен дозвіл «Доступність»"
 input_monitoring_needed = "Потрібен дозвіл «Моніторинг вводу»"
 devices_unavailable = "Деякі пристрої не відкриваються"

@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "耳機離線，側音無法使用。"
 sidetone_unsupported = "此耳機未回報可調整側音支援。"
 
 [tray]
+icon_missing = "選單列未顯示 OpenLogi 圖像"
+check_menu_bar = "請在「系統設定」→「選單列」中確認已允許 OpenLogi 顯示圖像，然後重試。"
 accessibility_needed = "需要「輔助使用」權限"
 input_monitoring_needed = "需要「輸入監控」權限"
 devices_unavailable = "有裝置無法開啟"

@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "헤드셋이 오프라인이어서 측
 sidetone_unsupported = "이 헤드셋은 측음 조절 지원 여부를 보고하지 않았습니다."
 
 [tray]
+icon_missing = "메뉴 막대에 OpenLogi 아이콘이 표시되지 않습니다"
+check_menu_bar = "시스템 설정 → 메뉴 막대에서 OpenLogi 아이콘 표시가 허용되어 있는지 확인한 다음 다시 시도하세요."
 accessibility_needed = "손쉬운 사용 권한이 필요합니다"
 input_monitoring_needed = "입력 모니터링 권한이 필요합니다"
 devices_unavailable = "열 수 없는 기기가 있습니다"

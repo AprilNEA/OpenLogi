@@ -70,7 +70,12 @@ optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
 
-- startup, update, menu-bar / tray, input-capture, and asset-download toggles
+- startup, update, input-capture, and asset-download toggles
+- `show_in_menu_bar` controls the macOS menu-bar icon and the Windows tray icon.
+  On macOS, if the icon stays enabled but has no host window, OpenLogi can offer
+  to recreate it once. Check **System Settings → Menu Bar** before choosing
+  **Try again**. OpenLogi never changes the system setting. To retry later,
+  turn **Show in menu bar** off and back on in OpenLogi.
 - `asset_source`: `automatic`, `openlogi`, `cloudflare`, or `fastly`
 - `language`, `appearance`, `device_view_mode` (`grid`, `list`, or `carousel`),
   optional theme names, and optional UI radius

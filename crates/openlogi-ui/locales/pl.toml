@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "Zestaw słuchawkowy jest offline. Side
 sidetone_unsupported = "Ten zestaw słuchawkowy nie zgłosił obsługi regulowanego sidetone."
 
 [tray]
+icon_missing = "Na pasku menu brakuje ikony OpenLogi"
+check_menu_bar = "W Ustawieniach systemowych → Pasek menu sprawdź, czy OpenLogi może wyświetlać swoją ikonę. Następnie spróbuj ponownie."
 accessibility_needed = "Wymagane uprawnienie Dostępność"
 input_monitoring_needed = "Wymagane uprawnienie Monitorowanie wprowadzania"
 devices_unavailable = "Nie można otworzyć niektórych urządzeń"

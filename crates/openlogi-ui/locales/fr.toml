@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "L'effet local est indisponible tant qu
 sidetone_unsupported = "Ce casque n'indique pas prendre en charge le réglage de l'effet local."
 
 [tray]
+icon_missing = "L’icône d’OpenLogi n’apparaît pas dans la barre des menus"
+check_menu_bar = "Dans Réglages Système → Barre des menus, vérifiez qu’OpenLogi est autorisé à afficher son icône, puis réessayez."
 accessibility_needed = "Autorisation Accessibilité requise"
 input_monitoring_needed = "Autorisation Surveillance de l’entrée requise"
 devices_unavailable = "Certains appareils ne peuvent pas être ouverts"

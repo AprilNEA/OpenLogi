@@ -1031,6 +1031,8 @@ device_offline_sidetone_is_unavailable = "Kuulokkeet eivät ole yhteydessä. Siv
 sidetone_unsupported = "Kuulokkeet eivät ilmoittaneet tukevansa säädettävää sivuääntä."
 
 [tray]
+icon_missing = "OpenLogi-kuvake puuttuu valikkoriviltä"
+check_menu_bar = "Tarkista kohdasta Järjestelmäasetukset → Valikkorivi, että OpenLogi saa näyttää kuvakkeensa. Yritä sitten uudelleen."
 accessibility_needed = "Käyttöapu-lupa tarvitaan"
 input_monitoring_needed = "Syötteen valvonta -lupa tarvitaan"
 devices_unavailable = "Joitain laitteita ei voi avata"
