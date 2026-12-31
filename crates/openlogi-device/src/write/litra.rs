@@ -104,6 +104,57 @@ pub(crate) const fn litra_capabilities(model: LitraModel) -> LightCapabilities {
     }
 }
 
+/// A semantic command checked against the selected transport's capabilities.
+enum NativeCommand {
+    Power(bool),
+    Brightness(u16),
+    Temperature(u16),
+}
+
+impl NativeCommand {
+    fn resolve(command: LightCommand, capabilities: LightCapabilities) -> Result<Self, WriteError> {
+        match command {
+            LightCommand::Power(enabled) => Ok(Self::Power(enabled)),
+            LightCommand::BrightnessPercent(percent) => {
+                let range = capabilities
+                    .brightness
+                    .ok_or_else(|| unsupported("brightness"))?;
+                let value = range.native_for_percent(percent).ok_or_else(|| {
+                    WriteError::InvalidLightValue {
+                        control: "brightness_percent".into(),
+                        value: percent.into(),
+                    }
+                })?;
+                Ok(Self::Brightness(value))
+            }
+            LightCommand::BrightnessNative(value) => {
+                let range = capabilities
+                    .brightness
+                    .ok_or_else(|| unsupported("brightness"))?;
+                if !range.contains(value) {
+                    return Err(WriteError::InvalidLightValue {
+                        control: "brightness_native".into(),
+                        value,
+                    });
+                }
+                Ok(Self::Brightness(value))
+            }
+            LightCommand::TemperatureKelvin(value) => {
+                let range = capabilities
+                    .temperature
+                    .ok_or_else(|| unsupported("temperature"))?;
+                if !range.contains(value) {
+                    return Err(WriteError::InvalidLightValue {
+                        control: "temperature_kelvin".into(),
+                        value,
+                    });
+                }
+                Ok(Self::Temperature(value))
+            }
+        }
+    }
+}
+
 /// Encode a semantic command into the exact fixed-width Litra report.
 pub fn encode_command(
     model: LitraModel,
@@ -112,62 +163,21 @@ pub fn encode_command(
     let mut report = [0; REPORT_LEN];
     report[0] = REPORT_ID;
     report[1..3].copy_from_slice(&REPORT_PREFIX);
-    match command {
-        LightCommand::Power(enabled) => {
+    match NativeCommand::resolve(command, litra_capabilities(model))? {
+        NativeCommand::Power(enabled) => {
             report[3] = COMMAND_POWER;
             report[4] = u8::from(enabled);
         }
-        LightCommand::BrightnessPercent(percent) => {
+        NativeCommand::Brightness(value) => {
             report[3] = COMMAND_BRIGHTNESS;
-            let range = litra_capabilities(model)
-                .brightness
-                .ok_or_else(|| unsupported("brightness"))?;
-            let lumens = percent_to_native(percent, range)?;
-            report[4..6].copy_from_slice(&lumens.to_be_bytes());
-        }
-        LightCommand::TemperatureKelvin(kelvin) => {
-            report[3] = COMMAND_TEMPERATURE;
-            let range = litra_capabilities(model)
-                .temperature
-                .ok_or_else(|| unsupported("temperature"))?;
-            if !range.contains(kelvin) {
-                return Err(WriteError::InvalidLightValue {
-                    control: "temperature_kelvin".into(),
-                    value: kelvin,
-                });
-            }
-            report[4..6].copy_from_slice(&kelvin.to_be_bytes());
-        }
-        LightCommand::BrightnessNative(value) => {
-            report[3] = COMMAND_BRIGHTNESS;
-            let range = litra_capabilities(model)
-                .brightness
-                .ok_or_else(|| unsupported("brightness"))?;
-            if !range.contains(value) {
-                return Err(WriteError::InvalidLightValue {
-                    control: "brightness_native".into(),
-                    value,
-                });
-            }
             report[4..6].copy_from_slice(&value.to_be_bytes());
+        }
+        NativeCommand::Temperature(kelvin) => {
+            report[3] = COMMAND_TEMPERATURE;
+            report[4..6].copy_from_slice(&kelvin.to_be_bytes());
         }
     }
     Ok(report)
-}
-
-fn percent_to_native(percent: u8, range: LightValueRange) -> Result<u16, WriteError> {
-    if percent > 100 {
-        return Err(WriteError::InvalidLightValue {
-            control: "brightness_percent".into(),
-            value: u16::from(percent),
-        });
-    }
-    range
-        .native_for_percent(percent)
-        .ok_or_else(|| WriteError::InvalidLightValue {
-            control: "brightness_percent".into(),
-            value: percent.into(),
-        })
 }
 
 fn unsupported(control: &str) -> WriteError {
