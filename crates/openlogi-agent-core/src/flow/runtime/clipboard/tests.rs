@@ -612,7 +612,10 @@ async fn text_arrives_while_the_folder_for_files_hangs() {
         hangs.send(()).unwrap();
         let _ = wait.recv();
     });
-    hung.await.unwrap();
+    tokio::time::timeout(WAIT, hung)
+        .await
+        .expect("the folder hangs in time")
+        .unwrap();
 
     link.announce_any(&sync, &files(1, &["a"]).announce());
     let fetch = tokio::time::timeout(QUIET, link.peer.accept_rpc()).await;
