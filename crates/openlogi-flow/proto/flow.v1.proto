@@ -549,8 +549,8 @@ message FileFetch {
 // Notification: I am done with the files of your clipboard generation
 // `sequence`. They are on my clipboard, or I keep what was copied here since.
 // Do not announce that copy to me again. Without this, announce it again on a
-// later crossing. Sent again on every new connection, until you announce a newer
-// generation.
+// later crossing. Sent again on every new connection to the endpoint_instance that
+// announced it.
 message ClipboardSettled {
   uint64 sequence = 1;
 }

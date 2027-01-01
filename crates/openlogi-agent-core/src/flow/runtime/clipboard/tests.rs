@@ -23,21 +23,27 @@ const QUIET: Duration = Duration::from_millis(200);
 
 struct Link {
     endpoints: [FlowEndpoint; 2],
+    peer_identity: MachineIdentity,
     ours: Arc<FlowConnection>,
     peer: FlowConnection,
 }
 
+fn bind(
+    identity: MachineIdentity,
+    peer: PublicKey,
+    capabilities: &[proto::Capability],
+) -> FlowEndpoint {
+    let key = identity.public_key();
+    FlowEndpoint::bind(
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        identity,
+        PeerTrust::pinned([peer]),
+        hello(key, capabilities),
+    )
+    .unwrap()
+}
+
 async fn connect(peer_capabilities: &[proto::Capability]) -> Link {
-    let bind = |identity: MachineIdentity, peer: PublicKey, capabilities: &[proto::Capability]| {
-        let key = identity.public_key();
-        FlowEndpoint::bind(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-            identity,
-            PeerTrust::pinned([peer]),
-            hello(key, capabilities),
-        )
-        .unwrap()
-    };
     let [ours, peer] = [(); 2].map(|()| MachineIdentity::generate().unwrap());
     let (our_key, peer_key) = (ours.public_key(), peer.public_key());
     let ours = bind(
@@ -45,11 +51,13 @@ async fn connect(peer_capabilities: &[proto::Capability]) -> Link {
         peer_key,
         FakeClipboard::holding_text("").sync().capabilities(),
     );
+    let peer_identity = peer.clone();
     let peer = bind(peer, our_key, peer_capabilities);
     let endpoints = [ours, peer];
     let (ours, peer) = dial(&endpoints).await;
     Link {
         endpoints,
+        peer_identity,
         ours,
         peer,
     }
@@ -73,6 +81,13 @@ async fn synced(clipboard: &Arc<FakeClipboard>) -> (ClipboardSync, Link) {
 }
 
 impl Link {
+    /// Replaces the connection, as after a network loss.
+    async fn reconnect(&mut self, sync: &ClipboardSync) {
+        self.peer.close();
+        (self.ours, self.peer) = dial(&self.endpoints).await;
+        sync.connection_started(&self.ours);
+    }
+
     async fn next_announce(&self) -> AnnouncedText {
         match Announced::from_announce(&self.next_announce_of_any().await) {
             Announced::Text(announced) => announced,
@@ -556,11 +571,56 @@ async fn a_report_that_its_connection_lost_goes_out_on_the_next_one() {
     clipboard.set_busy(true);
     link.send_files(&sync, &files(1, &["a"]), 0).await;
     clipboard.wait_for_refusal().await;
-    link.peer.close();
-    (link.ours, link.peer) = dial(&link.endpoints).await;
-    sync.connection_started(&link.ours);
+    link.reconnect(&sync).await;
     clipboard.set_busy(false);
     assert_eq!(link.next_settled().await, 1);
+}
+
+/// It counts from 1 again, so a report about the files from before could name new
+/// ones that are not here yet.
+#[tokio::test]
+async fn a_peer_that_started_again_gets_no_report_about_earlier_files() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, mut link) = synced(&clipboard).await;
+
+    clipboard.set_busy(true);
+    link.send_files(&sync, &files(1, &["a"]), 0).await;
+    clipboard.wait_for_refusal().await;
+    link.endpoints[1] = bind(
+        link.peer_identity.clone(),
+        link.peer.peer_key(),
+        sync.capabilities(),
+    );
+    link.reconnect(&sync).await;
+    clipboard.set_busy(false);
+    clipboard.wait_for_files(0).await;
+    link.assert_no_notification().await;
+}
+
+/// The data directory can be on a network drive, too. Files then have no place,
+/// but text needs none.
+#[tokio::test]
+async fn text_arrives_while_the_folder_for_files_hangs() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let kept = Arc::clone(&sync.running.as_ref().unwrap().received.kept);
+    let (hangs, hung) = oneshot::channel();
+    // Dropped at the end of the test, which ends the thread.
+    let (_go_on, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _kept = kept.lock();
+        hangs.send(()).unwrap();
+        let _ = wait.recv();
+    });
+    hung.await.unwrap();
+
+    link.announce_any(&sync, &files(1, &["a"]).announce());
+    let fetch = tokio::time::timeout(QUIET, link.peer.accept_rpc()).await;
+    assert!(fetch.is_err(), "there is no place for files: {fetch:?}");
+    let newer = offer(2, "newer");
+    link.announce(&sync, &newer);
+    answer(link.next_fetch().await, &newer).await;
+    clipboard.wait_for("newer").await;
 }
 
 #[tokio::test]

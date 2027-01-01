@@ -31,6 +31,14 @@ struct Offered {
     copied: Copied,
 }
 
+/// Files of a peer that this machine is done with.
+struct Settled {
+    /// The `endpoint_instance` of the peer that sent them. A peer that starts
+    /// again draws a new one and counts its generations from 1.
+    instance: Vec<u8>,
+    sequence: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Ledger {
     /// The last generation this machine announced; the first is 1.
@@ -39,8 +47,8 @@ pub(super) struct Ledger {
     /// What this clipboard held when each peer was last done with it. Most often
     /// both had the same contents then.
     shared: HashMap<PublicKey, Copied>,
-    /// The generation of each peer's files that this machine is done with.
-    settled: HashMap<PublicKey, u64>,
+    /// The newest files of each peer that this machine is done with.
+    settled: HashMap<PublicKey, Settled>,
     /// The newest generation each peer announced on its current connection.
     announced: HashMap<PublicKey, u64>,
     /// The order of the newest announce of any peer.
@@ -96,15 +104,17 @@ impl Ledger {
         }
     }
 
-    /// This machine is done with the files of `peer`'s generation `sequence`.
-    pub(super) fn settle(&mut self, peer: PublicKey, sequence: u64) {
-        self.settled.insert(peer, sequence);
+    /// This machine is done with the files of generation `sequence`, which
+    /// `instance` of `peer` announced.
+    pub(super) fn settle(&mut self, peer: PublicKey, instance: &[u8], sequence: u64) {
+        let instance = instance.to_vec();
+        self.settled.insert(peer, Settled { instance, sequence });
     }
 
-    /// The generation to report to `peer` as settled. It ends with the next
-    /// announce: the peer no longer asks about the one before.
-    pub(super) fn to_report(&self, peer: PublicKey) -> Option<u64> {
-        self.settled.get(&peer).copied()
+    /// The generation to report to `instance` of `peer` as settled.
+    pub(super) fn to_report(&self, peer: PublicKey, instance: &[u8]) -> Option<u64> {
+        let settled = self.settled.get(&peer)?;
+        (settled.instance == instance).then_some(settled.sequence)
     }
 
     /// What `peer` announced is on this clipboard. Its change count went from the
@@ -141,7 +151,6 @@ impl Ledger {
         }
         *newest = sequence;
         self.newest += 1;
-        self.settled.remove(&peer);
         Some(Ticket {
             order: self.newest,
             change,
@@ -254,23 +263,6 @@ mod tests {
         // The peer restarted and counts from the start.
         ledger.connection_started(ONE);
         assert!(ledger.announced(ONE, 1, 3).is_some());
-    }
-
-    /// The peer can start again and count from 1, so a report about the files
-    /// before could name the new ones.
-    #[test]
-    fn files_are_reported_until_the_peer_announces_something_newer() {
-        let mut ledger = Ledger::default();
-        ledger.announced(ONE, 1, 3).unwrap();
-        ledger.settle(ONE, 1);
-        assert_eq!(ledger.to_report(ONE), Some(1));
-        assert_eq!(ledger.to_report(TWO), None);
-
-        ledger.connection_started(ONE);
-        ledger.announced(TWO, 1, 3).unwrap();
-        assert_eq!(ledger.to_report(ONE), Some(1));
-        ledger.announced(ONE, 1, 3).unwrap();
-        assert_eq!(ledger.to_report(ONE), None);
     }
 
     /// An announce can arrive before, while, or after the text of the one before

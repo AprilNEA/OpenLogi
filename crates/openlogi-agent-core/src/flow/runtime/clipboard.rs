@@ -58,8 +58,8 @@ use offer::{Contents, NotOffered, Offer};
 
 /// Longest transfer of one text or one list of files, in either direction.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest use of the OS clipboard, and of the disk to list what was copied or to
-/// open or create one file. A program that renders its text on demand can hang,
+/// Longest use of the OS clipboard, and of the disk to list what was copied, to
+/// open or create one file, or to delete a transfer. A program that renders its text on demand can hang,
 /// and so can a network drive. Neither must hold up every later crossing.
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Between two tries to write to a clipboard that another program uses.
@@ -417,7 +417,9 @@ impl Shared {
     /// Tell the peer which of its files this machine is done with, if any. One
     /// that gets lost goes out again on the next connection.
     async fn report(&self, connection: &FlowConnection) {
-        let Some(sequence) = self.ledger().to_report(connection.peer_key()) else {
+        let instance = &connection.peer_hello().endpoint_instance;
+        let sequence = self.ledger().to_report(connection.peer_key(), instance);
+        let Some(sequence) = sequence else {
             return;
         };
         let settled = proto::ClipboardSettled {
@@ -442,8 +444,9 @@ impl Shared {
             Wanted::Files(files) => {
                 let outcome = self.fetch_files(&connection, &files, ticket).await;
                 if outcome != Outcome::Dropped {
-                    let peer = connection.peer_key();
-                    self.ledger().settle(peer, files.sequence());
+                    let instance = &connection.peer_hello().endpoint_instance;
+                    self.ledger()
+                        .settle(connection.peer_key(), instance, files.sequence());
                     self.report(&connection).await;
                 }
             }
@@ -670,7 +673,10 @@ async fn notify(
 async fn blocking<T: Send + 'static>(
     use_disk: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    tokio::task::spawn_blocking(use_disk)
-        .await
-        .map_err(io::Error::other)?
+    files::on_disk(async {
+        tokio::task::spawn_blocking(use_disk)
+            .await
+            .map_err(io::Error::other)?
+    })
+    .await
 }

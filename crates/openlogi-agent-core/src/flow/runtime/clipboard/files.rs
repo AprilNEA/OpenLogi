@@ -171,7 +171,7 @@ pub(super) async fn fetch(
         fetch_file(connection, announced, index, *size, &mut file).await?;
         if let Some(modified) = *modified {
             let file = file.into_std().await;
-            let set = on_disk(blocking(move || file.set_modified(modified)));
+            let set = blocking(move || file.set_modified(modified));
             if let Err(error) = set.await {
                 debug!(%error, "a file from the Flow peer keeps no modification time");
             }
@@ -182,7 +182,7 @@ pub(super) async fn fetch(
 
 /// One use of the disk. A network drive can hang, which must hold up neither the
 /// peer's other requests nor the next transfer.
-async fn on_disk<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+pub(super) async fn on_disk<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
     tokio::time::timeout(ACCESS_TIMEOUT, step)
         .await
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
@@ -198,7 +198,7 @@ const KEPT: usize = 2;
 pub(super) struct Received {
     root: Arc<Path>,
     /// The newest transfers that were put on the clipboard, oldest first.
-    kept: Arc<Mutex<Vec<PathBuf>>>,
+    pub(super) kept: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl Received {
@@ -209,8 +209,10 @@ impl Received {
         }
     }
 
-    /// An empty folder for one transfer from `peer`.
+    /// An empty folder for one transfer from `peer`. Waits for [`Self::keep`],
+    /// which would delete it.
     pub(super) fn folder(&self, peer: PublicKey) -> io::Result<TempDir> {
+        let _kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         fs::create_dir_all(&self.root)?;
         TempDir::with_prefix_in(folder_prefix(peer), &self.root)
     }

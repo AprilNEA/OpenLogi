@@ -399,10 +399,11 @@ ahead of the keyboard that pastes it; files can take longer.
   files of that generation: they are on its clipboard, or it keeps what was copied
   there since. The holder then does not announce that copy to it again. A fetch
   does not count, because what was fetched can still fail to reach the disk or the
-  clipboard. A peer that lists `CLIPBOARD_FILES` must send it. It sends it again
-  on every new connection until the holder announces a newer generation, because
-  a notification can be lost with its connection. Text has no such report: there
-  the fetch counts.
+  clipboard. A peer that lists `CLIPBOARD_FILES` must send it. It sends the
+  newest one again on every new connection, because a notification can be lost
+  with its connection, but only to the same `Hello.endpoint_instance`: another one
+  counts its generations from the start. Text has no such report: there the fetch
+  counts.
 - OpenLogi announces either files or text, never both. It announces files again
   on a later crossing until the peer reports them as settled. A newer announce or
   a copy made at the receiver ends a fetch of files.
