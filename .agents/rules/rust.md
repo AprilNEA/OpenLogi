@@ -10,8 +10,8 @@ Edition 2024, MSRV = current stable (1.100). OpenLogi ships as an app and no cra
 here has an external reverse dependency, so the floor exists only to give
 `cargo install` users a clear error — it tracks stable rather than trailing it.
 Reaching for a newly stabilized API is fine: raise `rust-version` and the `msrv`
-CI matrix together, and run `devenv update rust-overlay` so the local toolchain
-matches CI. There is exactly **one** lint table, in the root `Cargo.toml`,
+CI job's `RUSTUP_TOOLCHAIN` together, and run `devenv update rust-overlay` so the
+local toolchain matches CI. There is exactly **one** lint table, in the root `Cargo.toml`,
 and every crate inherits it with `[lints] workspace = true` — never a private copy, or
 the next lint added to the workspace silently skips that crate. A crate needing a
 different level opts out **in source** (the `openlogi-hook` platform modules carry
@@ -69,7 +69,8 @@ case applies — riding the same `cfg_attr` predicate when there is one:
   `cfg_attr`-wrapped is *not* itself a reason to reach for `allow` — check.
 - **The lint is raised inside a macro expansion.** rustc does not credit an expectation
   with such a lint: it suppresses the warning *and* reports itself unfulfilled.
-  `double_must_use` on the methods `#[async_trait]` generates is the case in this tree.
+  Confirm first that the lint still fires on the current toolchain: Clippy 1.100
+  stopped raising `double_must_use` on the methods that `#[async_trait]` generates.
 
 A lint that fires only under some `cfg` is not a third case: put the `expect` behind
 that `cfg`. `platform::os_version` returns `Some(…)` on macOS, so `unnecessary_wraps`
@@ -112,7 +113,7 @@ Encode invariants in the type system instead of checking them at runtime:
   each consolidation ships with.
 - A `bool` parameter is boolean-blind at its call sites. When only a couple of
   combinations are ever used, split into intent-named methods
-  (`divert_cid`/`undivert_cid`, not `set_cid_reporting(cid, bool, bool)`).
+  (`enable_keys`/`disable_keys`, not `set_keys(usages, bool)`).
   Otherwise name the facts: a struct with named fields when they are independent
   (`ScanPass { complete, healthy }`), a sum type only when the erased
   combinations are truly meaningless — checked against persisted state, not
@@ -159,9 +160,9 @@ House style:
   the environment (or a release build) instead.
 - **Prefer mature crates over hand-rolled logic** (retry/backoff, hashing, paths, …).
   Check `cargo tree | grep <candidate>` before adding a dependency and use `cargo add`
-  so versions come from the registry. After ANY dependency change, verify the
-  exact `gpui-pre` workspace version and shared Kit release still resolve once in
-  `Cargo.lock`, without a second GPUI package identity from an extension.
+  so versions come from the registry. After ANY dependency change, verify that
+  `Cargo.lock` still has one `gpui` package and one `gpui-kit` revision, without a
+  second GPUI package identity from an extension.
 - Module layout: a module with its own semantics is `foo.rs` (children in a sibling
   `foo/`); `foo/mod.rs` is only for pure namespace shells. Never both for one module.
 - Sibling implementations that differ are an investigation signal, not proof that

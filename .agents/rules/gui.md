@@ -24,10 +24,11 @@ paths:
   presentation in `openlogi-ui`; keep desktop-only widgets and assets in desktop.
   Evaluate shared dependencies against both consumers.
 - **Dependency compatibility:** use `Cargo.toml` and `Cargo.lock` to verify API
-  signatures, imports, and test support. OpenLogi currently uses direct Kit crates
-  rather than the umbrella `gpui-kit` crate. Treat migrations as explicit, tested
-  changes, not a side effect of copying bootstrap examples. Keep GPUI core/platform
-  versions aligned, Kit crates on one release tag, and one GPUI package identity.
+  signatures, imports, and test support. Desktop depends on the umbrella `gpui-kit`
+  crate and names it `gpui` (`extern crate gpui_kit as gpui`); import the layers
+  from `gpui_kit::component` and `gpui_kit::base`. `openlogi-ui` and the overlay
+  depend on plain `gpui`. Keep `gpui` and `gpui_platform` on the release that the
+  pinned `gpui-kit` revision uses, so `Cargo.lock` has one `gpui` package.
 - **Device state:** route settings through `AppState`, not direct `Config` writes.
   Use measured or last-good `Capabilities` for hardware features. Extend `tabs_for`
   for panel selection, including device-kind presentation and offline fallbacks.
