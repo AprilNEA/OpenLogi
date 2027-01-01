@@ -30,7 +30,12 @@ reason = "…")]` plus a `// SAFETY:` comment), `clippy::pedantic` at warn,
 `allow_attributes_without_reason` machine-check the suppression rules below. What that
 changes day to day:
 
-- Every `unsafe` block needs a `// SAFETY:` comment saying why it is sound.
+- Every `unsafe` block needs a `// SAFETY:` comment saying why it is sound. Check each
+  fact in the comment against the documentation or source of the function you call,
+  because no lint can: a review of the Windows hook and `spaces.rs` found comments that
+  cite a "documented usage" that Microsoft warns against, and a "live" handle that the OS
+  may already have removed. State whether foreign code copies, retains, or borrows each
+  pointer.
 - `assert!(r.is_ok())` / `assert!(r.is_err())` are rejected — unwrap the `Result` (in a
   test module that already allows it) or give the assertion a message.
 - Tests use `expect`/`unwrap` freely: `.cargo/clippy.toml` exempts `#[cfg(test)]`
