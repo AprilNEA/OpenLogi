@@ -13,6 +13,7 @@ pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
         receiver_access: crate::receiver_access::ReceiverAccess::default(),
         device_io: openlogi_hid::device_io_channel().1,
         transport_turns: crate::hardware::TransportTurns::default(),
+        sensor_dpis: crate::hardware::SensorDpis::default(),
     }
 }
 
@@ -51,42 +52,50 @@ pub(crate) async fn publish_dpi_mouse(
     route: DeviceRoute,
     accept: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Arc<Mutex<UnitId>> {
-    const DPI: u8 = 4;
-    const INVALID_ARGUMENT: u8 = 2;
     let unit = Arc::new(Mutex::new(UNIT));
-    let current = Mutex::new(800u16);
     openlogi_device::test_support::publish_scripted_channel(
         registry,
         "dpi-mouse",
         route,
-        reporting_unit(Arc::clone(&unit), move |request| {
-            let mut response = vec![0; 20];
-            response[..4].copy_from_slice(request.get(..4)?);
-            response[0] = 0x11;
-            let mut current = current.lock().unwrap();
-            match (request[2], request[3] >> 4) {
-                (0, 1) => response[4] = 4,
-                (0, 0) => {
-                    response[4] = if request[4..6] == [0x22, 0x01] {
-                        DPI
-                    } else {
-                        0
-                    }
-                }
-                (DPI, 0) => response[4] = 1,
-                (DPI, 1) => response[5..9].copy_from_slice(&[0x03, 0x20, 0x06, 0x40]),
-                (DPI, 2) => response[5..7].copy_from_slice(&current.to_be_bytes()),
-                (DPI, 3) if accept() => {
-                    *current = u16::from_be_bytes([request[5], request[6]]);
-                }
-                (DPI, 3) => {
-                    response[2..6].copy_from_slice(&[0xff, DPI, request[3], INVALID_ARGUMENT]);
-                }
-                _ => return None,
-            }
-            Some(response)
-        }),
+        reporting_unit(Arc::clone(&unit), dpi_mouse(accept)),
     )
     .await;
     unit
+}
+
+/// Starts at 800 DPI and lists only 800 and 1600; `accept` says whether it takes
+/// each DPI write.
+pub(crate) fn dpi_mouse(
+    accept: impl Fn() -> bool + Send + Sync + 'static,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    const DPI: u8 = 4;
+    const INVALID_ARGUMENT: u8 = 2;
+    let current = Mutex::new(800u16);
+    move |request| {
+        let mut response = vec![0; 20];
+        response[..4].copy_from_slice(request.get(..4)?);
+        response[0] = 0x11;
+        let mut current = current.lock().unwrap();
+        match (request[2], request[3] >> 4) {
+            (0, 1) => response[4] = 4,
+            (0, 0) => {
+                response[4] = if request[4..6] == [0x22, 0x01] {
+                    DPI
+                } else {
+                    0
+                }
+            }
+            (DPI, 0) => response[4] = 1,
+            (DPI, 1) => response[5..9].copy_from_slice(&[0x03, 0x20, 0x06, 0x40]),
+            (DPI, 2) => response[5..7].copy_from_slice(&current.to_be_bytes()),
+            (DPI, 3) if accept() => {
+                *current = u16::from_be_bytes([request[5], request[6]]);
+            }
+            (DPI, 3) => {
+                response[2..6].copy_from_slice(&[0xff, DPI, request[3], INVALID_ARGUMENT]);
+            }
+            _ => return None,
+        }
+        Some(response)
+    }
 }

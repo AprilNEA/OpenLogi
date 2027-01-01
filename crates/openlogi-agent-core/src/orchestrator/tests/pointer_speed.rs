@@ -242,8 +242,7 @@ fn a_reload_with_a_new_speed_ends_precision_mode() {
 #[tokio::test]
 async fn a_dpi_mouse_that_reconnects_in_precision_mode_is_known_to_be_at_its_lowest_dpi() {
     let mut config = Config::default();
-    let key = ConfigKey::legacy_model("a");
-    config.edit_device(&key, |device| {
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
         device.dpi = Some(Dpi::new(1600));
     });
     let mouse = dpi_mouse();
@@ -258,7 +257,8 @@ async fn a_dpi_mouse_that_reconnects_in_precision_mode_is_known_to_be_at_its_low
 
     orch.reapply_volatile_settings(&mouse, &[dpi_mouse()]);
 
-    let sensor = || orch.shared.dpi_cycle.read().unwrap().sensor(&key);
+    let route = mouse.route.clone().unwrap();
+    let sensor = || orch.shared.sensor_dpis.get(&route);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while sensor() != Some(Dpi::new(800)) {
             tokio::task::yield_now().await;

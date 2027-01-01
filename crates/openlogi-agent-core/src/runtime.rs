@@ -326,7 +326,7 @@ impl ActionExecutor {
             ticket,
             precision,
         } = write;
-        let applied = self.dpi_landed(&route);
+        let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
         write_pointer_speed_in_background(
             self.access.op(&route),
@@ -334,32 +334,15 @@ impl ActionExecutor {
             target,
             precision.led(),
             before,
-            move |dpi| {
+            move || {
                 precision.applied(&speeds);
-                applied(dpi);
+                applied();
             },
             move || {
                 on_failed();
                 failed();
             },
         );
-    }
-
-    /// Records the DPI the mouse took, if the write set one, and announces the
-    /// write.
-    fn dpi_landed(&self, route: &DeviceRoute) -> impl FnOnce(Option<Dpi>) + Send + 'static {
-        let cycles = Arc::clone(&self.dpi_cycle);
-        let announce = self.announce_written(route);
-        let route = route.clone();
-        move |dpi| {
-            if let Some(dpi) = dpi {
-                match cycles.write() {
-                    Ok(mut cycles) => cycles.landed_at(&route, dpi),
-                    Err(e) => warn!(error = %e, "dpi_cycle lock poisoned — written DPI not kept"),
-                }
-            }
-            announce();
-        }
     }
 
     /// A failed write is announced too: a timeout can follow a write the mouse
@@ -432,7 +415,7 @@ impl ActionExecutor {
         } = self.pointer_speeds.preset_place(&route);
         let cycles = Arc::clone(&self.dpi_cycle);
         let speeds = Arc::clone(&self.pointer_speeds);
-        let applied = self.dpi_landed(&route);
+        let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
         let rejected = self.preset_rejected(route.clone());
         step_dpi_in_background(
@@ -443,9 +426,9 @@ impl ActionExecutor {
                 let mut cycles = cycles.write().ok()?;
                 step(cycles.by_key.get_mut(&key)?, reading).map(|(dpi, _)| dpi)
             },
-            move |dpi| {
+            move || {
                 precision.applied(&speeds);
-                applied(Some(dpi));
+                applied();
             },
             move |dpi| {
                 rejected(dpi);
@@ -677,7 +660,7 @@ impl HeldDpiShifts {
         };
         let cycles = Arc::clone(&executor.dpi_cycle);
         let speeds = Arc::clone(&executor.pointer_speeds);
-        let restored = executor.dpi_landed(&held.route);
+        let restored = executor.announce_written(&held.route);
         let failed = executor.announce_written(&held.route);
         restore_dpi_in_background(
             executor.access.op(&held.route),
@@ -685,9 +668,9 @@ impl HeldDpiShifts {
             held.before.clone(),
             precision.led(),
             move || held.restore_to(&*cycles.read().ok()?),
-            move |dpi| {
+            move || {
                 precision.applied(&speeds);
-                restored(Some(dpi));
+                restored();
             },
             failed,
         );
@@ -840,9 +823,15 @@ impl ActionDispatcher {
         self.executor.host_mode_entered(device_key);
     }
 
-    /// `None` when OpenLogi never set the DPI.
+    /// `None` when no DPI write has reached the mouse since it connected.
     pub(crate) fn sensor_dpi(&self, device_key: &ConfigKey) -> Option<Dpi> {
-        self.executor.dpi_cycle.read().ok()?.sensor(device_key)
+        let route = self
+            .executor
+            .dpi_cycle
+            .read()
+            .ok()?
+            .target_for(Some(device_key))?;
+        self.executor.access.sensor_dpis.get(&route)
     }
 
     /// Does not block the input callback.
@@ -1544,8 +1533,6 @@ mod tests {
     #[tokio::test]
     async fn a_dpi_step_from_the_mouse_reading_is_announced() {
         let (executor, mut received, route) = answered_dpi_executor(None, || true).await;
-        let cycles = Arc::clone(&executor.dpi_cycle);
-        cycles.write().unwrap().landed_at(&route, Dpi::new(800));
 
         executor.dispatch(
             &Action::NextDpiPreset,
@@ -1555,13 +1542,6 @@ mod tests {
         assert_eq!(
             next_request(&mut received).await,
             ActionRequest::SettingsWritten { route }
-        );
-        assert_eq!(
-            cycles
-                .read()
-                .unwrap()
-                .sensor(&ConfigKey::legacy_model("mouse")),
-            Some(Dpi::new(1600))
         );
     }
 
@@ -1604,7 +1584,18 @@ mod tests {
         }
     }
 
-    /// A drag hold scales its start distance by this DPI.
+    fn publish_speed_mouse(executor: &ActionExecutor, route: &DeviceRoute) {
+        executor.pointer_speeds.publish(
+            None,
+            [crate::pointer_speed::SpeedMouse {
+                key: ConfigKey::legacy_model("mouse"),
+                route: route.clone(),
+                saved: crate::pointer_speed::SavedSpeed::Dpi(Some(Dpi::new(1600))),
+            }],
+        );
+    }
+
+    /// Neither changes the DPI that config or an action last chose.
     #[tokio::test]
     async fn precision_mode_and_a_held_dpi_shift_change_the_sensor_dpi() {
         let (executor, mut received, route) = answered_dpi_executor(None, || true).await;
@@ -1618,16 +1609,8 @@ mod tests {
             .unwrap()
             .by_key
             .insert(key.clone(), state);
-        executor.pointer_speeds.publish(
-            None,
-            [crate::pointer_speed::SpeedMouse {
-                key: key.clone(),
-                route,
-                saved: crate::pointer_speed::SavedSpeed::Dpi(Some(Dpi::new(1600))),
-            }],
-        );
-        let sensor = |executor: &ActionExecutor| executor.dpi_cycle.read().unwrap().sensor(&key);
-        assert_eq!(sensor(&executor), Some(Dpi::new(1600)));
+        publish_speed_mouse(&executor, &route);
+        let sensor = |executor: &ActionExecutor| executor.access.sensor_dpis.get(&route);
 
         for expected in [800, 1600] {
             executor.dispatch(&Action::TogglePrecisionMode, Some(&key));
@@ -1643,6 +1626,50 @@ mod tests {
         held.end(&executor, &press);
         next_request(&mut received).await;
         assert_eq!(sensor(&executor), Some(Dpi::new(1600)), "shift released");
+    }
+
+    /// A lost LED reply holds the write open for seconds after the sensor changed.
+    #[tokio::test]
+    async fn the_sensor_dpi_is_known_before_the_led_answers() {
+        const LED_LOOKUP: [u8; 2] = [0x13, 0x00];
+        let mut executor = dpi_shift_executor(None);
+        let route = executor.dpi_cycle.read().unwrap().by_key["mouse"]
+            .target
+            .clone();
+        let mouse = crate::test_support::dpi_mouse(|| true);
+        openlogi_device::test_support::publish_scripted_channel(
+            &executor.access.registry,
+            "silent-led",
+            route.clone(),
+            move |request| {
+                let lookup = request[2] == 0 && request[3] >> 4 == 0;
+                if lookup && request[4..6] == LED_LOOKUP {
+                    return None;
+                }
+                mouse(request)
+            },
+        )
+        .await;
+        let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+        executor.requests = requests;
+        publish_speed_mouse(&executor, &route);
+
+        executor.dispatch(
+            &Action::TogglePrecisionMode,
+            Some(&ConfigKey::legacy_model("mouse")),
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while executor.access.sensor_dpis.get(&route) != Some(Dpi::new(800)) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the DPI is known while the LED is silent");
+        assert!(
+            received.try_recv().is_err(),
+            "the write still waits for the LED"
+        );
     }
 
     #[test]

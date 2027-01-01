@@ -40,23 +40,6 @@ impl DpiCycles {
         self.by_key.get(key)?.current
     }
 
-    /// The DPI `key`'s sensor counts at. Precision mode and a held DPI shift
-    /// change it, but not [`Self::current`].
-    #[must_use]
-    pub(crate) fn sensor(&self, key: &ConfigKey) -> Option<Dpi> {
-        let state = self.by_key.get(key)?;
-        state.landed.or(state.current)
-    }
-
-    /// The mouse at `route` took a write of `dpi`.
-    pub(crate) fn landed_at(&mut self, route: &DeviceRoute, dpi: Dpi) {
-        for state in self.by_key.values_mut() {
-            if state.target == *route {
-                state.landed = Some(dpi);
-            }
-        }
-    }
-
     /// `key`'s mouse was set back to its saved `dpi`; see
     /// [`DpiCycleState::reapplied`].
     pub fn reapplied(&mut self, key: &ConfigKey, dpi: Dpi) {
@@ -65,11 +48,10 @@ impl DpiCycles {
         }
     }
 
-    /// The mouse reconnected at its onboard DPI, so a DPI read or written before
-    /// is stale.
+    /// The mouse reconnected at its onboard DPI, so a reading taken before is
+    /// stale.
     pub(crate) fn reconnected(&mut self, key: &ConfigKey) {
         if let Some(state) = self.by_key.get_mut(key) {
-            state.landed = None;
             state.before_shift = DpiBeforeShift::default();
         }
     }
@@ -131,8 +113,6 @@ pub struct DpiCycleState {
     pub target: DeviceRoute,
     /// `None` until config or an action sets the sensor DPI.
     pub current: Option<Dpi>,
-    /// The DPI of the last write the mouse took since it connected.
-    pub(crate) landed: Option<Dpi>,
     /// The configured DPI this state was built from.
     pub committed: Option<Dpi>,
     /// Goes with this state when the mouse goes offline, and
@@ -149,7 +129,6 @@ impl DpiCycleState {
             index: 0,
             target,
             current: None,
-            landed: None,
             committed: None,
             before_shift: DpiBeforeShift::default(),
         }
@@ -178,7 +157,6 @@ impl DpiCycleState {
             index,
             target,
             current,
-            landed: previous.and_then(|state| state.landed),
             committed,
             before_shift: previous
                 .map_or_else(Default::default, |state| state.before_shift.clone()),
