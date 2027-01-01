@@ -140,6 +140,14 @@ impl FlashProfiles {
             .get(usize::from(profile.get().get() - 1))
             .copied()
     }
+
+    /// The page of the profile the mouse plays, which identifies it: its
+    /// slot takes another profile when an earlier one is disabled. `None`
+    /// while it plays its factory profile.
+    #[must_use]
+    pub fn played_page(&self) -> Option<u8> {
+        self.page_of(self.onboard.active_profile?)
+    }
 }
 
 impl FlashProfiles {

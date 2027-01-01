@@ -3,7 +3,8 @@
 
 use openlogi_core::binding::FlashWrite;
 use openlogi_core::hid::{
-    DisabledProfile, FlashProfiles, OnboardMode, OnboardProfile, OnboardState, ProfileIndex,
+    DisabledProfile, FlashProfileSettings, FlashProfiles, OnboardMode, OnboardProfile,
+    OnboardState, ProfileIndex,
 };
 
 use super::super::flash_edit::PendingCopy;
@@ -387,28 +388,145 @@ fn flash_profiles_are_read_again_until_the_write_ends(cx: &mut gpui::TestAppCont
     );
 }
 
+/// Take what was sent into `held`, answer the read of the G700's profiles
+/// among it with `profiles`, and return what that sends. The other reads stay
+/// unanswered: one dropped would be sent again on its own.
+fn sent_after(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+    held: &mut Vec<Command>,
+    profiles: FlashProfiles,
+) -> Vec<Command> {
+    held.extend(std::iter::from_fn(|| receiver.try_recv().ok()));
+    let read = held
+        .iter()
+        .position(|sent| matches!(sent, Command::ReadFlashProfiles(_)))
+        .expect("the profiles are read");
+    let Command::ReadFlashProfiles(read) = held.swap_remove(read) else {
+        unreachable!("just matched")
+    };
+    read.reply.send(Ok(profiles)).expect("the read waits");
+    cx.run_until_parked();
+    std::iter::from_fn(|| receiver.try_recv().ok()).collect()
+}
+
+/// Whether `sent` reads the DPI, the report rate and the buttons.
+fn profile_reads(sent: &[Command]) -> [bool; 3] {
+    [
+        sent.iter().any(|sent| matches!(sent, Command::ReadDpi(_))),
+        sent.iter()
+            .any(|sent| matches!(sent, Command::ReadReportRate(_))),
+        sent.iter()
+            .any(|sent| matches!(sent, Command::ReadFlashBindings(_))),
+    ]
+}
+
 /// The DPI, report rate and buttons are the played profile's, so a reading
 /// that finds the mouse on another one reads them again.
 #[gpui::test]
 fn a_switched_flash_profile_is_read_whole(cx: &mut gpui::TestAppContext) {
     let mut receiver = installed_g700(cx);
+    let mut held = Vec::new();
     let first = listing(&[2, 3, 4], &[5], FlashWrite::Writing);
-    answer(cx, &mut receiver, first.clone());
+    let sent = sent_after(cx, &mut receiver, &mut held, first.clone());
+    assert_eq!(profile_reads(&sent), [false; 3], "the first reading");
     wait(cx, 600);
 
     let mut second = first;
     second.write = FlashWrite::Idle;
     second.onboard.active_profile = Some(profile(2));
-    answer(cx, &mut receiver, second);
+    let sent = sent_after(cx, &mut receiver, &mut held, second);
+    assert_eq!(profile_reads(&sent), [true; 3]);
+}
 
-    let sent: Vec<Command> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
-    assert!(sent.iter().any(|sent| matches!(sent, Command::ReadDpi(_))));
-    assert!(
-        sent.iter()
-            .any(|sent| matches!(sent, Command::ReadReportRate(_)))
-    );
-    assert!(
-        sent.iter()
-            .any(|sent| matches!(sent, Command::ReadFlashBindings(_)))
-    );
+/// Disabling the first profile while the mouse plays it moves the next one
+/// into its slot: the same number, but another profile with its own DPI,
+/// report rate and buttons. Disabling one before the played profile only
+/// renumbers it.
+#[gpui::test]
+fn disable_first_active_profile_refresh_boundary(cx: &mut gpui::TestAppContext) {
+    for (played, reread) in [(1, true), (2, false)] {
+        let mut receiver = installed_g700(cx);
+        let mut held = Vec::new();
+        let mut before = listing(&[2, 3, 4], &[5], FlashWrite::Writing);
+        before.onboard.active_profile = Some(profile(played));
+        sent_after(cx, &mut receiver, &mut held, before);
+        wait(cx, 600);
+
+        let after = listing(&[3, 4], &[2, 5], FlashWrite::Idle);
+        let sent = sent_after(cx, &mut receiver, &mut held, after);
+        assert_eq!(
+            profile_reads(&sent),
+            [reread; 3],
+            "playing profile {played}"
+        );
+    }
+}
+
+/// Removing the DPI mode the mouse runs at moves it to another one, so the
+/// reading that shows the new modes reads the DPI again. A DPI they still
+/// hold is left as shown.
+#[gpui::test]
+fn removing_the_shown_dpi_mode_reads_the_dpi_again(cx: &mut gpui::TestAppContext) {
+    for (shown, reread) in [(400, true), (800, false)] {
+        let mut receiver = installed_g700(cx);
+        let mut held = Vec::new();
+        let modes = |modes: &[u16], write| {
+            let mut profiles = listing(&[2, 3, 4], &[5], write);
+            profiles.active = Some(FlashProfileSettings {
+                dpi_modes: modes.iter().map(|&dpi| Some(Dpi::new(dpi))).collect(),
+                default_mode: Some(0),
+                report_rate: None,
+            });
+            profiles
+        };
+        sent_after(
+            cx,
+            &mut receiver,
+            &mut held,
+            modes(&[400, 800], FlashWrite::Writing),
+        );
+        let read = held
+            .iter()
+            .position(|sent| matches!(sent, Command::ReadDpi(_)))
+            .expect("the DPI is read");
+        let Command::ReadDpi(read) = held.swap_remove(read) else {
+            unreachable!("just matched")
+        };
+        read.reply
+            .send(Ok(DpiInfo {
+                current: Dpi::new(shown),
+                capabilities: DpiCapabilities::new(vec![400, 800]).expect("a DPI list"),
+            }))
+            .expect("the read waits");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            AppState::update(cx, |state, _| {
+                let key = state.current_record().expect("the G700").device_key();
+                let edits = state.pointer.flash_edits.entry(key).or_default();
+                let attempt = edits.begin_modes().expect("no edit in flight");
+                edits.answered(attempt, Ok(()));
+            });
+        });
+
+        wait(cx, 600);
+        sent_after(
+            cx,
+            &mut receiver,
+            &mut held,
+            modes(&[400, 800], FlashWrite::Writing),
+        );
+        wait(cx, 600);
+        let sent = sent_after(
+            cx,
+            &mut receiver,
+            &mut held,
+            modes(&[800], FlashWrite::Idle),
+        );
+        assert_eq!(
+            profile_reads(&sent),
+            [reread, false, false],
+            "shown {shown} dpi"
+        );
+    }
 }

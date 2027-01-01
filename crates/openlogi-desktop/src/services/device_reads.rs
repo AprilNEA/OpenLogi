@@ -12,8 +12,8 @@ use gpui::{Context, Subscription};
 use openlogi_core::binding::{FlashBindingsState, FlashWrite};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, Dpi, DpiInfo, EasySwitchHosts, FlashProfiles,
-    FnLockState, ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ProfileIndex,
-    ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    FnLockState, ForceSensingInfo, HostSlot, OnboardState, PointerSpeed, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use swr_core::{
     IntoKeyPrefix, MaybeSend, MaybeSync, QueryHandle, QueryOptions, QueryState, Retry, RetryPolicy,
@@ -481,7 +481,9 @@ impl DeviceSetting for FlashProfiles {
 
     /// A reading that finds the mouse playing another profile than the last
     /// one re-reads everything that profile decides: the bindings, the DPI
-    /// and the report rate.
+    /// and the report rate. One that ends a wait for DPI modes re-reads the
+    /// DPI when none of them holds the one shown: the mouse left a mode that
+    /// was removed.
     fn observed(
         state: &mut AppState,
         key: &ConfigKey,
@@ -489,24 +491,35 @@ impl DeviceSetting for FlashProfiles {
         query: &QueryState<Cached<Self>, WriteError>,
     ) -> bool {
         let awaited = state.flash_modes_awaited(key);
+        // A reading still in flight shows what was cached before it: only
+        // a completed one tells where a profile copy stands.
+        if let Load::Ready(reading) = load
+            && let Some(read_at) = query.updated_at.filter(|_| !query.is_validating)
+        {
+            state.settle_flash_copy(key, reading, read_at);
+        }
+        let modes_settled = awaited && !state.flash_modes_awaited(key);
         if let Load::Ready(reading) = load {
-            // A reading still in flight shows what was cached before it: only
-            // a completed one tells where a profile copy stands.
-            if let Some(read_at) = query.updated_at.filter(|_| !query.is_validating) {
-                state.settle_flash_copy(key, reading, read_at);
-            }
             let reads = state.device_reads_mut();
-            if reads.ready::<Self>(key).is_some_and(|shown| {
-                PlayedFlashProfile::of(&shown) != PlayedFlashProfile::of(reading)
-            }) {
+            if reads
+                .ready::<Self>(key)
+                .is_some_and(|shown| shown.played_page() != reading.played_page())
+            {
                 reads.refresh::<FlashBindingsState>(key);
                 reads.refresh::<DpiInfo>(key);
                 reads.refresh::<ReportRateInfo>(key);
+            } else if modes_settled
+                && let Some(active) = &reading.active
+                && reads
+                    .ready::<DpiInfo>(key)
+                    .is_some_and(|dpi| !active.enabled_dpi_modes().contains(&dpi.current))
+            {
+                reads.refresh::<DpiInfo>(key);
             }
         }
         // The reading that ends a wait may show nothing new, yet the DPI
         // presets it locked are free again.
-        awaited && !state.flash_modes_awaited(key)
+        modes_settled
     }
 
     /// A wait for DPI modes ends only on a later reading, idle or not.
@@ -522,23 +535,6 @@ impl DeviceSetting for FlashProfiles {
 /// Whether a write of a mouse's flash is queued or running.
 fn flash_writing(write: &FlashWrite) -> bool {
     matches!(write, FlashWrite::Pending | FlashWrite::Writing)
-}
-
-/// The profile a flash mouse plays, as a reading of its profiles found it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlayedFlashProfile {
-    /// Its factory profile, which the directory does not list.
-    Factory,
-    Listed(ProfileIndex),
-}
-
-impl PlayedFlashProfile {
-    fn of(reading: &FlashProfiles) -> Self {
-        reading
-            .onboard
-            .active_profile
-            .map_or(Self::Factory, Self::Listed)
-    }
 }
 
 pub(crate) struct DeviceRead<T: DeviceSetting> {
