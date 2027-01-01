@@ -21,7 +21,7 @@ use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_core::hid::HostSlot;
 use tracing::{debug, info, warn};
 
-pub use self::button::AppSwitchInvalidation;
+pub use self::button::{AppSwitchInvalidation, PressLayer};
 use self::button::{
     ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
@@ -858,10 +858,11 @@ impl ActionDispatcher {
         device: Option<&openlogi_hook::EventDevice>,
         button: ButtonId,
         binding: Option<&Binding>,
+        layer: PressLayer,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
         self.buttons
-            .try_hook_down_with_target(device, button, binding, target)
+            .try_hook_down_with_target(device, button, binding, layer, target)
     }
 
     pub(crate) fn try_hook_button_up(
@@ -916,12 +917,14 @@ impl ActionDispatcher {
         session: &HidppSessionId,
         button: ButtonId,
         binding: Option<&Binding>,
+        layer: PressLayer,
         pointer: Option<PointerPress>,
     ) -> Option<PressToken> {
         self.buttons.try_hidpp_down(
             session,
             button,
             binding,
+            layer,
             ActionDispatchTarget::for_pointer(pointer, openlogi_hook::frontmost_safari_pid),
         )
     }
@@ -950,10 +953,14 @@ impl ActionDispatcher {
         self.buttons.cancel_hidpp_session(session);
     }
 
+    pub(crate) fn end_hidpp_session(&self, session: &HidppSessionId) {
+        self.buttons.end_hidpp_session(session);
+    }
+
     pub(crate) fn cancel_hidpp_buttons(
         &self,
         session: &HidppSessionId,
-        buttons: &BTreeSet<ButtonId>,
+        buttons: &BTreeSet<(ButtonId, PressLayer)>,
     ) {
         self.buttons.cancel_hidpp_buttons(session, buttons);
     }

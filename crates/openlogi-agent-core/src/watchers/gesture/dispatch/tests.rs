@@ -303,23 +303,42 @@ async fn a_drag_hold_starts_by_the_dpi_the_mouse_took() {
     actions.shutdown();
 }
 
-struct TrackingDrag(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+struct TrackingGlide(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl super::held::RunningGlide for TrackingGlide {
+    fn stop(self: Box<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_running(&self) -> bool {
+        true
+    }
+}
+
+struct TrackingDrag {
+    canceled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    glides_stopped: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+}
 
 impl super::held::PlayingDrag for TrackingDrag {
     fn moved(&mut self, _: f64, _: f64, _: Instant) {}
 
     fn release(self: Box<Self>, _: Instant) -> Option<Box<dyn super::held::RunningGlide>> {
-        None
+        self.glides_stopped
+            .map(|stopped| Box::new(TrackingGlide(stopped)) as _)
     }
 
     fn cancel(self: Box<Self>) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.canceled
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 #[derive(Default)]
 struct TrackingDrags {
     canceled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    glides_stopped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    emit_glides: bool,
 }
 
 impl super::held::DragOutput for TrackingDrags {
@@ -330,7 +349,10 @@ impl super::held::DragOutput for TrackingDrags {
         _: f64,
         _: Instant,
     ) -> Option<Box<dyn super::held::PlayingDrag>> {
-        Some(Box::new(TrackingDrag(self.canceled.clone())))
+        Some(Box::new(TrackingDrag {
+            canceled: self.canceled.clone(),
+            glides_stopped: self.emit_glides.then(|| self.glides_stopped.clone()),
+        }))
     }
 }
 
@@ -505,6 +527,148 @@ async fn reconcile_dispatch_cancels_wheel_hold_when_invert_wheel_changes() {
     assert!(!actions.dispatcher().press_is_current(&wheel_token));
     assert!(dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
     assert!(actions.dispatcher().press_is_current(&gesture_token));
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+fn drag_hold_plan(
+    key: &ConfigKey,
+    unit: &str,
+    back_drag: openlogi_core::binding::HeldDrag,
+) -> crate::capture_plan::DeviceCapturePlan {
+    use openlogi_core::binding::{DragHoldBinding, HeldDrag};
+    use openlogi_hid::DeviceRoute;
+
+    let mut config = openlogi_core::config::Config::default();
+    config.edit_device(key, |device| {
+        device.bindings.insert(
+            ButtonId::Back,
+            Binding::DragHold(DragHoldBinding::new(Action::BrowserBack, back_drag)),
+        );
+        device.bindings.insert(
+            ButtonId::Forward,
+            Binding::DragHold(DragHoldBinding::new(
+                Action::BrowserForward,
+                HeldDrag::ThreeFingerSwipe,
+            )),
+        );
+    });
+    crate::capture_plan::plan_for_device(
+        &config,
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(unit).unwrap(),
+            config_key: key,
+            route: DeviceRoute::Bolt {
+                receiver_uid: "AA02".into(),
+                slot: 1,
+            },
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+}
+
+fn release_drag_for_glide(
+    dispatcher: &mut InputDispatcher,
+    session: &HidppSessionId,
+    plan: &DispatchPlan,
+    button: ButtonId,
+) {
+    dispatcher.dispatch(session, plan, CapturedInput::ButtonDown(button));
+    dispatcher.dispatch(
+        session,
+        plan,
+        CapturedInput::Motion {
+            button,
+            dx: 20,
+            dy: 0,
+            at: Instant::now(),
+        },
+    );
+    dispatcher.dispatch(session, plan, CapturedInput::ButtonUp(button));
+}
+
+#[tokio::test]
+async fn reconcile_dispatch_stops_running_glide_when_drag_hold_is_rebound() {
+    use openlogi_core::binding::HeldDrag;
+
+    let key = ConfigKey::legacy_model("mouse-a");
+    let (requests, _received) = tokio::sync::mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        std::sync::Arc::default(),
+        std::sync::Arc::default(),
+        crate::test_support::device_access(),
+        requests,
+    )
+    .unwrap();
+    let mut scroll = crate::runtime::scroll::ScrollRuntime::spawn(std::sync::Arc::new(
+        crate::runtime::scroll::ScrollPreferences::new(
+            false,
+            openlogi_core::config::VerticalScrollSensitivity::default(),
+        ),
+    ))
+    .unwrap();
+    let drags = std::sync::Arc::new(TrackingDrags {
+        emit_glides: true,
+        ..TrackingDrags::default()
+    });
+    let mut outputs = GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        SharedHookMaps::default(),
+    );
+    outputs.drags = drags.clone();
+    let mut dispatcher = InputDispatcher::new(outputs);
+
+    let default_plan = drag_hold_plan(&key, "unit:00000004", HeldDrag::TwoFingerSwipe);
+    let editor_plan = drag_hold_plan(&key, "unit:00000004", HeldDrag::ThreeFingerSwipe);
+    assert_eq!(
+        default_plan.target, editor_plan.target,
+        "changing TwoFingerSwipe to ThreeFingerSwipe keeps the same CaptureTarget"
+    );
+
+    let session = HidppSessionId::with_epoch(&key, 33);
+    release_drag_for_glide(
+        &mut dispatcher,
+        &session,
+        &default_plan.dispatch,
+        ButtonId::Back,
+    );
+    assert_eq!(
+        drags
+            .glides_stopped
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+
+    // Rebinding Back from TwoFingerSwipe to ThreeFingerSwipe stops Back's glide.
+    dispatcher.reconcile_dispatch(&session, &default_plan.dispatch, &editor_plan.dispatch);
+    assert_eq!(
+        drags
+            .glides_stopped
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "rebound DragHold must stop momentum glide from its previous drag"
+    );
+
+    // An unchanged Forward drag's running glide survives when only Back changes.
+    release_drag_for_glide(
+        &mut dispatcher,
+        &session,
+        &default_plan.dispatch,
+        ButtonId::Forward,
+    );
+    dispatcher.reconcile_dispatch(&session, &default_plan.dispatch, &editor_plan.dispatch);
+    assert_eq!(
+        drags
+            .glides_stopped
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "unchanged Forward glide must not be stopped by rebinding Back"
+    );
 
     scroll.shutdown();
     actions.shutdown();

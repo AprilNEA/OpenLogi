@@ -29,8 +29,8 @@ use crate::capture_plan::{buttons_unlike_focus, shift_bindings_for};
 use crate::hardware::{HardwareContext, KeptOsLayouts};
 use crate::notices::LowBatteryWatch;
 use crate::observable::ObservableState;
-use crate::runtime::AppSwitchInvalidation;
 use crate::runtime::hook::HookMaps;
+use crate::runtime::{AppSwitchInvalidation, PressLayer};
 
 mod devices;
 mod inventory;
@@ -353,22 +353,29 @@ impl Orchestrator {
         previous_mouse_app: Option<&AppId>,
         next_mouse_app: Option<&AppId>,
     ) -> AppSwitchInvalidation {
-        let mut hook_buttons: BTreeSet<ButtonId> = previous_hook
+        let mut hook_buttons = BTreeSet::new();
+        for &button in previous_hook
             .bindings
             .keys()
             .chain(next_hook.bindings.keys())
             .chain(previous_hook.gestures.keys())
             .chain(next_hook.gestures.keys())
-            .chain(previous_hook.shift_bindings.keys())
+        {
+            if previous_hook.bindings.get(&button) != next_hook.bindings.get(&button)
+                || previous_hook.gestures.get(&button) != next_hook.gestures.get(&button)
+            {
+                hook_buttons.insert((button, PressLayer::Normal));
+            }
+        }
+        for &button in previous_hook
+            .shift_bindings
+            .keys()
             .chain(next_hook.shift_bindings.keys())
-            .filter(|button| {
-                previous_hook.bindings.get(button) != next_hook.bindings.get(button)
-                    || previous_hook.gestures.get(button) != next_hook.gestures.get(button)
-                    || previous_hook.shift_bindings.get(button)
-                        != next_hook.shift_bindings.get(button)
-            })
-            .copied()
-            .collect();
+        {
+            if previous_hook.shift_bindings.get(&button) != next_hook.shift_bindings.get(&button) {
+                hook_buttons.insert((button, PressLayer::Shifted));
+            }
+        }
         if let Some(selected_key) = previous_hook.selected_device.as_ref()
             && self.gshift_dropped(selected_key, previous_mouse_app, next_mouse_app)
         {
@@ -380,7 +387,7 @@ impl Orchestrator {
                         next_hook.gestures.contains_key(button)
                             || next_hook.bindings.get(button) != Some(shifted)
                     })
-                    .map(|(&button, _)| button),
+                    .map(|(&button, _)| (button, PressLayer::Shifted)),
             );
         }
 
@@ -443,17 +450,21 @@ impl Orchestrator {
         key: &ConfigKey,
         previous_app: Option<&AppId>,
         next_app: Option<&AppId>,
-    ) -> BTreeSet<ButtonId> {
-        let mut changed = buttons_unlike_focus(&self.config, Some(key), previous_app, next_app);
+    ) -> BTreeSet<(ButtonId, PressLayer)> {
+        let mut changed: BTreeSet<(ButtonId, PressLayer)> =
+            buttons_unlike_focus(&self.config, Some(key), previous_app, next_app)
+                .into_iter()
+                .map(|button| (button, PressLayer::Normal))
+                .collect();
         if self.gshift_dropped(key, previous_app, next_app) {
             let after = self
                 .config
                 .effective_bindings(key, next_app.map(AppContext::Foreground));
             for (button, shifted) in shift_bindings_for(&self.config, key) {
-                if !matches!(after.get(&button), Some(Binding::Gesture(_)))
-                    && after.get(&button) != Some(&shifted)
+                if matches!(after.get(&button), Some(Binding::Gesture(_)))
+                    || after.get(&button) != Some(&shifted)
                 {
-                    changed.insert(button);
+                    changed.insert((button, PressLayer::Shifted));
                 }
             }
         }

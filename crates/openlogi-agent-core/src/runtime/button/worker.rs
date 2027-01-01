@@ -114,14 +114,19 @@ fn process_command(
             }
         }
         ButtonCommand::CancelSource(source) => {
-            if let ButtonSource::Hidpp(session) = &source {
-                shared.clear_session(session);
-            }
             emit_canceled(
                 state.cancel_source(&source),
                 CancelReason::SourceEnded,
                 emit,
             );
+        }
+        ButtonCommand::EndHidppSession(session) => {
+            emit_canceled(
+                state.cancel_source(&ButtonSource::Hidpp(session.clone())),
+                CancelReason::SourceEnded,
+                emit,
+            );
+            shared.clear_session(&session);
         }
         ButtonCommand::CancelHookThread(thread) => {
             emit_canceled(
@@ -302,9 +307,7 @@ pub(super) fn process_input(
             }
             emit(ButtonRuntimeEvent::Started(press));
         }
-        ButtonInput::Up {
-            key, released_at, ..
-        } => {
+        ButtonInput::Up { key, released_at } => {
             if let Some(mut press) = state.release(&key) {
                 if let Some(action) = press.fire_long(released_at) {
                     emit(ButtonRuntimeEvent::Triggered {

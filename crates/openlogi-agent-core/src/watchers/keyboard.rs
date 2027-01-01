@@ -35,7 +35,7 @@ use super::retry::RETRY_DELAY;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
-use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId};
+use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId, PressLayer};
 
 use rearm::{Failure, RearmPacing};
 
@@ -196,7 +196,7 @@ fn dispatch_input(
             } else {
                 debug!(?button, "keyboard key with no binding — ignored");
             }
-            dispatcher.try_hidpp_button_down(session, button, binding, None);
+            dispatcher.try_hidpp_button_down(session, button, binding, PressLayer::Normal, None);
         }
         CapturedInput::ButtonUp(button) => {
             dispatcher.try_hidpp_button_up(session, button);
@@ -641,7 +641,7 @@ impl CaptureManager for KeyboardManagerState {
                     self.rearm.stopped(&done.route);
                 }
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
-                self.dispatcher.cancel_hidpp_session(&dispatch_session);
+                self.dispatcher.end_hidpp_session(&dispatch_session);
                 if recovery_finished {
                     self.slots.remove(&done.route);
                     self.forget_idle_routes();

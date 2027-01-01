@@ -82,6 +82,11 @@ impl GestureOutputs {
         self.scroll.cancel_hidpp_session(session);
     }
 
+    fn end_session(&self, session: &HidppSessionId) {
+        self.actions.end_hidpp_session(session);
+        self.scroll.cancel_hidpp_session(session);
+    }
+
     fn post_scroll(&self, session: &HidppSessionId, delta: ScrollDelta) {
         if !self.scroll.try_hidpp_scroll(session, delta) {
             // HID++ diversion consumed the physical input already, so direct
@@ -688,7 +693,7 @@ impl CaptureManager for GestureManagerState {
                     return false;
                 };
                 let recovery_finished = slot.recovery().is_some_and(CaptureRecovery::is_empty);
-                self.input_dispatcher.cancel_session(&dispatch_session);
+                self.input_dispatcher.end_session(&dispatch_session);
                 if unexpected && device_io_allowed {
                     warn!(
                         key = key.as_str(),

@@ -860,13 +860,14 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     maps.shift_bindings
         .insert(ButtonId::Back, Binding::Single(Action::Copy));
 
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
-    assert!(is_gesture && binding.is_none());
+    let (binding, is_gesture, layer) = maps.press_binding(ButtonId::Back);
+    assert!(is_gesture && binding.is_none() && layer == PressLayer::Normal);
 
     maps.shift_held.insert(ConfigKey::legacy_model("g502"));
-    let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
+    let (binding, is_gesture, layer) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
+    assert_eq!(layer, PressLayer::Shifted);
 
     maps.gestures.insert(ButtonId::Forward, BTreeMap::new());
     assert!(maps.press_binding(ButtonId::Forward).1);

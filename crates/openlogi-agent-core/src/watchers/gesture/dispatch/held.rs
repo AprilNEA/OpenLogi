@@ -13,7 +13,7 @@ use std::time::Instant;
 use openlogi_core::binding::{ButtonId, HeldDrag};
 use openlogi_core::hid::Dpi;
 
-use crate::runtime::{HidppSessionId, PressToken};
+use crate::runtime::{HidppSessionId, PressLayer, PressToken};
 
 /// Raw-XY travel, in the counts of a [`DRAG_START_DPI`] sensor, before a
 /// drag-hold press counts as a drag: below it the press is still a click, as a
@@ -154,12 +154,19 @@ pub(super) enum Motion {
     Stale,
 }
 
+struct ActiveGlide {
+    session: HidppSessionId,
+    button: ButtonId,
+    layer: PressLayer,
+    glide: Box<dyn RunningGlide>,
+}
+
 /// Every held control, by capture session and button, and the glides their
 /// releases launched.
 #[derive(Default)]
 pub(super) struct HeldInteractions {
     held: HashMap<(HidppSessionId, ButtonId), Held>,
-    glides: Vec<(HidppSessionId, Box<dyn RunningGlide>)>,
+    glides: Vec<ActiveGlide>,
 }
 
 impl HeldInteractions {
@@ -200,11 +207,16 @@ impl HeldInteractions {
     /// `button` was released `at`: a drag finishes and its glide is kept.
     /// A second release finds nothing.
     pub(super) fn release(&mut self, session: &HidppSessionId, button: ButtonId, at: Instant) {
-        if let Some(Held::Dragging { drag, .. }) = self.held.remove(&(session.clone(), button))
+        if let Some(Held::Dragging { token, drag }) = self.held.remove(&(session.clone(), button))
             && let Some(glide) = drag.release(at)
         {
-            self.glides.retain(|(_, glide)| glide.is_running());
-            self.glides.push((session.clone(), glide));
+            self.glides.retain(|active| active.glide.is_running());
+            self.glides.push(ActiveGlide {
+                session: session.clone(),
+                button,
+                layer: token.layer(),
+                glide,
+            });
         }
     }
 
@@ -213,6 +225,29 @@ impl HeldInteractions {
         if let Some(held) = self.held.remove(&(session.clone(), button)) {
             held.cancel();
         }
+    }
+
+    /// Cancel an active hold and stop any running glide originated by
+    /// `(session, button, layer)`.
+    pub(super) fn cancel_control(
+        &mut self,
+        session: &HidppSessionId,
+        button: ButtonId,
+        layer: PressLayer,
+    ) {
+        let matches = self
+            .held
+            .get(&(session.clone(), button))
+            .is_some_and(|held| held.token().layer() == layer);
+        if matches && let Some(held) = self.held.remove(&(session.clone(), button)) {
+            held.cancel();
+        }
+        for active in self.glides.extract_if(.., |active| {
+            active.session == *session && active.button == button && active.layer == layer
+        }) {
+            active.glide.stop();
+        }
+        self.glides.retain(|active| active.glide.is_running());
     }
 
     /// `session` ended: cancel its drags and stop its glides.
@@ -228,13 +263,13 @@ impl HeldInteractions {
                 held.cancel();
             }
         }
-        for (_, glide) in self
+        for active in self
             .glides
-            .extract_if(.., |(candidate, _)| candidate == session)
+            .extract_if(.., |active| active.session == *session)
         {
-            glide.stop();
+            active.glide.stop();
         }
-        self.glides.retain(|(_, glide)| glide.is_running());
+        self.glides.retain(|active| active.glide.is_running());
     }
 
     /// Motion of `dx`, `dy` counts under `button`, whose report arrived
@@ -282,8 +317,8 @@ impl HeldInteractions {
                     (None, Motion::Stale)
                 } else {
                     // A fresh touch catches whatever is still gliding.
-                    for (_, glide) in self.glides.drain(..) {
-                        glide.stop();
+                    for active in self.glides.drain(..) {
+                        active.glide.stop();
                     }
                     match output.begin(start.kind, travel.0, travel.1, at) {
                         // The platform cannot play it: the press keeps its

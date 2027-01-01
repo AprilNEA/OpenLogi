@@ -1067,11 +1067,12 @@ fn gesture_test_harness(
     crate::runtime::ActionRuntime,
     crate::runtime::scroll::ScrollRuntime,
     InputDispatcher,
+    mpsc::UnboundedReceiver<crate::runtime::ActionRequest>,
 ) {
     use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
 
     let (_signal, device_io) = openlogi_hid::device_io_channel();
-    let (ring, _ring_rx) = mpsc::unbounded_channel();
+    let (ring, ring_rx) = mpsc::unbounded_channel();
     let device_access = DeviceAccess {
         device_io,
         ..crate::test_support::device_access()
@@ -1089,29 +1090,71 @@ fn gesture_test_harness(
         scroll.input(),
         hook_maps,
     ));
-    (actions, scroll, dispatcher)
+    (actions, scroll, dispatcher, ring_rx)
+}
+
+fn plan_from_config(
+    config: &openlogi_core::config::Config,
+    key: &ConfigKey,
+    app: Option<&openlogi_core::app::AppId>,
+) -> DeviceCapturePlan {
+    crate::capture_plan::plan_for_device(
+        config,
+        crate::capture_plan::PlanDevice {
+            physical_key: physical_key(),
+            config_key: key,
+            route: route(),
+            layout: None,
+        },
+        app,
+        0,
+        true,
+    )
 }
 
 #[tokio::test]
 async fn an_unrelated_profile_change_keeps_a_held_gesture() {
-    let (mut actions, mut scroll, mut dispatcher) = gesture_test_harness(Arc::default());
+    use crate::runtime::ActionRequest;
+    use openlogi_core::app::AppId;
+    use openlogi_core::config::Config;
 
-    let mut default_profile = plan();
-    default_profile.dispatch.gesture_bindings.insert(
-        ButtonId::GestureButton,
-        [
-            (GestureDirection::Left, Action::PreviousDesktop),
-            (GestureDirection::Right, Action::NextDesktop),
-        ]
-        .into(),
+    let (mut actions, mut scroll, mut dispatcher, mut ring_rx) =
+        gesture_test_harness(Arc::default());
+
+    let key = ConfigKey::legacy_model("mouse-a");
+    let editor_profile = "editor".into();
+    let editor_app = AppId::from("editor");
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device.set_gesture_mode(ButtonId::GestureButton, true);
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::ShowActionsRing));
+        device.set_per_app_binding(&editor_profile, ButtonId::Back, Some(Action::Undo));
+    });
+    let mut rebound_config = config.clone();
+    rebound_config.edit_device(&key, |device| {
+        device.set_gesture_direction(
+            ButtonId::GestureButton,
+            GestureDirection::Left,
+            Action::Copy,
+        );
+    });
+
+    let default_profile = plan_from_config(&config, &key, None);
+    let app_profile = plan_from_config(&config, &key, Some(&editor_app));
+    let gesture_rebound = plan_from_config(&rebound_config, &key, Some(&editor_app));
+    assert_eq!(
+        default_profile.target, app_profile.target,
+        "switching between two non-default Single actions keeps the same CaptureTarget"
     );
-    default_profile.dispatch.bindings.insert(
-        ButtonId::Back,
-        openlogi_core::binding::Binding::WheelHold(
-            openlogi_core::binding::WheelHoldBinding::horizontal_scroll(Action::BrowserBack),
-        ),
+    assert_eq!(
+        app_profile.target, gesture_rebound.target,
+        "changing a gesture direction keeps the same CaptureTarget"
     );
-    let mut session = live_session_from_plan(7, default_profile.clone());
+    assert_ne!(default_profile.dispatch, app_profile.dispatch);
+
+    let mut session = live_session_from_plan(7, default_profile);
     let id = session.id().clone();
     dispatcher.dispatch(
         &id,
@@ -1123,23 +1166,22 @@ async fn an_unrelated_profile_change_keeps_a_held_gesture() {
         session.dispatch(),
         CapturedInput::ButtonDown(ButtonId::Back),
     );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), ring_rx.recv())
+            .await
+            .expect("ShowActionsRing should arrive"),
+        Some(ActionRequest::ShowActionsRing {
+            device_key: Some(key.clone()),
+        })
+    );
     let gesture_token = dispatcher
         .held_token(&id, ButtonId::GestureButton)
         .expect("gesture press should be held");
-    let back_token = dispatcher
-        .held_token(&id, ButtonId::Back)
-        .expect("back wheel-hold press should be held");
     assert!(actions.dispatcher().press_is_current(&gesture_token));
-    assert!(actions.dispatcher().press_is_current(&back_token));
 
-    // Switching into an app profile that only changes an unrelated button must
-    // keep the held gesture alive while canceling the button whose binding
-    // actually changed (#2835).
-    let mut app_profile = default_profile;
-    app_profile.dispatch.bindings.insert(
-        ButtonId::Back,
-        openlogi_core::binding::Binding::Single(Action::Undo),
-    );
+    // Switching into an app profile that only changes Back between two
+    // non-default Single actions must keep the held gesture alive while
+    // canceling Back's active press (#2835).
     reconcile_session(
         &mut session,
         Some((&app_profile.target, &app_profile.dispatch)),
@@ -1148,20 +1190,6 @@ async fn an_unrelated_profile_change_keeps_a_held_gesture() {
     assert!(
         dispatcher.holds_gesture_press(&id, ButtonId::GestureButton),
         "changing an unrelated button in a per-app profile must not cancel a held gesture"
-    );
-    assert!(
-        !dispatcher.holds_gesture_press(&id, ButtonId::Back),
-        "a held control whose own binding changed must still be canceled"
-    );
-    assert!(
-        !actions.dispatcher().press_is_current(&back_token),
-        "ButtonRuntime must immediately treat the canceled button's token as stale"
-    );
-    assert!(
-        !actions
-            .dispatcher()
-            .try_hold_used_while_pressed(&back_token),
-        "canceled button token must reject hold-used updates"
     );
     assert!(
         actions.dispatcher().press_is_current(&gesture_token),
@@ -1174,12 +1202,21 @@ async fn an_unrelated_profile_change_keeps_a_held_gesture() {
         "unchanged gesture hold must still dispatch swipes in ButtonRuntime"
     );
 
-    // Switching the gesture button itself still cancels its hold.
-    let mut gesture_rebound = app_profile;
-    gesture_rebound.dispatch.gesture_bindings.insert(
-        ButtonId::GestureButton,
-        [(GestureDirection::Left, Action::Copy)].into(),
+    // Releasing Back after reconcile must not emit ActionsRingTriggerReleased
+    // because Back's press was canceled by `reconcile_dispatch`.
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::ButtonUp(ButtonId::Back),
     );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), ring_rx.recv())
+            .await
+            .is_err(),
+        "canceled Back press must not release the Actions Ring trigger"
+    );
+
+    // Switching the gesture button itself still cancels its hold.
     reconcile_session(
         &mut session,
         Some((&gesture_rebound.target, &gesture_rebound.dispatch)),
@@ -1194,27 +1231,7 @@ async fn an_unrelated_profile_change_keeps_a_held_gesture() {
 
 #[tokio::test]
 async fn config_key_adoption_cancels_and_rekeys_the_session() {
-    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
-
-    let (_signal, device_io) = openlogi_hid::device_io_channel();
-    let (ring, _ring_rx) = mpsc::unbounded_channel();
-    let device_access = DeviceAccess {
-        device_io,
-        ..crate::test_support::device_access()
-    };
-    let mut actions =
-        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
-            .unwrap();
-    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
-        false,
-        VerticalScrollSensitivity::default(),
-    )))
-    .unwrap();
-    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
-        actions.dispatcher(),
-        scroll.input(),
-        Arc::default(),
-    ));
+    let (mut actions, mut scroll, mut dispatcher, _ring_rx) = gesture_test_harness(Arc::default());
 
     let mut original = plan();
     original.dispatch.gesture_bindings.insert(
@@ -1245,55 +1262,106 @@ async fn config_key_adoption_cancels_and_rekeys_the_session() {
 }
 
 #[tokio::test]
-async fn dropping_gshift_in_profile_switch_cancels_shifted_buttons_and_keeps_gestures() {
-    use crate::runtime::scroll::{ScrollPreferences, ScrollRuntime};
+async fn profile_switch_with_gshift_configured_but_not_held_keeps_unchanged_button() {
+    use crate::runtime::ActionRequest;
+    use openlogi_core::app::AppId;
+    use openlogi_core::config::Config;
 
-    let (_signal, device_io) = openlogi_hid::device_io_channel();
-    let (ring, _ring_rx) = mpsc::unbounded_channel();
-    let device_access = DeviceAccess {
-        device_io,
-        ..crate::test_support::device_access()
-    };
-    let hook_maps = crate::runtime::hook::SharedHookMaps::default();
-    let mut actions =
-        crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
-            .unwrap();
-    let mut scroll = ScrollRuntime::spawn(Arc::new(ScrollPreferences::new(
-        false,
-        VerticalScrollSensitivity::default(),
-    )))
-    .unwrap();
-    let mut dispatcher = InputDispatcher::new(GestureOutputs::new(
-        actions.dispatcher(),
-        scroll.input(),
-        hook_maps.clone(),
-    ));
+    let (mut actions, mut scroll, mut dispatcher, mut ring_rx) =
+        gesture_test_harness(Arc::default());
 
-    let mut default_profile = plan();
-    default_profile.dispatch.gesture_bindings.insert(
-        ButtonId::GestureButton,
-        [(GestureDirection::Right, Action::NextDesktop)].into(),
-    );
-    default_profile.dispatch.bindings.insert(
-        ButtonId::Back,
-        openlogi_core::binding::Binding::Single(Action::GShift),
-    );
-    default_profile.dispatch.bindings.insert(
-        ButtonId::Forward,
-        openlogi_core::binding::Binding::WheelHold(
-            openlogi_core::binding::WheelHoldBinding::horizontal_scroll(Action::BrowserForward),
-        ),
-    );
-    default_profile.dispatch.shift_bindings.insert(
-        ButtonId::Forward,
-        openlogi_core::binding::Binding::WheelHold(
-            openlogi_core::binding::WheelHoldBinding::horizontal_scroll(Action::Copy),
-        ),
+    let key = ConfigKey::legacy_model("mouse-a");
+    let editor_profile = "editor".into();
+    let editor_app = AppId::from("editor");
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device.set_gesture_mode(ButtonId::GestureButton, true);
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::GShift));
+        device
+            .bindings
+            .insert(ButtonId::Forward, Binding::Single(Action::ShowActionsRing));
+        device.set_gshift_binding(ButtonId::Forward, Some(Action::Copy));
+        device.set_per_app_binding(&editor_profile, ButtonId::Back, Some(Action::Undo));
+    });
+
+    let default_profile = plan_from_config(&config, &key, None);
+    let app_profile = plan_from_config(&config, &key, Some(&editor_app));
+    assert_eq!(
+        default_profile.target, app_profile.target,
+        "overriding GShift to Undo keeps both buttons plain-diverted"
     );
 
-    let mut session = live_session_from_plan(9, default_profile.clone());
+    // G-Shift is configured on Back but NOT held. Holding only Forward across
+    // the profile switch must keep Forward's unchanged normal press alive.
+    let mut session = live_session_from_plan(9, default_profile);
     let id = session.id().clone();
-    // Hold G-Shift, press shifted Forward, and hold the unchanged gesture button.
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::ButtonDown(ButtonId::Forward),
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), ring_rx.recv())
+            .await
+            .expect("unshifted ShowActionsRing should arrive"),
+        Some(ActionRequest::ShowActionsRing {
+            device_key: Some(key.clone()),
+        })
+    );
+    reconcile_session(
+        &mut session,
+        Some((&app_profile.target, &app_profile.dispatch)),
+        &mut dispatcher,
+    );
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::ButtonUp(ButtonId::Forward),
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), ring_rx.recv())
+            .await
+            .expect("unshifted Forward must survive when G-Shift was not held"),
+        Some(ActionRequest::ActionsRingTriggerReleased)
+    );
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+#[tokio::test]
+async fn dropping_gshift_in_profile_switch_cancels_shifted_buttons_and_keeps_gestures() {
+    use crate::runtime::ActionRequest;
+    use openlogi_core::app::AppId;
+    use openlogi_core::config::Config;
+
+    let hook_maps = SharedHookMaps::default();
+    let (mut actions, mut scroll, mut dispatcher, mut ring_rx) =
+        gesture_test_harness(hook_maps.clone());
+
+    let key = ConfigKey::legacy_model("mouse-a");
+    let editor_profile = "editor".into();
+    let editor_app = AppId::from("editor");
+    let mut shifted_config = Config::default();
+    shifted_config.edit_device(&key, |device| {
+        device.set_gesture_mode(ButtonId::GestureButton, true);
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::GShift));
+        device
+            .bindings
+            .insert(ButtonId::Forward, Binding::Single(Action::Copy));
+        device.set_gshift_binding(ButtonId::Forward, Some(Action::ShowActionsRing));
+        device.set_per_app_binding(&editor_profile, ButtonId::Back, Some(Action::Undo));
+    });
+    let shifted_default = plan_from_config(&shifted_config, &key, None);
+    let shifted_app = plan_from_config(&shifted_config, &key, Some(&editor_app));
+    assert_eq!(shifted_default.target, shifted_app.target);
+
+    let mut session = live_session_from_plan(10, shifted_default);
+    let id = session.id().clone();
     dispatcher.dispatch(
         &id,
         session.dispatch(),
@@ -1311,28 +1379,28 @@ async fn dropping_gshift_in_profile_switch_cancels_shifted_buttons_and_keeps_ges
         session.dispatch(),
         CapturedInput::ButtonDown(ButtonId::Forward),
     );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), ring_rx.recv())
+            .await
+            .expect("shifted ShowActionsRing should arrive"),
+        Some(ActionRequest::ShowActionsRing {
+            device_key: Some(key.clone()),
+        })
+    );
     dispatcher.dispatch(
         &id,
         session.dispatch(),
         CapturedInput::ButtonDown(ButtonId::GestureButton),
     );
-    let forward_token = dispatcher
-        .held_token(&id, ButtonId::Forward)
-        .expect("shifted forward hold should be tracked");
     let gesture_token = dispatcher
         .held_token(&id, ButtonId::GestureButton)
         .expect("gesture hold should be tracked");
 
     // Profile overrides Back from G-Shift to Undo: G-Shift drops, shifted
     // Forward must cancel, and the gesture hold stays alive.
-    let mut app_profile = default_profile;
-    app_profile.dispatch.bindings.insert(
-        ButtonId::Back,
-        openlogi_core::binding::Binding::Single(Action::Undo),
-    );
     reconcile_session(
         &mut session,
-        Some((&app_profile.target, &app_profile.dispatch)),
+        Some((&shifted_app.target, &shifted_app.dispatch)),
         &mut dispatcher,
     );
 
@@ -1344,8 +1412,17 @@ async fn dropping_gshift_in_profile_switch_cancels_shifted_buttons_and_keeps_ges
             .contains(id.device_key()),
         "dropping G-Shift must clear hook_maps.shift_held"
     );
-    assert!(!dispatcher.holds_gesture_press(&id, ButtonId::Forward));
-    assert!(!actions.dispatcher().press_is_current(&forward_token));
+    dispatcher.dispatch(
+        &id,
+        session.dispatch(),
+        CapturedInput::ButtonUp(ButtonId::Forward),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), ring_rx.recv())
+            .await
+            .is_err(),
+        "canceled shifted Forward press must not release the Actions Ring trigger"
+    );
     assert!(dispatcher.holds_gesture_press(&id, ButtonId::GestureButton));
     assert!(actions.dispatcher().press_is_current(&gesture_token));
 
