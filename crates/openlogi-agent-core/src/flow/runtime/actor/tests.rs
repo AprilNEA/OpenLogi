@@ -12,13 +12,14 @@ use tokio::time::Instant;
 
 use super::{Actor, ActorInputs, ActorPeer, Outgoing};
 use crate::flow::devices::{InventoryDevice, LocalDevice};
+use crate::flow::follow_up::FollowUp;
 use crate::flow::handoff::TransferId;
 use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::Event;
 use crate::flow::runtime::clipboard::ClipboardSync;
-use crate::flow::runtime::sender::SendReport;
+use crate::flow::runtime::sender::{SendReport, Sent};
 use crate::flow::test_support::{
-    KEYBOARD, config_with_key, configured, no_hardware, peer, record, unit_identity,
+    KEYBOARD, MOUSE, config_with_key, configured, no_hardware, peer, record, unit_identity,
 };
 use crate::observable::ObservableState;
 
@@ -60,15 +61,17 @@ fn outgoing(result: oneshot::Sender<proto::HandoffResult>) -> Outgoing {
 }
 
 fn actor(online: bool) -> Actor {
+    actor_listing(&[record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)])
+}
+
+fn actor_listing(inventory: &[InventoryDevice]) -> Actor {
     let config = Arc::new(config_with_key(
         FlowPublicKey::from_bytes(*PEER.as_bytes()),
-        vec![configured(KEYBOARD, Some(1))],
+        vec![configured(KEYBOARD, Some(1)), configured(MOUSE, Some(1))],
     ));
     let (frames, _frames) = mpsc::channel(8);
     let peers = vec![ActorPeer::new(PEER, &config.peers()[0], frames)];
-    let listed: Arc<[InventoryDevice]> =
-        Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)]);
-    let (_inventory, inventory) = watch::channel(listed);
+    let (_inventory, inventory) = watch::channel(Arc::from(inventory));
     let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
@@ -141,6 +144,36 @@ async fn devices_on_their_way_here_recall_the_outgoing_transfer() {
     assert!(*recalled.borrow());
 }
 
+/// The mouse is at the peer, and the write window closed before the keyboard's
+/// turn.
+#[tokio::test]
+async fn a_keyboard_that_a_transfer_did_not_get_to_is_sent_on() {
+    let mut actor = actor_listing(&[
+        record(KEYBOARD, DeviceKind::Keyboard, 0x0b, true),
+        record(MOUSE, DeviceKind::Mouse, 0x0a, false),
+    ]);
+    let mut crossing = request();
+    crossing.devices = vec![proto::DeviceIdentity {
+        category: proto::DeviceCategory::Mouse.into(),
+        ..unit_identity(0x0a)
+    }];
+    actor.follow_up = FollowUp::receiving(PEER, &crossing, actor.presence.devices());
+    actor.handle(peer_state(1, &[]));
+    actor.handle(peer_state(2, &[0x0a]));
+    actor.outgoing = Some(outgoing(oneshot::channel().0));
+    actor.handle(Event::Sent {
+        transfer_id: TransferId::new(9).unwrap(),
+        sent: Sent {
+            report: SendReport::NoResult,
+            missed: vec![unit_identity(0x0b)],
+        },
+    });
+
+    let follow_up = actor.follow_up.as_mut().expect("the plan goes on");
+    assert!(follow_up.observe(&actor.presence, Instant::now()));
+    assert_eq!(follow_up.take_due(&actor.presence, &peer()).len(), 1);
+}
+
 /// The result of a transfer can arrive while its sender still writes, and the
 /// peer can let go of the device before the sender reports back. That report
 /// must not hand the device to the peer again.
@@ -182,7 +215,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
         }
         actor.handle(Event::Sent {
             transfer_id: TransferId::new(9).unwrap(),
-            report: SendReport::Finished(result),
+            sent: SendReport::Finished(result).into(),
         });
 
         let devices = actor.presence.devices();
@@ -226,7 +259,7 @@ async fn a_request_sampled_after_a_departure_is_released_when_the_sender_finishe
     // No inventory change or reconnect follows on either computer.
     sender.handle(Event::Sent {
         transfer_id: TransferId::new(request.transfer_id).unwrap(),
-        report: SendReport::NoResult,
+        sent: SendReport::NoResult.into(),
     });
     let final_state = sender.state.borrow().peer_state.clone();
     assert!(final_state.held.is_empty());

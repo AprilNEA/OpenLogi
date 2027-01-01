@@ -73,6 +73,23 @@ pub(super) enum SendReport {
     NoResult,
 }
 
+/// How a transfer ended on this computer.
+#[derive(Debug)]
+pub(super) struct Sent {
+    pub(super) report: SendReport,
+    /// The devices whose own write never started, of a transfer that moved others.
+    pub(super) missed: Vec<proto::DeviceIdentity>,
+}
+
+impl From<SendReport> for Sent {
+    fn from(report: SendReport) -> Self {
+        Self {
+            report,
+            missed: Vec::new(),
+        }
+    }
+}
+
 pub(super) trait Switch: Send {
     fn apply(self) -> impl Future<Output = Result<bool, HostSwitchError>> + Send;
 }
@@ -224,9 +241,20 @@ async fn acquire(
 }
 
 /// `lease` is released as soon as the writes end.
-pub(super) async fn negotiate<S: Switch>(
+pub(super) async fn negotiate<S: Switch>(negotiation: Negotiation<S>, lease: impl Send) -> Sent {
+    let mut missed = Vec::new();
+    let report = switch_devices(negotiation, lease, &mut missed).await;
+    if matches!(report, SendReport::Cancelled(_)) {
+        // Nothing moved, and the same request would most likely end the same way.
+        missed.clear();
+    }
+    Sent { report, missed }
+}
+
+async fn switch_devices<S: Switch>(
     negotiation: Negotiation<S>,
     lease: impl Send,
+    missed: &mut Vec<proto::DeviceIdentity>,
 ) -> SendReport {
     let Negotiation {
         connection,
@@ -302,21 +330,10 @@ pub(super) async fn negotiate<S: Switch>(
             || !schedule.may_write(Instant::now())
         {
             outcomes.push(SwitchOutcome::NotWritten);
+            missed.push(identity);
             continue;
         }
-        outcomes.push(
-            match tokio::time::timeout(WRITE_TIMEOUT, switch.apply()).await {
-                Ok(Ok(_)) => SwitchOutcome::Written,
-                Ok(Err(error)) => {
-                    warn!(%error, transfer = transfer_id.get(), "Flow switch write failed");
-                    SwitchOutcome::Failed
-                }
-                Err(_) => {
-                    warn!(transfer = transfer_id.get(), "Flow switch write timed out");
-                    SwitchOutcome::Failed
-                }
-            },
-        );
+        outcomes.push(write(switch, transfer_id).await);
     }
     debug!(
         elapsed_ms = accepted_at.elapsed().as_millis(),
@@ -334,6 +351,20 @@ pub(super) async fn negotiate<S: Switch>(
             SendReport::NoResult
         }
         AfterSwitch::AwaitResult => await_result(result, schedule.give_up(), stop).await,
+    }
+}
+
+async fn write(switch: impl Switch, transfer_id: TransferId) -> SwitchOutcome {
+    match tokio::time::timeout(WRITE_TIMEOUT, switch.apply()).await {
+        Ok(Ok(_)) => SwitchOutcome::Written,
+        Ok(Err(error)) => {
+            warn!(%error, transfer = transfer_id.get(), "Flow switch write failed");
+            SwitchOutcome::Failed
+        }
+        Err(_) => {
+            warn!(transfer = transfer_id.get(), "Flow switch write timed out");
+            SwitchOutcome::Failed
+        }
     }
 }
 
