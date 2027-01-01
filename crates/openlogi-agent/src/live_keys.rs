@@ -384,9 +384,9 @@ mod tests {
         let start = tokio::time::Instant::now();
         let (orchestrator, reads) = watched_keypad();
         run_until(start, 2_400).await;
-        orchestrator
-            .lock()
+        tokio::time::timeout(TICK, orchestrator.lock())
             .await
+            .expect("the watcher never let go of the orchestrator")
             .turn_keypad_page(Some(&keypad()), PageTurn::Next);
         run_until(start, 4_500).await;
         assert_eq!(
