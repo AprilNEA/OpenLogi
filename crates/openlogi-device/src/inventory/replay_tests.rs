@@ -1106,6 +1106,34 @@ async fn headset_first_seen_while_off_is_listed_offline() {
 }
 
 #[tokio::test]
+async fn wired_keyboard_with_only_fn_lock_is_listed() {
+    // The K848 of #2943 has no battery, buttons, pointer or lighting feature:
+    // only Fn inversion proves a device.
+    const PRODUCT_ID: u16 = 0xc362;
+    let fixture = battery_only_fixture(0x40a3, PRODUCT_ID, "Logi K848", &[]);
+    let backend = Arc::new(
+        ReplayBackend::new(
+            ReplayTopology {
+                nodes: vec![fixture.node],
+                channels: vec![fixture.channel],
+            },
+            vec![fixture.cassette],
+        )
+        .expect("valid keyboard replay"),
+    );
+    let mut enumerator = Enumerator::with_backend(backend.clone());
+    enumerator.timeouts.arrival_drain = Duration::ZERO;
+
+    assert_eq!(
+        battery_node_state(&mut enumerator, PRODUCT_ID).await,
+        (true, None)
+    );
+    backend
+        .require_complete()
+        .expect("every scripted keyboard exchange consumed");
+}
+
+#[tokio::test]
 async fn headset_switch_off_broadcast_requests_reconciliation_to_offline() {
     let fixture = headset_fixture(&[adc_reading(3890, 0x01), adc_error(0x05)]);
     let backend = Arc::new(
