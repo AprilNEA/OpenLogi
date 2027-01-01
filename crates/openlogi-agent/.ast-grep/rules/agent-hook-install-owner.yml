@@ -1,0 +1,38 @@
+id: agent-hook-install-owner
+language: rust
+severity: error
+message: Record hook installation results with HookRetry::after_install, including failed first attempts.
+files:
+  - crates/openlogi-agent/src/lifecycle.rs
+rule:
+  all:
+    - pattern: self.start_hook()
+    - inside:
+        kind: impl_item
+        stopBy: end
+        has:
+          field: type
+          regex: '^Running$'
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            pattern: self.hook_retry.after_install($$$ARGS)
+            stopBy: end
+---
+id: agent-hook-permission-owner
+language: rust
+severity: error
+message: Use the Accessibility watcher's published grant in Running; an independent transient denial can strand retries without another watcher event.
+files:
+  - crates/openlogi-agent/src/lifecycle.rs
+rule:
+  all:
+    - pattern: Hook::has_accessibility()
+    - inside:
+        kind: impl_item
+        stopBy: end
+        has:
+          field: type
+          regex: '^Running$'

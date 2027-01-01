@@ -230,6 +230,21 @@ yay -S openlogi
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Скачать для Windows: портативная версия (.zip)"></a>
 </p>
 
+Или через WinGet, Scoop или Chocolatey:
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## Использование (CLI)
 
 См. [USAGE.md](USAGE.md)

@@ -163,18 +163,20 @@ impl AppState {
             self.pointer.reads.remove(key);
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.smartshift.reset();
+                entry.refresh_after_pending.clear();
             }
         }
         for key in &settings_moved {
             // The old readings stay on screen until the device answers.
-            self.pointer.reads.revalidate_device_settings(key);
-            self.disable_keys_reads.revalidate_device_settings(key);
+            self.revalidate_device_settings(key);
         }
         for key in &reconnected {
+            if !rerouted.contains(key) && !settings_moved.contains(key) {
+                self.revalidate_device_settings(key);
+            }
             self.retry_failed_reads(key);
-            self.pointer_speed_reconnected(key);
-            self.sidetone_reconnected(key);
-            self.force_sensing_reconnected(key);
+            self.pointer.refused_pointer_speeds.remove(key);
+            self.pointer.refused_force_sensing.remove(key);
         }
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);
@@ -714,6 +716,18 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
             continue;
         }
         let canonical = record.canonical_key.as_ref().unwrap_or(&record.config_key);
+        // An unprobed sighting cannot identify a replacement for its known owner.
+        // A completed probe without DeviceInformation, including HID++ 1.0,
+        // may identify a device that only has a route key.
+        if !record.hidpp10
+            && record.capabilities.is_none()
+            && canonical.as_str() == record.route_key
+            && config.devices.iter().any(|(owner, device)| {
+                owner != canonical && device.links.contains_key(&record.route_key)
+            })
+        {
+            continue;
+        }
         let Some(key) = PhysicalDeviceKey::parse(canonical) else {
             continue;
         };

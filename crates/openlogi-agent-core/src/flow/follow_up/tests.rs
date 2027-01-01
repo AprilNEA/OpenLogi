@@ -5,7 +5,7 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
-use super::{FollowUp, LEAD_ARRIVAL};
+use super::{AttemptOutcome, FollowUp, LEAD_ARRIVAL};
 use crate::flow::devices::{InventoryDevice, Presence};
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, key, peer, record, unit_identity,
@@ -58,11 +58,13 @@ fn cross(presence: &Presence, now: Instant) -> FollowUp {
 /// `None` once nothing can follow.
 fn due(follow_up: &mut FollowUp, presence: &Presence, now: Instant) -> Option<Vec<String>> {
     follow_up.observe(presence, now).then(|| {
-        follow_up
+        let devices = follow_up
             .take_due(presence, &peer())
             .into_iter()
             .map(|device| device.identity.name)
-            .collect()
+            .collect();
+        follow_up.sent(AttemptOutcome::Finished);
+        devices
     })
 }
 
@@ -102,8 +104,8 @@ fn a_keyboard_follows_when_it_wakes_and_is_tried_once_per_connection() {
     presence.inventory_changed(&[keyboard(true)]);
     assert_eq!(due(&mut follow_up, &presence, much_later), follows);
 
-    presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)]);
-    assert_eq!(due(&mut follow_up, &presence, much_later), None);
+    presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)], None);
+    assert_eq!(due(&mut follow_up, &presence, much_later), NOTHING_YET);
 }
 
 /// The inventory here can go on listing a mouse that left. Once the desk no
@@ -153,14 +155,14 @@ fn a_keyboard_waits_while_the_mouse_can_be_on_either_computer() {
 fn a_keyboard_that_was_elsewhere_stays_when_the_user_brings_it_here() {
     let now = Instant::now();
     let mut at_the_desk = presence(&[&[mouse(true), keyboard(true)], &[mouse(true)]]);
-    at_the_desk.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)]);
+    at_the_desk.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)], None);
     let never_seen = presence(&[&[mouse(true), keyboard(false)]]);
 
     for mut presence in [at_the_desk, never_seen] {
         let mut follow_up = cross(&presence, now);
-        presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
+        presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None);
         presence.inventory_changed(&[keyboard(true)]);
-        assert_eq!(due(&mut follow_up, &presence, now), None);
+        assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
     }
 }
 
@@ -171,9 +173,9 @@ fn a_pointing_device_does_not_follow() {
     let now = Instant::now();
     let mut presence = presence(&[&[mouse(true), trackball(true)], &[mouse(true)]]);
     let mut follow_up = cross(&presence, now);
-    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
+    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None);
     presence.inventory_changed(&[trackball(true)]);
-    assert_eq!(due(&mut follow_up, &presence, now), None);
+    assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
 }
 
 #[test]
@@ -186,16 +188,16 @@ fn nothing_follows_a_mouse_that_is_not_at_the_peer() {
     };
 
     let (mut presence, mut follow_up) = crossed();
-    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
+    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None);
     assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
     presence.inventory_changed(&[mouse(false)]);
     presence.inventory_changed(&[mouse(true), keyboard(true)]);
     assert_eq!(due(&mut follow_up, &presence, now), None, "it came back");
 
     let (mut presence, mut follow_up) = crossed();
-    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
+    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None);
     assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
-    presence.peer_holds(LAPTOP, &[unit_identity(MOUSE_UNIT)]);
+    presence.peer_holds(LAPTOP, &[unit_identity(MOUSE_UNIT)], None);
     assert_eq!(due(&mut follow_up, &presence, now), None, "it went on");
 
     let (mut presence, mut follow_up) = crossed();
@@ -206,7 +208,7 @@ fn nothing_follows_a_mouse_that_is_not_at_the_peer() {
 
     // The report of its arrival is the first thing to happen after the limit.
     let (mut presence, mut follow_up) = crossed();
-    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
+    presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None);
     assert_eq!(
         due(&mut follow_up, &presence, last),
         None,

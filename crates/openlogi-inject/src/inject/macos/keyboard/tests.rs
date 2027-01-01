@@ -20,6 +20,29 @@ const PAD: CGEventFlags = CGEventFlags::CGEventFlagNumericPad;
 const LEFT_ARROW: u16 = 0x7b;
 const RIGHT_ARROW: u16 = 0x7c;
 
+#[test]
+fn a_one_shot_chord_leaves_a_held_ordinary_key_alone() {
+    let fake = FakeVirtualKeyboard::install();
+    for (label, vk) in [("Space", 0x31), ("Left", LEFT_ARROW)] {
+        let combo = label.parse().expect("chord");
+        let hold = crate::inject::press_hold(&combo, openlogi_core::binding::HeldKeys::WholeChord);
+        let before = fake.hid_report_count();
+        posted::clear();
+        post_key(vk, CONTROL);
+        let events = posted::take();
+        let after = fake.hid_report_count();
+        drop(hold);
+        assert_eq!(
+            after, before,
+            "a held {label} must not be tapped through HID"
+        );
+        assert!(
+            events.is_empty(),
+            "a held {label} must not be tapped through CGEvents"
+        );
+    }
+}
+
 /// Reverting `keyboard.rs` `post_key`'s `needs_arrow_flags` guard restores the bug:
 /// ⌃←/⌃→ go through the installed virtual HID keyboard and lose arrow flags.
 #[test]

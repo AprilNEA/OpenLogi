@@ -2,7 +2,7 @@
 
 use tracing::debug;
 
-use openlogi_core::config::{Config, ConfigKey, MomentumScrolling};
+use openlogi_core::config::{LinkSetting, MomentumScrolling};
 
 use crate::state::devices::DeviceRecord;
 
@@ -58,16 +58,20 @@ impl AppState {
             debug!("active device cannot invert its scroll wheel");
             return events;
         }
-        let Some(key) = self
-            .current_record()
-            .and_then(DeviceRecord::persistent_config_key)
-            .cloned()
-        else {
+        let Some((key, route_key)) = self.current_record().and_then(|record| {
+            Some((
+                record.persistent_config_key()?.clone(),
+                record.route_key.clone(),
+            ))
+        }) else {
             debug!("no persistent device key — invert-scroll change ignored");
             return events;
         };
-        self.config
-            .edit(|config| config.edit_device(&key, |device| device.invert_scroll = invert));
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| {
+                device.set_link_setting(&route_key, LinkSetting::InvertScroll(invert));
+            });
+        });
         self.persist_and_reload("invert scroll");
         events
     }
@@ -113,10 +117,11 @@ impl AppState {
         resolution: Option<openlogi_core::config::ScrollResolution>,
     ) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
-        let Some((key, supported)) = self.current_record().and_then(|record| {
+        let Some((key, route_key, supported)) = self.current_record().and_then(|record| {
             let key = record.persistent_config_key()?.clone();
             Some((
                 key,
+                record.route_key.clone(),
                 record
                     .capabilities
                     .is_some_and(|capabilities| capabilities.hires_wheel),
@@ -125,13 +130,15 @@ impl AppState {
             debug!("no persistent device key — wheel-resolution change ignored");
             return events;
         };
-        if !self
-            .config
-            .edit(|config| set_scroll_resolution_if_supported(config, &key, supported, resolution))
-        {
+        if !supported {
             debug!("active device does not support HiResWheel");
             return events;
         }
+        self.config.edit(|config| {
+            config.edit_device(&key, |device| {
+                device.set_link_setting(&route_key, LinkSetting::ScrollResolution(resolution));
+            });
+        });
         self.persist_and_reload("wheel resolution");
         events
     }
@@ -242,19 +249,6 @@ impl AppState {
     }
 }
 
-pub(crate) fn set_scroll_resolution_if_supported(
-    config: &mut Config,
-    key: &ConfigKey,
-    supported: bool,
-    resolution: Option<openlogi_core::config::ScrollResolution>,
-) -> bool {
-    if !supported {
-        return false;
-    }
-    config.edit_device(key, |device| device.scroll_resolution = resolution);
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use openlogi_core::config::{Config, ConfigKey, DeviceConfig, LinkConfig, LinkOverrides};
@@ -352,5 +346,98 @@ mod tests {
     fn a_device_that_never_had_it_is_not_excused() {
         let state = state_with_links(&[("direct:046d:b012", false)]);
         assert!(!state.hires_wheel_supported_on_another_link());
+    }
+
+    #[test]
+    fn an_incomplete_receiver_probe_keeps_its_owner_and_overrides() {
+        use crate::state::tests::{direct_inventory, state_with_inventory};
+
+        let unit = [0x6b, 0xe9, 0xd3, 0].into();
+        let route = "receiver:82839805:slot:1";
+        let key = ConfigKey::legacy_model("unit:6be9d300");
+        let mut config = Config::default();
+        config.edit_device(&ConfigKey::legacy_model(route), |device| {
+            device.dpi = Some(800.into());
+        });
+        config.edit_device(&key, |device| device.dpi = Some(1600.into()));
+        let mut inventory = direct_inventory(unit);
+        inventory.receiver.product_id = 0xc548;
+        inventory.receiver.unique_id = Some("82839805".into());
+        inventory.paired[0].slot = 1;
+        let (mut state, _receiver) = state_with_inventory(config, &[inventory.clone()]);
+        let resolver = AssetResolver::new();
+        let mut incomplete = inventory.clone();
+        incomplete.paired[0].model_info = None;
+        incomplete.paired[0].capabilities = None;
+        for snapshot in [incomplete.clone(), inventory.clone()] {
+            let _ = state.refresh_inventories(&[snapshot], &[], &resolver, &[]);
+            assert_eq!(state.devices().len(), 1);
+            assert_eq!(state.devices()[0].config_key, key);
+            assert_eq!(
+                state.config.device(&key).effective_dpi(route),
+                Some(800.into())
+            );
+            assert!(state.config.device(&key).links.contains_key(route));
+            assert!(!state.config.devices.contains_key(route));
+        }
+
+        let mut replacement = inventory;
+        replacement.paired[0].model_info.as_mut().unwrap().unit_id = [0, 0, 0, 2].into();
+        let _ = state.refresh_inventories(&[replacement], &[], &resolver, &[]);
+        assert!(!state.config.device(&key).links.contains_key(route));
+        assert!(
+            state.config.devices["unit:00000002"]
+                .links
+                .contains_key(route)
+        );
+
+        incomplete.paired[0].hidpp10 = true;
+        let _ = state.refresh_inventories(&[incomplete], &[], &resolver, &[]);
+        assert!(
+            !state.config.devices["unit:00000002"]
+                .links
+                .contains_key(route)
+        );
+        assert!(state.config.devices[route].links.contains_key(route));
+    }
+
+    #[test]
+    fn a_completed_probe_without_device_information_replaces_the_slot_owner() {
+        use crate::state::tests::{direct_inventory, state_with_inventory};
+
+        let key = ConfigKey::legacy_model("unit:6be9d300");
+        let route = "receiver:82839805:slot:1";
+        let mut config = Config::default();
+        config.edit_device(&key, |device| device.dpi = Some(1600.into()));
+        let mut inventory = direct_inventory([0x6b, 0xe9, 0xd3, 0].into());
+        inventory.receiver.product_id = 0xc548;
+        inventory.receiver.unique_id = Some("82839805".into());
+        inventory.paired[0].slot = 1;
+        let (mut state, _receiver) = state_with_inventory(config, &[inventory.clone()]);
+        let resolver = AssetResolver::new();
+        inventory.paired[0].model_info = None;
+        inventory.paired[0].codename = Some("Replacement mouse".into());
+        assert!(inventory.paired[0].capabilities.is_some());
+        for _ in 0..3 {
+            let _ = state.refresh_inventories(&[inventory.clone()], &[], &resolver, &[]);
+            assert_eq!(state.devices().len(), 2);
+            let replacement = state
+                .devices()
+                .iter()
+                .find(|record| record.is_online())
+                .unwrap();
+            assert_eq!(replacement.config_key.as_str(), route);
+            assert_eq!(replacement.display_name, "Replacement mouse");
+            assert_eq!(
+                state
+                    .config
+                    .device(&replacement.config_key)
+                    .effective_dpi(route),
+                None
+            );
+            assert_eq!(state.config.device(&key).dpi, Some(1600.into()));
+            assert!(!state.config.device(&key).links.contains_key(route));
+            assert!(state.config.devices[route].links.contains_key(route));
+        }
     }
 }

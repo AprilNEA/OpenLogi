@@ -42,7 +42,8 @@ and keep working.
 
 `devenv.nix` provisions sccache, the stable Rust toolchain, platform libraries,
 nfpm on Linux, and the macOS packaging/env helpers GPUI needs
-(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). Tasks:
+(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). It does not run on Intel Macs,
+which nixpkgs no longer supports; build without Nix on those. Tasks:
 
 ```sh
 devenv tasks run openlogi:gui      # run the desktop app
@@ -81,10 +82,6 @@ The package expression and NixOS module live beside the other Linux packaging
 inputs in `packaging/linux/`. `nix fmt` formats all Nix expressions through the
 Flake's pinned formatter. It takes no Flake argument, so run it from
 `packaging/`.
-
-The root `flake.nix` is a deprecated alias for existing
-`github:AprilNEA/OpenLogi` inputs. It has no committed lock file, prints a
-warning on every evaluation, and will be removed in a later release.
 
 ### Dev app bundle (macOS)
 
@@ -130,6 +127,10 @@ To install the CLI binary on `PATH`:
 ```sh
 cargo install --path crates/openlogi
 ```
+
+### Input-hook recovery
+
+While mouse capture is enabled and the Accessibility watcher reports a grant, the agent retries failed hook installations, including the first attempt. Retries use the same backoff as a hook that stopped after installation. The retry timer runs without watcher events. The watcher's latest report remains the permission authority: a native installation failure schedules another attempt without changing that report. A reported revocation or disabled mouse capture cancels retries; changing the capture setting requires an agent restart.
 
 ### macOS input-hook safety
 
@@ -278,53 +279,26 @@ The [architecture map](../AGENTS.md#architecture) lists every workspace crate an
 
 ## Agent guidance
 
-Shared rules have one tracked source: [`.agents/rules/`](../.agents/rules/).
-Edit and link those `.md` files, not a client-specific copy. The tracked
-`.claude/rules` symlink points to `../.agents/rules` inside the checkout.
-Existing references to `.claude/rules/<name>.md` still resolve through that alias.
-Crate-specific contracts stay in each crate's `AGENTS.md`; task workflows stay
-in `.agents/skills/`. No rule generator or install step is required.
+A rule lives in the `AGENTS.md` of the directory it governs, and a task workflow in
+[`.agents/skills/`](../.agents/skills/). Edit and link those files, not a
+client-specific copy. No rule generator or install step is required.
 
-The root [AGENTS.md](../AGENTS.md) holds global instructions and the rule index.
-`.claude/CLAUDE.md` imports only that entrypoint. Claude Code discovers `.md`
-rules through `.claude/rules` and uses their `paths` metadata for conditional
-loading.
-Other clients must follow the index; `.agents/rules/` is not a universal
-automatic discovery path. Keep the index as ordinary Markdown links: importing
-every rule from the root would load unrelated guidance into Claude's context.
+The root [AGENTS.md](../AGENTS.md) holds global instructions and indexes the rest.
+Amp and Claude Code load a directory's `AGENTS.md` when they read a file below it.
+Amp subagents and some other clients load only the root file, so they follow the
+index. Keep the index as ordinary Markdown links: importing every guide from the root
+would load unrelated guidance into the context.
 
-### Check the checkout and client loading
+Skills copied from other projects are in
+[`.agents/skills/external/`](../.agents/skills/external/README.md), unmodified. Put a
+personal skill in `.agents/skills/local/<name>/`, which Git ignores.
 
-From the repository root, in a POSIX shell or Git Bash:
-
-```sh
-git ls-files --stage -- .claude/rules .agents/rules
-test -L .claude/rules && test -f .claude/rules/rust.md
-readlink .claude/rules
-```
-
-Expect regular rule files under `.agents/rules/` and one `120000` entry
-for `.claude/rules`, whose link target is `../.agents/rules`. The file checks
-must succeed too: the index mode alone does not prove a working symlink.
-
-On Windows, enable Developer Mode or obtain symlink creation permission before
-cloning with `git clone -c core.symlinks=true <repository-url> <new-directory>`.
-With `core.symlinks=false`, Git writes a text file containing the target instead
-of a directory link; Claude cannot discover the rules through it. Changing the
-config alone does not repair an existing checkout. Preserve local changes and
-use a fresh symlink-enabled checkout. Until then, read the canonical rules via
-the root index; do not replace the alias with independently maintained copies.
-
-Verify loading in the client, not only the filesystem. In a fresh Claude Code
-session, use `/context` or an `InstructionsLoaded` hook to inspect loaded files:
-
-- Read `README.md`: Rust and GUI path rules should not load solely from that read.
-- Read `crates/openlogi-core/src/lib.rs`: the Rust rule should load, but not GUI.
-- Read `crates/openlogi-desktop/src/app.rs`: the GUI rule should now load too.
-
-Follow [Claude's loading diagnostics](https://code.claude.com/docs/en/memory#troubleshoot-memory-issues)
-if those results differ. Filesystem checks and unchanged `paths` metadata are
-not evidence that a particular client version loaded the rules correctly.
+Claude Code 2.1.277 and later reads the root and crate `AGENTS.md` files directly.
+It does not discover `.agents/skills/`, so open the `SKILL.md` that the root index
+links. By default it ignores `AGENTS.md` when the working directory or a directory
+above it has a `CLAUDE.md` or `CLAUDE.local.md`. To keep a personal
+`CLAUDE.local.md`, set **Project instructions** to `claude-md-and-agents-md` in
+`/config`.
 
 ## Local CI
 
@@ -340,13 +314,13 @@ devenv tasks run openlogi:ci                 # same, from devenv
 
 The runner sets `RUSTFLAGS=-D warnings` the way CI does. Jobs that need another
 OS are reported as skipped; a skip is not a pass. The full job map (and which
-diff requires which job) is [`.agents/rules/ci.md`](../.agents/rules/ci.md).
+diff requires which job) is [`.github/AGENTS.md`](../.github/AGENTS.md).
 
-For structural searches and guard changes, use the [ast-grep skill](../.agents/skills/ast-grep/SKILL.md). The [guard workflow](../.agents/rules/ci.md#ast-grep-rules) defines placement beside the owner, root discovery, and verification.
+To add or change a single-source-of-truth guard, follow the [adding-ast-grep-guards](../.agents/skills/adding-ast-grep-guards/SKILL.md) skill: it defines placement beside the owner, registration, and verification. For structural searches, use the [ast-grep](../.agents/skills/external/ast-grep/SKILL.md) skill.
 
 ### Pre-push gate
 
-Before pushing, read [the local gate and push checklist](../.agents/rules/ci.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
+Before pushing, read [the local gate and push checklist](../.github/AGENTS.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
 That file owns tier selection, exact commands, and additional checks required by
 the diff. `devenv tasks run openlogi:check` runs the full host-OS tier, not the
 whole CI pipeline. A Rust-bearing rebase or conflict resolution requires the

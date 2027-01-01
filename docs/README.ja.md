@@ -231,6 +231,21 @@ yay -S openlogi
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Windows 版をダウンロード：ポータブル（.zip）"></a>
 </p>
 
+または WinGet、Scoop、Chocolatey で：
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## 使い方（CLI）
 
 [USAGE.md](USAGE.md) を参照

@@ -38,7 +38,7 @@ pub(super) enum CompletionAction {
 
 enum SessionPhase<Stop> {
     Active(oneshot::Sender<Stop>),
-    Draining,
+    Draining(Stop),
 }
 
 pub(super) struct CaptureSession<Target, Dispatch, Stop = ()> {
@@ -193,9 +193,16 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
         &self.id
     }
 
-    #[cfg(test)]
     pub(super) fn target(&self) -> &Target {
         &self.target
+    }
+
+    /// The task may write through the handoff route until ordered completion.
+    pub(super) fn stop_command(&self) -> Option<&Stop> {
+        match &self.phase {
+            SessionPhase::Active(_) => None,
+            SessionPhase::Draining(stop) => Some(stop),
+        }
     }
 
     pub(super) fn dispatch(&self) -> &Dispatch {
@@ -229,7 +236,9 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
     }
 }
 
-impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop> CaptureSession<Target, Dispatch, Stop> {
+impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop: Clone>
+    CaptureSession<Target, Dispatch, Stop>
+{
     /// A target change begins teardown exactly once; dispatch-only changes
     /// hot-refresh the plan while preserving the hardware epoch.
     pub(super) fn reconcile_with(
@@ -250,8 +259,10 @@ impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop> CaptureSession<Target
             return ReconcileAction::DispatchChanged;
         }
         let stop_command = stop_for_change(&self.target, wanted.map(|(target, _)| target));
-        let SessionPhase::Active(stop) = std::mem::replace(&mut self.phase, SessionPhase::Draining)
-        else {
+        let SessionPhase::Active(stop) = std::mem::replace(
+            &mut self.phase,
+            SessionPhase::Draining(stop_command.clone()),
+        ) else {
             return ReconcileAction::None;
         };
         let _ = stop.send(stop_command);

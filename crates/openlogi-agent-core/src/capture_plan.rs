@@ -34,8 +34,8 @@ use crate::runtime::PointerSelection;
 /// old firmware diversion before a replacement session may start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureTarget {
-    /// Serializes firmware ownership even when the config entry carrying this
-    /// device's settings is adopted or renamed.
+    /// Keeps config adoption independent of the hardware slot. Identity can
+    /// improve after probing, so the manager also reserves every writable route.
     pub physical_key: PhysicalDeviceKey,
     /// HID++ route the session opens.
     pub route: DeviceRoute,

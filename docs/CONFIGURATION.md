@@ -22,6 +22,8 @@ The GUI writes atomically and keeps `config.toml.backup.1` through
 `config.toml.backup.5`. Existing comments and formatting are retained when the
 GUI updates known fields.
 
+Device settings follow the physical device across its recorded connections. Conflicting DPI, SmartShift, lighting, or wheel-resolution values from legacy entries remain as per-connection overrides. Saving one of these settings, or scroll inversion, in the GUI, tray, or CLI updates the device default and clears only the current connection's override of that setting. Other connections keep their overrides. A legacy scroll-inversion opt-in becomes a device default so it also applies on newly discovered connections.
+
 When `config.toml` is a symbolic link, saves update its target and preserve
 the link. A missing target and its parent directories are created. Backups stay
 beside the configured `config.toml`, while a persistent `.lock` file stays beside
@@ -199,6 +201,11 @@ Two identical Litra lights that report no serial number are listed separately, b
 their settings are not saved: the operating system's device node is all that tells
 them apart, and it can change when a light is plugged in again.
 
+On Windows, releases up to 0.9.2-beta.332 could save one USB device many times,
+each under a different one-character serial number such as `serial:m`. OpenLogi
+drops those entries when it loads the file, unless an entry holds a setting you
+made.
+
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
@@ -352,7 +359,9 @@ Common device fields are:
 - `host_switch_targets` for keyboards with Easy-Switch keys (HID++ `0x1814`):
   the config keys of the mice and other devices that move with the keyboard
   when it switches hosts. The desktop app edits the list from the keyboard's
-  Device tab (**Switch together**). A linked device moves to its slot whose host name
+  Device tab (**Switch together**). A switch that cannot start within five
+  seconds, for example because a device of the group is asleep, is dropped.
+  A linked device moves to its slot whose host name
   (HID++ `0x1815`) matches the keyboard's new slot, and otherwise to the slot
   with the same number. The agent also writes the linked device's `0x1814`
   cookies, so that Logi Options+ on the keyboard's other hosts moves the same
@@ -621,7 +630,10 @@ device has no `self` slot, or two machines share one slot.
 Update OpenLogi on every computer that shares devices through Flow. A computer
 on 0.9.0 still connects, but it refuses a handoff while its own device list
 wrongly shows the device as connected, so updating only the other one does not
-help.
+help. Older versions also omit the state revisions used to recover from a
+handoff result overtaken by newer device reports. A mixed-version pair can
+still count a device that came straight back as away until the device or the
+computers reconnect.
 
 A keyboard that is asleep when you move the pointer to another computer cannot
 be switched. It wakes on the computer it was on, and Flow then sends it on while
@@ -654,6 +666,9 @@ goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
 It goes over the same encrypted connection as the handoff, and only to the
 computer the pointer crosses to. What a password manager marks as private never
 goes. A password you select and copy yourself carries no such mark, so it does.
+
+Text you copy here while text from the other computer is on its way stays. On
+Windows, text that came through Flow can be sent back on the next crossing.
 
 Changing `clipboard` reconnects the computers.
 
@@ -716,6 +731,8 @@ and the mouse reconnects at its saved speed, or at the speed for none saved.
 After an agent restart, precision mode is off. A mouse with a saved speed gets
 that speed when the agent connects to it. A mouse without one keeps the
 slowest speed until precision mode is switched on and off again.
+
+`DpiShift` uses the lowest configured DPI preset while held and restores the previous DPI on release. Starting a shift ends precision mode. If no DPI was saved or selected before precision mode began, release restores the sensor's default DPI, including after a quick tap. A failed release restore remains pending and runs again when the mouse reconnects, even with no saved DPI. If the sensor reports no default, OpenLogi leaves the DPI unchanged and logs a warning; save a DPI to give it an explicit restore target.
 
 `EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
 **Easy-Switch Channel 1** to **3** in the action list) move a device to one of
@@ -960,9 +977,10 @@ on after a flick, and swipes between pages where the app supports it.
 App Exposé downward, following the hand; on release the Dock finishes or
 springs back as it does on a trackpad. Releasing the button before the mouse
 has moved about 0.3 mm fires `click`; a press that dragged fires nothing else.
-OpenLogi works that distance out from the DPI it last set, or from 1000 DPI when
-it never set one. While a drag-hold button is held, the thumb wheel beside it is
-ignored, so a thumb brushing it does not scroll sideways mid-swipe.
+OpenLogi works that distance out from the DPI it last set, including the one
+precision mode or a held DPI shift sets, or from 1000 DPI when it has set none
+since the mouse connected. While a drag-hold button is held, the thumb wheel
+beside it is ignored, so a thumb brushing it does not scroll sideways mid-swipe.
 
 The swipe needs macOS, raw-XY reporting on that button (the device reports
 it as the `drag_hold` capability), and the mouse hook, so OpenLogi can post

@@ -6,7 +6,7 @@
 mod diverted;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc;
 use std::sync::{Arc, RwLock};
 use std::thread;
@@ -365,7 +365,23 @@ thread_local! {
     /// Repeated key-down events are auto-repeat, not replacement presses; their
     /// first matching key-up ends the lifecycle. A button's repeated press is
     /// the opposite, a lost release, which is why keys stay out of `PRESSES`.
-    static HELD_KEYS: RefCell<HashSet<FunctionKey>> = RefCell::new(HashSet::new());
+    static KEY_PRESSES: RefCell<HashMap<FunctionKey, KeyPress>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone)]
+enum KeyPress {
+    Passthrough,
+    Queued(QueuedAction),
+    Held,
+}
+
+impl KeyPress {
+    fn disposition(&self) -> EventDisposition {
+        match self {
+            Self::Passthrough => EventDisposition::PassThrough,
+            Self::Queued(_) | Self::Held => EventDisposition::Suppress,
+        }
+    }
 }
 
 /// macOS fails closed because its hook is global: only a known Logitech,
@@ -404,8 +420,8 @@ fn spawn_action_worker(dispatcher: ActionDispatcher) -> mpsc::SyncSender<QueuedA
     tx
 }
 
-/// `false` if the queue is full (caller should fail open and pass the physical
-/// event).
+/// `false` if the queue is full. A first down fails open; a repeat keeps the
+/// first down's disposition so the application still receives balanced edges.
 fn try_queue_action(
     tx: &mpsc::SyncSender<QueuedAction>,
     action: Action,
@@ -490,8 +506,16 @@ fn handle_button(
         PressPhase::HeldAsGesture { .. } | PressPhase::Suppressed { .. }
     );
     let displaced = PRESSES.with_borrow_mut(|presses| presses.press_at(id, device, phase));
-    if !restarted && let Some(PressPhase::HeldAsGesture { hold }) = displaced {
-        dispatcher.cancel_stale_hook_press(&hold.press);
+    if !restarted {
+        match displaced {
+            Some(PressPhase::HeldAsGesture { hold }) => {
+                dispatcher.cancel_stale_hook_press(&hold.press);
+            }
+            Some(PressPhase::Suppressed { press }) => {
+                dispatcher.cancel_stale_hook_press(&press);
+            }
+            _ => {}
+        }
     }
     disposition
 }
@@ -623,45 +647,52 @@ fn handle_key(
         modifiers,
     } = event;
     if !pressed {
-        return HELD_KEYS.with_borrow_mut(|keys| {
-            if keys.remove(&key) {
-                queued_event_disposition(dispatcher.try_hook_key_up(key))
-            } else {
-                EventDisposition::PassThrough
+        let phase = KEY_PRESSES.with_borrow_mut(|keys| keys.remove(&key));
+        return phase.map_or(EventDisposition::PassThrough, |phase| {
+            if matches!(phase, KeyPress::Held) {
+                dispatcher.try_hook_key_up(key);
             }
+            phase.disposition()
         });
     }
-    if HELD_KEYS.with_borrow(|keys| keys.contains(&key)) {
-        return EventDisposition::Suppress;
+    let repeated = KEY_PRESSES.with_borrow(|keys| keys.get(&key).cloned());
+    if let Some(phase) = repeated {
+        if let KeyPress::Queued((action, target, control)) = &phase {
+            try_queue_action(action_tx, action.clone(), *target, control.clone());
+        }
+        return phase.disposition();
     }
     let trigger = KeyTrigger { key, modifiers };
-    let Some(action) = bindings
+    let action = bindings
         .try_read()
         .ok()
-        .and_then(|map| map.get(&trigger).cloned())
-    else {
-        return EventDisposition::PassThrough;
-    };
+        .and_then(|map| map.get(&trigger).cloned());
     // The hook cannot say which keyboard sent the key, and the selected
     // device is not a stand-in for it.
-    if action.needs_firing_device() {
-        info!(keycode = key.keycode(), action = %action.label(), "key bound to a device-scoped action — passing through");
-        return EventDisposition::PassThrough;
-    }
-
-    let action_target = capture_target();
-    let queued = if action.is_held() {
-        let queued = dispatcher.try_hook_key_down(key, &action, action_target);
-        if queued {
-            HELD_KEYS.with_borrow_mut(|keys| {
-                keys.insert(key);
-            });
+    let phase = match action {
+        Some(action) if action.needs_firing_device() => {
+            info!(keycode = key.keycode(), action = %action.label(), "key bound to a device-scoped action — passing through");
+            KeyPress::Passthrough
         }
-        queued
-    } else {
-        try_queue_action(action_tx, action, action_target, PressControl::Key(key))
+        Some(action) => {
+            let target = capture_target();
+            if action.is_held() {
+                if dispatcher.try_hook_key_down(key, &action, target) {
+                    KeyPress::Held
+                } else {
+                    KeyPress::Passthrough
+                }
+            } else if try_queue_action(action_tx, action.clone(), target, PressControl::Key(key)) {
+                KeyPress::Queued((action, target, PressControl::Key(key)))
+            } else {
+                KeyPress::Passthrough
+            }
+        }
+        None => KeyPress::Passthrough,
     };
-    queued_event_disposition(queued)
+    let disposition = phase.disposition();
+    KEY_PRESSES.with_borrow_mut(|keys| keys.insert(key, phase));
+    disposition
 }
 
 /// `None` if Accessibility is not granted or on an unsupported platform — the
@@ -710,7 +741,7 @@ pub fn start(
                 }
                 MouseEvent::CaptureInterrupted => {
                     PRESSES.with_borrow_mut(ButtonPresses::interrupt);
-                    HELD_KEYS.with_borrow_mut(HashSet::clear);
+                    KEY_PRESSES.with_borrow_mut(HashMap::clear);
                     dispatcher.cancel_hook_thread_buttons();
                     scroll.cancel_hooks();
                     EventDisposition::PassThrough

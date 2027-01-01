@@ -233,9 +233,22 @@ impl HidppChannel {
         msg: Message,
         matches_payload: impl Fn(&Message) -> bool + Send + 'static,
     ) -> Result<Message, Hidpp20Error> {
+        self.send_v20_write_through_until(msg, matches_payload, std::future::pending())
+            .await
+    }
+
+    /// Ends the response wait on `withdrawn`, but only after the native write
+    /// completes. The ordinary response timeout still applies. Withdrawal
+    /// returns [`ChannelError::Timeout`]; the owner must retain unfinished debt.
+    pub async fn send_v20_write_through_until(
+        &self,
+        msg: Message,
+        matches_payload: impl Fn(&Message) -> bool + Send + 'static,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<Message, Hidpp20Error> {
         let matches_header = v20_response_predicate(msg.header());
         let response = self
-            .send_write_through(
+            .send_write_through_until(
                 msg.into(),
                 move |raw| {
                     let response = Message::from(*raw);
@@ -243,7 +256,13 @@ impl HidppChannel {
                         && (response.header().feature_index == FeatureIndex::ERROR
                             || matches_payload(&response))
                 },
-                SEND_RESPONSE_TIMEOUT,
+                async move {
+                    let _ = futures::future::select(
+                        std::pin::pin!(withdrawn),
+                        std::pin::pin!(futures_timer::Delay::new(SEND_RESPONSE_TIMEOUT)),
+                    )
+                    .await;
+                },
             )
             .await?;
         decode_v20_response(response)

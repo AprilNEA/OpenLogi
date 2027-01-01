@@ -233,6 +233,21 @@ Wie du das Skript vor dem Ausführen prüfst, sowie Hinweise zum AUR-Paket, Flat
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Für Windows herunterladen: portabel (.zip)"></a>
 </p>
 
+Oder per WinGet, Scoop oder Chocolatey:
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## Verwendung (CLI)
 
 Siehe [USAGE.md](USAGE.md)

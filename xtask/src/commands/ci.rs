@@ -1,7 +1,7 @@
 //! Reproduce the jobs in `.github/workflows/ci.yml` that this host can run.
 //!
 //! Commands are copied from that workflow — change a `run:` there and the
-//! matching plan in [`jobs`] and the table in `.claude/rules/ci.md` change with
+//! matching plan in [`jobs`] and the table in `.github/AGENTS.md` change with
 //! it. A job this host cannot run is **skipped, not passed**: the summary names
 //! it so a PR's Testing section can too.
 
@@ -228,8 +228,8 @@ impl Summary {
                     self.passed += 1;
                     return Ok(());
                 }
-                // Every step runs even after one fails: `shell` reports
-                // shellcheck's findings and shfmt's diff in the same pass.
+                // Every step runs even after one fails: `ast-grep` reports
+                // the findings of both its scans in the same pass.
                 let mut passed = true;
                 for step in &steps {
                     passed &= step.run(sh).is_ok();

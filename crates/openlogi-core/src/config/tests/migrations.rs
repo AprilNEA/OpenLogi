@@ -598,6 +598,67 @@ dpi = 1600
 }
 
 #[test]
+fn loading_drops_lights_saved_under_a_misread_serial() {
+    // Keys as #3020 reports them, plus the `raw:` form written before schema 5.
+    let source = r#"
+schema_version = 11
+
+[devices."serial:\u0017".links."raw:046d:c900:ff43:0202:serial:\u0017"]
+
+[devices."serial:腼".identity]
+display_name = "Litra Glow"
+kind = "light"
+driver_id = "litra"
+
+[devices."serial:腼".identity.capabilities]
+buttons = false
+pointer = false
+lighting = false
+scroll_inversion = false
+
+[devices."serial:腼".links."raw:046d:c900:ff43:0202:serial:腼"]
+
+[devices."raw:046d:c900:ff43:0202:serial:ꫤ"]
+
+[devices."serial:m"]
+custom_name = "Desk light"
+
+[devices."serial:2231fe70a1b2".links."raw:046d:c900:ff43:0202:serial:2231fe70a1b2"]
+
+[devices."unit:11111111".links."direct:046d:b034"]
+"#;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    fs::write(&path, source).expect("write config");
+
+    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load");
+    let kept = ["serial:2231fe70a1b2", "serial:m", "unit:11111111"];
+    assert_eq!(
+        config
+            .devices
+            .keys()
+            .map(ConfigKey::as_str)
+            .collect::<Vec<_>>(),
+        kept,
+        "only misread entries without a user setting go"
+    );
+
+    file.save(&config).expect("save");
+    let saved: toml::Value =
+        toml::from_str(&fs::read_to_string(&path).expect("read back")).expect("parse");
+    assert_eq!(
+        saved["devices"]
+            .as_table()
+            .expect("devices table")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        kept,
+        "the next save removes them from the file"
+    );
+}
+
+#[test]
 fn loading_v4_repairs_duplicate_routes_created_by_key_migration() {
     let source = r#"
 schema_version = 4

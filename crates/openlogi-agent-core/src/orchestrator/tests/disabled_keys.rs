@@ -262,6 +262,88 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
 }
 
 #[tokio::test]
+async fn reconnect_before_save_reapplies_the_accepted_disable_keys_choice() {
+    for wake in [false, true] {
+        for save_before_reconnect in [false, true] {
+            let (mut orchestrator, keyboard, mut inventory) = settled_keyboard().await;
+            let shared = orchestrator.shared();
+            let mut configured = orchestrator.config.clone();
+            configured.adopt_route(
+                &openlogi_core::device_order::PhysicalDeviceKey::parse("unit:01020304").unwrap(),
+                "direct:046d:b35b",
+                None,
+            );
+            orchestrator.reload_config(configured);
+            shared
+                .set_disable_keys(&keyboard.route, DisableKeysMask::EMPTY)
+                .await
+                .expect("accepted but not yet saved");
+            let mut saved = orchestrator.config.clone();
+            saved.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+                device.disabled_keys = Some(BTreeSet::new());
+            });
+            if save_before_reconnect {
+                orchestrator.reload_config(saved.clone());
+            }
+            for _ in 0..2 {
+                keyboard.disabled.store(0x81, Ordering::SeqCst);
+                if wake {
+                    orchestrator.reapply_after_system_resume();
+                } else {
+                    inventory.paired[0].online = false;
+                    orchestrator.refresh_inventory(
+                        InventorySnapshot {
+                            inventories: vec![inventory.clone()],
+                            standalone: Vec::new(),
+                            hid_open_failures: false,
+                        },
+                        InventoryRefreshKind::Observed,
+                    );
+                    inventory.paired[0].online = true;
+                }
+                orchestrator.refresh_inventory(
+                    InventorySnapshot {
+                        inventories: vec![inventory.clone()],
+                        standalone: Vec::new(),
+                        hid_open_failures: false,
+                    },
+                    InventoryRefreshKind::Observed,
+                );
+                for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
+                    orchestrator.refresh_inventory(
+                        InventorySnapshot {
+                            inventories: vec![inventory.clone()],
+                            standalone: Vec::new(),
+                            hid_open_failures: false,
+                        },
+                        InventoryRefreshKind::SettingsConfirmation,
+                    );
+                }
+                shared
+                    .write_orders
+                    .disabled_keys
+                    .reserve(&keyboard.route)
+                    .wait()
+                    .await;
+                assert!(!orchestrator.needs_reapply_confirmation());
+                assert_eq!(
+                    keyboard.disabled.load(Ordering::SeqCst),
+                    0x80,
+                    "wake={wake}, saved before reconnect={save_before_reconnect}"
+                );
+            }
+            orchestrator.reload_config(saved);
+            let state = shared.read_disable_keys(&keyboard.route).await.unwrap();
+            assert_eq!(
+                state.disabled.bits(),
+                0x80,
+                "save preserves the accepted choice"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn failed_disable_keys_recovery_does_not_replay_fn_lock_policy() {
     use std::time::Duration;
 
@@ -679,7 +761,7 @@ async fn an_old_confirmation_cannot_replace_a_completed_manual_choice() {
     // newer authority for the old saved value in that intervening window.
     finish(shared.reapply_disabled_keys(&keyboard.route)).await;
     assert_eq!(keyboard.disabled.load(Ordering::SeqCst), 0x80);
-    keyboard.assert_writes(&[0x80]);
+    keyboard.assert_writes(&[0x80, 0x80]);
 }
 
 #[tokio::test]
@@ -810,7 +892,11 @@ async fn a_superseded_completion_does_not_strand_policy_when_its_successor_fails
         finish(shared.reapply_disabled_keys(&keyboard.route)).await;
         let expected = if successor == Some(0x00) { 0x80 } else { 0x81 };
         assert_eq!(keyboard.disabled.load(Ordering::SeqCst), expected);
-        keyboard.assert_writes(&[0x80, expected]);
+        if successor == Some(0x00) {
+            keyboard.assert_writes(&[0x80, 0x80, 0x80]);
+        } else {
+            keyboard.assert_writes(&[0x80, 0x81]);
+        }
     }
 }
 

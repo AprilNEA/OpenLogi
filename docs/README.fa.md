@@ -237,6 +237,21 @@ yay -S openlogi
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Download for Windows: portable (.zip)"></a>
 </p>
 
+یا با WinGet،‏ Scoop یا Chocolatey:
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## استفاده (CLI)
 
 به [USAGE.md](USAGE.md) مراجعه کنید.

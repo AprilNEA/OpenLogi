@@ -15,8 +15,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use atomic_write_file::AtomicWriteFile;
 use backon::{BlockingRetryable, ExponentialBuilder};
+use openlogi_core::fs::write_atomic;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
@@ -292,15 +292,10 @@ pub fn safe_component_path(
 /// one, never a half-written one. A planted symlink at `dst` is replaced, not
 /// followed.
 pub(crate) fn write_replace(dst: &Path, bytes: &[u8]) -> Result<(), AssetError> {
-    use std::io::Write as _;
-
-    let fail = |source| AssetError::WriteFile {
+    write_atomic(dst, bytes, None).map_err(|source| AssetError::WriteFile {
         path: dst.to_owned(),
         source,
-    };
-    let mut file = AtomicWriteFile::open(dst).map_err(fail)?;
-    file.write_all(bytes).map_err(fail)?;
-    file.commit().map_err(fail)
+    })
 }
 
 /// Hex SHA-256 of an in-memory blob.

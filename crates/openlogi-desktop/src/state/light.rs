@@ -85,6 +85,8 @@ struct LightWriteSetup {
 #[derive(Debug)]
 struct LightBatch {
     request_id: WriteId,
+    /// Full acceptance also commits policy fields that no command names.
+    settings: LightSettings,
     unanswered: usize,
     /// In answer order.
     applied: Vec<LightCommand>,
@@ -140,6 +142,7 @@ impl LightWrite {
         Self::Writing(LightWriteRequest {
             latest: LightBatch {
                 request_id,
+                settings: setup.settings,
                 unanswered: sent.get(),
                 applied: Vec::new(),
                 failure: None,
@@ -213,8 +216,19 @@ impl LightWriteRequest {
         let Self {
             latest,
             superseded,
-            setup,
+            mut setup,
         } = self;
+        let mut accepted = setup.rollback_settings;
+        for batch in superseded.iter().chain(iter::once(&latest)) {
+            if batch.failure.is_none() {
+                accepted = batch.settings;
+            } else {
+                for &command in &batch.applied {
+                    accepted.apply(command);
+                }
+            }
+        }
+        setup.settings = accepted;
         let applied = superseded
             .iter()
             .chain(iter::once(&latest))
@@ -294,6 +308,11 @@ impl AppState {
         if changed {
             for entry in self.devices.sessions.values_mut() {
                 entry.light.manual_override = None;
+                if let LightWrite::Writing(request) = &mut entry.light.write
+                    && let Some(rollback) = &mut request.setup.manual_override_rollback
+                {
+                    rollback.previous = None;
+                }
             }
         }
         self.lights.camera_active = active;
@@ -354,8 +373,8 @@ impl AppState {
         }
     }
 
-    /// Results from an older request are ignored so a slow failed write cannot
-    /// overwrite the status of a newer slider release.
+    /// Superseded requests still contribute their answers to reconciliation.
+    /// An answer no retained batch still owes is stale.
     pub fn apply_light_command_result(
         &mut self,
         key: ConfigKey,
@@ -450,10 +469,7 @@ impl AppState {
             );
             return;
         }
-        let mut accepted = setup.rollback_settings;
-        for &command in &applied {
-            accepted.apply(command);
-        }
+        let accepted = setup.settings;
         if let Some(persistent_key) = setup.persistent_key {
             if let Some(entry) = self.devices.sessions.get_mut(key) {
                 entry.light.volatile_settings = None;

@@ -1096,7 +1096,7 @@ async fn a_failed_thumbwheel_wake_write_ends_capture() {
         arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
             .await
             .unwrap();
-        std::assert_matches!(armed.rearm().await, Err(_));
+        std::assert_matches!(armed.rearm(std::future::pending()).await, Err(_));
         assert_eq!(reporting_writes(&handle).len(), 2);
     })
     .await
@@ -1259,9 +1259,12 @@ async fn host_rearm_reports_a_spy_that_did_not_start() {
         .await
         .unwrap();
 
-    armed.rearm().await.expect("rearm succeeds");
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     spy_fails.store(true, std::sync::atomic::Ordering::Relaxed);
-    std::assert_matches!(armed.rearm().await, Err(_));
+    std::assert_matches!(armed.rearm(std::future::pending()).await, Err(_));
 }
 
 /// The agent then writes the saved DPI that leaving onboard mode may have
@@ -1536,7 +1539,10 @@ async fn rearm_in_host_mode_keeps_the_original_baseline() {
     let armed = arm(&channel, &three_slot_host_spec()).await;
     mouse.lock().unwrap().take_seen();
 
-    armed.rearm().await.expect("rearm succeeds");
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     assert!(
         mouse
             .lock()
@@ -1563,7 +1569,10 @@ async fn rearm_after_a_power_cycle_takes_the_fresh_mapping() {
         mouse.mapping = vec![1, 2, 0, 0, 7];
     }
 
-    armed.rearm().await.expect("rearm succeeds");
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
     assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
@@ -1579,7 +1588,10 @@ async fn rearm_finding_our_own_table_onboard_keeps_the_original_baseline() {
     let armed = arm(&channel, &three_slot_host_spec()).await;
     mouse.lock().unwrap().mode = MODE_ONBOARD;
 
-    armed.rearm().await.expect("rearm succeeds");
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
     assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
@@ -1614,7 +1626,10 @@ async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
         mouse.fault = Fault::GetMapping;
     }
 
-    armed.rearm().await.expect("rearm succeeds");
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
     assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);

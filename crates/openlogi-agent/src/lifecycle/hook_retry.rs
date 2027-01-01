@@ -1,4 +1,4 @@
-//! When to reinstall an OS input hook that stopped under the agent.
+//! When to retry an OS input hook that failed to install or stopped.
 //!
 //! A hook can end without being asked to: the macOS tap gives itself up when
 //! the system keeps disabling it, and a Windows message pump can fail. Losing
@@ -31,6 +31,16 @@ pub(super) enum HookRetry {
 }
 
 impl HookRetry {
+    /// Records every installation result, including the first attempt.
+    pub(super) fn after_install<T>(&mut self, hook: Option<T>, now: Instant) -> Option<T> {
+        if hook.is_some() {
+            self.installed(now);
+        } else {
+            self.lost(now);
+        }
+        hook
+    }
+
     /// The hook stopped on its own, or a reinstall failed: schedule the next
     /// attempt. Each loss in a row waits twice as long, up to the cap; a hook
     /// that ran for longer than the cap starts the backoff over.
@@ -79,7 +89,7 @@ impl HookRetry {
     }
 
     /// A hook was installed, by a reinstall or otherwise: nothing is due.
-    pub(super) fn installed(&mut self, now: Instant) {
+    fn installed(&mut self, now: Instant) {
         let delay = match *self {
             Self::Off => Duration::ZERO,
             Self::Installed { delay, .. }
@@ -97,6 +107,42 @@ fn doubled(delay: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_first_install_is_retried_without_another_permission_event() {
+        let now = Instant::now();
+        let mut retry = HookRetry::default();
+        assert_eq!(retry.after_install(None::<()>, now), None);
+        assert!(!retry.take_due(now + FIRST_DELAY.saturating_sub(Duration::from_nanos(1))));
+        assert!(retry.take_due(now + FIRST_DELAY));
+        assert_eq!(retry.after_install(Some(()), now + FIRST_DELAY), Some(()));
+        assert!(!retry.take_due(now + MAX_DELAY));
+    }
+
+    #[test]
+    fn a_failed_install_after_revocation_starts_a_new_retry_schedule() {
+        let now = Instant::now();
+        let mut retry = HookRetry::default();
+        assert_eq!(retry.after_install(Some(()), now), Some(()));
+        retry.cancel();
+        assert!(!retry.take_due(now + MAX_DELAY));
+
+        let granted_at = now + MAX_DELAY;
+        assert_eq!(retry.after_install(None::<()>, granted_at), None);
+        assert!(!retry.take_due(granted_at + FIRST_DELAY.saturating_sub(Duration::from_nanos(1))));
+        assert!(retry.take_due(granted_at + FIRST_DELAY));
+        assert_eq!(
+            retry.after_install(None::<()>, granted_at + FIRST_DELAY),
+            None
+        );
+        assert!(
+            !retry.take_due(granted_at + (FIRST_DELAY * 3).saturating_sub(Duration::from_nanos(1)))
+        );
+        assert!(retry.take_due(granted_at + FIRST_DELAY * 3));
+
+        retry.cancel();
+        assert!(!retry.take_due(granted_at + MAX_DELAY));
+    }
 
     fn waited(retry: HookRetry) -> Duration {
         match retry {

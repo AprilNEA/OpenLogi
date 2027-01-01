@@ -4,6 +4,8 @@ use openlogi_core::config::ConfigKey;
 use openlogi_core::hid::{DeviceRoute, Dpi, PointerSpeed};
 use openlogi_hid::DpiTarget;
 
+use crate::dpi::DpiBeforeShift;
+
 use super::{
     PointerSpeeds, PrecisionPress, ReloadChange, SavedSpeed, SpeedMouse, SpeedPlace, SpeedTarget,
     SpeedWrite,
@@ -1023,9 +1025,25 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
     let speeds = PointerSpeeds::default();
     speeds.publish(None, [dpi_mouse("a", 1, Some(Dpi::new(1600)))]);
     let restore = speeds
-        .shift_restore(&ConfigKey::legacy_model("a"), &route(1), None)
+        .shift_restore(
+            &ConfigKey::legacy_model("a"),
+            &route(1),
+            None,
+            DpiBeforeShift::default(),
+        )
         .expect("nothing owed");
-    assert_eq!(restore.precision.restore(), None);
+    assert!(restore.precision.restore().is_some());
+    assert_eq!(restore.precision.led(), None);
+    let reconnect = speeds
+        .reapply(
+            &ConfigKey::legacy_model("a"),
+            &route(1),
+            SavedSpeed::Dpi(Some(Dpi::new(1600))),
+        )
+        .expect("the release still owes its restore");
+    assert_eq!(reconnect.precision.led(), None);
+    let app = speeds.app_write(&route(1), SavedSpeed::Dpi(Some(Dpi::new(1200))));
+    assert_eq!(app.precision.led(), None);
 
     speeds
         .toggle_precision(
@@ -1035,7 +1053,12 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
         .expect("precision on");
     assert!(
         speeds
-            .shift_restore(&ConfigKey::legacy_model("a"), &route(1), None)
+            .shift_restore(
+                &ConfigKey::legacy_model("a"),
+                &route(1),
+                None,
+                DpiBeforeShift::default()
+            )
             .is_none()
     );
 
@@ -1048,7 +1071,12 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
     assert!(!on);
     assert!(
         speeds
-            .shift_restore(&ConfigKey::legacy_model("a"), &route(1), None)
+            .shift_restore(
+                &ConfigKey::legacy_model("a"),
+                &route(1),
+                None,
+                DpiBeforeShift::default()
+            )
             .is_none()
     );
     speeds.restored(
@@ -1060,7 +1088,12 @@ fn a_dpi_shift_restore_takes_no_place_from_precision_mode() {
     );
     assert!(
         speeds
-            .shift_restore(&ConfigKey::legacy_model("a"), &route(1), None)
+            .shift_restore(
+                &ConfigKey::legacy_model("a"),
+                &route(1),
+                None,
+                DpiBeforeShift::default()
+            )
             .is_some()
     );
 }
@@ -1082,13 +1115,23 @@ fn a_dpi_shift_restore_takes_over_its_own_end_of_precision_mode() {
         .precision
         .restore()
         .cloned()
-        .clone()
         .expect("the shift ends precision mode");
 
     let restore = speeds
-        .shift_restore(&ConfigKey::legacy_model("a"), &route(1), Some(&own))
+        .shift_restore(
+            &ConfigKey::legacy_model("a"),
+            &route(1),
+            Some(&own),
+            DpiBeforeShift::default(),
+        )
         .expect("the release restores");
-    assert_eq!(restore.precision.restore(), Some(&own));
+    shift.precision.applied(&speeds);
+    assert!(
+        speeds.restore_pending(&ConfigKey::legacy_model("a")),
+        "the low write cannot settle the release"
+    );
+    assert_ne!(restore.precision.restore(), Some(&own));
+    assert_eq!(restore.precision.led(), Some(false));
 
     speeds
         .toggle_precision(
@@ -1105,7 +1148,12 @@ fn a_dpi_shift_restore_takes_over_its_own_end_of_precision_mode() {
     assert_ne!(off.precision.restore(), Some(&own));
     assert!(
         speeds
-            .shift_restore(&ConfigKey::legacy_model("a"), &route(1), Some(&own))
+            .shift_restore(
+                &ConfigKey::legacy_model("a"),
+                &route(1),
+                Some(&own),
+                DpiBeforeShift::default()
+            )
             .is_none()
     );
 }

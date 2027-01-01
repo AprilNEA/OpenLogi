@@ -439,7 +439,7 @@ async fn a_failed_main_wheel_wake_write_ends_capture() {
         let armed = arm(0, DIVERTED, SetReply::Refuse, &spec(None, None)).await;
         armed.result.as_ref().unwrap();
         *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
-        std::assert_matches!(armed.controls.rearm().await, Err(_));
+        std::assert_matches!(armed.controls.rearm(std::future::pending()).await, Err(_));
         assert_eq!(mode_writes(&armed.handle), [[DIVERTED, PRIORITY, RATE]]);
     })
     .await
@@ -457,7 +457,11 @@ async fn rearm_after_wake_diverts_the_wheel_again() {
     .await;
     armed.result.as_ref().unwrap();
     *armed.mode.lock().unwrap() = [0, PRIORITY, RATE];
-    armed.controls.rearm().await.expect("rearm succeeds");
+    armed
+        .controls
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     assert_eq!(
         mode_writes(&armed.handle),
         [

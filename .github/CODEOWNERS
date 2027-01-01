@@ -23,11 +23,9 @@
 **/Cargo.toml                   @AprilNEA
 **/build.rs                     @AprilNEA
 /Cargo.lock                     @AprilNEA
-/release-plz.toml               @AprilNEA
 /rust-toolchain.toml            @AprilNEA
 /rustfmt.toml                   @AprilNEA
 /prek.toml                      @AprilNEA
-/flake.nix                      @AprilNEA
 /devenv.nix                     @AprilNEA
 /devenv.yaml                    @AprilNEA
 /devenv.lock                    @AprilNEA
@@ -47,6 +45,4 @@
 /crates/openlogi-hidpp-derive/  @AprilNEA
 
 **/AGENTS.md                    @AprilNEA
-**/CLAUDE.md                    @AprilNEA
-/.claude/                       @AprilNEA
 /.agents/                       @AprilNEA

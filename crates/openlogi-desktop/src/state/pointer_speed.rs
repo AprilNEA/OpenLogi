@@ -144,12 +144,4 @@ impl AppState {
     pub(crate) fn retry_pointer_speed_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<PointerSpeed>(key)
     }
-
-    /// The agent writes the saved speed again when a mouse connects, so a refused
-    /// write no longer stands, and the mouse is read again so the slider follows
-    /// it.
-    pub(super) fn pointer_speed_reconnected(&mut self, key: &ConfigKey) {
-        self.pointer.refused_pointer_speeds.remove(key);
-        self.pointer.reads.refresh::<PointerSpeed>(key);
-    }
 }

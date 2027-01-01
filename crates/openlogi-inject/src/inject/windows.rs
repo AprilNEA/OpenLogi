@@ -323,7 +323,7 @@ fn post_vk(vk: u16, modifiers: &[u16]) {
     let layout = ForegroundLayout::current();
     let key = Key::for_vk(vk, layout);
     super::with_held_output(|held| {
-        let down = ModifiersDown::current(held);
+        let down = KeysDown::current(held);
         send_inputs(&chord_inputs(key, modifiers, layout, &down));
     });
 }
@@ -334,8 +334,11 @@ fn chord_inputs(
     key: Key,
     modifiers: &[u16],
     layout: ForegroundLayout,
-    down: &ModifiersDown,
+    down: &KeysDown,
 ) -> Vec<INPUT> {
+    if down.contains(key.vk) {
+        return Vec::new();
+    }
     let modifiers: Vec<Key> = modifiers
         .iter()
         .filter(|&&vk| !down.contains(vk))
@@ -359,14 +362,13 @@ fn chord_inputs(
 }
 
 /// A tapped chord leaves these out of both of its edges. Its up edge would
-/// otherwise release a modifier the user still holds on the keyboard, or one
-/// a held chord keeps down, and later input would arrive without it (#2413).
-/// The key between the edges still arrives with the modifier down.
+/// otherwise release a modifier the user still holds on the keyboard, or any
+/// key a held chord keeps down (#2413). A held ordinary key prevents the tap.
 /// A held chord does the same through [`held_modifiers_down`] (#2417).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ModifiersDown(Vec<u16>);
+struct KeysDown(Vec<u16>);
 
-impl ModifiersDown {
+impl KeysDown {
     /// The system's async key state follows every keyboard and every injected edge,
     /// wherever the focus is. The high-order bit of `GetKeyState` would not do: it
     /// follows the calling thread's input queue, and the thread that taps a chord
@@ -376,11 +378,17 @@ impl ModifiersDown {
     /// orders held-chord edges can read it. Send the chord under that same
     /// lock: a held chord that ended between the read and the send would
     /// leave its modifier out of the chord and up on the system.
-    fn current(_held: &HeldOutput) -> Self {
+    fn current(held: &HeldOutput) -> Self {
+        let layout = ForegroundLayout::current();
         Self(
             [VK_LCONTROL, VK_LSHIFT, VK_LMENU, VK_LWIN]
                 .into_iter()
                 .filter(|&vk| modifier_down(vk))
+                .chain(
+                    held.owners
+                        .keys()
+                        .filter_map(|&key| held_key(key, layout).map(|key| key.vk)),
+                )
                 .collect(),
         )
     }
@@ -403,7 +411,7 @@ impl ModifiersDown {
 }
 
 pub(super) fn held_modifiers_down(held: &HeldOutput) -> Vec<HeldKey> {
-    ModifiersDown::current(held).held_keys()
+    KeysDown::current(held).held_keys()
 }
 
 /// Synthesis posts left-sided modifier virtual keys (`VK_LCONTROL`,
@@ -468,7 +476,7 @@ fn send_scroll(delta: QuantizedScroll) {
 pub(super) fn press_combo(combo: &KeyCombo) {
     let layout = ForegroundLayout::current();
     let sent = super::with_held_output(|held| {
-        let inputs = combo_inputs(combo, layout, &ModifiersDown::current(held))?;
+        let inputs = combo_inputs(combo, layout, &KeysDown::current(held))?;
         send_inputs(&inputs);
         Some(())
     });
@@ -481,11 +489,7 @@ pub(super) fn press_combo(combo: &KeyCombo) {
     }
 }
 
-fn combo_inputs(
-    combo: &KeyCombo,
-    layout: ForegroundLayout,
-    down: &ModifiersDown,
-) -> Option<Vec<INPUT>> {
+fn combo_inputs(combo: &KeyCombo, layout: ForegroundLayout, down: &KeysDown) -> Option<Vec<INPUT>> {
     let key = Key::for_usage(combo.key(), layout)?;
     Some(chord_inputs(key, &combo_modifiers(combo), layout, down))
 }
@@ -626,7 +630,7 @@ mod tests {
 
     use super::{
         ForegroundLayout, HeldKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, ModifiersDown, ShortcutKeys, VK_A,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, Key, KeyPhase, KeysDown, ShortcutKeys, VK_A,
         VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_HOME,
         VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
         VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_NEXT, VK_OEM_PERIOD, VK_PRIOR,
@@ -661,7 +665,7 @@ mod tests {
         ] {
             let combo = label.parse::<KeyCombo>().expect("valid shortcut");
             let inputs =
-                combo_inputs(&combo, layout, &ModifiersDown::default()).expect("shortcut inputs");
+                combo_inputs(&combo, layout, &KeysDown::default()).expect("shortcut inputs");
             assert_eq!(inputs.len(), 2, "{label}");
             for (input, key_up) in inputs.iter().zip([0, KEYEVENTF_KEYUP]) {
                 // SAFETY: combo_inputs initialises the keyboard arm of each INPUT.
@@ -841,7 +845,7 @@ mod tests {
             .map(|label| label.parse::<KeyCombo>().expect("test chord must be valid"));
         for chord in chords.iter().chain([&copy]) {
             let label = chord.rendered_label();
-            let inputs = combo_inputs(chord, layout, &ModifiersDown::default())
+            let inputs = combo_inputs(chord, layout, &KeysDown::default())
                 .expect("test chords have a Windows key");
             assert!(inputs.len() >= 4, "{label} must hold at least one modifier");
             for input in &inputs {
@@ -888,7 +892,7 @@ mod tests {
                 key,
                 &modifiers,
                 layout,
-                &ModifiersDown(down.to_vec()),
+                &KeysDown(down.to_vec()),
             ))
         };
 
@@ -931,7 +935,7 @@ mod tests {
             .expect("C has a Windows virtual key")
             .vk;
         let full =
-            combo_inputs(&copy, layout, &ModifiersDown::default()).expect("Copy has a Windows key");
+            combo_inputs(&copy, layout, &KeysDown::default()).expect("Copy has a Windows key");
         assert_eq!(
             edges(&full),
             [
@@ -941,23 +945,51 @@ mod tests {
                 (VK_LCONTROL, true),
             ]
         );
-        let inputs = combo_inputs(&copy, layout, &ModifiersDown(vec![VK_LCONTROL]))
+        let inputs = combo_inputs(&copy, layout, &KeysDown(vec![VK_LCONTROL]))
             .expect("Copy has a Windows key");
         assert_eq!(edges(&inputs), [(c, false), (c, true)]);
+    }
+
+    #[test]
+    fn a_one_shot_chord_leaves_a_held_ordinary_key_alone() {
+        use crate::inject::{HeldChordKind, HeldKeys, HeldOutput};
+
+        let layout = ForegroundLayout::current();
+        let held = HeldChordKind::chord(&"Space".parse().expect("chord"), HeldKeys::WholeChord);
+        let mut output = HeldOutput::default();
+        output.transition(None, Some(&held));
+        let chord = "Ctrl+Space".parse().expect("chord");
+        assert!(
+            combo_inputs(&chord, layout, &KeysDown::current(&output))
+                .expect("Space")
+                .is_empty()
+        );
+        let other = "Ctrl+C".parse().expect("chord");
+        assert!(
+            !combo_inputs(&other, layout, &KeysDown::current(&output))
+                .expect("C")
+                .is_empty()
+        );
+        output.transition(Some(&held), None);
+        assert!(
+            !combo_inputs(&chord, layout, &KeysDown::current(&output))
+                .expect("Space")
+                .is_empty()
+        );
     }
 
     /// A hold leaves out the modifier the user holds and no other (#2417).
     #[test]
     fn modifiers_down_name_the_keys_a_hold_owns() {
         assert_eq!(
-            ModifiersDown(vec![VK_LCONTROL, VK_LWIN]).held_keys(),
+            KeysDown(vec![VK_LCONTROL, VK_LWIN]).held_keys(),
             [HeldKey::Control, HeldKey::Super]
         );
         assert_eq!(
-            ModifiersDown(vec![VK_LSHIFT, VK_LMENU]).held_keys(),
+            KeysDown(vec![VK_LSHIFT, VK_LMENU]).held_keys(),
             [HeldKey::Shift, HeldKey::Alt]
         );
-        assert!(ModifiersDown::default().held_keys().is_empty());
+        assert!(KeysDown::default().held_keys().is_empty());
     }
 
     #[test]
@@ -1015,7 +1047,7 @@ mod tests {
             Key::for_vk(vk, layout),
             modifiers,
             layout,
-            &ModifiersDown::default(),
+            &KeysDown::default(),
         );
         assert_eq!(
             edges(&inputs),
