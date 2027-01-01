@@ -245,6 +245,7 @@ integration constraints and verification entrypoints.
 
 | Task | Skill |
 |---|---|
+| adding an HID++ feature, function, or event, or exposing a device setting | [adding-hidpp-features](.agents/skills/adding-hidpp-features/SKILL.md) |
 | adding, changing, or moving a single-source-of-truth guard | [adding-ast-grep-guards](.agents/skills/adding-ast-grep-guards/SKILL.md) |
 | structural code search or rewrites | [ast-grep](.agents/skills/external/ast-grep/SKILL.md) |
 | GPUI implementation, components, state, lifecycle, or testing | [gpui-kit](.agents/skills/external/gpui-kit/SKILL.md) |
