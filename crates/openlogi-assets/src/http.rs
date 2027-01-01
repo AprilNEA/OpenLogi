@@ -292,12 +292,40 @@ pub fn safe_component_path(
         }
         let mut parsed = Path::new(part).components();
         match (parsed.next(), parsed.next()) {
-pub(crate) fn write_replace(dst: &Path, bytes: &[u8]) -> Result<(), AssetError> {
-    if let Some(parent) = dst.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|source| AssetError::WriteFile {
-            path: dst.to_owned(),
-            source,
-        })?;
+pub fn safe_component_path(
+    base: &Path,
+    component: &str,
+    label: &str,
+) -> Result<PathBuf, AssetError> {
+    let reject = || AssetError::UnsafeComponent {
+        label: label.to_owned(),
+        component: component.to_owned(),
+    };
+    // Reject backslashes on every platform so a Windows-style separator can
+    // never sneak through on a Unix host (or vice versa).
+    if component.is_empty() || component.contains('\\') {
+        return Err(reject());
+    }
+    // Each `/`-separated component must be a normal, non-empty path segment.
+    // This allows the nested layouts the asset registry uses (e.g.
+    // `images/device/side_hero.png`) while still rejecting traversal
+    // (`..`, `.`, absolute paths, empty segments).
+    let mut normalized = PathBuf::new();
+    for part in component.split('/') {
+        if part.is_empty() {
+            return Err(reject());
+        }
+        let mut parsed = Path::new(part).components();
+        match (parsed.next(), parsed.next()) {
+            (Some(Component::Normal(name)), None) => normalized.push(name),
+            _ => return Err(reject()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(reject());
+    }
+    Ok(base.join(normalized))
+}
     }
     write_atomic(dst, bytes, None).map_err(|source| AssetError::WriteFile {
         path: dst.to_owned(),
