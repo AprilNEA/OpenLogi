@@ -88,7 +88,7 @@ pub(crate) fn watch_frontmost_application_activations(
                         observe_frontmost_application(app.as_deref(), pool);
                     });
                     on_activation();
-                    crate::pointer::note_activity();
+                    crate::pointer::note_foreground_change();
                 }));
                 if result.is_err() {
                     error!("foreground-application activation callback panicked");

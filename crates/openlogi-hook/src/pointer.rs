@@ -66,13 +66,33 @@ thread_local! {
     static REGISTERED_WAITER: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Mouse input that may have changed the window under the pointer.
+///
 /// Runs on native input callbacks, so it never allocates or blocks: once the
 /// latch is set, each further event costs a clock read, one relaxed store and one
 /// relaxed load, and only the first event after a wait touches the waiter slot
 /// (with `try_lock`).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn note_activity() {
+    note_input(&LAST_INPUT, &ACTIVITY, Instant::now());
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn note_input(last: &LastInput, activity: &Activity, at: Instant) {
+    last.note(at);
+    activity.note();
+}
+
+/// Mouse input that cannot have changed the window under the pointer.
+#[cfg(target_os = "windows")]
+pub(crate) fn note_wheel() {
     LAST_INPUT.note(Instant::now());
+}
+
+/// The foreground window changed, which the keyboard can do too, so this is no
+/// mouse input.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn note_foreground_change() {
     ACTIVITY.note();
 }
 
@@ -281,6 +301,21 @@ mod tests {
         let second = first + Duration::from_millis(1_500);
         last.note(second);
         assert_eq!(last.get(), Some(second));
+    }
+
+    #[test]
+    fn only_mouse_input_moves_the_input_time() {
+        static LOCAL: Activity = Activity::new();
+        let last = LastInput::new();
+
+        LOCAL.note();
+        assert!(LOCAL.wait(Duration::ZERO), "a foreground change wakes");
+        assert_eq!(last.get(), None, "but it is no mouse input");
+
+        let at = *CLOCK_START + Duration::from_millis(5);
+        note_input(&last, &LOCAL, at);
+        assert!(LOCAL.wait(Duration::ZERO));
+        assert_eq!(last.get(), Some(at));
     }
 
     #[test]
