@@ -433,12 +433,10 @@ impl Actor {
 
     fn sent(&mut self, transfer_id: TransferId, sent: &Sent) {
         let Sent { report, missed } = sent;
-        if self
+        let ended = self
             .outgoing
-            .as_ref()
-            .is_some_and(|outgoing| outgoing.transfer_id == transfer_id)
-        {
-            self.outgoing = None;
+            .take_if(|outgoing| outgoing.transfer_id == transfer_id);
+        if let Some(outgoing) = ended {
             if let Some(follow_up) = &mut self.follow_up {
                 follow_up.sent(match report {
                     SendReport::Withdrawn
@@ -447,9 +445,12 @@ impl Actor {
                     }
                     _ => AttemptOutcome::Finished,
                 });
-                let devices = self.presence.devices();
-                for key in missed.iter().filter_map(|device| devices.key_of(device)) {
-                    follow_up.missed(key);
+                // Another peer's plan can have replaced the one of this transfer.
+                if follow_up.peer() == outgoing.peer {
+                    let devices = self.presence.devices();
+                    for key in missed.iter().filter_map(|device| devices.key_of(device)) {
+                        follow_up.missed(key);
+                    }
                 }
             }
             // A request can sample an already-empty state after its HID
