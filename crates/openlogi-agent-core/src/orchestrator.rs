@@ -139,6 +139,8 @@ pub struct Orchestrator {
     observable: Arc<ObservableState>,
     low_battery: LowBatteryWatch,
     live: LiveKeys,
+    /// See [`Self::live_keys_changed`].
+    live_changed: Arc<tokio::sync::Notify>,
     /// Read by the live-key watcher off this lock
     /// ([`Self::set_picture_revisions`]).
     picture_revisions: PictureRevisions,
@@ -188,6 +190,7 @@ impl Orchestrator {
             observable,
             low_battery: LowBatteryWatch::default(),
             live: LiveKeys::default(),
+            live_changed: Arc::default(),
             picture_revisions: PictureRevisions::default(),
         };
         orch.rebuild();

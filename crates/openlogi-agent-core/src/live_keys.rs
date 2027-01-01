@@ -2,10 +2,11 @@
 //! their sources.
 //!
 //! [`LiveKeys`] is the state, decided without I/O: which keys are due for a
-//! read, what they show, and what a press or a paging key does. The agent's
-//! watcher reads the due sources through a [`LiveReader`] ([`LiveSources::read`]
-//! off the async threads) and hands each value back as it arrives; the
-//! orchestrator draws them into the key faces.
+//! read, what they show, and what a press or a paging key does. Only the keys
+//! of the page in view are read. The agent's watcher reads the due sources
+//! through a [`LiveReader`] ([`LiveSources::read`] off the async threads) and
+//! hands each value back as it arrives; the orchestrator draws them into the
+//! key faces.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::config::{ConfigKey, KeySymbol, LiveKey, LiveSource};
 use openlogi_core::device::BatteryInfo;
 use tokio::sync::{Semaphore, mpsc};
-use tokio::task::AbortHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 /// How long a source command may run before its value is given up.
@@ -155,8 +156,31 @@ pub struct LiveReadDone {
     pub id: LiveKeyId,
     /// The read it answers.
     pub ticket: LiveReadTicket,
-    /// What the source read.
-    pub value: LiveValue,
+    /// What the source read. `None` when it was not read: its key left the
+    /// page in view while the read waited for a command slot.
+    pub value: Option<LiveValue>,
+}
+
+/// One configured live key, as [`LiveKeys::due`] takes it in.
+#[derive(Clone, Debug)]
+pub struct ConfiguredKey {
+    /// Which key.
+    pub id: LiveKeyId,
+    /// Its configuration.
+    pub key: LiveKey,
+    /// Whether its page is the one in view. Another page's key keeps its last
+    /// value and is not read.
+    pub in_view: bool,
+}
+
+/// An action a live key runs. Once what it did can be seen, the key is read
+/// again ([`LiveKeys::read_again`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveAction {
+    /// The key it acts for.
+    pub key: LiveKeyId,
+    /// What to run.
+    pub action: Action,
 }
 
 /// The active key and until when.
@@ -172,7 +196,7 @@ pub enum Paging {
     /// No live key of the device is active: turn the page.
     TurnPage,
     /// Run this action of the active key instead (`None`: it has none).
-    Adjust(Option<Action>),
+    Adjust(Option<LiveAction>),
 }
 
 /// One configured key's source and where its reads stand.
@@ -181,77 +205,96 @@ struct Tracked {
     /// The source the reads belong to. A different configured source starts
     /// the key over.
     source: LiveSource,
+    refresh: Duration,
+    in_view: bool,
     read: ReadState,
 }
 
 impl Tracked {
-    fn new(source: LiveSource) -> Self {
+    fn new(configured: &ConfiguredKey, now: Instant) -> Self {
         Self {
-            source,
-            read: ReadState::Due { value: None },
+            source: configured.key.source.clone(),
+            refresh: configured.key.refresh(),
+            in_view: configured.in_view,
+            read: ReadState::Waiting {
+                value: None,
+                next: NextRead::At(now),
+            },
+        }
+    }
+
+    /// When the key is to be read next. `None` while it is being read, and
+    /// while its page is not in view.
+    fn due_at(&self) -> Option<Instant> {
+        match &self.read {
+            ReadState::Waiting { next, .. } if self.in_view => Some(next.at(self.refresh)),
+            ReadState::Waiting { .. } | ReadState::Reading { .. } => None,
         }
     }
 }
 
-/// Where one key's reads stand, each phase carrying only what it may. The
-/// methods are the only writers: a key has at most one read in flight, so
-/// its values arrive in the order they were read, and a value is taken only
-/// from that read.
+/// Where one key's reads stand. The methods are the only writers: a key has at
+/// most one read in flight, so its values arrive in the order they were read,
+/// and a value is taken only from that read.
 #[derive(Debug)]
 enum ReadState {
-    /// Due at once: never read, or a paging step changed the value. Shows
-    /// `value`, the last one read, meanwhile.
-    Due { value: Option<LiveValue> },
+    /// Showing `value`, the last one read, until the `next` read.
+    Waiting {
+        value: Option<LiveValue>,
+        next: NextRead,
+    },
     /// A read in flight, still showing `value`.
     Reading {
         ticket: LiveReadTicket,
         value: Option<LiveValue>,
         next: NextRead,
     },
-    /// `value` was read by the read issued at `read_at`.
-    Ready { value: LiveValue, read_at: Instant },
 }
 
-/// When a key is read again once its read in flight answers.
+/// When a key is read next, or once its read in flight answers.
 #[derive(Clone, Copy, Debug)]
 enum NextRead {
-    /// Its refresh interval after the read was issued, at this instant.
-    After(Instant),
-    /// At once: a paging step changed the value while it was being read.
-    AtOnce,
+    /// Its refresh interval after the read issued at this instant.
+    IntervalAfter(Instant),
+    /// At this instant: it was never read, or an action changed the value.
+    At(Instant),
+}
+
+impl NextRead {
+    fn at(self, refresh: Duration) -> Instant {
+        match self {
+            Self::IntervalAfter(read_at) => read_at + refresh,
+            Self::At(at) => at,
+        }
+    }
 }
 
 impl ReadState {
     /// The value the key shows.
     fn value(&self) -> Option<&LiveValue> {
         match self {
-            Self::Due { value } | Self::Reading { value, .. } => value.as_ref(),
-            Self::Ready { value, .. } => Some(value),
-        }
-    }
-
-    /// Whether the key is due for a read at `now`, read every `refresh`.
-    fn is_due(&self, now: Instant, refresh: Duration) -> bool {
-        match self {
-            Self::Due { .. } => true,
-            Self::Reading { .. } => false,
-            Self::Ready { read_at, .. } => now.saturating_duration_since(*read_at) >= refresh,
+            Self::Waiting { value, .. } | Self::Reading { value, .. } => value.as_ref(),
         }
     }
 
     /// The read numbered `ticket` was issued at `now`.
     fn start(&mut self, ticket: LiveReadTicket, now: Instant) {
-        let value = self.take_value();
         *self = Self::Reading {
             ticket,
-            value,
-            next: NextRead::After(now),
+            value: self.take_value(),
+            next: NextRead::IntervalAfter(now),
         };
     }
 
-    /// The read numbered `ticket` answered `value`. `None` when it is not
-    /// the read in flight; else whether the value shown changed.
-    fn answer(&mut self, ticket: LiveReadTicket, value: LiveValue) -> Option<bool> {
+    /// The read numbered `ticket` ended at `now` with `read`. `None` when it
+    /// is not the read in flight; else whether the value shown changed. A read
+    /// that did not run leaves the value and is due again.
+    fn answer(
+        &mut self,
+        ticket: LiveReadTicket,
+        read: Option<LiveValue>,
+        now: Instant,
+    ) -> Option<bool> {
         let Self::Reading {
             ticket: reading,
             value: shown,
@@ -263,31 +306,30 @@ impl ReadState {
         if *reading != ticket {
             return None;
         }
-        let changed = shown.as_ref() != Some(&value);
-        *self = match *next {
-            NextRead::After(read_at) => Self::Ready { value, read_at },
-            NextRead::AtOnce => Self::Due { value: Some(value) },
+        let changed = read.is_some() && *shown != read;
+        let next = if read.is_some() {
+            *next
+        } else {
+            NextRead::At(now)
+        };
+        *self = Self::Waiting {
+            value: read.or_else(|| shown.take()),
+            next,
         };
         Some(changed)
     }
 
-    /// Read the key again as soon as it has no read in flight.
-    fn read_again(&mut self) {
+    /// Read the key at `now`, or as soon as its read in flight, which may have
+    /// seen the old value, answers.
+    fn read_again(&mut self, now: Instant) {
         match self {
-            Self::Due { .. } => {}
-            Self::Reading { next, .. } => *next = NextRead::AtOnce,
-            Self::Ready { .. } => {
-                *self = Self::Due {
-                    value: self.take_value(),
-                };
-            }
+            Self::Waiting { next, .. } | Self::Reading { next, .. } => *next = NextRead::At(now),
         }
     }
 
     fn take_value(&mut self) -> Option<LiveValue> {
-        match std::mem::replace(self, Self::Due { value: None }) {
-            Self::Due { value } | Self::Reading { value, .. } => value,
-            Self::Ready { value, .. } => Some(value),
+        match self {
+            Self::Waiting { value, .. } | Self::Reading { value, .. } => value.take(),
         }
     }
 }
@@ -302,60 +344,86 @@ pub struct LiveKeys {
 
 impl LiveKeys {
     /// The sources due for a read at `now` among `keys`, each with the
-    /// ticket its value must come back with. Forgets the keys no longer
-    /// configured, and starts over a key whose source changed: its old value
-    /// and any read of the old source in flight no longer count, and the new
-    /// source is read at once.
-    pub fn due<'a>(
+    /// ticket its value must come back with. Only a key in view is due, so
+    /// one whose page comes into view is read at once when its interval has
+    /// passed meanwhile. Forgets the keys no longer configured, and starts
+    /// over a key whose source changed: its old value and any read of the old
+    /// source in flight no longer count, and the new source is read at once.
+    pub fn due(
         &mut self,
-        keys: impl IntoIterator<Item = (LiveKeyId, &'a LiveKey)>,
+        keys: &[ConfiguredKey],
         now: Instant,
     ) -> Vec<(LiveKeyId, LiveSource, LiveReadTicket)> {
-        let keys: Vec<(LiveKeyId, &LiveKey)> = keys.into_iter().collect();
         self.keys
-            .retain(|id, _| keys.iter().any(|(configured, _)| configured == id));
+            .retain(|id, _| keys.iter().any(|configured| configured.id == *id));
         let mut due = Vec::new();
-        for (id, key) in keys {
+        for configured in keys {
+            let ConfiguredKey { id, key, in_view } = configured;
             let tracked = self
                 .keys
                 .entry(id.clone())
-                .or_insert_with(|| Tracked::new(key.source.clone()));
+                .or_insert_with(|| Tracked::new(configured, now));
             if tracked.source != key.source {
-                *tracked = Tracked::new(key.source.clone());
+                *tracked = Tracked::new(configured, now);
             }
-            if !tracked.read.is_due(now, key.refresh()) {
+            tracked.refresh = key.refresh();
+            tracked.in_view = *in_view;
+            if tracked.due_at().is_none_or(|at| at > now) {
                 continue;
             }
             let ticket = LiveReadTicket(self.next_ticket);
             self.next_ticket += 1;
             tracked.read.start(ticket, now);
-            due.push((id, key.source.clone(), ticket));
+            due.push((id.clone(), key.source.clone(), ticket));
         }
         due
     }
 
-    /// The reads whose values still count: each key's read in flight. Any
-    /// other read was issued for a key since removed, or for a source the key
-    /// no longer shows, and must not run ([`LiveReader::keep_only`]).
+    /// When [`Self::due`] or [`Self::expire`] next has something to do, as the
+    /// keys stood at the last [`Self::due`]. A key with a read in flight has
+    /// nothing until it answers.
     #[must_use]
-    pub fn reads_in_flight(&self) -> HashSet<LiveReadTicket> {
+    pub fn next_change(&self) -> Option<Instant> {
         self.keys
             .values()
+            .filter_map(Tracked::due_at)
+            .chain(self.active.as_ref().map(|active| active.until))
+            .min()
+    }
+
+    /// The reads still worth running: the read in flight of each key in view.
+    /// Any other read was issued for a key since removed, for a source the
+    /// key no longer shows, or for a page no longer in view
+    /// ([`LiveReader::keep_only`]).
+    #[must_use]
+    pub fn reads_in_view(&self) -> HashSet<LiveReadTicket> {
+        self.keys
+            .values()
+            .filter(|tracked| tracked.in_view)
             .filter_map(|tracked| match tracked.read {
                 ReadState::Reading { ticket, .. } => Some(ticket),
-                ReadState::Due { .. } | ReadState::Ready { .. } => None,
+                ReadState::Waiting { .. } => None,
             })
             .collect()
     }
 
-    /// Take in a finished read. A value whose ticket is not its key's read
-    /// in flight — the key was removed, or its source changed since — is
-    /// dropped. Answers whether anything shown changed.
-    pub fn set_value(&mut self, done: LiveReadDone) -> bool {
+    /// Take in a read that ended at `now`. A value whose ticket is not its
+    /// key's read in flight — the key was removed, or its source changed
+    /// since — is dropped. Answers whether anything shown changed.
+    pub fn set_value(&mut self, done: LiveReadDone, now: Instant) -> bool {
         self.keys
             .get_mut(&done.id)
-            .and_then(|tracked| tracked.read.answer(done.ticket, done.value))
+            .and_then(|tracked| tracked.read.answer(done.ticket, done.value, now))
             .unwrap_or(false)
+    }
+
+    /// What the key `id` ran has changed its value: read it at `now` instead
+    /// of waiting out its interval. A read in flight may have seen the old
+    /// value, so the key is then read once more when that answers.
+    pub fn read_again(&mut self, id: &LiveKeyId, now: Instant) {
+        if let Some(tracked) = self.keys.get_mut(id) {
+            tracked.read.read_again(now);
+        }
     }
 
     /// End an active key whose time is up. Answers whether it ended.
@@ -367,17 +435,18 @@ impl LiveKeys {
     /// is the active one. Answers the action to run (its `on_press`, on
     /// activation only). A key whose time is up is no longer active, so its
     /// press activates it again.
-    pub fn press(&mut self, id: LiveKeyId, key: &LiveKey, now: Instant) -> Option<Action> {
+    pub fn press(&mut self, id: LiveKeyId, key: &LiveKey, now: Instant) -> Option<LiveAction> {
         self.expire(now);
         if self.active.as_ref().is_some_and(|active| active.id == id) {
             self.active = None;
             return None;
         }
         self.active = Some(Active {
-            id,
+            id: id.clone(),
             until: now + key.timeout(),
         });
         key.effective_on_press()
+            .map(|action| LiveAction { key: id, action })
     }
 
     /// A paging key of `device` at `now`: while one of its live keys is
@@ -399,16 +468,15 @@ impl LiveKeys {
             return Paging::TurnPage;
         };
         active.until = now + key.timeout();
-        // A step changes the value: read it again as soon as the key has no
-        // read in flight.
-        if let Some(tracked) = self.keys.get_mut(&active.id) {
-            tracked.read.read_again();
-        }
-        Paging::Adjust(if increment {
+        let action = if increment {
             key.effective_increment()
         } else {
             key.effective_decrement()
-        })
+        };
+        Paging::Adjust(action.map(|action| LiveAction {
+            key: active.id.clone(),
+            action,
+        }))
     }
 
     /// What the key `id` shows, when read.
@@ -428,15 +496,18 @@ impl LiveKeys {
 /// ([`LiveRead::is_instant`]) never wait for one of these.
 const MAX_COMMAND_READS: usize = 4;
 
+/// A read withdrawn before its command ran ([`LiveReader::keep_only`]).
+struct Withdrawn;
+
 /// Reads due sources off the async threads and hands back each value as soon
 /// as it is read, without waiting for unrelated sources: a command at its
 /// time limit delays no other key.
 pub struct LiveReader<R> {
     read: Arc<R>,
     commands: Arc<Semaphore>,
-    /// Every read started and not yet answered, to drop one whose value no
-    /// longer counts ([`Self::keep_only`]).
-    started: HashMap<LiveReadTicket, AbortHandle>,
+    /// Every read started and not yet answered, each with what withdraws it
+    /// while it waits for a command slot ([`Self::keep_only`]).
+    started: HashMap<LiveReadTicket, CancellationToken>,
     done_tx: mpsc::UnboundedSender<LiveReadDone>,
     done_rx: mpsc::UnboundedReceiver<LiveReadDone>,
 }
@@ -466,42 +537,48 @@ where
             let reader = Arc::clone(&self.read);
             let done = self.done_tx.clone();
             let ticket = read.ticket;
-            let task = tokio::spawn(async move {
-                let permit = match commands {
-                    Some(commands) => commands.acquire_owned().await.ok(),
-                    None => None,
-                };
+            let withdrawn = CancellationToken::new();
+            self.started.insert(ticket, withdrawn.clone());
+            tokio::spawn(async move {
                 let id = read.id.clone();
-                // The command holds its slot until it exits, even when its
-                // read is dropped meanwhile: a dropped read frees no slot
-                // early, so no more than the limit ever run.
-                let value = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    reader(&read)
-                })
-                .await
-                .unwrap_or_else(|_| LiveValue::unavailable());
+                let permit = match commands {
+                    Some(commands) => tokio::select! {
+                        biased;
+                        () = withdrawn.cancelled() => Err(Withdrawn),
+                        permit = commands.acquire_owned() => Ok(permit.ok()),
+                    },
+                    None => Ok(None),
+                };
+                let value = match permit {
+                    Ok(permit) => Some(
+                        tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            reader(&read)
+                        })
+                        .await
+                        .unwrap_or_else(|_| LiveValue::unavailable()),
+                    ),
+                    Err(Withdrawn) => None,
+                };
                 // The receiver lives in the reader: a failed send means the
                 // reader was dropped, and the watcher with it.
                 if done.send(LiveReadDone { id, ticket, value }).is_err() {
                     debug!("live-key reader gone — read value dropped");
                 }
             });
-            self.started.insert(ticket, task.abort_handle());
         }
     }
 
-    /// Drop every started read not in `current` ([`LiveKeys::reads_in_flight`]):
-    /// one still waiting for a command slot never runs its command, and one
-    /// already running is not answered.
+    /// Withdraw every started read not in `current`
+    /// ([`LiveKeys::reads_in_view`]) that still waits for a command slot: its
+    /// command never runs, and it answers without a value. One already
+    /// running ends as usual.
     pub fn keep_only(&mut self, current: &HashSet<LiveReadTicket>) {
-        self.started.retain(|ticket, task| {
-            let keep = current.contains(ticket);
-            if !keep {
-                task.abort();
+        for (ticket, withdrawn) in &self.started {
+            if !current.contains(ticket) {
+                withdrawn.cancel();
             }
-            keep
-        });
+        }
     }
 
     /// The next finished read. Never ends: the reader holds a sender itself.
@@ -800,6 +877,23 @@ mod tests {
         assert_eq!(parse_output(&long).label.chars().count(), MAX_VALUE_CHARS);
     }
 
+    /// `key` as `id`, on the page in view.
+    fn in_view(id: &LiveKeyId, key: &LiveKey) -> ConfiguredKey {
+        ConfiguredKey {
+            id: id.clone(),
+            key: key.clone(),
+            in_view: true,
+        }
+    }
+
+    /// `key` as `id`, on a page not in view.
+    fn out_of_view(id: &LiveKeyId, key: &LiveKey) -> ConfiguredKey {
+        ConfiguredKey {
+            in_view: false,
+            ..in_view(id, key)
+        }
+    }
+
     /// The one read `due` issued for `key`, answered with `label`.
     fn answer(due: &[(LiveKeyId, LiveSource, LiveReadTicket)], label: &str) -> LiveReadDone {
         let [(id, _, ticket)] = due else {
@@ -808,29 +902,41 @@ mod tests {
         LiveReadDone {
             id: id.clone(),
             ticket: *ticket,
-            value: LiveValue::text(label),
+            value: Some(LiveValue::text(label)),
         }
     }
 
+    /// A key is due exactly one interval after its last read was issued, and
+    /// `next_change` names that instant, so the watcher neither polls for it
+    /// nor misses it by a hair and waits a whole tick more.
     #[test]
     fn keys_are_read_when_due_and_forgotten_when_removed() {
+        const HAIR: Duration = Duration::from_micros(1);
         let mut keys = LiveKeys::default();
         let clock = LiveKey::new(LiveSource::Clock);
+        let key = id(GridKey::Middle);
+        let configured = [in_view(&key, &clock)];
         let t = Instant::now();
-        let first = keys.due([(id(GridKey::Middle), &clock)], t);
+        let first = keys.due(&configured, t);
         assert_eq!(first.len(), 1);
-        assert!(keys.set_value(answer(&first, "09:00")));
-        assert!(
-            keys.due([(id(GridKey::Middle), &clock)], t).is_empty(),
+        assert_eq!(keys.next_change(), None, "nothing until the read answers");
+        assert!(keys.set_value(answer(&first, "09:00"), t));
+        let next = t + clock.refresh();
+        assert_eq!(keys.next_change(), Some(next));
+        assert_eq!(
+            keys.due(&configured, t + clock.refresh().saturating_sub(HAIR)),
+            vec![],
             "not yet"
         );
-        let second = keys.due([(id(GridKey::Middle), &clock)], t + clock.refresh());
+        assert_eq!(keys.next_change(), Some(next), "asking early moves nothing");
+        let second = keys.due(&configured, next);
         assert!(
-            !keys.set_value(answer(&second, "09:00")),
+            !keys.set_value(answer(&second, "09:00"), next),
             "the same value changes nothing shown"
         );
-        keys.due(std::iter::empty(), t);
-        assert_eq!(keys.value(&id(GridKey::Middle)), None);
+        keys.due(&[], next);
+        assert_eq!(keys.value(&key), None);
+        assert_eq!(keys.next_change(), None);
     }
 
     /// A key is never read twice at once: a slow read that outlasts the
@@ -838,20 +944,20 @@ mod tests {
     #[test]
     fn a_key_with_a_read_in_flight_is_not_read_again() {
         let mut keys = LiveKeys::default();
-        let clock = LiveKey::new(LiveSource::Clock);
+        let configured = [in_view(
+            &id(GridKey::Middle),
+            &LiveKey::new(LiveSource::Clock),
+        )];
         let t = Instant::now();
-        let first = keys.due([(id(GridKey::Middle), &clock)], t);
-        assert!(
-            keys.due([(id(GridKey::Middle), &clock)], t + clock.refresh() * 3)
-                .is_empty(),
+        let late = t + configured[0].key.refresh() * 3;
+        let first = keys.due(&configured, t);
+        assert_eq!(
+            keys.due(&configured, late),
+            vec![],
             "the first read has not answered"
         );
-        keys.set_value(answer(&first, "09:00"));
-        assert_eq!(
-            keys.due([(id(GridKey::Middle), &clock)], t + clock.refresh() * 3)
-                .len(),
-            1
-        );
+        keys.set_value(answer(&first, "09:00"), late);
+        assert_eq!(keys.due(&configured, late).len(), 1);
     }
 
     /// A read of the source a key showed before its configuration changed
@@ -866,52 +972,89 @@ mod tests {
         new.refresh_secs = 3600;
         let t = Instant::now();
 
-        let old_read = keys.due([(key.clone(), &old)], t);
+        let old_read = keys.due(&[in_view(&key, &old)], t);
         // The command changes while the old read is still running.
-        let new_read = keys.due([(key.clone(), &new)], t + Duration::from_secs(1));
+        let changed = t + Duration::from_secs(1);
+        let new_read = keys.due(&[in_view(&key, &new)], changed);
         assert_eq!(new_read.len(), 1, "the new source is read at once");
         assert!(
-            !keys.set_value(answer(&old_read, "old")),
+            !keys.set_value(answer(&old_read, "old"), changed),
             "the previous source's value is dropped"
         );
         assert_eq!(keys.value(&key), None);
-        assert!(keys.set_value(answer(&new_read, "new")));
+        assert!(keys.set_value(answer(&new_read, "new"), changed));
         assert_eq!(keys.value(&key), Some(&LiveValue::text("new")));
         // A value read before the change does not come back afterwards
         // either.
-        assert!(!keys.set_value(answer(&old_read, "old")));
+        assert!(!keys.set_value(answer(&old_read, "old"), changed));
         assert_eq!(keys.value(&key), Some(&LiveValue::text("new")));
     }
 
-    /// A paging step while the key is being read does not start a second
-    /// read; the key is read again as soon as the first one answers, not a
-    /// refresh interval later.
+    /// Once its action has ended, a key is read at once, not a refresh
+    /// interval later. A read in flight by then may have seen the old value,
+    /// so it is not trusted for the next hour: the key is read once more when
+    /// that read answers, and never twice at a time.
     #[test]
-    fn a_step_during_a_read_reads_again_once_it_answers() {
+    fn an_action_that_ended_has_its_key_read_again() {
         let mut keys = LiveKeys::default();
-        let mut volume = LiveKey::new(LiveSource::Volume);
-        volume.refresh_secs = 3600;
-        let lookup = |_: &ButtonId| Some(LiveKey::new(LiveSource::Volume));
+        let mut toggle = LiveKey::new(LiveSource::Command("state".into()));
+        toggle.refresh_secs = 3600;
         let key = id(GridKey::Middle);
+        let configured = [in_view(&key, &toggle)];
         let t = Instant::now();
-        let first = keys.due([(key.clone(), &volume)], t);
-        keys.press(key.clone(), &volume, t);
+        let after = |ms| t + Duration::from_millis(ms);
+        let first = keys.due(&configured, t);
+        keys.set_value(answer(&first, "off"), t);
 
-        assert!(matches!(
-            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
-            Paging::Adjust(_)
-        ));
-        assert!(
-            keys.due([(key.clone(), &volume)], t).is_empty(),
+        keys.read_again(&key, after(100));
+        assert_eq!(keys.next_change(), Some(after(100)));
+        let second = keys.due(&configured, after(100));
+        assert_eq!(second.len(), 1, "read at once, not an hour later");
+
+        keys.read_again(&key, after(200));
+        assert_eq!(
+            keys.due(&configured, after(200)),
+            vec![],
             "no second read while the first is in flight"
         );
-        assert!(keys.set_value(answer(&first, "40%")));
+        keys.set_value(answer(&second, "off"), after(300));
+        let third = keys.due(&configured, after(300));
+        assert!(keys.set_value(answer(&third, "on"), after(400)));
+        assert_eq!(keys.value(&key), Some(&LiveValue::text("on")));
         assert_eq!(
-            keys.due([(key.clone(), &volume)], t).len(),
-            1,
-            "read again at once, not an hour later"
+            keys.next_change(),
+            Some(after(300) + toggle.refresh()),
+            "then its interval applies again"
         );
-        assert_eq!(keys.value(&key), Some(&LiveValue::text("40%")));
+    }
+
+    /// A key on a page not in view is never read and keeps the value it had.
+    /// Once its page is back, it is read at once when its interval has passed
+    /// meanwhile, and not before: turning pages reads a source no more often
+    /// than its interval allows.
+    #[test]
+    fn only_keys_in_view_are_read() {
+        let mut keys = LiveKeys::default();
+        let clock = LiveKey::new(LiveSource::Clock);
+        let key = id(GridKey::Middle);
+        let (shown, hidden) = ([in_view(&key, &clock)], [out_of_view(&key, &clock)]);
+        let t = Instant::now();
+        assert_eq!(keys.due(&hidden, t), vec![]);
+        assert_eq!(keys.next_change(), None, "nothing to wake up for");
+
+        let first = keys.due(&shown, t);
+        assert!(keys.set_value(answer(&first, "09:00"), t));
+        let next = t + clock.refresh();
+        assert_eq!(keys.due(&hidden, next), vec![]);
+        assert_eq!(keys.next_change(), None);
+        assert_eq!(keys.value(&key), Some(&LiveValue::text("09:00")));
+
+        assert_eq!(
+            keys.due(&shown, t + Duration::from_secs(1)),
+            vec![],
+            "its interval has not passed"
+        );
+        assert_eq!(keys.due(&shown, next).len(), 1);
     }
 
     /// Once its time is up, an active key no longer takes the paging keys —
@@ -932,12 +1075,11 @@ mod tests {
             Paging::TurnPage
         );
         assert!(!keys.is_active(&key), "the paging key did not renew it");
-        assert_eq!(
-            keys.press(key.clone(), &volume, late + volume.timeout() * 2),
-            None,
+        keys.press(key.clone(), &volume, late + volume.timeout() * 2);
+        assert!(
+            keys.is_active(&key),
             "a press after its time is up activates it again"
         );
-        assert!(keys.is_active(&key));
     }
 
     /// A command at its time limit delays no other key: the clock's value
@@ -977,15 +1119,18 @@ mod tests {
             .expect("the clock waited for the commands")
             .expect("the reader never ends");
         assert_eq!(first.ticket, LiveReadTicket(99));
-        assert_eq!(first.value, LiveValue::text("09:00"));
+        assert_eq!(first.value, Some(LiveValue::text("09:00")));
     }
 
-    /// A key disabled while its read waits for a command slot never runs
-    /// its command: the first four commands hold every slot until the fifth
-    /// key is gone, and once they free them nothing else starts. Every wait
-    /// is bounded, so a reader that never answers fails instead of hanging.
+    /// A key whose page is turned away while its read waits for a command slot
+    /// never runs its command, so it holds up no key now in view: the first
+    /// four commands hold every slot until the fifth key is out of view, and
+    /// once they free them nothing else starts. The values of the commands
+    /// already running still count, and the withdrawn read is made up for
+    /// when its page is back. Every wait is bounded, so a reader that never
+    /// answers fails instead of hanging.
     #[tokio::test]
-    async fn disabled_live_key_never_starts_queued_command() {
+    async fn a_key_out_of_view_never_starts_its_queued_command() {
         use std::sync::{Condvar, Mutex};
 
         const WAIT: Duration = Duration::from_secs(5);
@@ -1003,15 +1148,18 @@ mod tests {
                 LiveValue::text("done")
             })
         };
-        let configured: Vec<(LiveKeyId, LiveKey)> = GridKey::ALL
+        let mut configured: Vec<ConfiguredKey> = GridKey::ALL
             .into_iter()
             .take(MAX_COMMAND_READS + 1)
-            .map(|key| (id(key), LiveKey::new(LiveSource::Command("wait".into()))))
+            .map(|key| {
+                let wait = LiveKey::new(LiveSource::Command("wait".into()));
+                in_view(&id(key), &wait)
+            })
             .collect();
         let mut keys = LiveKeys::default();
         let now = Instant::now();
         let reads = keys
-            .due(configured.iter().map(|(id, key)| (id.clone(), key)), now)
+            .due(&configured, now)
             .into_iter()
             .map(|(id, source, ticket)| LiveRead {
                 id,
@@ -1029,16 +1177,20 @@ mod tests {
         .await
         .expect("the first commands never started");
 
-        let (waiting, _) = configured
-            .iter()
-            .find(|(id, _)| !started.lock().unwrap().contains(id))
+        let waiting = configured
+            .iter_mut()
+            .find(|key| !started.lock().unwrap().contains(&key.id))
             .expect("one key waits for a slot");
-        let enabled = configured.iter().filter(|(id, _)| id != waiting);
-        assert!(
-            keys.due(enabled.map(|(id, key)| (id.clone(), key)), now)
-                .is_empty()
-        );
-        reader.keep_only(&keys.reads_in_flight());
+        waiting.in_view = false;
+        let waiting = waiting.id.clone();
+        assert_eq!(keys.due(&configured, now), vec![]);
+        reader.keep_only(&keys.reads_in_view());
+        let withdrawn = tokio::time::timeout(WAIT, reader.next())
+            .await
+            .expect("the withdrawn read never answered")
+            .expect("the reader never ends");
+        assert_eq!((&withdrawn.id, &withdrawn.value), (&waiting, &None));
+        assert!(!keys.set_value(withdrawn, now));
 
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
@@ -1047,14 +1199,23 @@ mod tests {
                 .await
                 .expect("a running command never answered")
                 .expect("the reader never ends");
-            assert_ne!(&done.id, waiting);
+            assert_eq!(done.value, Some(LiveValue::text("done")));
+            assert!(keys.set_value(done, now));
         }
         // Freed slots would start a queued command at once; give it the time.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
-            !started.lock().unwrap().contains(waiting),
-            "the disabled key's command started after it was disabled"
+            !started.lock().unwrap().contains(&waiting),
+            "the command started after its key was out of view"
         );
+        for key in &mut configured {
+            key.in_view = true;
+        }
+        let due = keys.due(&configured, now);
+        let [(id, ..)] = due.as_slice() else {
+            panic!("only the withdrawn read is due again: {due:?}");
+        };
+        assert_eq!(*id, waiting);
     }
 
     #[test]
@@ -1070,14 +1231,25 @@ mod tests {
             keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
             Paging::TurnPage
         );
+        let runs = |action| {
+            Some(LiveAction {
+                key: key.clone(),
+                action,
+            })
+        };
         assert_eq!(
             keys.press(key.clone(), &volume, t),
-            Some(Action::MuteVolume)
+            runs(Action::MuteVolume)
+        );
+        assert_eq!(
+            keys.next_change(),
+            Some(t + volume.timeout()),
+            "the watcher ends it on time"
         );
         assert!(keys.is_active(&key));
         assert_eq!(
             keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
-            Paging::Adjust(Some(Action::VolumeUp))
+            Paging::Adjust(runs(Action::VolumeUp))
         );
         assert_eq!(
             keys.paging(&ConfigKey::legacy_model("other"), false, lookup, t),

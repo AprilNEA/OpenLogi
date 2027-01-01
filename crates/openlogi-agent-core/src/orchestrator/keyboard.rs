@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use openlogi_core::app::AppContext;
 use openlogi_core::binding::{
-    Action, ActionRingIcon, Binding, ButtonId, GridKey, GridSlot, KeypadPage, ModeKey, Rotary,
+    ActionRingIcon, Binding, ButtonId, GridKey, GridSlot, KeypadPage, ModeKey, Rotary,
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::color::Rgb;
@@ -18,7 +18,7 @@ use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
 
-use crate::live_keys::{LiveGlyph, LiveValue, Paging};
+use crate::live_keys::{LiveAction, LiveGlyph, LiveValue, Paging};
 use crate::runtime::PageTurn;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, KeyPicture, StyledFace};
 use crate::watchers::keyboard::KeyboardSpec;
@@ -157,7 +157,7 @@ impl Orchestrator {
         &mut self,
         device_key: Option<&ConfigKey>,
         turn: PageTurn,
-    ) -> Option<Action> {
+    ) -> Option<LiveAction> {
         let Some(key) = device_key else {
             debug!("keypad page turn without a device — ignored");
             return None;
@@ -195,6 +195,7 @@ impl Orchestrator {
         info!(%key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
+        self.live_changed.notify_one();
     }
 
     /// Only a device whose panel the registry describes qualifies; no kind
@@ -361,7 +362,7 @@ fn live_face(
 }
 
 /// A control is diverted whenever it is stored at all, even as
-/// [`Action::None`] (which means
+/// [`openlogi_core::binding::Action::None`] (which means
 /// "suppress this key," not "leave native"):
 /// `button_bindings_for` seeds no default for a [`ButtonId::Control`], so
 /// presence here is always an explicit user choice (#1747). A keypad grid key

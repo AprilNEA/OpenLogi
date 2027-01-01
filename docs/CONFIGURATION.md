@@ -615,11 +615,18 @@ The keypad's LCD keys have four more per-device settings:
   `key_faces` entry names any live value: its `symbol` replaces that icon, its
   `label` stands under the value in place of the device's name, and
   `icon = false` hides the icon. A clock shows the time alone.
-  The command runs through the same shell as `RunShellCommand`, at most every
-  `refresh_secs` (1–3600) and for at most five seconds; a command still
-  running is not started again, at most four commands run at once, and a slow
-  one delays no other key. Changing a key's source drops the old source's
-  value and reads the new one at once. Pressing the key runs
+  A key is read every `refresh_secs` (1–3600) while its page is in view. A key
+  on another page is not read and keeps its last value; turning to its page
+  reads it at once when `refresh_secs` have passed meanwhile, and shows the
+  last value until the read ends. The command runs through the same shell as
+  `RunShellCommand`, for at most five seconds; a command still running is not
+  started again, at most four commands run at once, and a slow one delays no
+  other key. Changing a key's source drops the old source's value and reads
+  the new one within a second. What `on_press`, `decrement` or `increment`
+  changed is read without waiting for `refresh_secs`: as soon as a shell
+  command, AppleScript or workflow has ended, and 0.3 seconds after any other
+  action, which does not report its end. A change that shows up later still
+  appears with the next regular read. Pressing the key runs
   `on_press` and makes it active for `timeout_secs` (2–300, default 10):
   meanwhile the two keys under the grid run `decrement` and `increment`
   (the volume keys for a volume source) instead of turning the page. A second

@@ -3,22 +3,26 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
-use openlogi_core::binding::{Action, ButtonId};
-use openlogi_core::config::{ConfigKey, LiveKey, LiveSource, PictureRevisions};
+use openlogi_core::binding::ButtonId;
+use openlogi_core::config::{ConfigKey, LiveSource, PictureRevisions};
 use openlogi_core::device::BatteryInfo;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::key_display_for;
+use tokio::sync::Notify;
 
-use crate::live_keys::{LiveKeyId, LiveRead, LiveReadDone, LiveReadTicket};
+use crate::live_keys::{
+    ConfiguredKey, LiveAction, LiveKeyId, LiveRead, LiveReadDone, LiveReadTicket,
+};
 
 use super::publish::publish_arc_if_changed;
 use super::{AgentDevice, Orchestrator};
 
 impl Orchestrator {
     /// The live keys of the online, enabled devices with a key display.
-    fn configured_live_keys(&self) -> Vec<(LiveKeyId, LiveKey)> {
+    fn configured_live_keys(&self) -> Vec<ConfiguredKey> {
         self.devices
             .iter()
             .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
@@ -28,12 +32,18 @@ impl Orchestrator {
                     .is_some_and(|route| key_display_for(route).is_some())
             })
             .flat_map(|dev| {
+                let page = self.keypad_page(&dev.config_key);
                 self.config
                     .device(&dev.config_key)
                     .live_keys
                     .iter()
-                    .filter(|(slot, _)| slot.grid_slot().is_some())
-                    .map(|(slot, key)| ((dev.config_key.clone(), *slot), key.clone()))
+                    .filter_map(move |(slot, key)| {
+                        Some(ConfiguredKey {
+                            in_view: slot.grid_slot()?.page == page,
+                            id: (dev.config_key.clone(), *slot),
+                            key: key.clone(),
+                        })
+                    })
             })
             .collect()
     }
@@ -41,10 +51,9 @@ impl Orchestrator {
     /// The live-key sources due for a read at `now`, with what each needs.
     pub fn live_key_reads(&mut self, now: Instant) -> Vec<LiveRead> {
         let keys = self.configured_live_keys();
-        let due = self
-            .live
-            .due(keys.iter().map(|(id, key)| (id.clone(), key)), now);
-        due.into_iter()
+        self.live
+            .due(&keys, now)
+            .into_iter()
             .map(|(id, source, ticket)| {
                 let battery = match &source {
                     LiveSource::Battery(device) => live_battery(&self.devices, device),
@@ -60,24 +69,46 @@ impl Orchestrator {
             .collect()
     }
 
-    /// The live-key reads whose values still count, for the watcher to drop
-    /// the rest before their commands run.
+    /// The live-key reads still worth running, for the watcher to withdraw the
+    /// rest before their commands run.
     #[must_use]
-    pub fn live_reads_in_flight(&self) -> HashSet<LiveReadTicket> {
-        self.live.reads_in_flight()
+    pub fn live_reads_in_view(&self) -> HashSet<LiveReadTicket> {
+        self.live.reads_in_view()
     }
 
-    /// Take in one finished live-key read and repaint when what it shows
-    /// changed. A read the key's configuration has moved past is dropped.
-    pub fn set_live_value(&mut self, done: LiveReadDone) {
-        if self.live.set_value(done) {
+    /// When the live keys next need [`Self::live_key_reads`] or
+    /// [`Self::expire_live_keys`], unless [`Self::live_keys_changed`] says
+    /// earlier.
+    #[must_use]
+    pub fn next_live_change(&self) -> Option<Instant> {
+        self.live.next_change()
+    }
+
+    /// Notified when a live key became due other than by time: its page came
+    /// into view, or its action ended.
+    #[must_use]
+    pub fn live_keys_changed(&self) -> Arc<Notify> {
+        Arc::clone(&self.live_changed)
+    }
+
+    /// Take in one live-key read that ended at `now` and repaint when what it
+    /// shows changed. A read the key's configuration has moved past is
+    /// dropped.
+    pub fn set_live_value(&mut self, done: LiveReadDone, now: Instant) {
+        if self.live.set_value(done, now) {
             self.publish_device_runtime();
         }
     }
 
+    /// What the live key `id` ran can be seen from `now` on: read it at once
+    /// instead of after its interval.
+    pub fn read_live_key_again(&mut self, id: &LiveKeyId, now: Instant) {
+        self.live.read_again(id, now);
+        self.live_changed.notify_one();
+    }
+
     /// End an active live key whose time is up at `now`, and repaint it
-    /// without its frame. Runs on every watcher tick, whatever reads are in
-    /// flight.
+    /// without its frame, whatever reads are in flight.
     pub fn expire_live_keys(&mut self, now: Instant) {
         if self.live.expire(now) {
             self.publish_device_runtime();
@@ -130,7 +161,7 @@ impl Orchestrator {
         device_key: Option<&ConfigKey>,
         slot: ButtonId,
         now: Instant,
-    ) -> Option<Action> {
+    ) -> Option<LiveAction> {
         let key = device_key?.to_owned();
         let live = self.config.device(&key).live_keys.get(&slot)?.clone();
         let action = self.live.press((key, slot), &live, now);

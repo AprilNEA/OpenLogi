@@ -2299,6 +2299,7 @@ fn page_turns_need_pages_and_a_removed_page_falls_back_to_the_first() {
 /// then adjust it instead of turning the page, and a second press ends it.
 #[test]
 fn a_live_key_takes_over_the_page_keys_while_active() {
+    use crate::live_keys::LiveAction;
     use crate::runtime::PageTurn;
     use openlogi_core::binding::{GridSlot, KeypadPage};
     use openlogi_core::config::{LiveKey, LiveSource};
@@ -2313,19 +2314,25 @@ fn a_live_key_takes_over_the_page_keys_while_active() {
     config.edit_device(pad, |device| device.live_keys.insert(slot, volume));
     let mut orch = orchestrator(config);
     let now = std::time::Instant::now();
+    let runs = |action| {
+        Some(LiveAction {
+            key: (pad.clone(), slot),
+            action,
+        })
+    };
 
     assert_eq!(orch.turn_keypad_page(Some(pad), PageTurn::Next), None);
     assert_eq!(
         orch.press_live_key(Some(pad), slot, now),
-        Some(Action::MuteVolume)
+        runs(Action::MuteVolume)
     );
     assert_eq!(
         orch.turn_keypad_page(Some(pad), PageTurn::Next),
-        Some(Action::VolumeUp)
+        runs(Action::VolumeUp)
     );
     assert_eq!(
         orch.turn_keypad_page(Some(pad), PageTurn::Previous),
-        Some(Action::VolumeDown)
+        runs(Action::VolumeDown)
     );
     assert_eq!(orch.press_live_key(Some(pad), slot, now), None);
     assert_eq!(orch.turn_keypad_page(Some(pad), PageTurn::Next), None);
@@ -2399,13 +2406,15 @@ fn a_live_battery_key_names_its_device() {
         status: BatteryStatus::Discharging,
     });
     orch.devices = vec![wired_keypad("keypad", true), shown];
-    for read in orch.live_key_reads(std::time::Instant::now()) {
-        let value = LiveSources::default().read(&read);
-        orch.set_live_value(LiveReadDone {
+    let now = std::time::Instant::now();
+    for read in orch.live_key_reads(now) {
+        let value = Some(LiveSources::default().read(&read));
+        let done = LiveReadDone {
             id: read.id,
             ticket: read.ticket,
             value,
-        });
+        };
+        orch.set_live_value(done, now);
     }
     let face = |orch: &Orchestrator| -> StyledFace {
         let specs = orch.key_display_specs_for();
