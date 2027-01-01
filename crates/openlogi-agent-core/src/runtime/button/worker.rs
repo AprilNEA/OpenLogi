@@ -1,23 +1,38 @@
 //! The button runtime's worker thread: draining commands and inputs, settling long presses, and emitting the events the owner subscribed to.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Instant;
 
 use super::{
-    ActivePress, ButtonCommand, ButtonInput, ButtonRuntimeEvent, ButtonState, CancelReason,
-    EVENT_QUEUE_CAPACITY, EndReason, PressBehavior, PressToken, ShutdownRequest,
+    ActivePress, ButtonCommand, ButtonInput, ButtonRuntimeEvent, ButtonSource, ButtonState,
+    CancelReason, EVENT_QUEUE_CAPACITY, EndReason, PressBehavior, PressToken, SharedGenerations,
+    ShutdownRequest,
 };
 use crate::runtime::receive_command;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ObservedGenerations {
+    global: u64,
+    selective: u64,
+}
+
+impl ObservedGenerations {
+    fn from_shared(shared: &SharedGenerations) -> Self {
+        Self {
+            global: shared.global(),
+            selective: shared.selective_version(),
+        }
+    }
+}
 
 pub(super) fn run_worker(
     events: &mpsc::Receiver<ButtonCommand>,
     shutdown: &mpsc::Receiver<ShutdownRequest>,
-    shared_generation: &AtomicU64,
+    shared: &SharedGenerations,
     emit: &mut impl FnMut(ButtonRuntimeEvent),
 ) {
     let mut state = ButtonState::default();
-    let mut generation = shared_generation.load(Ordering::Acquire);
+    let mut observed = ObservedGenerations::from_shared(shared);
     loop {
         if finish_shutdown_if_requested(shutdown, &mut state, emit) {
             return;
@@ -30,8 +45,8 @@ pub(super) fn run_worker(
                 if settle_due_long_presses(
                     events,
                     shutdown,
-                    shared_generation,
-                    &mut generation,
+                    shared,
+                    &mut observed,
                     &mut state,
                     None,
                     emit,
@@ -45,13 +60,13 @@ pub(super) fn run_worker(
                 return;
             }
         };
-        synchronize_generation(&mut state, shared_generation, &mut generation, emit);
+        synchronize_generation(&mut state, shared, &mut observed, emit);
         if state.has_due_long_press(Instant::now()) {
             if settle_due_long_presses(
                 events,
                 shutdown,
-                shared_generation,
-                &mut generation,
+                shared,
+                &mut observed,
                 &mut state,
                 Some(command),
                 emit,
@@ -60,12 +75,12 @@ pub(super) fn run_worker(
             }
             continue;
         }
-        process_command(&mut state, command, generation, emit);
+        process_command(&mut state, command, shared, observed, emit);
         if settle_due_long_presses(
             events,
             shutdown,
-            shared_generation,
-            &mut generation,
+            shared,
+            &mut observed,
             &mut state,
             None,
             emit,
@@ -78,14 +93,17 @@ pub(super) fn run_worker(
 fn process_command(
     state: &mut ButtonState,
     command: ButtonCommand,
-    generation: u64,
+    shared: &SharedGenerations,
+    observed: ObservedGenerations,
     emit: &mut impl FnMut(ButtonRuntimeEvent),
 ) {
     match command {
         ButtonCommand::Input {
             generation: input_generation,
             input,
-        } if input_generation == generation => process_input(state, input, emit),
+        } if input_generation == observed.global && shared.input_is_current(&input) => {
+            process_input(state, input, emit);
+        }
         ButtonCommand::Input { .. } | ButtonCommand::Wake => {}
         ButtonCommand::CancelStalePress(token) => {
             if let Some(press) = state.cancel_press(&token) {
@@ -96,6 +114,9 @@ fn process_command(
             }
         }
         ButtonCommand::CancelSource(source) => {
+            if let ButtonSource::Hidpp(session) = &source {
+                shared.clear_session(session);
+            }
             emit_canceled(
                 state.cancel_source(&source),
                 CancelReason::SourceEnded,
@@ -132,8 +153,8 @@ fn process_command(
 pub(super) fn settle_due_long_presses(
     events: &mpsc::Receiver<ButtonCommand>,
     shutdown: &mpsc::Receiver<ShutdownRequest>,
-    shared_generation: &AtomicU64,
-    generation: &mut u64,
+    shared: &SharedGenerations,
+    observed: &mut ObservedGenerations,
     state: &mut ButtonState,
     mut first_command: Option<ButtonCommand>,
     emit: &mut impl FnMut(ButtonRuntimeEvent),
@@ -143,11 +164,11 @@ pub(super) fn settle_due_long_presses(
     }
     // An event handler may have blocked while another thread invalidated
     // this generation. Observe that transition before any overdue timer.
-    synchronize_generation(state, shared_generation, generation, emit);
+    synchronize_generation(state, shared, observed, emit);
     let due_presses = state.due_long_presses(Instant::now());
     if due_presses.is_empty() {
         if let Some(command) = first_command {
-            process_command(state, command, *generation, emit);
+            process_command(state, command, shared, *observed, emit);
         }
         return false;
     }
@@ -162,7 +183,7 @@ pub(super) fn settle_due_long_presses(
         {
             return true;
         }
-        synchronize_generation(state, shared_generation, generation, &mut |event| {
+        synchronize_generation(state, shared, observed, &mut |event| {
             deferred.push(event);
         });
         let command = match first_command.take().map_or_else(|| events.try_recv(), Ok) {
@@ -178,14 +199,14 @@ pub(super) fn settle_due_long_presses(
                 return true;
             }
         };
-        process_command(state, command, *generation, &mut |event| {
+        process_command(state, command, shared, *observed, &mut |event| {
             deferred.push(event);
         });
     }
     if finish_deferred_shutdown_if_requested(shutdown, state, &due_presses, &mut deferred, emit) {
         return true;
     }
-    synchronize_generation(state, shared_generation, generation, &mut |event| {
+    synchronize_generation(state, shared, observed, &mut |event| {
         deferred.push(event);
     });
     emit_selected_long_presses(state, &due_presses, Instant::now(), &mut |event| {
@@ -247,14 +268,22 @@ fn finish_shutdown_if_requested(
 
 fn synchronize_generation(
     state: &mut ButtonState,
-    shared_generation: &AtomicU64,
-    generation: &mut u64,
+    shared: &SharedGenerations,
+    observed: &mut ObservedGenerations,
     emit: &mut impl FnMut(ButtonRuntimeEvent),
 ) {
-    let current = shared_generation.load(Ordering::Acquire);
-    if current != *generation {
+    let global = shared.global();
+    if global != observed.global {
         emit_canceled(state.cancel_all(), CancelReason::Invalidated, emit);
-        *generation = current;
+        observed.global = global;
+        observed.selective = shared.selective_version();
+        return;
+    }
+    let selective = shared.selective_version();
+    if selective != observed.selective {
+        let canceled = shared.cancel_stale_controls(state);
+        emit_canceled(canceled, CancelReason::Invalidated, emit);
+        observed.selective = selective;
     }
 }
 
@@ -273,7 +302,9 @@ pub(super) fn process_input(
             }
             emit(ButtonRuntimeEvent::Started(press));
         }
-        ButtonInput::Up { key, released_at } => {
+        ButtonInput::Up {
+            key, released_at, ..
+        } => {
             if let Some(mut press) = state.release(&key) {
                 if let Some(action) = press.fire_long(released_at) {
                     emit(ButtonRuntimeEvent::Triggered {

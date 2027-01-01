@@ -6,11 +6,10 @@
 //! worker is the sole owner of active presses and emits balanced lifecycle
 //! events carrying a unique [`PressToken`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, PoisonError, RwLock, mpsc};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -145,6 +144,172 @@ impl PressKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PressId(u64);
 
+/// Per-control selective invalidation epochs, kept separate from the global
+/// generation so profile switches can cancel only changed buttons immediately
+/// without disturbing unrelated holds (#2835).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct ControlGeneration {
+    device: u64,
+    session: u64,
+}
+
+#[derive(Default)]
+struct ControlEpochs {
+    hook: HashMap<ButtonId, u64>,
+    device: HashMap<(ConfigKey, ButtonId), u64>,
+    session: HashMap<(CaptureEpoch, ButtonId), u64>,
+}
+
+impl ControlEpochs {
+    fn for_key(&self, key: &PressKey) -> ControlGeneration {
+        let PressControl::Button(button) = key.control else {
+            return ControlGeneration::default();
+        };
+        match &key.source {
+            ButtonSource::OsHook(..) => ControlGeneration {
+                device: self.hook.get(&button).copied().unwrap_or(0),
+                session: 0,
+            },
+            ButtonSource::Hidpp(session) => ControlGeneration {
+                device: self
+                    .device
+                    .get(&(session.device_key().clone(), button))
+                    .copied()
+                    .unwrap_or(0),
+                session: self
+                    .session
+                    .get(&(session.epoch(), button))
+                    .copied()
+                    .unwrap_or(0),
+            },
+        }
+    }
+}
+
+/// Shared global and per-control generations.
+///
+/// Writers update `controls` before incrementing `selective_version` with
+/// `Release`; readers check `selective_version` with `Acquire` before taking a
+/// read lock, so the common path stays lock-free and selective invalidations
+/// become visible synchronously to `is_current`, `try_press`, and the worker's
+/// long-press settlement.
+#[derive(Default)]
+struct SharedGenerations {
+    global: AtomicU64,
+    selective_version: AtomicU64,
+    controls: RwLock<ControlEpochs>,
+}
+
+impl SharedGenerations {
+    fn global(&self) -> u64 {
+        self.global.load(Ordering::Acquire)
+    }
+
+    fn selective_version(&self) -> u64 {
+        self.selective_version.load(Ordering::Acquire)
+    }
+
+    fn control_for(&self, key: &PressKey) -> ControlGeneration {
+        if self.selective_version.load(Ordering::Acquire) == 0 {
+            return ControlGeneration::default();
+        }
+        self.controls
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .for_key(key)
+    }
+
+    fn snapshot_for(&self, key: &PressKey) -> (u64, ControlGeneration) {
+        (self.global(), self.control_for(key))
+    }
+
+    fn is_token_current(&self, token: &PressToken) -> bool {
+        token.generation == self.global()
+            && token.control_generation == self.control_for(&token.key)
+    }
+
+    fn input_is_current(&self, input: &ButtonInput) -> bool {
+        match input {
+            ButtonInput::Down(press) | ButtonInput::Pulse(press) => {
+                press.token.control_generation == self.control_for(&press.token.key)
+            }
+            ButtonInput::Up {
+                key,
+                control_generation,
+                ..
+            } => *control_generation == self.control_for(key),
+            ButtonInput::TriggerWhilePressed { token, .. }
+            | ButtonInput::HoldUsedWhilePressed { token } => {
+                token.control_generation == self.control_for(&token.key)
+            }
+        }
+    }
+
+    fn invalidate_all(&self) {
+        self.global.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn invalidate_app_switch(&self, invalidation: &AppSwitchInvalidation) {
+        if invalidation.is_empty() {
+            return;
+        }
+        let mut epochs = self
+            .controls
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for &button in &invalidation.hook_buttons {
+            *epochs.hook.entry(button).or_insert(0) += 1;
+        }
+        for (device_key, buttons) in &invalidation.device_buttons {
+            for &button in buttons {
+                *epochs
+                    .device
+                    .entry((device_key.clone(), button))
+                    .or_insert(0) += 1;
+            }
+        }
+        drop(epochs);
+        self.selective_version.fetch_add(1, Ordering::Release);
+    }
+
+    fn invalidate_hidpp_buttons(&self, session: &HidppSessionId, buttons: &BTreeSet<ButtonId>) {
+        if buttons.is_empty() {
+            return;
+        }
+        let mut epochs = self
+            .controls
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for &button in buttons {
+            *epochs.session.entry((session.epoch(), button)).or_insert(0) += 1;
+        }
+        drop(epochs);
+        self.selective_version.fetch_add(1, Ordering::Release);
+    }
+
+    fn cancel_stale_controls(&self, state: &mut ButtonState) -> Vec<ActivePress> {
+        let epochs = self.controls.read().unwrap_or_else(PoisonError::into_inner);
+        state
+            .active
+            .extract_if(|key, press| epochs.for_key(key) != press.token.control_generation)
+            .map(|(_, press)| press)
+            .collect()
+    }
+
+    fn clear_session(&self, session: &HidppSessionId) {
+        if self.selective_version.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut epochs = self
+            .controls
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        epochs
+            .session
+            .retain(|(epoch, _), _| *epoch != session.epoch());
+    }
+}
+
 /// Capability used to run a gesture action only while its originating press
 /// remains active. Future timers and repeat workers can use the same token to
 /// reject work scheduled by a superseded press.
@@ -153,6 +318,7 @@ pub(crate) struct PressToken {
     id: PressId,
     key: PressKey,
     generation: u64,
+    control_generation: ControlGeneration,
 }
 
 #[cfg(test)]
@@ -162,6 +328,7 @@ impl PressToken {
             id: PressId(id),
             key: PressKey::new(ButtonSource::current_hook(), button),
             generation: 0,
+            control_generation: ControlGeneration::default(),
         }
     }
 }
@@ -333,10 +500,62 @@ pub(crate) enum ButtonRuntimeEvent {
 /// Inputs cannot represent `Up + action` or a source-authored `Cancel`.
 enum ButtonInput {
     Down(ActivePress),
-    Up { key: PressKey, released_at: Instant },
+    Up {
+        key: PressKey,
+        released_at: Instant,
+        control_generation: ControlGeneration,
+    },
     Pulse(ActivePress),
-    TriggerWhilePressed { token: PressToken, action: Action },
-    HoldUsedWhilePressed { token: PressToken },
+    TriggerWhilePressed {
+        token: PressToken,
+        action: Action,
+    },
+    HoldUsedWhilePressed {
+        token: PressToken,
+    },
+}
+
+/// Controls whose effective binding changed when the foreground application
+/// switched, so active presses on those buttons can be canceled without
+/// interrupting unrelated holds (such as a gesture button that shares the same
+/// binding across both profiles, #2835).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AppSwitchInvalidation {
+    hook_buttons: BTreeSet<ButtonId>,
+    device_buttons: BTreeMap<ConfigKey, BTreeSet<ButtonId>>,
+}
+
+impl AppSwitchInvalidation {
+    pub(crate) fn new(
+        hook_buttons: BTreeSet<ButtonId>,
+        mut device_buttons: BTreeMap<ConfigKey, BTreeSet<ButtonId>>,
+    ) -> Self {
+        device_buttons.retain(|_, buttons| !buttons.is_empty());
+        Self {
+            hook_buttons,
+            device_buttons,
+        }
+    }
+
+    /// Whether no button binding changed for any source.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.hook_buttons.is_empty() && self.device_buttons.is_empty()
+    }
+
+    /// Whether an OS-hook press of `button` must be canceled.
+    #[must_use]
+    pub fn cancels_hook(&self, button: ButtonId) -> bool {
+        self.hook_buttons.contains(&button)
+    }
+
+    /// Whether a HID++ press of `button` on `device_key` must be canceled.
+    #[must_use]
+    pub fn cancels_device(&self, device_key: &ConfigKey, button: ButtonId) -> bool {
+        self.device_buttons
+            .get(device_key)
+            .is_some_and(|buttons| buttons.contains(&button))
+    }
 }
 
 enum ButtonCommand {
@@ -489,7 +708,7 @@ impl ButtonState {
 #[derive(Clone)]
 pub(crate) struct ButtonInputHandle {
     events: mpsc::SyncSender<ButtonCommand>,
-    generation: Arc<AtomicU64>,
+    generations: Arc<SharedGenerations>,
     accepting: Arc<AtomicBool>,
     next_press: Arc<AtomicU64>,
 }
@@ -589,12 +808,11 @@ impl ButtonInputHandle {
     }
 
     pub(crate) fn try_trigger_while_pressed(&self, token: &PressToken, action: &Action) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
-        if token.generation != generation {
+        if !self.generations.is_token_current(token) {
             return false;
         }
         self.try_input(
-            generation,
+            token.generation,
             ButtonInput::TriggerWhilePressed {
                 token: token.clone(),
                 action: action.clone(),
@@ -605,16 +823,15 @@ impl ButtonInputHandle {
     /// A binding, profile or capture-owner change since the press ends its
     /// generation.
     pub(crate) fn is_current(&self, token: &PressToken) -> bool {
-        token.generation == self.generation.load(Ordering::Acquire)
+        self.generations.is_token_current(token)
     }
 
     pub(crate) fn try_hold_used_while_pressed(&self, token: &PressToken) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
-        if token.generation != generation {
+        if !self.generations.is_token_current(token) {
             return false;
         }
         self.try_input(
-            generation,
+            token.generation,
             ButtonInput::HoldUsedWhilePressed {
                 token: token.clone(),
             },
@@ -631,6 +848,26 @@ impl ButtonInputHandle {
         )));
     }
 
+    pub(crate) fn cancel_hidpp_buttons(
+        &self,
+        session: &HidppSessionId,
+        buttons: &BTreeSet<ButtonId>,
+    ) {
+        if buttons.is_empty() {
+            return;
+        }
+        self.generations.invalidate_hidpp_buttons(session, buttons);
+        self.wake();
+    }
+
+    pub(crate) fn cancel_app_switch(&self, invalidation: &AppSwitchInvalidation) {
+        if invalidation.is_empty() {
+            return;
+        }
+        self.generations.invalidate_app_switch(invalidation);
+        self.wake();
+    }
+
     pub(crate) fn cancel_hidpp_g_keys(&self, session: &HidppSessionId) {
         self.try_command(ButtonCommand::CancelGKeys(ButtonSource::Hidpp(
             session.clone(),
@@ -638,7 +875,7 @@ impl ButtonInputHandle {
     }
 
     pub(crate) fn invalidate_all(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.generations.invalidate_all();
         self.wake();
     }
 
@@ -655,19 +892,20 @@ impl ButtonInputHandle {
         target: ActionDispatchTarget,
         input: fn(ActivePress) -> ButtonInput,
     ) -> Option<PressToken> {
-        let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(key, behavior, generation, target);
+        let (generation, control_generation) = self.generations.snapshot_for(&key);
+        let press = self.new_press(key, behavior, generation, control_generation, target);
         let token = press.token.clone();
         self.try_input(generation, input(press)).then_some(token)
     }
 
     fn try_up(&self, key: PressKey) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
+        let (generation, control_generation) = self.generations.snapshot_for(&key);
         self.try_input(
             generation,
             ButtonInput::Up {
                 key,
                 released_at: Instant::now(),
+                control_generation,
             },
         )
     }
@@ -677,6 +915,7 @@ impl ButtonInputHandle {
         key: PressKey,
         behavior: PressBehavior,
         generation: u64,
+        control_generation: ControlGeneration,
         target: ActionDispatchTarget,
     ) -> ActivePress {
         let id = PressId(self.next_press.fetch_add(1, Ordering::Relaxed));
@@ -685,6 +924,7 @@ impl ButtonInputHandle {
                 id,
                 key,
                 generation,
+                control_generation,
             },
             behavior,
             target,
@@ -737,16 +977,16 @@ impl ButtonRuntimeOwner {
     ) -> io::Result<Self> {
         let (events, event_rx) = mpsc::sync_channel(EVENT_QUEUE_CAPACITY);
         let (shutdown, shutdown_rx) = mpsc::channel();
-        let generation = Arc::new(AtomicU64::new(0));
+        let generations = Arc::new(SharedGenerations::default());
         let input = ButtonInputHandle {
             events,
-            generation: Arc::clone(&generation),
+            generations: Arc::clone(&generations),
             accepting: Arc::new(AtomicBool::new(true)),
             next_press: Arc::new(AtomicU64::new(1)),
         };
         let worker = thread::Builder::new()
             .name("openlogi-buttons".into())
-            .spawn(move || run_worker(&event_rx, &shutdown_rx, &generation, &mut on_event))?;
+            .spawn(move || run_worker(&event_rx, &shutdown_rx, &generations, &mut on_event))?;
         Ok(Self {
             input,
             shutdown,

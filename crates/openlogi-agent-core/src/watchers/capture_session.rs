@@ -268,6 +268,29 @@ impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop: Clone>
         let _ = stop.send(stop_command);
         ReconcileAction::Retiring
     }
+
+    /// Like [`Self::reconcile_with`], returning the replaced dispatch plan when
+    /// the target stayed equal and only the dispatch plan changed, without
+    /// cloning on the hot path when nothing changed.
+    pub(super) fn reconcile_replacing(
+        &mut self,
+        wanted: Option<(&Target, &Dispatch)>,
+        stop_for_change: impl FnOnce(&Target, Option<&Target>) -> Stop,
+    ) -> Option<Dispatch> {
+        if !self.is_active() {
+            return None;
+        }
+        if let Some((target, dispatch)) = wanted
+            && self.target == *target
+        {
+            if self.dispatch == *dispatch {
+                return None;
+            }
+            return Some(std::mem::replace(&mut self.dispatch, dispatch.clone()));
+        }
+        let _ = self.reconcile_with(wanted, stop_for_change);
+        None
+    }
 }
 
 #[cfg(test)]

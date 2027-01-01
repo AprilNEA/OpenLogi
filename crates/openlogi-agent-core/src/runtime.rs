@@ -10,7 +10,7 @@ pub mod hook;
 mod pointer;
 pub mod scroll;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, mpsc};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_core::hid::HostSlot;
 use tracing::{debug, info, warn};
 
+pub use self::button::AppSwitchInvalidation;
 use self::button::{
     ButtonInputHandle, ButtonRuntimeEvent, ButtonRuntimeOwner, EndReason, PressControl,
 };
@@ -949,8 +950,23 @@ impl ActionDispatcher {
         self.buttons.cancel_hidpp_session(session);
     }
 
+    pub(crate) fn cancel_hidpp_buttons(
+        &self,
+        session: &HidppSessionId,
+        buttons: &BTreeSet<ButtonId>,
+    ) {
+        self.buttons.cancel_hidpp_buttons(session, buttons);
+    }
+
     pub(crate) fn cancel_hidpp_g_keys(&self, session: &HidppSessionId) {
         self.buttons.cancel_hidpp_g_keys(session);
+    }
+
+    /// Cancels only the active button presses whose effective binding changed
+    /// across a foreground application switch, keeping unrelated holds (such as
+    /// gesture swipes crossing Spaces) alive (#2835).
+    pub fn cancel_app_switch_buttons(&self, invalidation: &AppSwitchInvalidation) {
+        self.buttons.cancel_app_switch(invalidation);
     }
 
     /// Events already queued under the old generation are ignored even if they

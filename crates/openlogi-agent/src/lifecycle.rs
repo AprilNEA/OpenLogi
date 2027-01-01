@@ -571,12 +571,13 @@ impl Running {
         }
     }
 
-    /// Cancels button lifecycles whose bindings were resolved against the previous
-    /// app profile.
+    /// Cancels button lifecycles whose bindings changed across the foreground
+    /// app switch, leaving holds on unchanged buttons intact (#2835).
     async fn apply_foreground(&self, app: ForegroundUpdate) {
-        if self.orchestrator.lock().await.set_current_app(app) {
-            self.inputs.dispatcher.cancel_all_buttons();
-        }
+        let invalidation = self.orchestrator.lock().await.set_current_app(app);
+        self.inputs
+            .dispatcher
+            .cancel_app_switch_buttons(&invalidation);
     }
 
     /// While the ring is showing, the pointer is over the ring's own floating

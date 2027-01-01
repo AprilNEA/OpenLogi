@@ -302,3 +302,210 @@ async fn a_drag_hold_starts_by_the_dpi_the_mouse_took() {
     scroll.shutdown();
     actions.shutdown();
 }
+
+struct TrackingDrag(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl super::held::PlayingDrag for TrackingDrag {
+    fn moved(&mut self, _: f64, _: f64, _: Instant) {}
+
+    fn release(self: Box<Self>, _: Instant) -> Option<Box<dyn super::held::RunningGlide>> {
+        None
+    }
+
+    fn cancel(self: Box<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct TrackingDrags {
+    canceled: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl super::held::DragOutput for TrackingDrags {
+    fn begin(
+        &self,
+        _: openlogi_core::binding::HeldDrag,
+        _: f64,
+        _: f64,
+        _: Instant,
+    ) -> Option<Box<dyn super::held::PlayingDrag>> {
+        Some(Box::new(TrackingDrag(self.canceled.clone())))
+    }
+}
+
+fn drag_test_fixture(
+    key: &ConfigKey,
+    unit: &str,
+) -> (
+    crate::runtime::ActionRuntime,
+    crate::runtime::scroll::ScrollRuntime,
+    std::sync::Arc<TrackingDrags>,
+    InputDispatcher,
+    DispatchPlan,
+) {
+    use openlogi_core::binding::{DragHoldBinding, GestureDirection, HeldDrag, WheelHoldBinding};
+    use openlogi_hid::DeviceRoute;
+
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "AA01".into(),
+        slot: 1,
+    };
+    let (requests, _received) = tokio::sync::mpsc::unbounded_channel();
+    let actions = crate::runtime::ActionRuntime::new(
+        std::sync::Arc::default(),
+        std::sync::Arc::default(),
+        crate::test_support::device_access(),
+        requests,
+    )
+    .unwrap();
+    let scroll = crate::runtime::scroll::ScrollRuntime::spawn(std::sync::Arc::new(
+        crate::runtime::scroll::ScrollPreferences::new(
+            false,
+            openlogi_core::config::VerticalScrollSensitivity::default(),
+        ),
+    ))
+    .unwrap();
+    let drags = std::sync::Arc::new(TrackingDrags::default());
+    let mut outputs = GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        SharedHookMaps::default(),
+    );
+    outputs.drags = drags.clone();
+    let dispatcher = InputDispatcher::new(outputs);
+
+    let mut base_plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse(unit).unwrap(),
+            config_key: key,
+            route,
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    base_plan.gesture_bindings.insert(
+        ButtonId::GestureButton,
+        [(GestureDirection::Right, Action::NextDesktop)].into(),
+    );
+    base_plan.bindings.insert(
+        ButtonId::Back,
+        Binding::DragHold(DragHoldBinding::new(
+            Action::BrowserBack,
+            HeldDrag::ThreeFingerSwipe,
+        )),
+    );
+    base_plan.bindings.insert(
+        ButtonId::Forward,
+        Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::BrowserForward)),
+    );
+
+    (actions, scroll, drags, dispatcher, base_plan)
+}
+
+#[tokio::test]
+async fn reconcile_dispatch_cancels_active_drag_when_rebound_to_single_or_gesture() {
+    use openlogi_core::binding::GestureDirection;
+
+    let key = ConfigKey::legacy_model("mouse-a");
+    let (mut actions, mut scroll, drags, mut dispatcher, base_plan) =
+        drag_test_fixture(&key, "unit:00000002");
+    let session = HidppSessionId::with_epoch(&key, 31);
+
+    dispatcher.dispatch(
+        &session,
+        &base_plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    let gesture_token = dispatcher
+        .held_token(&session, ButtonId::GestureButton)
+        .expect("gesture held");
+
+    let mut single_plan = base_plan.clone();
+    single_plan
+        .bindings
+        .insert(ButtonId::Back, Binding::Single(Action::Undo));
+
+    let mut gesture_plan = base_plan.clone();
+    gesture_plan.bindings.remove(&ButtonId::Back);
+    gesture_plan.side_gesture_bindings.insert(
+        ButtonId::Back,
+        [(GestureDirection::Left, Action::PreviousDesktop)].into(),
+    );
+
+    for (expected_cancels, next_plan) in [(1, single_plan), (2, gesture_plan)] {
+        dispatcher.dispatch(
+            &session,
+            &base_plan,
+            CapturedInput::ButtonDown(ButtonId::Back),
+        );
+        dispatcher.dispatch(
+            &session,
+            &base_plan,
+            CapturedInput::Motion {
+                button: ButtonId::Back,
+                dx: 20,
+                dy: 0,
+                at: Instant::now(),
+            },
+        );
+        let drag_token = dispatcher
+            .held_token(&session, ButtonId::Back)
+            .expect("drag held");
+
+        dispatcher.reconcile_dispatch(&session, &base_plan, &next_plan);
+        assert_eq!(
+            drags.canceled.load(std::sync::atomic::Ordering::SeqCst),
+            expected_cancels,
+            "PlayingDrag must be canceled when DragHold is rebound"
+        );
+        assert!(!dispatcher.holds_gesture_press(&session, ButtonId::Back));
+        assert!(!actions.dispatcher().press_is_current(&drag_token));
+        assert!(dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
+        assert!(actions.dispatcher().press_is_current(&gesture_token));
+    }
+
+    scroll.shutdown();
+    actions.shutdown();
+}
+
+#[tokio::test]
+async fn reconcile_dispatch_cancels_wheel_hold_when_invert_wheel_changes() {
+    let key = ConfigKey::legacy_model("mouse-a");
+    let (mut actions, mut scroll, _drags, mut dispatcher, base_plan) =
+        drag_test_fixture(&key, "unit:00000003");
+    let session = HidppSessionId::with_epoch(&key, 32);
+
+    dispatcher.dispatch(
+        &session,
+        &base_plan,
+        CapturedInput::ButtonDown(ButtonId::GestureButton),
+    );
+    dispatcher.dispatch(
+        &session,
+        &base_plan,
+        CapturedInput::ButtonDown(ButtonId::Forward),
+    );
+    let gesture_token = dispatcher
+        .held_token(&session, ButtonId::GestureButton)
+        .expect("gesture held");
+    let wheel_token = dispatcher
+        .held_token(&session, ButtonId::Forward)
+        .expect("wheel hold held");
+
+    let mut inverted_plan = base_plan.clone();
+    inverted_plan.invert_wheel = !base_plan.invert_wheel;
+    dispatcher.reconcile_dispatch(&session, &base_plan, &inverted_plan);
+
+    assert!(!dispatcher.holds_gesture_press(&session, ButtonId::Forward));
+    assert!(!actions.dispatcher().press_is_current(&wheel_token));
+    assert!(dispatcher.holds_gesture_press(&session, ButtonId::GestureButton));
+    assert!(actions.dispatcher().press_is_current(&gesture_token));
+
+    scroll.shutdown();
+    actions.shutdown();
+}
