@@ -47,7 +47,7 @@ description = "Lightweight, local-first alternative to Logitech Options+ for HID
 hidpp = { package = "openlogi-hidpp", path = "crates/openlogi-hidpp", version = "0.9.1" }
 openlogi-device-registry = { path = "crates/openlogi-device-registry", version = "0.9.1" }
 openlogi-fixture = { path = "crates/openlogi-fixture", version = "0.9.1" }
-async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.2" }
+async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.3" }
 interprocess = { version = "2", features = ["tokio"] }
 # 0.38 is a hard floor: earlier releases hard-depend on opentelemetry 0.30 (not
 # feature-gated — google/tarpc#564), which drags the vulnerable
