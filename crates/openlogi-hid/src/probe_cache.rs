@@ -3,7 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use atomic_write_file::AtomicWriteFile;
+use openlogi_core::fs::write_atomic;
 use tracing::warn;
 
 use openlogi_device::inventory::persist::{ProbeCacheError, ProbeCacheSnapshot, ProbeCacheStore};
@@ -51,9 +51,7 @@ impl ProbeCacheStore for FileProbeCacheStore {
         })
     }
 
-    /// [`AtomicWriteFile`], so a crash mid-write can't leave a torn file — and so
-    /// the replace works on Windows, where a plain rename onto an existing file
-    /// fails.
+    /// Through [`write_atomic`], so a crash mid-write can't leave a torn file.
     fn save(&self, snapshot: &ProbeCacheSnapshot) -> Result<(), ProbeCacheError> {
         self.write(snapshot)
             .map_err(|e| ProbeCacheError::new(format!("{}: {e}", self.path.display())))
@@ -66,9 +64,7 @@ impl FileProbeCacheStore {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut out = AtomicWriteFile::open(&self.path)?;
-        io::Write::write_all(&mut out, &json)?;
-        out.commit()
+        write_atomic(&self.path, &json, None)
     }
 }
 
