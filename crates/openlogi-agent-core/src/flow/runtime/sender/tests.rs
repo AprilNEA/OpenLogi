@@ -136,6 +136,33 @@ fn start_following(
     stopped: bool,
     follows: Option<Validity>,
 ) -> Run {
+    let transfer = Transfer {
+        id: transfer_id,
+        devices: vec![mouse(), keyboard_identity()],
+        delay,
+        stopped,
+        follows,
+    };
+    start_transfer(pair, transfer)
+}
+
+struct Transfer {
+    id: u64,
+    devices: Vec<proto::DeviceIdentity>,
+    /// How long each write takes.
+    delay: Duration,
+    stopped: bool,
+    follows: Option<Validity>,
+}
+
+fn start_transfer(pair: &Pair, transfer: Transfer) -> Run {
+    let Transfer {
+        id,
+        devices,
+        delay,
+        stopped,
+        follows,
+    } = transfer;
     let started = Arc::new(AtomicUsize::new(0));
     let (result, result_rx) = oneshot::channel();
     let (stop, stop_rx) = watch::channel(stopped);
@@ -163,9 +190,12 @@ fn start_following(
     entry.velocity.get_or_insert_default().x = -1.0;
     let negotiation = Negotiation {
         connection: Arc::clone(&pair.sender),
-        transfer_id: crate::flow::handoff::TransferId::new(transfer_id).unwrap(),
+        transfer_id: crate::flow::handoff::TransferId::new(id).unwrap(),
         entry,
-        switches: vec![(mouse(), switch()), (keyboard_identity(), switch())],
+        switches: devices
+            .into_iter()
+            .map(|device| (device, switch()))
+            .collect(),
         result: result_rx,
         follows,
         clipboard: ClipboardSync::default(),
@@ -326,6 +356,30 @@ async fn a_modifier_that_stays_down_does_not_keep_the_keyboard() {
 
     let ended = report(run.report, &run.started).await;
     assert_eq!(ended, (SendReport::Finished(arrived(18)), 2));
+}
+
+/// A keyboard and a numpad wait for the same key, and the first write is slow.
+#[tokio::test]
+async fn a_slow_write_after_the_wait_leaves_time_for_the_next_device() {
+    let pair = pair().await;
+    let numpad = proto::DeviceIdentity {
+        category: proto::DeviceCategory::Keyboard.into(),
+        ..unit_identity(0x0c)
+    };
+    let transfer = Transfer {
+        id: 20,
+        devices: vec![keyboard_identity(), numpad],
+        delay: Duration::from_millis(150),
+        stopped: false,
+        follows: None,
+    };
+    let run = start_transfer(&pair, transfer);
+    run.control.store(true, Ordering::SeqCst);
+    answer(&pair.peer, |request| accept(request.transfer_id, 3_000)).await;
+    run.result.send(arrived(20)).expect("the sender waits");
+
+    let ended = report(run.report, &run.started).await;
+    assert_eq!(ended, (SendReport::Finished(arrived(20)), 2));
 }
 
 #[tokio::test]

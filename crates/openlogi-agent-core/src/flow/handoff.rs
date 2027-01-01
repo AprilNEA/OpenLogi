@@ -49,9 +49,9 @@ pub(crate) const ARM_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const LATE_ARRIVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_ARM_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const NETWORK_SLACK: Duration = Duration::from_secs(2);
-/// What a wait leaves of the write window, so the write it held back can still
-/// start.
-const LAST_WRITE_LEAD: Duration = Duration::from_millis(100);
+/// What a wait leaves of the write window for each device that is not written
+/// yet, so that one slow write does not cost the next device its turn.
+const WRITE_SHARE: Duration = Duration::from_millis(250);
 /// Finished incoming transfers are remembered for retransmissions.
 const COMPLETED_LIMIT: usize = 64;
 
@@ -459,9 +459,11 @@ impl SwitchSchedule {
         now < self.write_deadline
     }
 
-    /// How long a device may wait for the user before its write.
-    pub(crate) fn wait_until(&self) -> Instant {
-        self.write_deadline - LAST_WRITE_LEAD
+    /// How long a device may wait for the user before its write, when `unwritten`
+    /// devices are left with it.
+    pub(crate) fn wait_until(&self, unwritten: usize) -> Instant {
+        let shares = u32::try_from(unwritten).unwrap_or(u32::MAX);
+        self.write_deadline - WRITE_SHARE.saturating_mul(shares)
     }
 
     pub(crate) const fn give_up(&self) -> Instant {
