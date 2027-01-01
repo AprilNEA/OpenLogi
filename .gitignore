@@ -42,11 +42,7 @@ __pycache__/
 .worktrees/
 
 # Claude Code worktrees, transcripts, local settings — per-developer state.
-# Claude Code loads rules and skills only from here, so track one symlink for
-# each; the files live in .agents/.
-/.claude/*
-!/.claude/rules
-!/.claude/skills
+/.claude/
 
 # No Node project is tracked. This keeps an old install of the removed
 # release-notes script out of `git status`.

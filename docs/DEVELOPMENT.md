@@ -285,55 +285,17 @@ client-specific copy. Crate-specific contracts stay in each crate's `AGENTS.md`.
 No rule generator or install step is required.
 
 The root [AGENTS.md](../AGENTS.md) holds global instructions and the rule index.
-Claude Code 2.1.277 and later reads it and each crate's `AGENTS.md` directly, but
-loads rules and skills only from `.claude/`. Two tracked symlinks cover those:
-`.claude/rules` points to `../.agents/rules`, whose `paths` metadata Claude Code
-uses for conditional loading, and `.claude/skills` points to `../.agents/skills`.
-Put a personal skill in `.agents/skills/<name>/`; Git ignores it there.
+No client loads `.agents/rules/` by itself, so agents must follow the index. Keep
+the index as ordinary Markdown links: importing every rule from the root would
+load unrelated guidance into the context. Put a personal skill in
+`.agents/skills/<name>/`; Git ignores it there.
 
-By default, Claude Code ignores `AGENTS.md` when the working directory or a
-directory above it has a `CLAUDE.md` or `CLAUDE.local.md`. To keep a personal
+Claude Code 2.1.277 and later reads the root and crate `AGENTS.md` files directly.
+It does not discover `.agents/skills/`, so open the `SKILL.md` that the root index
+links. By default it ignores `AGENTS.md` when the working directory or a directory
+above it has a `CLAUDE.md` or `CLAUDE.local.md`. To keep a personal
 `CLAUDE.local.md`, set **Project instructions** to `claude-md-and-agents-md` in
 `/config`.
-
-Other clients must follow the index; `.agents/rules/` is not a universal
-automatic discovery path. Keep the index as ordinary Markdown links: importing
-every rule from the root would load unrelated guidance into Claude's context.
-
-### Check the checkout and client loading
-
-From the repository root, in a POSIX shell or Git Bash:
-
-```sh
-git ls-files --stage -- .claude
-readlink .claude/rules .claude/skills
-test -f .claude/rules/rust.md && test -f .claude/skills/ast-grep/SKILL.md
-```
-
-Expect two `120000` entries, `.claude/rules` and `.claude/skills`, whose link
-targets are `../.agents/rules` and `../.agents/skills`. The file checks must
-succeed too: the index mode alone does not prove a working symlink.
-
-On Windows, enable Developer Mode or obtain symlink creation permission before
-cloning with `git clone -c core.symlinks=true <repository-url> <new-directory>`.
-With `core.symlinks=false`, Git writes a text file containing the target instead
-of a directory link; Claude cannot discover the rules or skills through it.
-Changing the config alone does not repair an existing checkout. Preserve local
-changes and use a fresh symlink-enabled checkout. Until then, read the canonical
-rules via the root index; do not replace a link with independently maintained
-copies.
-
-Verify loading in the client, not only the filesystem. In a fresh Claude Code
-session, use `/context` or an `InstructionsLoaded` hook to inspect loaded files:
-
-- At session start: the root `AGENTS.md` should be loaded.
-- Read `README.md`: Rust and GUI path rules should not load solely from that read.
-- Read `crates/openlogi-core/src/lib.rs`: the Rust rule should load, but not GUI.
-- Read `crates/openlogi-desktop/src/app.rs`: the GUI rule should now load too.
-
-Follow [Claude's loading diagnostics](https://code.claude.com/docs/en/memory#troubleshoot-memory-issues)
-if those results differ. Filesystem checks and unchanged `paths` metadata are
-not evidence that a particular client version loaded the rules correctly.
 
 ## Local CI
 

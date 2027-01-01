@@ -198,11 +198,9 @@ never re-run a failed release job or re-dispatch on an existing tag.
 ## Maintaining agent guidance
 
 - Keep one source for each instruction. The root `AGENTS.md` owns global guidance.
-  Shared rules live in `.agents/rules/` and skills in `.agents/skills/`;
-  `.claude/rules` and `.claude/skills` are only relative symlinks to those
-  directories. Edit and link the canonical files. Keep crate-specific contracts
-  in their own `AGENTS.md` and task procedures in skills. Link shared skills
-  instead of copying them.
+  Shared rules live in `.agents/rules/` and skills in `.agents/skills/`. Edit and
+  link those files; do not add a client-specific copy or symlink. Keep
+  crate-specific contracts in their own `AGENTS.md` and task procedures in skills.
 - Do not add a `CLAUDE.md`. Claude Code reads `AGENTS.md` directly, and by default
   ignores it when a `CLAUDE.md` exists in the working directory or above it.
 - Add a rule only for a **non-obvious, recurring, actionable** problem. Cite the
@@ -219,13 +217,9 @@ never re-run a failed release job or re-dispatch on an existing tag.
 ## Subsystem rules — read before touching
 
 All agents must read the matching rules below and a crate's own `AGENTS.md`
-before editing that area. `.agents/rules/` is the canonical store, not a
-cross-client automatic loader. Claude Code discovers those files through the
-`.claude/rules` symlink and applies their `paths` metadata. Other clients use
-this index; do not assume they interpret Claude's `paths` field.
-Keep this index as ordinary links, not unconditional imports of every rule.
-See [agent guidance setup](docs/DEVELOPMENT.md#agent-guidance) for checkout and
-client-loading checks, including Windows symlink requirements.
+before editing that area. No client loads `.agents/rules/` by itself: use this
+index to find the rule. Keep the index as ordinary links, not unconditional
+imports of every rule.
 
 | Area | Rule file |
 |---|---|
