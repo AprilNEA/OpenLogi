@@ -44,6 +44,9 @@ const ENTRY_INSET: f64 = 2.0;
 /// [`ARRIVAL_REACH`] in this time.
 const ARRIVAL_BURST: Duration = Duration::from_millis(50);
 const ARRIVAL_REACH: f64 = 300.0;
+/// Includes the read that follows the last wake of the burst: only then has the
+/// desktop caught up for certain.
+const ARRIVAL_HOLD: Duration = ARRIVAL_BURST.saturating_add(MOTION_SETTLE);
 /// A desktop with whole pixels rounds both coordinates of the entry point. Less than
 /// one pixel, because from some entry points the edge is only one pixel away.
 const PLACEMENT_ERROR: f64 = 0.75;
@@ -61,6 +64,8 @@ pub(crate) struct PointerSettings {
 enum Command {
     Configure(PointerSettings),
     Place(EntrySpot),
+    /// The mouse that the cursor was placed for does not come.
+    StopWaiting,
     /// Answered once no modifier is held.
     AwaitRelease(oneshot::Sender<()>),
     Stop,
@@ -180,6 +185,11 @@ impl PointerThread {
         self.send(Command::Place(entry));
     }
 
+    /// Ends the wait that [`Self::place`] started: the mouse does not come.
+    pub(crate) fn stop_waiting(&self) {
+        self.send(Command::StopWaiting);
+    }
+
     /// Blocks for at most one pointer query.
     pub(crate) fn stop(mut self) {
         self.send(Command::Stop);
@@ -222,6 +232,7 @@ fn run(
             match commands.try_recv() {
                 Ok(Command::Configure(settings)) => state.configure(settings),
                 Ok(Command::Place(entry)) => state.place(&entry),
+                Ok(Command::StopWaiting) => state.arrival = Arrival::Over,
                 Ok(Command::AwaitRelease(released)) => state.awaiting_release.push(released),
                 Ok(Command::Stop) | Err(TryRecvError::Disconnected) => return,
                 Err(TryRecvError::Empty) => break,
@@ -257,18 +268,18 @@ fn run(
     }
 }
 
-/// A mouse on its way here. Only [`PointerLoop::place`] and
-/// [`PointerLoop::arrives`] change it.
+/// A mouse on its way here.
 #[derive(Clone, Copy, Default)]
 enum Arrival {
     #[default]
     Over,
     /// The cursor waits at `entry` for it.
     Waiting { entry: DesktopPoint },
-    /// It moves the cursor. Until then that can be motion it gathered on the way.
+    /// It moves the cursor. For [`ARRIVAL_HOLD`] that can be motion it gathered on
+    /// the way.
     Holding {
         entry: DesktopPoint,
-        until: Duration,
+        since: Duration,
     },
 }
 
@@ -352,7 +363,7 @@ impl PointerLoop {
     /// to stop being held back.
     fn next_sample(&self) -> Option<Duration> {
         match self.arrival {
-            Arrival::Holding { until, .. } => Some(until),
+            Arrival::Holding { since, .. } => Some(since + ARRIVAL_HOLD),
             Arrival::Over | Arrival::Waiting { .. } => self.detector.dwell_deadline(),
         }
     }
@@ -414,7 +425,7 @@ impl PointerLoop {
         let (entry, holding) = match std::mem::take(&mut self.arrival) {
             Arrival::Over => return false,
             Arrival::Waiting { entry } => (entry, None),
-            Arrival::Holding { entry, until } => (entry, Some(until)),
+            Arrival::Holding { entry, since } => (entry, Some(since)),
         };
         let Some(Sighting::At(PointerState { position, .. })) = self.probe.observe() else {
             return false;
@@ -423,11 +434,12 @@ impl PointerLoop {
             self.arrival = Arrival::Waiting { entry };
             return true;
         }
-        let until = holding.unwrap_or(now + ARRIVAL_BURST);
-        // The desktop can move the cursor after the wake for that motion, so the
-        // jump may show only in the sample that ends the hold.
-        let late = now.saturating_sub(until).div_duration_f64(ARRIVAL_BURST);
-        if let Some(nearer) = held_back(entry, position, ARRIVAL_REACH * (1.0 + late)) {
+        let since = holding.unwrap_or(now);
+        let moving = now.saturating_sub(since);
+        // Further with time, so a hand that goes on is never held back. The sample
+        // that ends the hold counts too: the jump can show only then.
+        let reach = ARRIVAL_REACH * moving.div_duration_f64(ARRIVAL_BURST).max(1.0);
+        if let Some(nearer) = held_back(entry, position, reach) {
             let displays = self.probe.displays();
             let on_display = |point: &DesktopPoint| {
                 displays.iter().any(|display| {
@@ -443,10 +455,10 @@ impl PointerLoop {
                 debug!(%error, "Flow could not hold the cursor back");
             }
         }
-        if now >= until {
+        if moving >= ARRIVAL_HOLD {
             return false;
         }
-        self.arrival = Arrival::Holding { entry, until };
+        self.arrival = Arrival::Holding { entry, since };
         true
     }
 

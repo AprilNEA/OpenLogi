@@ -463,8 +463,8 @@ the keyboard reports no modifiers, and then `require_modifier` stops every edge.
   macOS, no edge fires; incoming handoffs still work.
 - A mouse that reconnects sends the motion it gathered meanwhile within a few
   reports, 900 to 4900 px on a Bolt receiver. After the cursor was placed for an
-  arrival, its first motion therefore reaches at most 300 units in 50 ms and
-  starts no crossing.
+  arrival, it therefore moves at most 300 units per 50 ms and starts no crossing
+  in the first 100 ms of its motion.
 - The snapshot's `FlowStatus::edge_off` names which of these stops edges
   firing, and the Flow window shows it instead of Ready.
 

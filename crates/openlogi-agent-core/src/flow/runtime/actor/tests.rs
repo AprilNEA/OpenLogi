@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use openlogi_core::config::{FlowDevice, FlowPublicKey};
 use openlogi_core::device::DeviceKind;
@@ -13,7 +14,7 @@ use tokio::time::Instant;
 use super::{Actor, ActorInputs, ActorPeer, Outgoing};
 use crate::flow::devices::{InventoryDevice, LocalDevice};
 use crate::flow::follow_up::FollowUp;
-use crate::flow::handoff::TransferId;
+use crate::flow::handoff::{ARM_TIMEOUT, LATE_ARRIVAL, TransferId};
 use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::Event;
 use crate::flow::runtime::clipboard::ClipboardSync;
@@ -157,6 +158,46 @@ async fn the_cursor_waits_at_the_edge_before_the_mouse_arrives() {
     actor.handoff_request(PEER, &request).expect("encode");
     actor.pointer.stop();
     assert_eq!(session.warps().len(), 1);
+}
+
+/// The peer never sent the mouse, or it got lost on the way. Another mouse here
+/// must not be held back for it.
+#[tokio::test(start_paused = true)]
+async fn a_mouse_that_does_not_come_leaves_the_cursor_alone() {
+    for cancelled in [true, false] {
+        let session = FakeSession::with_displays(&[(0.0, 0.0, 1_000.0, 1_000.0)]);
+        let mut actor = actor_in(
+            &session,
+            vec![configured(MOUSE, Some(1))],
+            Arc::from([record(MOUSE, DeviceKind::Mouse, 0x0a, false)]),
+        );
+        let mut request = request();
+        request.devices = vec![unit_identity(0x0a)];
+        actor.handoff_request(PEER, &request).expect("encode");
+        if cancelled {
+            let cancel = proto::HandoffCancel {
+                transfer_id: 9,
+                ..Default::default()
+            };
+            actor.handle(Event::Notification {
+                peer: PEER,
+                envelope: message_envelope(FrameKind::HandoffCancel, &cancel)
+                    .expect("encode the cancel"),
+            });
+        } else {
+            for limit in [ARM_TIMEOUT, LATE_ARRIVAL] {
+                tokio::time::advance(limit).await;
+                actor.expire();
+            }
+        }
+
+        session.at(900.0, 500.0, false);
+        actor.pointer.waker().moved();
+        // Longer than the pointer thread takes to hold the cursor back.
+        std::thread::sleep(Duration::from_millis(100));
+        actor.pointer.stop();
+        assert_eq!(session.warps().len(), 1, "only placed, {cancelled}");
+    }
 }
 
 /// A keyboard can still wait for its modifiers when the mouse comes back.
