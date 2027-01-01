@@ -122,11 +122,17 @@ impl ArmedThumbwheel {
             .await
     }
 
-    pub(in crate::session) async fn repair(&self) -> Result<(), Hidpp20Error> {
+    /// Finishes the native write even once `withdrawn` resolves, but then
+    /// does not wait for the reply.
+    pub(in crate::session) async fn repair(
+        &self,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<(), Hidpp20Error> {
         self.feature
             .set_thumbwheel_reporting_write_through(
                 ThumbwheelReportingMode::Diverted,
                 self.invert_direction(),
+                withdrawn,
             )
             .await
     }

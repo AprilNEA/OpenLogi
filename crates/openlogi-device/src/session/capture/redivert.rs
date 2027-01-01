@@ -306,7 +306,10 @@ async fn verify_control(
     // A keyboard's accessor can give up on a slow write. A repair must finish
     // before cleanup, or it can divert the control again after the restore.
     let repair = controls.clone().drain_writes();
-    if let Err(error) = repair.set_cid_reporting(cid, change).await {
+    if let Err(error) = repair
+        .set_cid_reporting_until(cid, change, shutdown.withdrawn())
+        .await
+    {
         return Ok(Verification::failed(
             &error,
             cid,

@@ -363,11 +363,18 @@ impl MonitorShutdown<'_> {
     // Only reads can be abandoned. A repair write must finish before cleanup
     // or it can re-divert a control after the session has restored it.
     async fn read<T>(&mut self, read: impl Future<Output = T>) -> Result<T, CaptureStop> {
+        let (registry, shared) = (self.registry, self.shared);
         tokio::select! {
             biased;
             stop = self.requested() => Err(stop),
+            stop = wait_for_channel_change(registry, shared) => Err(stop),
             result = read => Ok(result),
         }
+    }
+
+    // Ends a repair's wait for a reply, never its native write.
+    fn withdrawn(&self) -> impl Future<Output = ()> {
+        self.registry.wait_until_withdrawn(self.shared)
     }
 }
 
@@ -747,7 +754,7 @@ async fn probe_capture<A: ArmedCapture>(
             "thumb wheel reverted to native reporting, restoring capture"
         );
         context.armed.reset_thumbwheel_state();
-        if let Err(error) = wheel.repair().await {
+        if let Err(error) = wheel.repair(shutdown.withdrawn()).await {
             if unsupported_operation(&error) {
                 *probe = IdleProbe::Root;
                 warn!(

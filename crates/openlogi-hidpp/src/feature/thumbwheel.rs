@@ -6,7 +6,7 @@ use openlogi_hidpp_derive::Feature;
 use crate::{
     feature::{DecodeEvent, EventSource, FeatureEndpoint},
     protocol::{
-        DeviceIndex, WriteCompletion,
+        DeviceIndex,
         v20::{self, FeatureIndex, Hidpp20Error},
     },
 };
@@ -92,34 +92,32 @@ impl ThumbwheelFeature {
         mode: ThumbwheelReportingMode,
         invert_direction: bool,
     ) -> Result<(), Hidpp20Error> {
-        self.set_reporting(mode, invert_direction, WriteCompletion::Bounded)
-            .await
-    }
-
-    /// [`Self::set_thumbwheel_reporting`], but waits for the native write before timing the reply.
-    /// The caller must drive this future to completion before releasing the wheel.
-    pub async fn set_thumbwheel_reporting_write_through(
-        &self,
-        mode: ThumbwheelReportingMode,
-        invert_direction: bool,
-    ) -> Result<(), Hidpp20Error> {
-        self.set_reporting(mode, invert_direction, WriteCompletion::Drain)
-            .await
-    }
-
-    async fn set_reporting(
-        &self,
-        mode: ThumbwheelReportingMode,
-        invert_direction: bool,
-        completion: WriteCompletion,
-    ) -> Result<(), Hidpp20Error> {
-        let args = [mode.into(), u8::from(invert_direction), 0x00];
         self.endpoint
-            .call_with_completion(2, args, completion)
+            .call(2, reporting_args(mode, invert_direction))
             .await?;
 
         Ok(())
     }
+
+    /// [`Self::set_thumbwheel_reporting`], but waits for the native write before timing the reply.
+    /// The caller must drive this future to completion before releasing the wheel.
+    /// `withdrawn` ends only the response wait after the native write completes.
+    pub async fn set_thumbwheel_reporting_write_through(
+        &self,
+        mode: ThumbwheelReportingMode,
+        invert_direction: bool,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<(), Hidpp20Error> {
+        self.endpoint
+            .call_write_through_until(2, reporting_args(mode, invert_direction), withdrawn)
+            .await?;
+
+        Ok(())
+    }
+}
+
+fn reporting_args(mode: ThumbwheelReportingMode, invert_direction: bool) -> [u8; 3] {
+    [mode.into(), u8::from(invert_direction), 0x00]
 }
 
 /// Information about the thumbwheel.
