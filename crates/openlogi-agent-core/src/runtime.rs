@@ -1637,17 +1637,20 @@ mod tests {
             .target
             .clone();
         let mouse = crate::test_support::dpi_mouse(|| true);
-        openlogi_device::test_support::publish_scripted_channel(
-            &executor.access.registry,
-            "silent-led",
-            route.clone(),
-            move |request| {
-                let lookup = request[2] == 0 && request[3] >> 4 == 0;
-                if lookup && request[4..6] == LED_LOOKUP {
-                    return None;
-                }
-                mouse(request)
-            },
+        crate::test_support::in_time(
+            "publishing the mouse",
+            openlogi_device::test_support::publish_scripted_channel(
+                &executor.access.registry,
+                "silent-led",
+                route.clone(),
+                move |request| {
+                    let lookup = request[2] == 0 && request[3] >> 4 == 0;
+                    if lookup && request[4..6] == LED_LOOKUP {
+                        return None;
+                    }
+                    mouse(request)
+                },
+            ),
         )
         .await;
         let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();

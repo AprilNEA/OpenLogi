@@ -57,7 +57,7 @@ mod tests {
     use openlogi_hid::ChannelRegistry;
 
     use super::*;
-    use crate::test_support::publish_dpi_mouse;
+    use crate::test_support::{in_time, publish_dpi_mouse};
 
     fn route() -> DeviceRoute {
         DeviceRoute::Bolt {
@@ -83,12 +83,16 @@ mod tests {
 
         let target = DpiTarget::Value(Dpi::new(1600));
         assert_eq!(
-            sensors.write(&shared, target).await.unwrap(),
+            in_time("the first write", sensors.write(&shared, target))
+                .await
+                .unwrap(),
             Some(Dpi::new(1600))
         );
         assert_eq!(sensors.get(&route()), None);
 
-        sensors.write(&shared, target).await.unwrap();
+        in_time("the second write", sensors.write(&shared, target))
+            .await
+            .unwrap();
         assert_eq!(sensors.get(&route()), Some(Dpi::new(1600)));
     }
 
@@ -103,11 +107,18 @@ mod tests {
         .await;
         let shared = registry.lookup(&route()).unwrap();
 
-        sensors.write(&shared, DpiTarget::Lowest).await.unwrap();
-        sensors
-            .write(&shared, DpiTarget::Value(Dpi::new(1600)))
-            .await
-            .unwrap_err();
+        in_time(
+            "the accepted write",
+            sensors.write(&shared, DpiTarget::Lowest),
+        )
+        .await
+        .unwrap();
+        in_time(
+            "the rejected write",
+            sensors.write(&shared, DpiTarget::Value(Dpi::new(1600))),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(sensors.get(&route()), Some(Dpi::new(800)));
     }
 }

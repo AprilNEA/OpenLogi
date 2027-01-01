@@ -15,7 +15,7 @@ use crate::orchestrator::devices::{WheelVote, reverse_source};
 
 use super::*;
 use crate::receiver_access::ExclusiveAccessReason;
-use crate::test_support::publish_dpi_mouse;
+use crate::test_support::{in_time, publish_dpi_mouse};
 
 /// The set the hook would get if it reversed exactly `dev`'s source.
 fn reversing(dev: &AgentDevice) -> ScrollInversion {
@@ -1336,7 +1336,12 @@ async fn a_reconnect_forgets_the_dpi_the_sensor_was_at() {
     orch.devices = vec![mouse()];
     orch.rebuild();
     publish_dpi_mouse(&orch.shared.channel_registry, route.clone(), || true).await;
-    orch.shared.set_dpi(&route, Dpi::new(1600)).await.unwrap();
+    in_time(
+        "the panel write",
+        orch.shared.set_dpi(&route, Dpi::new(1600)),
+    )
+    .await
+    .unwrap();
 
     orch.rebuild();
     assert_eq!(orch.shared.sensor_dpis.get(&route), Some(Dpi::new(1600)));
