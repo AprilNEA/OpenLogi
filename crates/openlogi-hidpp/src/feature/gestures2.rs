@@ -10,9 +10,8 @@ use crate::{feature::FeatureEndpoint, protocol::v20::Hidpp20Error};
 /// Gestures2 gesture id for the horizontal thumb wheel.
 pub const THUMBWHEEL_GESTURE_ID: u8 = 46;
 
-/// Maximum descriptor fields accepted before treating a malformed table as an
-/// unsupported response. Real device tables are tiny; the bound prevents a
-/// broken device from causing an unbounded probe loop.
+/// Real device tables are tiny; the bound prevents a broken device from causing
+/// an unbounded probe loop.
 const MAX_DESCRIPTOR_FIELDS: u16 = 1024;
 
 /// Descriptor metadata needed to divert the legacy thumb wheel.
@@ -76,9 +75,8 @@ pub struct Gestures2Feature {
 }
 
 impl Gestures2Feature {
-    /// Find gesture id 46 (Thumbwheel) and its diversion index. Merely exposing
-    /// `0x6501` is not enough: touchpads and other gesture devices can expose
-    /// the feature without a thumb wheel.
+    /// Merely exposing `0x6501` is not enough: touchpads and other gesture
+    /// devices can expose the feature without a thumb wheel.
     pub async fn thumbwheel(&self) -> Result<Option<ThumbwheelGesture>, Hidpp20Error> {
         let mut index = 0u16;
         let mut diversion_index = 0u16;
@@ -104,8 +102,7 @@ impl Gestures2Feature {
         Ok(self.thumbwheel().await?.is_some())
     }
 
-    /// Read the current diversion state for gesture id 46. `None` means the
-    /// thumb wheel is absent or present but not divertable.
+    /// `None` means the thumb wheel is absent or present but not divertable.
     pub async fn thumbwheel_diverted(&self) -> Result<Option<bool>, Hidpp20Error> {
         let Some(index) = self.thumbwheel().await?.and_then(|g| g.diversion_index) else {
             return Ok(None);
@@ -119,9 +116,9 @@ impl Gestures2Feature {
         Ok(Some(payload[0] & mask != 0))
     }
 
-    /// Divert or restore gesture id 46. Returns `false` when the thumb wheel is
-    /// absent or not divertable. Function 4 is the `0x40` Gestures2 diversion
-    /// write; its four-byte body requires a long HID++ report.
+    /// Returns `false` when the thumb wheel is absent or not divertable. Function
+    /// 4 is the `0x40` Gestures2 diversion write; its four-byte body requires a
+    /// long HID++ report.
     pub async fn set_thumbwheel_diverted(&self, diverted: bool) -> Result<bool, Hidpp20Error> {
         let Some(index) = self.thumbwheel().await?.and_then(|g| g.diversion_index) else {
             return Ok(false);

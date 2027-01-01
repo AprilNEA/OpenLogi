@@ -1,5 +1,4 @@
-//! Implements the `ChangeHost` feature (ID `0x1814`) that selects which host /
-//! RF channel a multi-host device is connected to.
+//! Implements the `ChangeHost` feature (ID `0x1814`).
 //!
 //! Version 2 adds two items this module documents as reverse-engineered from
 //! Logi Options+ 2.8 (`devio::Feature1814ChangeHost`), because the public
@@ -11,7 +10,10 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{
     feature::FeatureEndpoint,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 
 bitflags::bitflags! {
@@ -42,13 +44,11 @@ bitflags::bitflags! {
     }
 }
 
-/// The first feature version that implements
-/// [`ChangeHostFeature::get_capabilities`] and the host-change announcement
-/// (reverse-engineered, see the module documentation).
+/// The first feature version that implements `getCapabilities` and the
+/// host-change announcement (reverse-engineered).
 pub const ANNOUNCEMENT_MIN_VERSION: u8 = 2;
 
-/// A host change that the user started on the device itself. The device
-/// announces it before it leaves the current host.
+/// A host change that the user started on the device itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct HostChangeRequest {
@@ -58,14 +58,10 @@ pub struct HostChangeRequest {
     pub to: u8,
 }
 
-/// Decode a host-change announcement from `message`.
-///
-/// The announcement is event 0 of the `ChangeHost` feature at
-/// `feature_index` on `device_index`, with software ID 0. Its first two
-/// payload bytes are the source host and the destination host. Every other
-/// message returns `None`. This includes the reply to
-/// [`ChangeHostFeature::get_host_info`], which also uses function 0 but
-/// carries the non-zero software ID of the requester.
+/// The announcement is event 0 of the `ChangeHost` feature, with software ID
+/// 0. Its first two payload bytes are the source host and the destination
+/// host. The reply to [`ChangeHostFeature::get_host_info`] also uses function
+/// 0 but carries the non-zero software ID of the requester.
 ///
 /// REVERSE-ENGINEERED: Logi Options+ 2.8 decodes event 0 with at least two
 /// payload bytes as `ChangeHostRequestedEvent { from: payload[0], to:
@@ -74,8 +70,8 @@ pub struct HostChangeRequest {
 #[must_use]
 pub fn decode_host_change_request(
     message: &v20::Message,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
 ) -> Option<HostChangeRequest> {
     let header = message.header();
     if header.device_index != device_index
@@ -109,7 +105,6 @@ pub struct ChangeHostInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x1814, version = 0)]
 pub struct ChangeHostFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -124,17 +119,12 @@ impl ChangeHostFeature {
         })
     }
 
-    /// Selects `host` as the current host.
-    ///
-    /// This is sent fire-and-forget: a successful switch usually resets the
-    /// device, so no response is awaited. The device drops off the current host
-    /// once it acts on the request.
+    /// Sent fire-and-forget: a successful switch usually resets the device, so
+    /// no response is awaited.
     pub async fn set_current_host(&self, host: u8) -> Result<(), Hidpp20Error> {
         self.endpoint.notify(1, [host, 0, 0]).await
     }
 
-    /// Retrieves the persistent per-host cookie bytes.
-    ///
     /// `host_count` is the value from [`ChangeHostInfo::host_count`]; the device
     /// returns one cookie byte per host and does not delimit the list.
     pub async fn get_cookies(&self, host_count: u8) -> Result<Vec<u8>, Hidpp20Error> {
@@ -146,8 +136,6 @@ impl ChangeHostFeature {
         Ok(payload[..count].to_vec())
     }
 
-    /// Writes the persistent `cookie` byte for `host`.
-    ///
     /// Cookies are arbitrary software-defined bytes stored in the device's
     /// non-volatile memory; the firmware clears a host's cookie when a new host
     /// connects to that slot.
@@ -156,10 +144,8 @@ impl ChangeHostFeature {
         Ok(())
     }
 
-    /// Retrieves the capabilities of feature version
-    /// [`ANNOUNCEMENT_MIN_VERSION`] and later (`getCapabilities`, function 4).
-    ///
-    /// Unknown bits are kept. Older versions do not implement the function.
+    /// `getCapabilities` (function 4). Versions older than
+    /// [`ANNOUNCEMENT_MIN_VERSION`] do not implement it.
     pub async fn get_capabilities(&self) -> Result<ChangeHostFeatureCapabilities, Hidpp20Error> {
         let payload = self.endpoint.call(4, [0; 3]).await?.extend_payload();
         Ok(ChangeHostFeatureCapabilities::from_bits_retain(payload[0]))
@@ -170,12 +156,15 @@ impl ChangeHostFeature {
 mod tests {
     use super::{HostChangeRequest, decode_host_change_request};
     use crate::nibble::U4;
-    use crate::protocol::v20::{Message, MessageHeader};
+    use crate::protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Message, MessageHeader},
+    };
 
     fn report(device_index: u8, feature_index: u8, function: u8, software: u8) -> Message {
         let header = MessageHeader {
-            device_index,
-            feature_index,
+            device_index: DeviceIndex::new(device_index),
+            feature_index: FeatureIndex::new(feature_index),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(software),
         };
@@ -185,7 +174,11 @@ mod tests {
     #[test]
     fn decodes_the_source_host_then_the_destination_host() {
         assert_eq!(
-            decode_host_change_request(&report(1, 4, 0, 0), 1, 4),
+            decode_host_change_request(
+                &report(1, 4, 0, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(4)
+            ),
             Some(HostChangeRequest { from: 1, to: 0 })
         );
     }
@@ -201,7 +194,11 @@ mod tests {
             (report(1, 5, 0, 0), "another feature"),
             (report(2, 4, 0, 0), "another device on the receiver"),
         ] {
-            assert_eq!(decode_host_change_request(&message, 1, 4), None, "{why}");
+            assert_eq!(
+                decode_host_change_request(&message, DeviceIndex::new(1), FeatureIndex::new(4)),
+                None,
+                "{why}"
+            );
         }
     }
 }

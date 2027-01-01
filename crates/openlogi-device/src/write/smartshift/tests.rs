@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hidpp::feature::smartshift_enhanced::SmartShiftEnhancedCapabilities;
 
 use super::*;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 
 const SMARTSHIFT_INDEX: u8 = 0x06;
 const GET_CAPABILITIES: u8 = 0;
@@ -11,7 +13,6 @@ const SET_RATCHET_CONTROL_MODE: u8 = 2;
 /// HID++ 2.0 `InvalidFunctionId`, a permanent (non-retried) feature error.
 const INVALID_FUNCTION_ID: u8 = 0x07;
 
-/// The firmware-side state of a scripted `0x2111` wheel.
 #[derive(Clone, Copy)]
 struct Wheel {
     capabilities: SmartShiftEnhancedCapabilities,
@@ -19,10 +20,8 @@ struct Wheel {
     auto_disengage: u8,
     torque: u8,
     fail_capabilities: bool,
-    /// Answer as a `0x2110` legacy wheel instead of `0x2111`.
     legacy: bool,
-    /// Applied after each `setRatchetControlMode`, before the reply: how
-    /// the firmware settles the requested state.
+    /// Applied after each `setRatchetControlMode`, before the reply.
     firmware: fn(&mut Wheel),
 }
 
@@ -39,7 +38,7 @@ impl Wheel {
         }
     }
 
-    /// A `0x2110` wheel; its third status byte is the threshold default.
+    /// The third status byte of a `0x2110` wheel is the threshold default.
     fn legacy() -> Self {
         Self {
             legacy: true,
@@ -52,7 +51,6 @@ impl Wheel {
         [u8::from(self.mode), self.auto_disengage, self.torque]
     }
 
-    /// The function numbers of the getter and the setter.
     fn functions(self) -> (u8, u8) {
         if self.legacy {
             (0, 1)
@@ -61,50 +59,42 @@ impl Wheel {
         }
     }
 
-    /// Answer one request, applying a `setRatchetControlMode` the way the
-    /// firmware does: a zero parameter leaves that field unchanged.
+    /// As in the firmware, a zero parameter leaves that field unchanged.
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        let function = request[3] >> 4;
-        let (get, set) = self.functions();
-        let feature = if self.legacy { 0x2110 } else { 0x2111 };
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                let feature_id = u16::from_be_bytes([request[4], request[5]]);
-                payload[0] = if feature_id == feature {
-                    SMARTSHIFT_INDEX
-                } else {
-                    0
-                };
-            }
-            (SMARTSHIFT_INDEX, GET_CAPABILITIES) if !self.legacy && self.fail_capabilities => {
-                return Some(feature_error(request, INVALID_FUNCTION_ID));
-            }
-            (SMARTSHIFT_INDEX, GET_CAPABILITIES) if !self.legacy => {
-                payload[..4].copy_from_slice(&[self.capabilities.bits(), 0x1e, 50, 0x40]);
-            }
-            (SMARTSHIFT_INDEX, f) if f == get => payload[..3].copy_from_slice(&self.status()),
-            (SMARTSHIFT_INDEX, f) if f == set => {
-                if let Ok(mode) = SmartShiftMode::try_from(request[4]) {
-                    self.mode = mode;
+        let feature = Some(ScriptedFeature {
+            id: if self.legacy { 0x2110 } else { 0x2111 },
+            index: SMARTSHIFT_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let (get, set) = self.functions();
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (SMARTSHIFT_INDEX, GET_CAPABILITIES) if !self.legacy && self.fail_capabilities => {
+                    return Some(feature_error(request, INVALID_FUNCTION_ID));
                 }
-                if request[5] != 0 {
-                    self.auto_disengage = request[5];
+                (SMARTSHIFT_INDEX, GET_CAPABILITIES) if !self.legacy => {
+                    payload[..4].copy_from_slice(&[self.capabilities.bits(), 0x1e, 50, 0x40]);
                 }
-                if !self.legacy && request[6] != 0 {
-                    self.torque = request[6];
+                (SMARTSHIFT_INDEX, f) if f == get => payload[..3].copy_from_slice(&self.status()),
+                (SMARTSHIFT_INDEX, f) if f == set => {
+                    if let Ok(mode) = SmartShiftMode::try_from(request[4]) {
+                        self.mode = mode;
+                    }
+                    if request[5] != 0 {
+                        self.auto_disengage = request[5];
+                    }
+                    if !self.legacy && request[6] != 0 {
+                        self.torque = request[6];
+                    }
+                    (self.firmware)(self);
+                    payload[..3].copy_from_slice(&self.status());
                 }
-                (self.firmware)(self);
-                payload[..3].copy_from_slice(&self.status());
+                _ => return None,
             }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 
@@ -119,9 +109,6 @@ impl Harness {
         let wheel = Arc::new(Mutex::new(wheel));
         let responder_wheel = Arc::clone(&wheel);
         let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-            if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-                return None;
-            }
             responder_wheel
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -153,7 +140,6 @@ impl Harness {
             .collect()
     }
 
-    /// The parameter bytes of every `setRatchetControlMode` request.
     fn writes(&self) -> Vec<[u8; 3]> {
         self.requests_to(self.wheel().functions().1)
     }
@@ -374,8 +360,6 @@ async fn status_read_rejects_a_torque_above_one_hundred_percent() {
     );
 }
 
-/// Write `status` to a wheel whose firmware settles each write with
-/// `firmware`, returning the result and the writes sent.
 async fn write_through(
     wheel: Wheel,
     firmware: fn(&mut Wheel),
@@ -444,7 +428,6 @@ async fn a_write_holds_when_the_reply_carries_what_it_wrote() -> Result<(), Writ
     Ok(())
 }
 
-/// Open the scripted wheel the way the route-based writes do.
 async fn open_wheel(harness: &Harness) -> Result<SmartShift, WriteError> {
     let mut device = Device::new(
         Arc::clone(harness.shared.channel()),

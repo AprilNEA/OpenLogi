@@ -24,7 +24,7 @@ fn identified(sender_id: u64, device: EventDevice) -> ButtonSender {
     ButtonSender::Device { sender_id, device }
 }
 
-/// One transition with `poll` standing in for the `IOHIDManager` read.
+/// `poll` stands in for the `IOHIDManager` read.
 fn step(
     resolver: &mut SenderlessButtonResolver,
     button_number: i64,
@@ -67,7 +67,6 @@ const HOLDER_RELEASED: [ButtonCandidate; 1] = [ButtonCandidate {
     state: ButtonState::Released,
 }];
 
-/// A resolver holding a sender-less Logitech attribution for Back.
 fn holding_senderless_back() -> SenderlessButtonResolver {
     let mut resolver = SenderlessButtonResolver::unavailable();
     let only_logitech = [candidate(0x046d, ButtonState::Pressed)];
@@ -143,10 +142,17 @@ fn sender_ids_classify_posted_senderless_and_attributed_events() {
     assert!(matches!(
         ButtonSender::from_sender_id(Some(7), |id| {
             assert_eq!(id, 7);
-            logitech()
+            Some(logitech())
         }),
         ButtonSender::Device { sender_id: 7, device } if device == logitech()
     ));
+    assert!(
+        matches!(
+            ButtonSender::from_sender_id(Some(7), |_| None),
+            ButtonSender::Pending
+        ),
+        "a sender whose lookup is still out is neither a device nor sender-less"
+    );
 }
 
 #[test]
@@ -621,7 +627,6 @@ fn cancel_all_drops_every_cached_attribution() {
     );
 }
 
-/// The physical sources of one Back press each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Actor {
     IdentifiedLogitech,
@@ -637,7 +642,6 @@ const ACTORS: [Actor; 4] = [
     Actor::Posted,
 ];
 
-/// What the `IOHIDManager` poll reports for one physical mouse.
 #[derive(Clone, Copy, Debug)]
 enum PollView {
     Truthful,
@@ -655,7 +659,6 @@ const VIEWS: [PollView; 4] = [
     PollView::FailsLater,
 ];
 
-/// How the second mouse's press and release carry their sender.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SecondSenders {
     Senderless,
@@ -670,7 +673,7 @@ const SECOND_SENDERS: [SecondSenders; 3] = [
     SecondSenders::IdentifiedPress,
 ];
 
-/// The three HID mice, indexed like the first three `ACTORS`.
+/// Indexed like the first three `ACTORS`.
 fn mouse(index: usize) -> EventDevice {
     EventDevice {
         vendor_id: Some(if index == 2 { 0x4f53 } else { 0x046d }),
@@ -701,10 +704,6 @@ fn interleavings(
     }
 }
 
-/// Every ordering of one press and release per actor, under every poll view
-/// per mouse, every subset of mice unplugged in place of their release, and
-/// every sender mix, checked against the invariants a remapping runtime
-/// relies on.
 #[test]
 fn every_interleaving_attributes_only_physical_presses_and_closes_every_hold() {
     let mut orders = Vec::new();
@@ -737,16 +736,15 @@ fn every_interleaving_attributes_only_physical_presses_and_closes_every_hold() {
     });
 }
 
-/// The same orderings with the HID poll running ahead of the event queue:
-/// a mouse may already read pressed, or released, one event before its own
-/// press or release event. Skipped, as indistinguishable from the Logitech's
-/// own transition: an invisible second mouse's press arriving while a
-/// Logitech is already down ahead of its own press event, whose poll sees
-/// just that Logitech pressed; an invisible press made before the
-/// sender-less Logitech's hold began, released just as that Logitech
-/// already reads released ahead of its own release event; and an invisible
-/// release arriving just as the identified Logitech already reads released
-/// ahead of its own sender-less release.
+/// With the HID poll running ahead of the event queue, a mouse may already read
+/// pressed, or released, one event before its own press or release event.
+/// Skipped, as indistinguishable from the Logitech's own transition: an
+/// invisible second mouse's press arriving while a Logitech is already down
+/// ahead of its own press event, whose poll sees just that Logitech pressed; an
+/// invisible press made before the sender-less Logitech's hold began, released
+/// just as that Logitech already reads released ahead of its own release event;
+/// and an invisible release arriving just as the identified Logitech already
+/// reads released ahead of its own sender-less release.
 #[test]
 fn every_interleaving_holds_with_the_poll_ahead_of_press_events() {
     let mut orders = Vec::new();
@@ -843,7 +841,6 @@ fn case_senders(unplugged: [bool; 3]) -> impl Iterator<Item = Senders> {
         })
 }
 
-/// The resolver plus the runtime-side view of the sender-less hold.
 struct Model {
     resolver: SenderlessButtonResolver,
     /// The device a hold begun under a sender-less attribution belongs to.
@@ -858,7 +855,6 @@ struct Model {
     /// Recorded mice a sender-less poll saw released or could not read:
     /// only their suppressed press may be cancelled by another event.
     stale: [bool; 3],
-    /// Mice whose suppressed press an invalidation cancelled.
     cancelled: [bool; 3],
 }
 
@@ -875,9 +871,7 @@ impl Model {
         }
     }
 
-    /// Apply one transition's invalidation and attribution to `hold`, with
-    /// `may_invalidate` saying whether dropping the hold unreleased is
-    /// justified. Returns the attribution.
+    /// `may_invalidate` says whether dropping the hold unreleased is justified.
     fn apply(
         &mut self,
         pressed: bool,
@@ -945,9 +939,8 @@ impl Model {
         result
     }
 
-    /// Mirror the runtime's per-source suppression of `actor`'s edge: a
-    /// release is suppressed only where that device's press was, and never
-    /// for a press passed through to the OS.
+    /// A release is suppressed only where that device's press was, and never for a
+    /// press passed through to the OS.
     fn check_runtime(
         &mut self,
         actor: usize,
@@ -981,7 +974,6 @@ impl Model {
     }
 }
 
-/// The sender macOS reports for `actor`'s press or release under `senders`.
 fn case_sender(actor: usize, pressed: bool, senders: Senders) -> ButtonSender {
     match ACTORS[actor] {
         Actor::IdentifiedLogitech if !pressed && senders.senderless_release => {
@@ -1014,7 +1006,6 @@ fn check_interleaving(order: &[(usize, bool)], case: Case) {
     let mut down = [false; 3];
     let mut present = [true; 3];
     let mut polled_before = false;
-    // Presses delivered without their release.
     let mut pending = [false; 3];
 
     for (step, &(actor, pressed)) in order.iter().enumerate() {
@@ -1086,7 +1077,6 @@ fn check_interleaving(order: &[(usize, bool)], case: Case) {
                 }
             }
         }
-        // An identified press's sender-less release leaves no hold.
         if actor == 0 && !pressed {
             assert!(
                 !model.suppressed.contains(&mouse(0)),

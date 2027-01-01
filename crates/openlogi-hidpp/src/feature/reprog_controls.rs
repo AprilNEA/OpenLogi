@@ -42,7 +42,10 @@ impl ReprogControlsFeature {
         Ok(CidInfo::from_payload(payload))
     }
 
-    /// Returns the current reporting/remapping state for `cid`.
+    /// A reply echoing another control yields
+    /// [`Hidpp20Error::UnsupportedResponse`]: its state is that control's. Every
+    /// `getCidReporting` shares one header, so a reply that arrives after its
+    /// request was given up on can answer the read of the next control.
     pub async fn get_cid_reporting(&self, cid: ControlId) -> Result<CidReporting, Hidpp20Error> {
         let [cid_hi, cid_lo] = cid.0.to_be_bytes();
         let payload = self
@@ -50,31 +53,73 @@ impl ReprogControlsFeature {
             .call(2, [cid_hi, cid_lo, 0])
             .await?
             .extend_payload();
-        Ok(CidReporting::from_payload(payload))
+        let reporting = CidReporting::from_payload(payload);
+        if reporting.cid != cid {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        }
+        Ok(reporting)
     }
 
-    /// Applies reporting/remapping changes for `cid`.
-    ///
     /// Optional boolean fields in [`CidReportingChange`] map to the corresponding
-    /// `*-valid` bit in Logitech's packet. Fields set to `None` are left
-    /// unchanged by the device. Remapping is carried as a value field rather
-    /// than a valid/value pair; `None` sends `0`, which keeps the current
-    /// remap (see [`CidReportingChange::remap`]).
+    /// `*-valid` bit in Logitech's packet. Remapping is carried as a value field
+    /// rather than a valid/value pair; `None` sends `0`, which keeps the current
+    /// remap.
     pub async fn set_cid_reporting(
         &self,
         cid: ControlId,
         change: CidReportingChange,
     ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
-        let payload = self
-            .endpoint
-            .call_long(3, change.to_payload(cid))
-            .await?
-            .extend_payload();
+        self.set_reporting(
+            cid,
+            change,
+            crate::protocol::WriteCompletion::Bounded,
+            std::future::pending(),
+        )
+        .await
+    }
+
+    /// Reporting write for a task that must drain every accepted native write
+    /// before releasing firmware ownership. The caller must drive this future
+    /// to completion, even when its requester stops waiting. `withdrawn` ends
+    /// only the response wait after the native write completes.
+    pub async fn set_cid_reporting_write_through(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        self.set_reporting(
+            cid,
+            change,
+            crate::protocol::WriteCompletion::Drain,
+            withdrawn,
+        )
+        .await
+    }
+
+    async fn set_reporting(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+        completion: crate::protocol::WriteCompletion,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        let function = 3;
+        let args = change.to_payload(cid);
+        let response = match completion {
+            crate::protocol::WriteCompletion::Bounded => {
+                self.endpoint.call_long(function, args).await
+            }
+            crate::protocol::WriteCompletion::Drain => {
+                self.endpoint
+                    .call_long_write_through_until(function, args, withdrawn)
+                    .await
+            }
+        }?;
+        let payload = response.extend_payload();
         Ok(CidReportingChangeEcho::from_payload(payload))
     }
 
-    /// Returns feature-level capabilities.
-    ///
     /// This function exists on v6 devices. Older firmware may return
     /// `InvalidFunctionId`.
     pub async fn get_capabilities(&self) -> Result<ReprogControlsCapabilities, Hidpp20Error> {
@@ -84,8 +129,6 @@ impl ReprogControlsFeature {
         })
     }
 
-    /// Resets all diverted or remapped control settings.
-    ///
     /// This function exists on v6 devices that report
     /// [`ReprogControlsCapabilities::reset_all_cid_report_settings`].
     pub async fn reset_all_cid_report_settings(&self) -> Result<(), Hidpp20Error> {
@@ -206,8 +249,7 @@ impl CidFlags {
         Self::from_bits_retain(u16::from(primary) | (u16::from(additional) << 8))
     }
 
-    /// Raw `flags` value used by older OpenLogi diagnostics: primary flags in
-    /// the low byte, additional flags in the high byte.
+    /// Primary flags in the low byte, additional flags in the high byte.
     #[must_use]
     pub fn raw(self) -> u16 {
         self.bits()
@@ -285,8 +327,8 @@ pub struct CidReporting {
     pub force_raw_xy: bool,
     /// Whether raw XY reporting is enabled.
     pub raw_xy: bool,
-    /// The control this one is remapped to. The device reports `0` for a
-    /// control mapped to itself, which reads as `None`.
+    /// The device reports `0` for a control mapped to itself, which reads as
+    /// `None`.
     pub remap: Option<ControlId>,
     /// Whether analytics key events are enabled.
     pub analytics_key_events: bool,
@@ -310,8 +352,6 @@ impl CidReporting {
     }
 }
 
-/// Changes for `setCidReporting`.
-///
 /// Every `None` field leaves that setting unchanged, `remap` included: its
 /// wire value `0` keeps the current remap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -325,10 +365,9 @@ pub struct CidReportingChange {
     pub force_raw_xy: Option<bool>,
     /// New raw XY state, or `None` to leave unchanged.
     pub raw_xy: Option<bool>,
-    /// New remap target, or `None` to keep the current remap. `None` sends
-    /// `0`, which `setCidReporting` reads as "keep the previously configured
-    /// remap", so it does not clear a remap. To clear one, remap the control
-    /// to its own control ID.
+    /// `None` sends `0`, which `setCidReporting` reads as "keep the previously
+    /// configured remap", so it does not clear a remap. To clear one, remap the
+    /// control to its own control ID.
     pub remap: Option<ControlId>,
     /// New analytics key event state, or `None` to leave unchanged.
     pub analytics_key_events: Option<bool>,
@@ -383,20 +422,8 @@ impl CidReportingChange {
 pub struct CidReportingChangeEcho {
     /// Control ID whose reporting state was changed.
     pub cid: ControlId,
-    /// Echoed temporary diversion state when changed.
-    pub diverted: Option<bool>,
-    /// Echoed persistent diversion state when changed.
-    pub persistently_diverted: Option<bool>,
-    /// Echoed force raw XY state when changed.
-    pub force_raw_xy: Option<bool>,
-    /// Echoed raw XY state when changed.
-    pub raw_xy: Option<bool>,
-    /// Echoed remap target, or `None` when the request kept the current remap.
-    pub remap: Option<ControlId>,
-    /// Echoed analytics key event state when changed.
-    pub analytics_key_events: Option<bool>,
-    /// Echoed raw wheel state when changed.
-    pub raw_wheel: Option<bool>,
+    /// Changes echoed by the device; absent fields kept their previous values.
+    pub change: CidReportingChange,
 }
 
 impl CidReportingChangeEcho {
@@ -404,15 +431,17 @@ impl CidReportingChangeEcho {
         let remap = ControlId::from_payload(&payload[3..=4]);
         Self {
             cid: ControlId::from_payload(&payload[0..=1]),
-            diverted: (payload[2] & (1 << 1) != 0).then_some(payload[2] & (1 << 0) != 0),
-            persistently_diverted: (payload[2] & (1 << 3) != 0)
-                .then_some(payload[2] & (1 << 2) != 0),
-            raw_xy: (payload[2] & (1 << 5) != 0).then_some(payload[2] & (1 << 4) != 0),
-            force_raw_xy: (payload[2] & (1 << 7) != 0).then_some(payload[2] & (1 << 6) != 0),
-            remap: (remap.0 != 0).then_some(remap),
-            analytics_key_events: (payload[5] & (1 << 1) != 0)
-                .then_some(payload[5] & (1 << 0) != 0),
-            raw_wheel: (payload[5] & (1 << 3) != 0).then_some(payload[5] & (1 << 2) != 0),
+            change: CidReportingChange {
+                diverted: (payload[2] & (1 << 1) != 0).then_some(payload[2] & (1 << 0) != 0),
+                persistently_diverted: (payload[2] & (1 << 3) != 0)
+                    .then_some(payload[2] & (1 << 2) != 0),
+                raw_xy: (payload[2] & (1 << 5) != 0).then_some(payload[2] & (1 << 4) != 0),
+                force_raw_xy: (payload[2] & (1 << 7) != 0).then_some(payload[2] & (1 << 6) != 0),
+                remap: (remap.0 != 0).then_some(remap),
+                analytics_key_events: (payload[5] & (1 << 1) != 0)
+                    .then_some(payload[5] & (1 << 0) != 0),
+                raw_wheel: (payload[5] & (1 << 3) != 0).then_some(payload[5] & (1 << 2) != 0),
+            },
         }
     }
 }

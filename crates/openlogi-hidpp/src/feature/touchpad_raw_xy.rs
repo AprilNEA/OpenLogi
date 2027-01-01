@@ -7,20 +7,16 @@ pub mod event;
 #[cfg(test)]
 mod tests;
 
-use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
 
 pub use event::{DualXyData, TouchPoint, TouchpadRawEvent};
 
 use crate::{
-    feature::{EventSource, FeatureEndpoint},
+    feature::{EventSource, FeatureEndpoint, Origin},
     protocol::v20::Hidpp20Error,
 };
 
 bitflags::bitflags! {
-    /// Raw-report mode flags from
-    /// [`get_raw_report_state`](TouchpadRawXyFeature::get_raw_report_state).
-    ///
     /// Some combinations are mutually exclusive; common valid bitmaps are `0x00`
     /// (off), `0x05`, `0x09`, `0x21` and `0x41` (see the feature spec).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,24 +39,7 @@ bitflags::bitflags! {
     }
 }
 
-/// The position of a touchpad's coordinate origin, viewed from above.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-#[repr(u8)]
-pub enum Origin {
-    /// Lower-left corner.
-    LowerLeft = 1,
-    /// Lower-right corner.
-    LowerRight = 2,
-    /// Upper-left corner.
-    UpperLeft = 3,
-    /// Upper-right corner.
-    UpperRight = 4,
-}
-
-/// Touchpad characteristics from
-/// [`get_touchpad_info`](TouchpadRawXyFeature::get_touchpad_info).
+/// Touchpad characteristics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -108,10 +87,8 @@ impl TouchpadInfo {
 #[derive(Feature)]
 #[creatable(id = 0x6100, version = 0)]
 pub struct TouchpadRawXyFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<TouchpadRawEvent>,
 }
 
@@ -128,8 +105,6 @@ impl TouchpadRawXyFeature {
         Ok(RawReportFlags::from_bits_retain(payload[0]))
     }
 
-    /// Sets the raw-report mode.
-    ///
     /// Enable [`RawReportFlags::RAW`] for [`TouchpadRawEvent`]s to be emitted.
     pub async fn set_raw_report_state(&self, flags: RawReportFlags) -> Result<(), Hidpp20Error> {
         self.endpoint.call(2, [flags.bits(), 0, 0]).await?;

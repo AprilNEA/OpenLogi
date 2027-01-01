@@ -1,11 +1,10 @@
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Bounds, DisplayId, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
 use openlogi_ipc::{Notice, NoticeKind};
 
 use super::*;
 
-/// The drawn bounds of the card, the device name, and the charge of a
-/// low-battery notice for a device called `name`, in a window sized for it.
+/// The bounds of the card, the device name, and the charge.
 fn drawn_card(cx: &mut TestAppContext, name: &str) -> [Bounds<Pixels>; 3] {
     let view = NoticeView {
         cards: vec![low_battery(1, Some(name), Some(15))],
@@ -130,6 +129,46 @@ fn a_dismissed_card_makes_room_for_one_that_was_waiting() {
     assert_eq!(ids(&shelf.dismiss(4)), vec![1, 2]);
 }
 
+#[cfg(not(target_os = "windows"))]
+fn on_screen(cx: &mut TestAppContext) -> Vec<Vec<u64>> {
+    cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<NoticeView>())
+            .filter_map(|window| window.read(cx).ok().map(|view| ids(&view.cards)))
+            .collect()
+    })
+}
+
+/// GPUI opens a window after `present` returns, so newer cards can arrive
+/// while the window for the older ones is still on its way.
+///
+/// Placing a notice on Windows needs an HWND, which a test window does not
+/// have, so `present` would close every window there.
+#[cfg(not(target_os = "windows"))]
+#[gpui::test]
+fn newer_cards_replace_a_window_that_is_still_opening(cx: &mut TestAppContext) {
+    let _locale = crate::tests::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shelf = Rc::new(RefCell::new(NoticeShelf::default()));
+    let [older, newer] = [1, 2].map(|id| vec![low_battery(id, None, Some(15))]);
+
+    cx.update(|cx| present(cx, &shelf, older.clone()));
+    assert!(
+        on_screen(cx).is_empty(),
+        "the older window is still opening"
+    );
+    cx.update(|cx| present(cx, &shelf, newer));
+    cx.run_until_parked();
+    assert_eq!(on_screen(cx), [[2]], "only the newer cards show");
+
+    cx.update(|cx| present(cx, &shelf, older));
+    cx.update(|cx| present(cx, &shelf, Vec::new()));
+    cx.run_until_parked();
+    assert!(on_screen(cx).is_empty(), "no cards leave no window behind");
+}
+
 #[test]
 fn the_window_fits_its_cards_and_their_shadow() {
     assert_eq!(stack_size(1), size(px(344.0), px(88.0)));
@@ -149,16 +188,137 @@ fn the_window_fits_its_cards_and_their_shadow() {
 #[test]
 fn the_stack_sits_centred_above_the_bottom_edge() {
     let area = Bounds::new(point(px(0.0), px(37.0)), size(px(1512.0), px(875.0)));
-    let origin = bottom_centre(area, stack_size(1));
+    let origin = bottom_centre(area, stack_size(1), px(BOTTOM_MARGIN));
     // (1512 - 344) / 2 = 584; 37 + 875 - 88 - 48 = 776.
     assert_eq!(origin, point(px(584.0), px(776.0)));
+}
+
+/// Where the lock-key and backlight indicators would open now. The test display
+/// is 1920×1080.
+fn indicator_origins(cx: &mut TestAppContext) -> [Option<Point<Pixels>>; 2] {
+    cx.update(|cx| {
+        [
+            crate::lock_key::window_options(cx),
+            crate::backlight::window_options(cx),
+        ]
+        .map(|options| {
+            options
+                .window_bounds
+                .map(|bounds| bounds.get_bounds().origin)
+        })
+    })
+}
+
+/// Centred: (1920 - 360) / 2 = 780 and (1920 - 280) / 2 = 820. The bottom edges
+/// sit 48 px up: 1080 - 48 - 72 = 960 and 1080 - 48 - 88 = 944.
+const AT_THE_BOTTOM: [Option<Point<Pixels>>; 2] = [
+    Some(point(px(780.0), px(960.0))),
+    Some(point(px(820.0), px(944.0))),
+];
+
+fn show_two_cards(cx: &mut TestAppContext) -> WindowHandle<NoticeView> {
+    let cards = vec![
+        low_battery(1, None, Some(15)),
+        low_battery(2, None, Some(9)),
+    ];
+    cx.open_window(stack_size(2), |_, _| NoticeView {
+        cards,
+        shelf: Rc::new(RefCell::new(NoticeShelf::default())),
+    })
+}
+
+#[gpui::test]
+fn indicators_open_at_the_notices_place_and_above_them_while_they_show(cx: &mut TestAppContext) {
+    assert_eq!(indicator_origins(cx), AT_THE_BOTTOM);
+
+    let notice = show_two_cards(cx);
+    // Two cards make a window of 2 × 64 + 8 + 2 × 12 = 160 px.
+    assert_eq!(
+        indicator_origins(cx),
+        [
+            Some(point(px(780.0), px(800.0))),
+            Some(point(px(820.0), px(784.0)))
+        ]
+    );
+
+    notice
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the notice window is open");
+    assert_eq!(
+        indicator_origins(cx),
+        AT_THE_BOTTOM,
+        "an indicator returns to the bottom once the notices are gone"
+    );
+}
+
+#[gpui::test]
+fn a_notice_on_another_display_does_not_raise_the_indicators(cx: &mut TestAppContext) {
+    let [first, second] = [1, 2].map(DisplayId::new);
+    show_two_cards(cx);
+    // A test window always opens on the primary display, so make another
+    // display the primary one instead of moving the notice.
+    cx.simulate_display_added(second, None);
+    cx.simulate_display_removed(first);
+    cx.simulate_display_added(first, None);
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| cx.primary_display().map(|display| display.id())) == Some(second),
+        "the notice's display is no longer the primary one"
+    );
+    assert_eq!(indicator_origins(cx), AT_THE_BOTTOM);
+}
+
+/// Like `newer_cards_replace_a_window_that_is_still_opening`, this presents a
+/// notice, which needs an HWND on Windows.
+#[cfg(not(target_os = "windows"))]
+#[gpui::test]
+fn a_notice_closes_the_indicators_it_would_cover(cx: &mut TestAppContext) {
+    let _locale = crate::tests::LOCALE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let caps_lock = openlogi_ipc::LockKeyChange {
+        key: openlogi_core::device::LockKey::CapsLock,
+        engaged: true,
+    };
+    let backlight = openlogi_ipc::BacklightObservation {
+        generation: 1,
+        current_level: 4.into(),
+        levels: 8,
+        visible: true,
+    };
+    let press_keys = |cx: &mut TestAppContext| {
+        let backlight = backlight.clone();
+        cx.spawn(async move |mut cx| {
+            crate::lock_key::present(&mut cx, Some(caps_lock)).await;
+            crate::backlight::present(&mut cx, &backlight).await;
+        })
+        .detach();
+        cx.run_until_parked();
+    };
+    let indicators = |cx: &mut TestAppContext| {
+        cx.windows()
+            .into_iter()
+            .filter(|window| window.downcast::<NoticeView>().is_none())
+            .count()
+    };
+    let shelf = Rc::new(RefCell::new(NoticeShelf::default()));
+
+    press_keys(cx);
+    assert_eq!(indicators(cx), 2);
+    cx.update(|cx| present(cx, &shelf, vec![low_battery(1, None, Some(15))]));
+    cx.run_until_parked();
+    assert_eq!(indicators(cx), 0, "nothing is left under the notice");
+    assert_eq!(on_screen(cx), [[1]]);
+
+    press_keys(cx);
+    assert_eq!(indicators(cx), 2, "the next key press shows again");
 }
 
 #[test]
 fn the_stack_stays_inside_an_area_too_small_for_it() {
     let area = Bounds::new(point(px(100.0), px(50.0)), size(px(200.0), px(60.0)));
     assert_eq!(
-        bottom_centre(area, stack_size(1)),
+        bottom_centre(area, stack_size(1), px(BOTTOM_MARGIN)),
         point(px(100.0), px(50.0))
     );
 }
@@ -179,8 +339,6 @@ fn a_low_battery_card_names_the_device_and_its_charge() {
     );
 }
 
-/// A name wider than the card gives way; the charge keeps its size and its
-/// place inside the card.
 #[gpui::test]
 fn a_name_wider_than_the_card_gives_way_to_the_charge(cx: &mut TestAppContext) {
     let _locale = crate::tests::LOCALE_LOCK

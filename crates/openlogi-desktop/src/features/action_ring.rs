@@ -37,6 +37,7 @@ use crate::ui::theme::{self, Palette, PressableStyle as _, SelectableStyle as _,
 pub struct ActionRingPanel {
     focus_handle: FocusHandle,
     selected_slot: ActionRingSlot,
+    invalid_input: Option<PowerUserKind>,
     application_input: Option<Entity<InputState>>,
     shortcut_input: Option<Entity<InputState>>,
     type_text_input: Option<Entity<InputState>>,
@@ -55,6 +56,7 @@ impl ActionRingPanel {
         Self {
             focus_handle: cx.focus_handle(),
             selected_slot: ActionRingSlot::Top,
+            invalid_input: None,
             application_input: None,
             shortcut_input: None,
             type_text_input: None,
@@ -65,14 +67,21 @@ impl ActionRingPanel {
         }
     }
 
-    /// Get-or-create the three Power User text inputs, split out of `render`
-    /// to keep it under clippy's line budget.
+    /// Split out of `render` to keep it under clippy's line budget.
     fn power_user_inputs(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PowerUserInputs {
+        let panel = cx.entity();
         PowerUserInputs {
+            invalid: self.invalid_input,
+            on_validation: std::rc::Rc::new(move |invalid, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.invalid_input = invalid;
+                    cx.notify();
+                });
+            }),
             type_text: editor_input(
                 &mut self.type_text_input,
                 text_editor_placeholder(PowerUserKind::TypeText),
@@ -173,8 +182,6 @@ impl Render for ActionRingPanel {
     }
 }
 
-/// The settings that apply to the whole ring: whether a button press opens
-/// it, its size, and its haptics on a device that has them.
 fn ring_switches(
     ring: &ActionRingConfig,
     haptics_supported: bool,
@@ -251,9 +258,8 @@ fn editor_input(
     state
 }
 
-/// Small / Medium / Large. Each button commits its own size: the group's own
-/// `on_click` hears only pointer clicks, so Enter and Space on a focused
-/// segment would not reach it.
+/// Each button commits its own size: the group's own `on_click` hears only
+/// pointer clicks, so Enter and Space on a focused segment would not reach it.
 fn size_segment(current: ActionRingSize, cx: &App) -> ButtonGroup {
     ButtonGroup::new("ring-size")
         .outline()
@@ -408,9 +414,8 @@ fn slot_button(
         })
 }
 
-/// The name a populated slot shows in the preview: the label the user gave it,
-/// verbatim, or its action's localized name. The agent makes the same choice
-/// for the ring itself, so the preview and the ring name a slot alike.
+/// The agent makes the same choice for the ring itself, so the preview and the
+/// ring name a slot alike.
 fn entry_caption(entry: &ActionRingEntry) -> SharedString {
     entry.custom_label().map_or_else(
         || localized_action_label(entry.action()),

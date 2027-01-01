@@ -7,6 +7,7 @@
 //! authoritative until its asynchronous teardown reports completion, and a
 //! running epoch is mutually exclusive with post-session recovery.
 
+use openlogi_core::config::ConfigKey;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -14,36 +15,32 @@ use tracing::warn;
 
 use crate::runtime::HidppSessionId;
 
-/// Effect of reconciling one tracked session against the latest wanted plan.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReconcileAction {
-    /// Nothing visible to the manager changed.
     None,
-    /// Hardware remains armed, but dispatch state changed. The manager must
-    /// cancel input lifecycles admitted under the previous dispatch plan.
+    /// The manager must cancel input lifecycles admitted under the previous
+    /// dispatch plan.
     DispatchChanged,
-    /// Hardware teardown started. The retiring dispatch plan stays frozen and
-    /// authoritative until completion.
+    /// The retiring dispatch plan stays frozen and authoritative until
+    /// completion.
     Retiring,
 }
 
-/// How a completion report affects the currently tracked slot.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CompletionAction {
-    /// The report belongs to an untracked or superseded epoch.
     Ignore,
-    /// Remove the tracked epoch. `unexpected` means an active task exited
-    /// without first being asked to drain.
-    Remove { unexpected: bool },
+    /// `unexpected` means an active task exited without first being asked to
+    /// drain.
+    Remove {
+        unexpected: bool,
+    },
 }
 
 enum SessionPhase<Stop> {
     Active(oneshot::Sender<Stop>),
-    Draining,
+    Draining(Stop),
 }
 
-/// One capture epoch, including its hardware identity, dispatch state and
-/// acknowledged teardown phase.
 pub(super) struct CaptureSession<Target, Dispatch, Stop = ()> {
     id: HidppSessionId,
     target: Target,
@@ -51,8 +48,7 @@ pub(super) struct CaptureSession<Target, Dispatch, Stop = ()> {
     phase: SessionPhase<Stop>,
 }
 
-/// Firmware restoration and restart pacing retained after a capture task has
-/// completed. Both may be present after an unexpected completion.
+/// Both may be present after an unexpected completion.
 pub(super) struct CaptureRecovery<Restore> {
     pub(super) pending_restore: Option<Restore>,
     pub(super) restart_at: Option<Instant>,
@@ -63,9 +59,9 @@ impl<Restore> CaptureRecovery<Restore> {
         self.pending_restore.is_none() && self.restart_at.is_none()
     }
 
-    /// Next recovery work that can make progress for this slot. Restart is
-    /// blocked by firmware ownership, so its deadline is not actionable until
-    /// restoration succeeds. Keep the pacing deadline for an early success.
+    /// Restart is blocked by firmware ownership, so its deadline is not
+    /// actionable until restoration succeeds. Keep the pacing deadline for an
+    /// early success.
     pub(super) fn next_deadline(
         &self,
         retry_at: impl FnOnce(&Restore) -> Instant,
@@ -83,8 +79,6 @@ impl<Restore> CaptureRecovery<Restore> {
     }
 }
 
-/// Wait for a capture task and hand back the restoration it owes its slot.
-///
 /// A panic inside the session is folded into "ended with nothing to restore".
 /// The slot stays `Running` until its ordered completion arrives, so a task
 /// that dies without reporting one would leave the device unarmed for the
@@ -103,8 +97,8 @@ pub(super) async fn settle_capture_task<Restore>(
     }
 }
 
-/// One manager-owned hardware slot. A session remains in `Running` while it
-/// drains; only its matching ordered completion moves the slot to recovery.
+/// A session remains in `Running` while it drains; only its matching ordered
+/// completion moves the slot to recovery.
 pub(super) enum CaptureSlot<Target, Dispatch, Restore, Stop = ()> {
     Running(CaptureSession<Target, Dispatch, Stop>),
     Recovering(CaptureRecovery<Restore>),
@@ -153,8 +147,8 @@ impl<Target, Dispatch, Restore, Stop> CaptureSlot<Target, Dispatch, Restore, Sto
         Some(recovery)
     }
 
-    /// Settle one ordered completion. Stale epochs and reports received after
-    /// the slot has already entered recovery leave the slot untouched.
+    /// Stale epochs and reports received after the slot has already entered
+    /// recovery leave the slot untouched.
     pub(super) fn complete(
         &mut self,
         done_session: &HidppSessionId,
@@ -181,7 +175,6 @@ impl<Target, Dispatch, Restore, Stop> CaptureSlot<Target, Dispatch, Restore, Sto
 }
 
 impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
-    /// Begin tracking an active capture task.
     pub(super) fn active(
         id: HidppSessionId,
         target: Target,
@@ -196,41 +189,42 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
         }
     }
 
-    /// Exact device + epoch identity carried by captured events.
     pub(super) fn id(&self) -> &HidppSessionId {
         &self.id
     }
 
-    /// Hardware capture identity that decides whether rearming is required.
-    #[cfg(test)]
     pub(super) fn target(&self) -> &Target {
         &self.target
     }
 
-    /// Dispatch state owned by this epoch.
+    /// The task may write through the handoff route until ordered completion.
+    pub(super) fn stop_command(&self) -> Option<&Stop> {
+        match &self.phase {
+            SessionPhase::Active(_) => None,
+            SessionPhase::Draining(stop) => Some(stop),
+        }
+    }
+
     pub(super) fn dispatch(&self) -> &Dispatch {
         &self.dispatch
     }
 
-    /// Whether this task has not yet been asked to drain.
     pub(super) fn is_active(&self) -> bool {
         matches!(&self.phase, SessionPhase::Active(_))
     }
 
-    /// Whether an event belongs to this tracked epoch. Draining epochs remain
-    /// owners until their task acknowledges teardown completion.
+    /// Draining epochs remain owners until their task acknowledges teardown
+    /// completion.
     pub(super) fn owns(&self, event_session: &HidppSessionId) -> bool {
         self.id.same_epoch(event_session)
     }
 
-    /// Move future action dispatch for this hardware epoch to a newly adopted
-    /// config namespace. The task's queued events keep their original ID but
-    /// remain attributable through [`Self::owns`]'s epoch comparison.
-    pub(super) fn rekey(&mut self, device_key: &str) {
+    /// The task's queued events keep their original ID but remain attributable
+    /// through [`Self::owns`]'s epoch comparison.
+    pub(super) fn rekey(&mut self, device_key: &ConfigKey) {
         self.id.rekey(device_key);
     }
 
-    /// Classify a task-completion report against this tracked epoch.
     pub(super) fn completion(&self, done_session: &HidppSessionId) -> CompletionAction {
         if self.owns(done_session) {
             CompletionAction::Remove {
@@ -242,10 +236,11 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
     }
 }
 
-impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop> CaptureSession<Target, Dispatch, Stop> {
-    /// Reconcile against the latest wanted target and dispatch state. A target
-    /// change begins teardown exactly once; dispatch-only changes hot-refresh
-    /// the plan while preserving the hardware epoch.
+impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop: Clone>
+    CaptureSession<Target, Dispatch, Stop>
+{
+    /// A target change begins teardown exactly once; dispatch-only changes
+    /// hot-refresh the plan while preserving the hardware epoch.
     pub(super) fn reconcile_with(
         &mut self,
         wanted: Option<(&Target, &Dispatch)>,
@@ -264,8 +259,10 @@ impl<Target: PartialEq, Dispatch: Clone + PartialEq, Stop> CaptureSession<Target
             return ReconcileAction::DispatchChanged;
         }
         let stop_command = stop_for_change(&self.target, wanted.map(|(target, _)| target));
-        let SessionPhase::Active(stop) = std::mem::replace(&mut self.phase, SessionPhase::Draining)
-        else {
+        let SessionPhase::Active(stop) = std::mem::replace(
+            &mut self.phase,
+            SessionPhase::Draining(stop_command.clone()),
+        ) else {
             return ReconcileAction::None;
         };
         let _ = stop.send(stop_command);
@@ -279,7 +276,12 @@ mod tests {
 
     fn session() -> CaptureSession<u8, &'static str> {
         let (stop, _stop_rx) = oneshot::channel();
-        CaptureSession::active(HidppSessionId::with_epoch("mouse-a", 7), 1, "old", stop)
+        CaptureSession::active(
+            HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
+            1,
+            "old",
+            stop,
+        )
     }
 
     #[tokio::test]
@@ -326,7 +328,10 @@ mod tests {
     fn completion_distinguishes_active_draining_and_stale_epochs() {
         let mut session = session();
         assert_eq!(
-            session.completion(&HidppSessionId::with_epoch("mouse-a", 7)),
+            session.completion(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                7
+            )),
             CompletionAction::Remove { unexpected: true }
         );
         assert_eq!(
@@ -334,11 +339,17 @@ mod tests {
             ReconcileAction::Retiring
         );
         assert_eq!(
-            session.completion(&HidppSessionId::with_epoch("mouse-a", 7)),
+            session.completion(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                7
+            )),
             CompletionAction::Remove { unexpected: false }
         );
         assert_eq!(
-            session.completion(&HidppSessionId::with_epoch("mouse-a", 6)),
+            session.completion(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                6
+            )),
             CompletionAction::Ignore
         );
     }
@@ -346,11 +357,11 @@ mod tests {
     #[test]
     fn config_rekey_preserves_hardware_epoch_ownership() {
         let mut session = session();
-        let queued = HidppSessionId::with_epoch("legacy-key", 7);
+        let queued = HidppSessionId::with_epoch(&ConfigKey::legacy_model("legacy-key"), 7);
 
-        session.rekey("unit:00000001");
+        session.rekey(&ConfigKey::legacy_model("unit:00000001"));
 
-        assert_eq!(session.id().device_key(), "unit:00000001");
+        assert_eq!(session.id().device_key().as_str(), "unit:00000001");
         assert!(
             session.owns(&queued),
             "queued task events remain attributable after a hot config rekey"
@@ -364,7 +375,7 @@ mod tests {
 
         let (_, unexpected) = slot
             .complete(
-                &HidppSessionId::with_epoch("mouse-a", 7),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
                 Some(()),
                 Some(restart_at),
             )
@@ -395,7 +406,7 @@ mod tests {
         let restart_at = start + Duration::from_secs(1);
         let mut slot = CaptureSlot::running(session());
         slot.complete(
-            &HidppSessionId::with_epoch("mouse-a", 7),
+            &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
             Some(restart_at),
             Some(restart_at),
         )
@@ -459,7 +470,7 @@ mod tests {
         let restart_at = start + Duration::from_secs(5);
         let mut slot = CaptureSlot::running(session());
         slot.complete(
-            &HidppSessionId::with_epoch("mouse-a", 7),
+            &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
             Some(start + Duration::from_secs(2)),
             Some(restart_at),
         )
@@ -517,7 +528,7 @@ mod tests {
 
         assert!(
             slot.complete(
-                &HidppSessionId::with_epoch("mouse-a", 6),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 6),
                 Some("stale"),
                 Some(Instant::now()),
             )
@@ -525,12 +536,15 @@ mod tests {
         );
         assert_eq!(
             slot.session().map(CaptureSession::id),
-            Some(&HidppSessionId::with_epoch("mouse-a", 7))
+            Some(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                7
+            ))
         );
 
         assert!(
             slot.complete(
-                &HidppSessionId::with_epoch("mouse-a", 7),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
                 Some("current"),
                 None,
             )
@@ -538,7 +552,7 @@ mod tests {
         );
         assert!(
             slot.complete(
-                &HidppSessionId::with_epoch("mouse-a", 7),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
                 Some("duplicate"),
                 Some(Instant::now()),
             )

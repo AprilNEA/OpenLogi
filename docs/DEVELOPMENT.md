@@ -5,9 +5,9 @@ build instructions, see the [README](../README.md).
 
 ## Toolchain
 
-- Stable Rust (Edition 2024, MSRV 1.99 — the floor tracks current stable)
+- Stable Rust (Edition 2024, MSRV 1.100 — the floor tracks current stable)
 - macOS: Xcode 26+ with the optional **Metal Toolchain** component. The Metal
-  Toolchain is what GPUI's `gpui_macos` build script compiles shaders with; the
+  Toolchain is what GPUI's `gpui_platform_apple` build script compiles shaders with; the
   version floor is `actool`, which packaging uses to compile the app icon from
   its Icon Composer document. `OPENLOGI_DEVELOPER_DIR` overrides which Xcode is
   used when several are installed.
@@ -42,7 +42,8 @@ and keep working.
 
 `devenv.nix` provisions sccache, the stable Rust toolchain, platform libraries,
 nfpm on Linux, and the macOS packaging/env helpers GPUI needs
-(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). Tasks:
+(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). It does not run on Intel Macs,
+which nixpkgs no longer supports; build without Nix on those. Tasks:
 
 ```sh
 devenv tasks run openlogi:gui      # run the desktop app
@@ -59,7 +60,7 @@ After a `devenv.nix` change, reload direnv so the new env takes effect:
 direnv reload    # or: exit your shell and `cd` back in
 ```
 
-Without that, GPUI's `gpui_macos` build script can't find Apple's `metal`
+Without that, GPUI's `gpui_platform_apple` build script can't find Apple's `metal`
 shader compiler, and link errors about missing `_write` / `_sysconf` /
 `_waitpid` symbols show up because the Nix `apple-sdk-14.4` stub doesn't
 expose `libSystem` the way Apple's real linker wants.
@@ -130,6 +131,10 @@ To install the CLI binary on `PATH`:
 ```sh
 cargo install --path crates/openlogi
 ```
+
+### Input-hook recovery
+
+While mouse capture is enabled and the Accessibility watcher reports a grant, the agent retries failed hook installations, including the first attempt. Retries use the same backoff as a hook that stopped after installation. The retry timer runs without watcher events. The watcher's latest report remains the permission authority: a native installation failure schedules another attempt without changing that report. A reported revocation or disabled mouse capture cancels retries; changing the capture setting requires an agent restart.
 
 ### macOS input-hook safety
 
@@ -274,24 +279,7 @@ input hooks, or the macOS build.
 
 ## Project layout
 
-```
-crates/
-  openlogi/         the `openlogi` binary — a thin wrapper over openlogi-cli
-  openlogi-core/    types, config (TOML), paths, button + action catalog — no HID, no async
-  openlogi-inject/  OS input synthesis: CGEvent, uinput/MPRIS, and SendInput
-  openlogi-hidpp/   vendored HID++ protocol crate (lib name `hidpp`)
-  openlogi-hid/     device discovery, HID++ reads/writes, and control capture over async-hid
-  openlogi-assets/  device-render registry schema + cached HTTP fetch from OpenLogi asset mirrors
-  openlogi-cli/     CLI implementation: command tree + `run()`, called by the `openlogi` binary
-  openlogi-flow/    Flow protobuf protocol, framing, pairing, identity, and QUIC transport
-  openlogi-agent-core/  shared orchestration + the agent/GUI IPC contract
-  openlogi-agent/   the `openlogi-agent` binary — background agent owning device I/O and the hook
-  openlogi-hook/    OS mouse hook: macOS CGEventTap, Linux evdev/uinput, Windows WH_MOUSE_LL
-  openlogi-ui/      presentation shared by the two GPUI processes: ring geometry/icons,
-                    the GPUI asset source, locale negotiation — gpui, no gpui-component
-  openlogi-desktop/     the `openlogi-desktop` binary — GPUI + gpui-component IPC client
-  openlogi-overlay/ the `openlogi-overlay` binary — the cursor-centred Actions Ring
-```
+The [architecture map](../AGENTS.md#architecture) lists every workspace crate and its owner. [proofs/README.md](../proofs/README.md) describes the Lean 4 models and proofs of selected algorithms.
 
 ## Agent guidance
 
@@ -447,8 +435,7 @@ positioned at `(212, 250)` for `OpenLogi.app` and `(548, 250)` for
 
 ## Packaging Linux `.deb` / `.rpm` / `.pkg.tar.zst`
 
-Requires [nfpm](https://nfpm.goreleaser.com/) on `PATH`; the package arch is
-derived from the host (override with `PKG_ARCH`):
+Requires [nfpm](https://nfpm.goreleaser.com/) on `PATH`. The package architecture comes from the host; xtask sets `PKG_ARCH` for nfpm internally, overriding any inherited value.
 
 ```sh
 cargo run -p xtask -- linux package
@@ -501,14 +488,17 @@ The desktop app probes once in the background and publishes the typed
 Settings → Updates displays the result as **Installation source**, separately
 from the update download source. An open window refreshes when detection
 completes or the interface language changes.
-This is an ownership snapshot, not download provenance or an update policy;
-the updater does not yet change behavior based on it.
+This is an ownership snapshot, not download provenance. The updater uses it for
+one decision: a portable Windows copy, or any copy while detection is pending,
+does not install an update on quit (see
+[Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
-  the running bundle, distinguishing `openlogi` from `openlogi@latest`. It
-  checks both standard prefixes, `HOMEBREW_PREFIX`, and prefixes discoverable
-  from `PATH`, without executing brew. An undiscoverable custom prefix cannot
-  be recognized. Other macOS bundles report `MacAppBundle`, not "DMG".
+  the running bundle, distinguishing `openlogi`, `openlogi@latest` and
+  `openlogi@beta`. It checks both standard prefixes, `HOMEBREW_PREFIX`, and
+  prefixes discoverable from `PATH`, without executing brew. An undiscoverable
+  custom prefix cannot be recognized. Other macOS bundles report
+  `MacAppBundle`, not "DMG".
 - **Linux:** recognizes a resolved `/nix/store/` executable, or queries dpkg,
   rpm, and pacman for ownership of the exact executable by `openlogi`.
   Package queries are read-only, with a two-second timeout per command.
@@ -591,6 +581,22 @@ Sparkle that fails to load fall back to the engine and `latest.json`.
 `latest.json` and the DMG minisigs keep being published: bundles from before
 Sparkle read only that manifest, and they update into a Sparkle bundle through
 it.
+
+### Windows: the MSI installs on quit
+
+The engine downloads the MSI and installs it when the user closes OpenLogi or
+picks **Restart to Update**. msiexec can replace the files only after the GUI
+has exited, so gpui-updater starts it from a hidden process that waits for the
+exit, and msiexec logs to `<package>.log` beside the download. Only a normal
+quit installs. The tray's Quit terminates the GUI, and gpui-updater skips the
+install while Windows shuts down or logs off, because an interrupted upgrade
+could leave no version installed. Either way the next check downloads the
+update again. A portable copy also gets the MSI, which installs a second copy
+(#2298), so it installs only through **Restart to Update**.
+
+The MSI has to stop the agent to replace it. After an upgrade at reduced UI (an
+in-app update, or msiexec with `/passive` or `/qn`) its `StartAgent` action
+starts the new agent, because no GUI may be left to do it.
 
 ### Release secrets: 1Password Environments and the `release` environment
 

@@ -1,0 +1,16 @@
+id: core-receiver-uid-owner
+language: rust
+severity: error
+message: Use openlogi_core::device::ReceiverUid for receiver identities and its matching methods.
+note: ReceiverUid preserves reported spelling and owns case-insensitive receiver selection.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/**
+rule:
+  any:
+    - all:
+        - kind: field_declaration
+        - regex: '\breceiver_uid\s*:\s*(Option\s*<\s*)?(String|&\s*str)\b'
+    - pattern: receiver_uid.eq_ignore_ascii_case($OTHER)
+    - pattern: receiver_uid.to_ascii_lowercase()

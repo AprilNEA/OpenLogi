@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -25,18 +25,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    MSLLHOOKSTRUCT, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
 
 use openlogi_core::config::FunctionKey;
 
 use super::cursor::{MonitorDpi, PhysicalCursorPosition};
 use super::scroll_direction::ScrollDirection;
-use super::worker::{WorkerEvent, WorkerPhase, WorkerStatus};
+pub(crate) use super::worker::MessageThread as HookInner;
+use super::worker::{WorkerEvent, WorkerStatus, create_message_queue};
 use crate::pointer::{MotionTracking, note_activity};
 use crate::{
     ButtonId, CursorPosition, EventDisposition, ForegroundApp, HookBackend, HookError, HookEvent,
@@ -48,7 +48,6 @@ const WHEEL_DELTA: f64 = 120.0;
 /// UTF-16 units in the longest image path Windows reports (a `\\?\` long path).
 const LONG_PATH_UNITS: usize = 32_768;
 
-/// Shared profile identity for both foreground and pointer-owned processes.
 pub(super) fn application_for_process(pid: u32) -> Option<ForegroundApp> {
     // SAFETY: OpenProcess accepts a PID by value; a successful handle is owned here.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -63,13 +62,13 @@ pub(super) fn application_for_process(pid: u32) -> Option<ForegroundApp> {
         .file_stem()
         .map_or_else(|| path.clone(), |stem| stem.to_string_lossy().into_owned());
     Some(ForegroundApp {
-        id: path.to_lowercase(),
+        id: path.to_lowercase().into(),
         display_name,
     })
 }
 
-/// The process image path, read into a `MAX_PATH` stack buffer first: only a
-/// longer path pays for the zeroed long-path heap buffer.
+/// Read into a `MAX_PATH` stack buffer first: only a longer path pays for the
+/// zeroed long-path heap buffer.
 fn image_path(process: HANDLE) -> Option<String> {
     let mut short = [0u16; MAX_PATH as usize];
     let mut long = Vec::new();
@@ -86,8 +85,7 @@ fn image_path(process: HANDLE) -> Option<String> {
     (!path.is_empty()).then(|| String::from_utf16_lossy(path))
 }
 
-/// One `QueryFullProcessImageNameW` call into `buf`: the path's length in
-/// UTF-16 units, or the call's last-error code.
+/// The length is in UTF-16 units, the error is the call's last-error code.
 fn query_image_path(process: HANDLE, buf: &mut [u16]) -> Result<usize, u32> {
     let mut len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
     // SAFETY: `process` is a live handle with query access, and `len` never
@@ -100,10 +98,6 @@ fn query_image_path(process: HANDLE, buf: &mut [u16]) -> Result<usize, u32> {
 }
 
 thread_local! {
-    /// Cursor position carried by the previous mouse message of any kind,
-    /// differenced into the relative delta [`MouseEvent::Moved`] carries — see
-    /// [`translate_event`] and [`motion_delta`].
-    ///
     /// Thread-local rather than a `static`: `WH_MOUSE_LL` callbacks run on the
     /// thread that installed the hook, so this is single-threaded by
     /// construction and needs no synchronization on the freeze-sensitive
@@ -115,14 +109,6 @@ type HookCallback = Arc<dyn Fn(HookEvent) -> EventDisposition + Send + Sync + 's
 
 static CALLBACK: Mutex<Option<HookCallback>> = Mutex::new(None);
 
-pub(crate) struct HookInner {
-    thread_id: u32,
-    join: Option<thread::JoinHandle<()>>,
-    worker: Arc<WorkerStatus>,
-}
-
-/// The Windows backend: `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks on a thread
-/// with its own message pump.
 pub(crate) struct Backend;
 
 impl HookBackend for Backend {
@@ -144,11 +130,7 @@ impl HookBackend for Backend {
             .recv()
             .map_err(|e| HookError::WindowsHook(format!("hook thread exited before setup: {e}")))?
         {
-            Ok(thread_id) => Ok(HookInner {
-                thread_id,
-                join: Some(join),
-                worker,
-            }),
+            Ok(thread_id) => Ok(HookInner::new(thread_id, join, worker)),
             Err(e) => {
                 let _ = join.join();
                 Err(e)
@@ -157,28 +139,11 @@ impl HookBackend for Backend {
     }
 
     fn stop(mut inner: HookInner) {
-        let previous = inner.worker.transition(WorkerEvent::StopRequested);
-        if previous == WorkerPhase::Running {
-            // SAFETY: PostThreadMessageW takes the target thread id and the message by
-            // value (no pointers); `thread_id` was returned by the hook thread's own
-            // GetCurrentThreadId, so it names a real thread with a message queue.
-            let posted = unsafe { PostThreadMessageW(inner.thread_id, WM_QUIT, 0, 0) };
-            if posted == 0 {
-                // SAFETY: GetLastError reads the calling thread's last-error code and
-                // has no preconditions.
-                let err = unsafe { GetLastError() };
-                tracing::warn!(error = err, "could not post WM_QUIT to Windows hook thread");
-            }
-        }
-        if let Some(join) = inner.join.take()
-            && let Err(e) = join.join()
-        {
-            tracing::warn!(?e, "Windows hook thread panicked while stopping");
-        }
+        inner.stop();
     }
 
     fn is_running(inner: &HookInner) -> bool {
-        inner.worker.phase().is_running()
+        inner.is_running()
     }
 
     fn frontmost_app() -> Option<ForegroundApp> {
@@ -266,22 +231,7 @@ fn hook_thread(
         }
     }
 
-    // SAFETY: GetCurrentThreadId returns the calling thread's id; no preconditions.
-    let thread_id = unsafe { GetCurrentThreadId() };
-    let mut bootstrap_msg = MSG::default();
-    // SAFETY: `bootstrap_msg` is a live, owned MSG and a null window handle is
-    // valid (peek this thread's own queue); PM_NOREMOVE only inspects. The call
-    // forces the OS to create this thread's message queue up front, so a
-    // PostThreadMessageW from `stop` can't race queue creation and be lost.
-    unsafe {
-        PeekMessageW(
-            &raw mut bootstrap_msg,
-            std::ptr::null_mut(),
-            WM_USER,
-            WM_USER,
-            PM_NOREMOVE,
-        );
-    }
+    let thread_id = create_message_queue();
 
     // SAFETY: `mouse_proc` is a valid HOOKPROC with the matching `extern "system"`
     // signature; a null module handle plus thread id 0 install a global
@@ -354,14 +304,12 @@ fn hook_thread(
     }
 }
 
-/// Why a native hook or foreground-observer message pump stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MessageLoopExit {
     Quit,
     Failed(u32),
 }
 
-/// Drive the calling thread's queue, dispatching messages the handler did not consume.
 pub(super) fn message_loop(mut handle_thread_message: impl FnMut(&MSG) -> bool) -> MessageLoopExit {
     let mut msg = MSG::default();
     loop {
@@ -392,8 +340,6 @@ fn clear_callback() {
     }
 }
 
-/// Forward the event to the next hook in the chain — the default disposition
-/// for any event we don't suppress.
 fn call_next(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: a null `hhk` is the documented way to invoke the next hook in the
     // chain; `code`/`wparam`/`lparam` are forwarded verbatim from the
@@ -401,8 +347,6 @@ fn call_next(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Low-level mouse-hook procedure the OS invokes for every mouse event.
-///
 /// # Safety
 /// Must only be installed as a `WH_MOUSE_LL` hook via `SetWindowsHookExW`. When
 /// `code == HC_ACTION`, Windows guarantees `lparam` points to a live
@@ -448,9 +392,6 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     }
 }
 
-/// Copy the `MSLLHOOKSTRUCT` the OS passed in `lparam`, or `None` if `lparam`
-/// is null.
-///
 /// # Safety
 /// `lparam` must be the `lParam` the OS passes to a `WH_MOUSE_LL` hook
 /// procedure for an `HC_ACTION` event — i.e. it points to a live
@@ -497,8 +438,8 @@ fn translate_event(wparam: WPARAM, data: MSLLHOOKSTRUCT) -> Option<MouseEvent> {
             _ => return None,
         };
         // Windows WH_MOUSE_LL does not expose a cheap device identity; leave
-        // `device` as None so remapping still works (see hook_runtime: non-macOS
-        // keeps remapping when attribution is absent).
+        // `device` as None so remapping still works (the agent's
+        // `button_source_may_remap` keeps it when attribution is absent).
         return Some(MouseEvent::Button {
             id,
             pressed,
@@ -540,9 +481,8 @@ fn translate_event(wparam: WPARAM, data: MSLLHOOKSTRUCT) -> Option<MouseEvent> {
     }
 }
 
-/// Relative motion between two cursor points, or `None` for a report that
-/// didn't move the cursor — the accumulator downstream sums these deltas
-/// against a threshold, so a non-move must not count.
+/// `None` for a report that didn't move the cursor — the accumulator downstream
+/// sums these deltas against a threshold, so a non-move must not count.
 ///
 /// # Limitation
 /// `WH_MOUSE_LL` carries the cursor *position*, which the OS clamps to the
@@ -556,8 +496,6 @@ fn motion_delta(previous: POINT, pt: POINT) -> Option<(i32, i32)> {
     (delta_x != 0 || delta_y != 0).then_some((delta_x, delta_y))
 }
 
-/// Low-level keyboard-hook procedure the OS invokes for every key event.
-///
 /// # Safety
 /// Must only be installed as a `WH_KEYBOARD_LL` hook via `SetWindowsHookExW`.
 /// When `code == HC_ACTION`, Windows guarantees `lparam` points to a live
@@ -590,9 +528,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     }
 }
 
-/// Copy the `KBDLLHOOKSTRUCT` the OS passed in `lparam`, or `None` if `lparam`
-/// is null.
-///
 /// # Safety
 /// `lparam` must be the `lParam` the OS passes to a `WH_KEYBOARD_LL` hook
 /// procedure for an `HC_ACTION` event — i.e. it points to a live
@@ -608,12 +543,11 @@ unsafe fn key_hook_data(lparam: LPARAM) -> Option<KBDLLHOOKSTRUCT> {
     Some(unsafe { *(lparam as *const KBDLLHOOKSTRUCT) })
 }
 
-/// Translate a `WH_KEYBOARD_LL` message into a [`KeyEvent`]. Returns `None`
-/// for injected input (our own `SendInput` synthesis must not re-enter the
-/// remapper) and for keys outside the remapper's Esc/F1–F19 vocabulary, which
-/// pass through without ever reaching the callback. `modifiers` is read only
-/// for a key that survives both filters, so ordinary typing system-wide never
-/// pays for the `GetAsyncKeyState` snapshot.
+/// Returns `None` for injected input (our own `SendInput` synthesis must not
+/// re-enter the remapper) and for keys outside the remapper's Esc/F1–F19
+/// vocabulary, which pass through without ever reaching the callback.
+/// `modifiers` is read only for a key that survives both filters, so ordinary
+/// typing system-wide never pays for the `GetAsyncKeyState` snapshot.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "WPARAM is pointer-sized by ABI but carries a 32-bit message id"
@@ -634,28 +568,24 @@ fn translate_key(
         _ => return None,
     };
     Some(KeyEvent {
-        keycode: mac_keycode(data.vkCode)?,
+        key: function_key(data.vkCode)?,
         pressed,
         modifiers: modifiers(),
     })
 }
 
-/// Map a Windows virtual-key code to the macOS keycode [`KeyEvent`] carries
-/// on every platform — [`FunctionKey`]'s — or `None` for keys outside the
-/// Esc/F1–F19 set. Windows numbers `VK_F1`.. consecutively.
-fn mac_keycode(vk: u32) -> Option<u16> {
+/// Windows numbers `VK_F1`.. consecutively.
+fn function_key(vk: u32) -> Option<FunctionKey> {
     let vk = u16::try_from(vk).ok()?;
-    let key = if vk == VK_ESCAPE {
-        FunctionKey::Esc
+    if vk == VK_ESCAPE {
+        Some(FunctionKey::Esc)
     } else {
-        FunctionKey::nth_f(vk.checked_sub(VK_F1)?.checked_add(1)?)?
-    };
-    Some(key.keycode())
+        FunctionKey::nth_f(vk.checked_sub(VK_F1)?.checked_add(1)?)
+    }
 }
 
-/// Snapshot the modifier state via `GetAsyncKeyState` — `WH_KEYBOARD_LL`
-/// events carry no modifier flags of their own.
-fn current_modifiers() -> KeyModifiers {
+/// `WH_KEYBOARD_LL` events carry no modifier flags of their own.
+pub(super) fn current_modifiers() -> KeyModifiers {
     KeyModifiers {
         shift: key_held(VK_SHIFT),
         control: key_held(VK_CONTROL),
@@ -732,28 +662,17 @@ mod tests {
         }
     }
 
-    /// The keycodes themselves are `FunctionKey`'s; what this module owns is
-    /// which Windows virtual key is which function key.
     #[test]
     fn virtual_keys_map_onto_the_function_row() {
+        assert_eq!(function_key(u32::from(VK_ESCAPE)), Some(FunctionKey::Esc));
+        assert_eq!(function_key(u32::from(VK_F1)), Some(FunctionKey::F1));
+        assert_eq!(function_key(u32::from(VK_F1 + 18)), Some(FunctionKey::F19));
         assert_eq!(
-            mac_keycode(u32::from(VK_ESCAPE)),
-            Some(FunctionKey::Esc.keycode())
-        );
-        assert_eq!(
-            mac_keycode(u32::from(VK_F1)),
-            Some(FunctionKey::F1.keycode())
-        );
-        assert_eq!(
-            mac_keycode(u32::from(VK_F1 + 18)),
-            Some(FunctionKey::F19.keycode())
-        );
-        assert_eq!(
-            mac_keycode(u32::from(VK_F1 + 19)),
+            function_key(u32::from(VK_F1 + 19)),
             None,
             "F20 is off the row"
         );
-        assert_eq!(mac_keycode(u32::from(VK_F1 - 1)), None);
+        assert_eq!(function_key(u32::from(VK_F1 - 1)), None);
     }
 
     #[test]
@@ -764,7 +683,7 @@ mod tests {
         assert!(matches!(
             down,
             Some(KeyEvent {
-                keycode: 0x4F,
+                key: FunctionKey::F18,
                 pressed: true,
                 ..
             })
@@ -773,8 +692,6 @@ mod tests {
         assert!(matches!(up, Some(KeyEvent { pressed: false, .. })));
     }
 
-    /// Alt-held F-keys arrive as WM_SYSKEYDOWN/-UP; an `alt+fN` trigger must
-    /// still see them.
     #[test]
     fn translate_key_handles_syskey_messages() {
         let mods = KeyModifiers {
@@ -785,7 +702,7 @@ mod tests {
         assert!(matches!(
             down,
             Some(KeyEvent {
-                keycode: 0x7A,
+                key: FunctionKey::F1,
                 pressed: true,
                 ..
             })
@@ -805,9 +722,8 @@ mod tests {
         assert!(translate_key(WM_KEYDOWN as WPARAM, data, KeyModifiers::default).is_none());
     }
 
-    /// Ordinary typing keys are outside the Esc/F1–F19 vocabulary and must
-    /// never reach the callback — their raw VK codes would otherwise collide
-    /// with the macOS keycode space (e.g. VK 0x41 'A' vs kVK 0x41 keypad-.).
+    /// The raw VK codes of ordinary typing keys would otherwise collide with the
+    /// macOS keycode space (e.g. VK 0x41 'A' vs kVK 0x41 keypad-.).
     #[test]
     fn translate_key_passes_unmapped_keys_through() {
         let mods = KeyModifiers::default();
@@ -817,8 +733,6 @@ mod tests {
         assert!(translate_key(WM_KEYDOWN as WPARAM, key(VK_F1 + 19), || mods).is_none());
     }
 
-    /// The modifier snapshot is four `GetAsyncKeyState` calls; a key the
-    /// remapper ignores, typed anywhere on the system, must not take it.
     #[test]
     fn translate_key_reads_modifiers_only_for_remapped_keys() {
         let reads = Cell::new(0);
@@ -855,10 +769,8 @@ mod tests {
         );
     }
 
-    /// Wheel-forward (away from the user) must produce a positive `delta_y`, the
-    /// same sign macOS and Linux emit for the gesture, so a "scroll up" binding
-    /// fires on the same physical motion on every platform. Guards against the
-    /// sign inversion that previously flipped scroll direction on Windows.
+    /// Guards against the sign inversion that previously flipped scroll direction
+    /// on Windows.
     #[test]
     fn wheel_forward_scrolls_up_like_other_platforms() {
         // The wheel delta lives in the high word of `mouseData`; `+WHEEL_DELTA`

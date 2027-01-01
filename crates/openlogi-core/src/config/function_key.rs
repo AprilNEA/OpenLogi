@@ -1,11 +1,8 @@
-//! The programmable top row: Esc, then F1–F19.
-//!
-//! These are the only keys a [`KeyTrigger`](super::KeyTrigger) can name, and
-//! every process that touches one speaks the same three vocabularies for
-//! them: the macOS virtual keycode the OS hook reports on every platform, the
-//! lowercase name a trigger is written with in `config.toml`, and the legend
-//! printed on the key. The table lives here once — a second copy that drifts
-//! makes every saved binding miss.
+//! Every process speaks the same three vocabularies for these keys: the macOS
+//! virtual keycode used at the macOS boundary, the lowercase name a
+//! trigger is written with in `config.toml`, and the legend printed on the key.
+//! The table lives here once — a second copy that drifts makes every saved
+//! binding miss.
 
 /// A key of the programmable top row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -77,9 +74,7 @@ impl FunctionKey {
         Self::F19,
     ];
 
-    /// The macOS virtual keycode (`kVK_*`). Key events and triggers carry this
-    /// keycode on every platform, so a config written on one host binds the
-    /// same key on another.
+    /// The macOS `kVK_*`, also the persisted ordering of key triggers.
     #[must_use]
     pub const fn keycode(self) -> u16 {
         match self {
@@ -174,8 +169,8 @@ impl FunctionKey {
         }
     }
 
-    /// The `n`th F key, counting from 1 — how a platform whose own keycodes
-    /// number the F keys consecutively finds the key it saw. `None` past F19.
+    /// Counts from 1, for a platform whose own keycodes number the F keys
+    /// consecutively. `None` past F19.
     #[must_use]
     pub fn nth_f(n: u16) -> Option<Self> {
         match n {

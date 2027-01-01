@@ -1,16 +1,13 @@
-//! `openlogi diag zones` — light each HID++ `0x8081` zone of a keyboard alone
-//! and record which key it drives, the map per-key colours need.
+//! Per-key colours need a map of which key each HID++ `0x8081` zone drives.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 use openlogi_core::color::Rgb;
 use openlogi_hid::write::{LitZone, ZoneWalkStep};
-use openlogi_ipc::client::ConnectError;
 
 use crate::cmd::diag::select_device;
 
@@ -22,22 +19,19 @@ pub struct ZonesArgs {
     pub device: Option<String>,
 
     /// Colour of the lit zone as `RRGGBB` hex.
-    #[arg(long, value_name = "RRGGBB", default_value = "ffffff")]
-    pub color: String,
+    #[arg(long, value_name = "RRGGBB", default_value = "ffffff", value_parser = super::parse_color)]
+    pub color: Rgb,
 
     /// Where to write the zone map, as tab-separated `zone_id` and `key`.
     #[arg(long, value_name = "FILE", default_value = "zones.tsv")]
     pub output: PathBuf,
 }
 
-/// What one answer at the prompt asks the walk to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {
-    /// The key the lit zone drives, or `None` when nothing visible lit.
+    /// `None` when nothing visible lit.
     Key(Option<String>),
-    /// Go back one zone.
     Back,
-    /// End the walk.
     Quit,
 }
 
@@ -54,13 +48,8 @@ fn parse_answer(line: Option<&str>) -> Answer {
 pub async fn run(args: ZonesArgs) -> Result<()> {
     // The agent writes lighting whenever a device arrives; the walk does not
     // take its lighting lock, so they must not run together.
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
-    let lit: Rgb = args.color.trim_start_matches('#').parse()?;
+    let _agent_lock = crate::agent::exclude().await?;
+    let lit = args.color;
     let (route, name) = select_device(args.device.as_deref(), &[0x8081]).await?;
     println!("device: {name} ({route})");
     println!(
@@ -71,7 +60,13 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     let mut keys: BTreeMap<u8, Option<String>> = BTreeMap::new();
     let mut saved: Result<()> = Ok(());
     let walked = openlogi_hid::walk_per_key_zones(&route, lit, async |zone: LitZone| {
-        let answer = match prompt(zone).await {
+        let question = format!(
+            "zone {}/{} (id {:#04x}): ",
+            zone.position + 1,
+            zone.total,
+            zone.zone_id
+        );
+        let answer = match super::prompt(&question).await {
             Ok(line) => parse_answer(line.as_deref()),
             Err(error) => {
                 eprintln!("could not read the answer ({error}); stopping");
@@ -106,28 +101,7 @@ pub async fn run(args: ZonesArgs) -> Result<()> {
     Ok(())
 }
 
-/// Ask which key `zone` lit, reading the answer off the async runtime.
-/// `None` at the end of input.
-async fn prompt(zone: LitZone) -> Result<Option<String>> {
-    print!(
-        "zone {}/{} (id {:#04x}): ",
-        zone.position + 1,
-        zone.total,
-        zone.zone_id
-    );
-    std::io::stdout().flush()?;
-    let line = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .map(|read| (read > 0).then_some(line))
-    })
-    .await??;
-    Ok(line)
-}
-
-/// The zone map as tab-separated `zone_id` (hex) and `key`; an empty key means
-/// nothing visible lit.
+/// An empty key means nothing visible lit.
 fn render(keys: &BTreeMap<u8, Option<String>>) -> String {
     let mut out = String::from("zone_id\tkey\n");
     for (zone_id, key) in keys {

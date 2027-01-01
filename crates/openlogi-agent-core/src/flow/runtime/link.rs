@@ -1,33 +1,24 @@
-//! The tasks that carry one peer's frames between its connection and the
-//! Flow actor.
-//!
-//! Each peer has three tasks. One reports link-state changes. One accepts the
-//! peer's streams and reads each in its own task, under the transport's read
-//! deadline, so a slow stream never blocks the next one. One writes: it drains
-//! a bounded queue of transfer frames and resends the whole device state when
-//! it changes, each send under [`NOTIFY_TIMEOUT`]. The actor never waits on
-//! the network; it only queues.
+//! Each of a peer's streams is read in its own task, under the transport's read
+//! deadline, so a slow stream never blocks the next one. Messages are routed by
+//! their kind: [`ClipboardSync`] takes the clipboard's, so that it cannot hold up
+//! the actor. The actor never waits on the network; it only queues.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use openlogi_flow::frame::{Envelope, FrameKind};
 use openlogi_flow::session::{PeerSessionHandle, TrustedInitialState};
-use openlogi_flow::transport::{
-    FlowConnection, NotificationEvent, RpcEvent, TransportError, message_envelope,
-};
+use openlogi_flow::transport::{FlowConnection, NotificationEvent, RpcEvent, message_envelope};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tracing::debug;
 
 use super::Event;
+use super::clipboard::ClipboardSync;
 
-/// Longest wait for one outbound notification.
 pub(super) const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Inbound streams one connection may have in flight before the next accept
-/// waits.
 const MAX_STREAM_READS: usize = 8;
 
-/// Forward the peer's link state to the actor until the runtime stops.
 pub(super) async fn watch_link(
     handle: PeerSessionHandle,
     events: mpsc::Sender<Event>,
@@ -54,11 +45,10 @@ pub(super) async fn watch_link(
     }
 }
 
-/// Read every stream the peer opens, following connection replacements,
-/// until the runtime stops.
 pub(super) async fn read_peer(
     handle: PeerSessionHandle,
     events: mpsc::Sender<Event>,
+    clipboard: ClipboardSync,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut connection = handle.subscribe_connection();
@@ -66,7 +56,11 @@ pub(super) async fn read_peer(
         let current = connection.borrow_and_update().clone();
         let serve = async {
             if let Some(current) = current {
-                serve(&current, &events).await;
+                let peer = current.peer_key();
+                clipboard.connection_started(peer);
+                if events.send(Event::Connection { peer }).await.is_ok() {
+                    serve(&current, &events, &clipboard).await;
+                }
             }
             // Closed or absent: wait for the session to replace it.
             std::future::pending::<()>().await;
@@ -82,9 +76,12 @@ pub(super) async fn read_peer(
     }
 }
 
-/// Accept streams on one connection until it closes. Dropping the future
-/// aborts the reads still in flight.
-async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
+/// Dropping the future aborts the reads still in flight.
+async fn serve(
+    connection: &Arc<FlowConnection>,
+    events: &mpsc::Sender<Event>,
+    clipboard: &ClipboardSync,
+) {
     let peer = connection.peer_key();
     let mut reads = JoinSet::new();
     loop {
@@ -93,11 +90,15 @@ async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
             rpc = connection.accept_rpc_stream(), if room => {
                 let Ok(inbound) = rpc else { return };
                 let events = events.clone();
+                let clipboard = clipboard.clone();
                 reads.spawn(async move {
                     match inbound.read().await {
-                        Ok(RpcEvent::Request(rpc)) => {
-                            let _ = events.send(Event::Request { peer, rpc }).await;
-                        }
+                        Ok(RpcEvent::Request(rpc)) => match rpc.request().kind {
+                            FrameKind::ClipboardFetch => clipboard.serve(peer, rpc).await,
+                            _ => {
+                                let _ = events.send(Event::Request { peer, rpc }).await;
+                            }
+                        },
                         Ok(RpcEvent::Rejected(code)) => {
                             debug!(?code, "refused a Flow request from the peer");
                         }
@@ -108,11 +109,18 @@ async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
             notification = connection.accept_notification_stream(), if room => {
                 let Ok(inbound) = notification else { return };
                 let events = events.clone();
+                let clipboard = clipboard.clone();
+                let connection = Arc::clone(connection);
                 reads.spawn(async move {
                     match inbound.read().await {
-                        Ok(NotificationEvent::Notification(envelope)) => {
-                            let _ = events.send(Event::Notification { peer, envelope }).await;
-                        }
+                        Ok(NotificationEvent::Notification(envelope)) => match envelope.kind {
+                            FrameKind::ClipboardAnnounce => {
+                                clipboard.announced(connection, &envelope);
+                            }
+                            _ => {
+                                let _ = events.send(Event::Notification { peer, envelope }).await;
+                            }
+                        },
                         Ok(NotificationEvent::Dropped(code)) => {
                             debug!(?code, "dropped a Flow notification from the peer");
                         }
@@ -125,8 +133,6 @@ async fn serve(connection: &FlowConnection, events: &mpsc::Sender<Event>) {
     }
 }
 
-/// Send the actor's frames and state changes to the peer until the runtime
-/// stops.
 pub(super) async fn write_peer(
     handle: PeerSessionHandle,
     mut frames: mpsc::Receiver<Envelope>,
@@ -162,18 +168,15 @@ pub(super) async fn write_peer(
     }
 }
 
-/// Send one notification on the peer's current connection. A peer without a
-/// connection misses it; whole-state frames heal on reconnect, and a lost
-/// transfer frame ends in the other side's deadline.
+/// A peer without a connection misses the notification; whole-state frames heal
+/// on reconnect, and a lost transfer frame ends in the other side's deadline.
 async fn deliver(handle: &PeerSessionHandle, envelope: Envelope) {
     let kind = envelope.kind;
     let Some(connection) = handle.connection() else {
         debug!(?kind, "no Flow connection; dropped a notification");
         return;
     };
-    let outcome = tokio::time::timeout(NOTIFY_TIMEOUT, connection.notify(envelope))
-        .await
-        .unwrap_or(Err(TransportError::StreamTimeout));
+    let outcome = crate::flow::within(NOTIFY_TIMEOUT, connection.notify(envelope)).await;
     if let Err(error) = outcome {
         debug!(?kind, %error, "Flow notification not delivered");
     }

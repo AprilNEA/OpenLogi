@@ -1,17 +1,57 @@
 //! `openlogi diag` — real-device smoke tests for the HID++ write path.
 //!
-//! Most subcommands exercise direct HID++ reads and verified writes. The
-//! intent is diagnosis, not persistent configuration: nothing here touches
+//! Most subcommands exercise direct HID++ reads and verified writes. The intent
+//! is diagnosis, not persistent configuration: nothing here touches
 //! `config.toml` or talks to the GUI. They run through the same `openlogi_hid`
-//! API the GPUI app uses, so a green diag means the GUI's write path works on
-//! this host. `host-switch` instead goes through the running agent, because
-//! the agent owns the device's HID channel and the device leaves this
+//! API the agent uses for the GUI, so a green diag means the GUI's write path
+//! works on this host. `host-switch` instead goes through the running agent,
+//! because the agent owns the device's HID channel and the device leaves this
 //! computer's radio link after the write.
+
+use std::io::Write as _;
 
 use anyhow::{Result, anyhow};
 use clap::Subcommand;
 use openlogi_core::device::DeviceInventory;
 use openlogi_hid::{DeviceRoute, dump_features};
+
+use super::device_select::{Candidate, no_match_err, online_candidates, select_named_device};
+
+fn parse_color(
+    text: &str,
+) -> Result<openlogi_core::color::Rgb, openlogi_core::color::RgbParseError> {
+    text.trim_start_matches('#').parse()
+}
+
+/// `None` at the end of input.
+async fn prompt(question: &str) -> Result<Option<String>> {
+    print!("{question}");
+    std::io::stdout().flush()?;
+    Ok(tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .map(|read| (read > 0).then_some(line))
+    })
+    .await??)
+}
+
+/// Complete restoration before returning either the observation or its error.
+async fn restore_after<T>(
+    write: impl Future<Output = Result<T>>,
+    restore: impl Future<Output = Result<()>>,
+) -> Result<T> {
+    let written = write.await;
+    let restored = restore.await;
+    match (written, restored) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(error), Ok(())) => Err(error.context("original setting restored")),
+        (Ok(_), Err(error)) => Err(error),
+        (Err(write), Err(restore)) => {
+            Err(anyhow!("{write:#}; restoration also failed: {restore:#}"))
+        }
+    }
+}
 
 pub mod battery;
 pub mod controls;
@@ -34,7 +74,8 @@ pub enum DiagCmd {
     Features(features::FeaturesArgs),
     /// Call one HID++ 2.0 feature with raw parameters and print its answers.
     Hidpp(hidpp::HidppArgs),
-    /// Dump HID++ 0x1b04 reprogrammable controls and capability flags.
+    /// Dump HID++ 0x1b04 reprogrammable controls with their current reporting
+    /// state; `--reset` lands every control back on native first.
     Controls(controls::ControlsArgs),
     /// Read the raw battery report (0x1004, 0x1000, or 0x1F20 fields).
     Battery(battery::BatteryArgs),
@@ -85,110 +126,20 @@ impl DiagCmd {
         }
     }
 
-    /// Whether this subcommand opens a device itself. `host-switch` writes
-    /// through the agent's channel, so it needs no Input Monitoring grant of
-    /// its own.
+    /// `host-switch` writes through the agent's channel, so it needs no Input
+    /// Monitoring grant of its own.
     #[cfg(target_os = "macos")]
     fn opens_devices_directly(&self) -> bool {
         !matches!(self, Self::HostSwitch(_))
     }
 }
 
-/// One online, paired device discovered during enumeration, already resolved to
-/// the [`DeviceRoute`] needed to talk to it. Builds a Bolt route when the device
-/// is behind a receiver, a direct route otherwise (USB cable / Bluetooth).
-struct Candidate {
-    route: DeviceRoute,
-    name: String,
-}
-
-/// Enumerate inventories and resolve every *online* paired device to a route.
 async fn online_devices() -> Result<Vec<Candidate>> {
     let inventories = openlogi_hid::enumerate().await?;
-    let mut out = Vec::new();
-    for inventory in &inventories {
-        out.extend(online_candidates(inventory));
-    }
-    Ok(out)
+    Ok(inventories.iter().flat_map(online_candidates).collect())
 }
 
-fn online_candidates(inventory: &DeviceInventory) -> Vec<Candidate> {
-    let mut candidates = Vec::new();
-    for paired in inventory.paired.iter().filter(|paired| paired.online) {
-        if let Some(route) = DeviceRoute::for_slot(inventory, paired.slot) {
-            let name = paired
-                .codename
-                .clone()
-                .unwrap_or_else(|| format!("Slot {}", paired.slot));
-            candidates.push(Candidate { route, name });
-        } else {
-            tracing::warn!(
-                receiver = %inventory.receiver.name,
-                slot = paired.slot,
-                "skipping online device without a resolvable route"
-            );
-        }
-    }
-    candidates
-}
-
-/// The one device in `devices` whose name contains `query`,
-/// case-insensitively.
-///
-/// When several names contain it, the one whose whole name equals `query`
-/// wins, so "MX Master 3S" still picks that mouse beside an "MX Master 3S for
-/// Mac". Any other ambiguity is an error that lists the matches: a diag that
-/// writes to a device must not pick one of them by enumeration order. So is a
-/// chosen route that another online device shares: two Bluetooth-direct
-/// devices with one vendor/product id have one route, whatever their names.
-fn select_named_device(devices: &[Candidate], query: &str) -> Result<(DeviceRoute, String)> {
-    let needle = query.to_lowercase();
-    let matches: Vec<&Candidate> = devices
-        .iter()
-        .filter(|c| c.name.to_lowercase().contains(&needle))
-        .collect();
-    let chosen = match matches.as_slice() {
-        [] => return Err(no_match_err(devices, Some(query))),
-        [only] => *only,
-        several => {
-            let mut exact = several.iter().filter(|c| c.name.to_lowercase() == needle);
-            match (exact.next(), exact.next()) {
-                (Some(only), None) => *only,
-                _ => return Err(ambiguous_err(several, query)),
-            }
-        }
-    };
-    let sharing: Vec<&Candidate> = devices.iter().filter(|c| c.route == chosen.route).collect();
-    if sharing.len() > 1 {
-        let list = candidate_list(&sharing);
-        return Err(anyhow!(
-            "several online devices share the route {}:\n{list}\n  \
-             it cannot address `{}` alone; no operation was attempted.",
-            chosen.route,
-            chosen.name
-        ));
-    }
-    Ok((chosen.route.clone(), chosen.name.clone()))
-}
-
-fn candidate_list(candidates: &[&Candidate]) -> String {
-    candidates
-        .iter()
-        .map(|c| format!("    - {} ({})", c.name, c.route))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn ambiguous_err(matches: &[&Candidate], query: &str) -> anyhow::Error {
-    let list = candidate_list(matches);
-    anyhow!(
-        "several online devices match `--device {query}`:\n{list}\n  \
-         pass a longer or exact name to choose one."
-    )
-}
-
-/// Pick an online device by name from an inventory the agent reported, for
-/// subcommands that write through the agent instead of opening a device.
+/// For subcommands that write through the agent instead of opening a device.
 pub(crate) fn select_inventory_device(
     inventories: &[DeviceInventory],
     query: &str,
@@ -197,37 +148,11 @@ pub(crate) fn select_inventory_device(
     select_named_device(&devices, query)
 }
 
-/// Build a helpful "couldn't pick a device" error that lists what *is* online.
-fn no_match_err(devices: &[Candidate], query: Option<&str>) -> anyhow::Error {
-    if devices.is_empty() {
-        return anyhow!("no online HID++ device found — is a Logi device paired and awake?");
-    }
-    let list = devices
-        .iter()
-        .map(|c| format!("    - {} ({})", c.name, c.route))
-        .collect::<Vec<_>>()
-        .join("\n");
-    match query {
-        Some(q) => anyhow!("no online device matches `--device {q}`.\n  online devices:\n{list}"),
-        None => anyhow!(
-            "could not pick a device automatically.\n  online devices:\n{list}\n  \
-             pass --device <name> to choose one."
-        ),
-    }
-}
-
-/// Pick the device a diag should run against.
-///
-/// Selection order:
-/// 1. If `query` is set, the one online device whose name contains it
-///    (case-insensitive), as [`select_named_device`] decides — ambiguous
-///    matches are refused.
-/// 2. Else, if `required_features` is non-empty, the first online device whose
-///    HID++ feature table exposes *any* of them. This is what stops a
-///    mouse-only diag (DPI, SmartShift) from picking a paired keyboard when
-///    several devices are online — a real hazard on Bluetooth-direct setups
-///    where each device enumerates as its own inventory.
-/// 3. Else, the first online device (the original behaviour).
+/// Without a `query`, the first online device that exposes *any* of
+/// `required_features` wins. This is what stops a mouse-only diag (DPI,
+/// SmartShift) from picking a paired keyboard when several devices are online —
+/// a real hazard on Bluetooth-direct setups where each device enumerates as its
+/// own inventory.
 pub(crate) async fn select_device(
     query: Option<&str>,
     required_features: &[u16],
@@ -240,10 +165,11 @@ pub(crate) async fn select_device(
 
     if !required_features.is_empty() {
         for c in &devices {
-            match dump_features(&c.route).await {
+            let Some(route) = &c.route else { continue };
+            match dump_features(route).await {
                 Ok(entries) => {
                     if entries.iter().any(|e| required_features.contains(&e.id)) {
-                        return Ok((c.route.clone(), c.name.clone()));
+                        return Ok((route.clone(), c.name.clone()));
                     }
                 }
                 Err(e) => {
@@ -252,7 +178,7 @@ pub(crate) async fn select_device(
                     tracing::warn!(
                         "skipping {} ({}): feature probe failed: {e:#}",
                         c.name,
-                        c.route
+                        route
                     );
                 }
             }
@@ -264,9 +190,8 @@ pub(crate) async fn select_device(
 
     devices
         .into_iter()
-        .next()
-        .map(|c| (c.route, c.name))
-        .ok_or_else(|| no_match_err(&[], None))
+        .find_map(|c| Some((c.route?, c.name)))
+        .ok_or_else(|| no_match_err(&[], ""))
 }
 
 #[cfg(test)]
@@ -282,17 +207,19 @@ mod tests {
 
     fn candidate(name: &str, product_id: u16) -> Candidate {
         Candidate {
-            route: DeviceRoute::Direct {
+            route: Some(DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id,
-            },
+            }),
             name: name.to_string(),
+            capabilities: None,
+            hidpp10: false,
         }
     }
 
     #[test]
     fn no_devices_at_all_gives_a_generic_not_found_message() {
-        let err = no_match_err(&[], None).to_string();
+        let err = no_match_err(&[], "").to_string();
         assert_eq!(
             err,
             "no online HID++ device found — is a Logi device paired and awake?"
@@ -302,7 +229,7 @@ mod tests {
     #[test]
     fn no_devices_at_all_ignores_a_query_and_still_uses_the_generic_message() {
         // `devices.is_empty()` short-circuits before `query` is inspected.
-        let err = no_match_err(&[], Some("mouse")).to_string();
+        let err = no_match_err(&[], "mouse").to_string();
         assert_eq!(
             err,
             "no online HID++ device found — is a Logi device paired and awake?"
@@ -315,21 +242,11 @@ mod tests {
             candidate("MX Master 3S", 0xb034),
             candidate("G Pro", 0xc094),
         ];
-        let err = no_match_err(&devices, Some("keyboard")).to_string();
+        let err = no_match_err(&devices, "keyboard").to_string();
 
         assert!(err.contains("no online device matches `--device keyboard`"));
         assert!(err.contains("MX Master 3S"));
         assert!(err.contains("G Pro"));
-    }
-
-    #[test]
-    fn no_query_suggests_the_device_flag_and_lists_online_devices() {
-        let devices = vec![candidate("MX Master 3S", 0xb034)];
-        let err = no_match_err(&devices, None).to_string();
-
-        assert!(err.contains("could not pick a device automatically"));
-        assert!(err.contains("pass --device <name> to choose one"));
-        assert!(err.contains("MX Master 3S"));
     }
 
     #[test]
@@ -394,10 +311,11 @@ mod tests {
     }
 
     #[test]
-    fn unresolved_receiver_route_is_ignored() {
+    fn unresolved_receiver_route_is_not_selectable() {
         let inventory = inventory(0xc547, None, vec![paired(2, "G502 X Plus", true)]);
 
-        assert!(online_candidates(&inventory).is_empty());
+        select_named_device(&online_candidates(&inventory), "G502")
+            .expect_err("an unresolved route cannot address a device");
     }
 
     #[test]
@@ -413,10 +331,10 @@ mod tests {
         assert_eq!(candidates[0].name, "G502 X Plus");
         assert_eq!(
             candidates[0].route,
-            DeviceRoute::Unifying {
+            Some(DeviceRoute::Unifying {
                 receiver_uid: "receiver-uid".into(),
                 slot: 4,
-            }
+            })
         );
     }
 
@@ -432,12 +350,15 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(
             candidates[0].route,
-            DeviceRoute::Direct {
+            Some(DeviceRoute::Direct {
                 vendor_id: 0x046d,
                 product_id: 0xc095,
-            }
+            })
         );
-        assert_eq!(candidates[0].route.device_index(), DIRECT_DEVICE_INDEX);
+        assert_eq!(
+            candidates[0].route.as_ref().unwrap().device_index(),
+            DIRECT_DEVICE_INDEX
+        );
     }
 
     #[test]
@@ -485,7 +406,7 @@ mod tests {
                 name: "Test device".into(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: unique_id.map(str::to_string),
+                unique_id: unique_id.map(Into::into),
             },
             paired,
         }

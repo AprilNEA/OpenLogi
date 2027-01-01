@@ -1,16 +1,12 @@
-# Devenv
 .devenv*
 devenv.local.nix
 devenv.local.yaml
 
-# direnv
 .direnv
 
 # The root flake.nix is a deprecated alias for packaging/. Nix writes a lock for
 # it on local use; packaging/flake.lock is the one that pins the inputs.
 /flake.lock
-
-# Added by cargo
 
 /target
 
@@ -71,7 +67,6 @@ __pycache__/
 # release-notes script out of `git status`.
 node_modules/
 
-# macOS finder metadata
 .DS_Store
 
 # Compiled icons — `cargo xtask macos icon` rebuilds them from the Icon
@@ -83,10 +78,11 @@ node_modules/
 /crates/openlogi-desktop/icon/Assets.car
 /crates/openlogi-desktop/icon/previews/
 
-# Packaging output.
 *.dmg
 
-# flatpak-builder output and scratch state.
 /.flatpak-builder/
 /build/
 /repo/
+
+# Lake build output and the Mathlib checkout.
+/proofs/.lake/

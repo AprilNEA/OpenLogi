@@ -1,6 +1,6 @@
 //! The agent's Windows notification-area (tray) icon.
 //!
-//! Mirrors the macOS menu-bar item ([`crate::tray`]): the always-on agent
+//! Mirrors the macOS menu-bar item (`crate::tray`): the always-on agent
 //! hosts the tray, the GUI is on-demand. Without it the app has no visible
 //! presence at all once the GUI window is closed — the agent keeps working
 //! but the user has no way to tell, or to get the window back (#347).
@@ -47,26 +47,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::shutdown::{self, ShutdownRequestSender};
 
-/// Tray callback message the icon posts to the hidden window.
 const WM_TRAY: u32 = WM_APP + 1;
-/// Menu command ids returned by `TrackPopupMenu`.
 const ID_SHOW: usize = 1;
 const ID_QUIT: usize = 2;
 
-/// The `TaskbarCreated` broadcast id, resolved once the window exists. Zero
-/// until then; real ids are never zero (`RegisterWindowMessageW` starts at
-/// 0xC000).
+/// Zero until the window exists; real ids are never zero
+/// (`RegisterWindowMessageW` starts at 0xC000).
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Where the win32 tray callback hands process termination to the async
-    /// lifecycle. The callback and message pump share this one tray thread.
+    /// The win32 tray callback and the message pump share this one tray thread.
     static SHUTDOWN_TX: RefCell<Option<ShutdownRequestSender>> = const { RefCell::new(None) };
 }
 
-/// Host the tray icon on its own thread. No-op when the user disabled the
-/// menu-bar/tray preference (same `show_in_menu_bar` setting macOS honors;
-/// takes effect on the agent's next launch, as there).
+/// `show_in_menu_bar` takes effect on the agent's next launch, unlike on macOS,
+/// where a config reload applies it.
 ///
 /// Failures are logged, never fatal — the agent's real work (hook, HID++,
 /// IPC) must not die because a shell icon couldn't be installed.
@@ -83,8 +78,6 @@ pub fn spawn(show_in_tray: bool, shutdown_tx: ShutdownRequestSender) {
     }
 }
 
-/// Create the hidden window, install the icon, and pump messages for the
-/// agent's lifetime.
 fn run_tray_loop(shutdown_tx: ShutdownRequestSender) {
     SHUTDOWN_TX.with_borrow_mut(|slot| *slot = Some(shutdown_tx));
     let class_name = wide("OpenLogiAgentTray");
@@ -190,31 +183,25 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-/// What a `TaskbarCreated` broadcast found when it came to re-add the icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Readd {
-    /// The shell still had the icon; nothing was added.
     StillPresent,
-    /// The icon was gone and is back.
     Restored,
-    /// The icon was gone and the shell refused to add it again.
     Lost,
 }
 
-/// The two notification-area calls the `TaskbarCreated` handler makes. A
-/// trait so the re-add decision runs against a test double: CI has no
+/// A trait so the re-add decision runs against a test double: CI has no
 /// Explorer to hold an icon.
 trait NotifyArea {
-    /// Refresh our icon in place (`NIM_MODIFY`). False when the shell does
-    /// not have it.
+    /// `NIM_MODIFY`. False when the shell does not have the icon.
     fn modify(&mut self) -> bool;
-    /// Add our icon (`NIM_ADD`). False when the shell refused it.
+    /// `NIM_ADD`. False when the shell refused it.
     fn add(&mut self) -> bool;
 
-    /// Answer a `TaskbarCreated` broadcast. Explorer sends it after a restart
-    /// that dropped every icon, but other programs broadcast it too while our
-    /// icon is still there (#2296). `NIM_ADD` fails on an icon that exists,
-    /// so check with `NIM_MODIFY` first and add only an icon that is gone.
+    /// Explorer sends `TaskbarCreated` after a restart that dropped every icon, but
+    /// other programs broadcast it too while our icon is still there (#2296).
+    /// `NIM_ADD` fails on an icon that exists, so check with `NIM_MODIFY` first and
+    /// add only an icon that is gone.
     fn readd(&mut self) -> Readd {
         if self.modify() {
             Readd::StillPresent
@@ -226,8 +213,7 @@ trait NotifyArea {
     }
 }
 
-/// The real notification area, addressed through our hidden window. Only
-/// built in [`wnd_proc`], for the window it is running for.
+/// Only built in [`wnd_proc`], for the window it is running for.
 struct Shell {
     hwnd: HWND,
 }
@@ -247,8 +233,7 @@ impl NotifyArea for Shell {
     }
 }
 
-/// Our icon as the shell identifies it (`hWnd` + `uID`), with the tooltip
-/// set (`NIF_TIP`). Each `Shell_NotifyIconW` call starts from this.
+/// The shell identifies our icon by `hWnd` + `uID`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "NOTIFYICONDATAW is a few hundred bytes"
@@ -266,9 +251,8 @@ fn notify_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
-/// Add the icon (`NIM_ADD`). False when the shell refused it, which includes
-/// an icon that already exists: the re-add path checks first
-/// ([`NotifyArea::readd`]).
+/// False when the shell refused it, which includes an icon that already exists:
+/// the re-add path checks first ([`NotifyArea::readd`]).
 unsafe fn add_tray_icon(hwnd: HWND) -> bool {
     let mut nid = notify_data(hwnd);
     nid.uFlags |= NIF_MESSAGE | NIF_ICON;
@@ -281,20 +265,17 @@ unsafe fn add_tray_icon(hwnd: HWND) -> bool {
     }
 }
 
-/// Re-send the tooltip (`NIM_MODIFY`). True only while the shell has the
-/// icon. It carries no icon handle, so a check that finds the icon in place
-/// creates no `HICON`.
+/// True only while the shell has the icon. The call carries no icon handle, so
+/// a check that finds the icon in place creates no `HICON`.
 unsafe fn modify_tray_icon(hwnd: HWND) -> bool {
     let nid = notify_data(hwnd);
     // SAFETY: `nid` is fully initialized and outlives the call.
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const nid) != 0 }
 }
 
-/// The tray glyph: the brand mark in black on a light taskbar, white on a
-/// dark one (`SystemUsesLightTheme`, default dark). Both variants are the
-/// macOS status-item asset; `CreateIconFromResourceEx` accepts raw PNG
-/// buffers (the same PNG-compressed form .ico files carry since Vista).
-/// Falls back to the stock application icon rather than showing nothing.
+/// `CreateIconFromResourceEx` accepts raw PNG buffers (the same PNG-compressed
+/// form .ico files carry since Vista). Falls back to the stock application icon
+/// rather than showing nothing.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the PNG is embedded at build time and is a few kilobytes"
@@ -324,8 +305,7 @@ unsafe fn tray_icon() -> HICON {
     }
 }
 
-/// Whether the taskbar renders light (needs the black glyph). Missing value
-/// means the Windows default: dark.
+/// A missing value means the Windows default: dark.
 fn taskbar_is_light() -> bool {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
@@ -335,7 +315,6 @@ fn taskbar_is_light() -> bool {
         .is_ok_and(|v| v == 1)
 }
 
-/// Show the context menu at the cursor and run the chosen command.
 #[expect(
     clippy::cast_sign_loss,
     reason = "TrackPopupMenu returns the command id it was given, never negative"
@@ -389,11 +368,13 @@ unsafe fn show_menu(hwnd: HWND) {
     }
 }
 
-/// Focus the running GUI's window, or launch the sibling GUI binary when no
-/// GUI is running (a second launch would just exit on the `openlogi.lock`
-/// singleton, so spawning blindly does nothing visible).
+/// A second launch would just exit on the `openlogi.lock` singleton, so
+/// spawning blindly does nothing visible.
 fn open_or_focus_gui() {
-    let pids = gui_pids();
+    use sysinfo::{ProcessesToUpdate, System};
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    let pids = gui_pids(&system);
     if pids.is_empty() {
         spawn_gui();
         return;
@@ -405,9 +386,6 @@ fn open_or_focus_gui() {
     }
 }
 
-/// PIDs of this user's running GUI processes: `OpenLogi.exe` (installed /
-/// portable layout) or `openlogi-desktop.exe` (cargo target dir).
-///
 /// Matching by *name* rather than by install directory is deliberate: the
 /// GUI is a per-user singleton (`openlogi.lock` lives under the profile), so
 /// whichever copy is running — MSI, portable, dev — it is the only one that
@@ -417,10 +395,8 @@ fn open_or_focus_gui() {
 /// same-user filter keeps other sessions (fast user switching) out of
 /// Show/Quit — their windows are invisible to `EnumWindows` and their
 /// processes unkillable anyway, but don't even consider them.
-fn gui_pids() -> Vec<u32> {
-    use sysinfo::{Pid, Process, ProcessesToUpdate, System};
-    let mut system = System::new();
-    system.refresh_processes(ProcessesToUpdate::All, true);
+fn gui_pids(system: &sysinfo::System) -> Vec<u32> {
+    use sysinfo::{Pid, Process};
     let own_user = system
         .process(Pid::from_u32(std::process::id()))
         .and_then(Process::user_id);
@@ -435,8 +411,6 @@ fn gui_pids() -> Vec<u32> {
         .collect()
 }
 
-/// Whether a process image name is one of the GUI binaries.
-///
 /// `OpenLogi.exe` is matched case-*sensitively*: the CLI is `openlogi.exe`,
 /// which `eq_ignore_ascii_case` would accept, and the dev target dir holds
 /// both. Windows reports image names with their on-disk case, so this holds.
@@ -444,8 +418,6 @@ fn is_gui_process_name(name: &str) -> bool {
     name == "OpenLogi.exe" || name.eq_ignore_ascii_case("openlogi-desktop.exe")
 }
 
-/// Bring the first visible top-level window owned by one of `pids` to the
-/// foreground, restoring it if minimized. Returns whether one was found.
 fn focus_window_of(pids: &[u32]) -> bool {
     struct Search<'a> {
         pids: &'a [u32],
@@ -481,7 +453,6 @@ fn focus_window_of(pids: &[u32]) -> bool {
     search.focused
 }
 
-/// Launch the GUI binary sitting next to the agent.
 fn spawn_gui() {
     let Ok(exe) = std::env::current_exe() else {
         warn!("could not resolve the agent's own path — cannot launch the GUI");
@@ -508,23 +479,27 @@ fn spawn_gui() {
     }
 }
 
-/// Quit the whole app: GUI first (its IPC retry loop would otherwise respawn
-/// the agent we are about to exit), then the icon, then the agent. Mirrors
-/// the macOS Quit semantics; the GUI holds no unsaved state (config writes
-/// are immediate).
-fn quit(hwnd: HWND) {
+/// Called before the agent leaves for good — tray Quit, uninstall — because a
+/// surviving GUI's IPC retry loop would respawn the agent that is exiting. The
+/// GUI holds no unsaved state (config writes are immediate), so a hard kill is
+/// fine.
+pub(crate) fn quit_gui() {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::All, true);
-    for pid in gui_pids() {
+    for pid in gui_pids(&system) {
         if let Some(process) = system.process(Pid::from_u32(pid)) {
             if process.kill() {
-                info!(pid, "tray Quit — terminated the GUI");
+                info!(pid, "terminated the GUI");
             } else {
-                warn!(pid, "tray Quit — could not terminate the GUI");
+                warn!(pid, "could not terminate the GUI");
             }
         }
     }
+}
+
+fn quit(hwnd: HWND) {
+    quit_gui();
     let nid = notify_data(hwnd);
     // SAFETY: removing the icon this thread added; `nid` outlives the call.
     unsafe {
@@ -536,7 +511,6 @@ fn quit(hwnd: HWND) {
     shutdown::request_tray_quit(requests.as_ref(), 0);
 }
 
-/// NUL-terminated UTF-16 for win32 W-APIs.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -552,7 +526,6 @@ mod tests {
         assert!(!is_gui_process_name("openlogi.exe")); // the CLI
     }
 
-    /// The notification area as a `TaskbarCreated` broadcast finds it.
     struct FakeShell {
         has_icon: bool,
         refuses_add: bool,

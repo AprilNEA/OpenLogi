@@ -1,14 +1,10 @@
-//! Live event monitor: a shared, bounded buffer that mirrors the events the OS
-//! mouse hook observes to the GUI's debug monitor, on demand.
-//!
 //! Monitoring is **off by default**. The freeze-sensitive hook callback pays
 //! only a single relaxed atomic load per event while off (see the freeze-hazard
 //! note in `openlogi-hook`); it locks and pushes only once the GUI starts
-//! polling. The GUI enables monitoring implicitly by polling
-//! [`EventMonitor::poll`], which also starts an idle janitor that turns it back
-//! off when polls stop — so a closed panel or a crashed GUI can't leave the
-//! callback doing buffer work forever. The janitor exits with the monitor, so
-//! an agent nobody monitors runs no timer for it.
+//! polling. An idle janitor turns monitoring back off when polls stop — so a
+//! closed panel or a crashed GUI can't leave the callback doing buffer work
+//! forever. The janitor exits with the monitor, so an agent nobody monitors
+//! runs no timer for it.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -22,12 +18,10 @@ use openlogi_ipc::MonitorEvent;
 /// the IPC server (reader/poller).
 pub type SharedEventMonitor = std::sync::Arc<EventMonitor>;
 
-/// How many recent events to retain between polls. A held button + a flick of
-/// the scroll wheel is a handful of events; a generous cap still drops only the
-/// oldest if the GUI stalls.
+/// A held button + a flick of the scroll wheel is a handful of events; a
+/// generous cap still drops only the oldest if the GUI stalls.
 const CAPACITY: usize = 256;
 
-/// How often the janitor checks for an idle (no-longer-polled) monitor.
 const IDLE_CHECK_PERIOD: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,7 +47,6 @@ impl MonitorState {
 pub struct EventMonitor {
     state: AtomicU8,
     buf: Mutex<VecDeque<MonitorEvent>>,
-    /// Whether an idle janitor task is running for this monitor.
     janitor: AtomicBool,
 }
 
@@ -74,9 +67,9 @@ impl EventMonitor {
         MonitorState::from_raw(self.state.load(Ordering::Relaxed)) != MonitorState::Disabled
     }
 
-    /// Record a hook event, if monitoring is on. Pointer moves are dropped: they
-    /// arrive at pointer-motion rates and would evict every button/scroll event
-    /// from the bounded buffer before the GUI's next poll.
+    /// Pointer moves are dropped: they arrive at pointer-motion rates and would
+    /// evict every button/scroll event from the bounded buffer before the GUI's
+    /// next poll.
     pub fn record(&self, event: &MouseEvent) {
         if !self.enabled() {
             return;
@@ -110,9 +103,7 @@ impl EventMonitor {
         }
     }
 
-    /// Enable monitoring (idempotent), start the idle janitor if none runs, and
-    /// drain everything buffered since the last poll. Called from the IPC
-    /// `poll_event_monitor` handler; outside a Tokio runtime no janitor starts.
+    /// Outside a Tokio runtime no janitor starts.
     pub fn poll(self: &SharedEventMonitor) -> Vec<MonitorEvent> {
         self.state
             .store(MonitorState::Polled as u8, Ordering::SeqCst);
@@ -164,9 +155,6 @@ impl EventMonitor {
         }
     }
 
-    /// Auto-disable monitoring when the GUI stops polling: each tick, if no
-    /// poll arrived since the previous one, the GUI is gone — disable and free
-    /// the buffer, then exit. The next poll starts a fresh janitor.
     async fn run_idle_janitor(self: SharedEventMonitor) {
         // `interval` fires its first tick immediately; `interval_at` gives the
         // poll that started this janitor a full `IDLE_CHECK_PERIOD` before the
@@ -204,7 +192,6 @@ mod tests {
     #[test]
     fn records_only_while_enabled_and_skips_moves() {
         let m = Arc::new(EventMonitor::default());
-        // Off by default: a press before any poll is not buffered.
         m.record(&MouseEvent::Button {
             id: ButtonId::Back,
             pressed: true,
@@ -213,11 +200,9 @@ mod tests {
         });
         assert!(!m.enabled());
 
-        // The first poll enables monitoring and returns nothing buffered yet.
         assert!(m.poll().is_empty());
         assert!(m.enabled());
 
-        // Now events land — except pointer moves, which are dropped.
         m.record(&MouseEvent::Moved {
             delta_x: 5,
             delta_y: 5,
@@ -235,7 +220,6 @@ mod tests {
                 pressed: false,
             }]
         );
-        // Draining leaves the buffer empty.
         assert!(m.poll().is_empty());
     }
 
@@ -274,9 +258,6 @@ mod tests {
         );
     }
 
-    /// The janitor runs only while monitoring is on: a poll starts it, an
-    /// interval without a poll disables monitoring and ends it, and the next
-    /// poll starts a fresh one.
     #[tokio::test(start_paused = true)]
     async fn janitor_runs_only_while_monitoring() {
         let m = Arc::new(EventMonitor::default());

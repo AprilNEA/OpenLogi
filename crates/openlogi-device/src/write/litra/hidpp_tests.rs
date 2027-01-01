@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hidpp::channel::HidppChannel;
+use openlogi_device_registry::{HidUsage, UsbId};
 
 use super::illumination::{RESOLVE_TIMEOUT, control_range};
 use super::{
@@ -18,11 +19,12 @@ use super::{
 };
 use crate::backend::{BackendError, HidBackend, HotplugStream, NodeId, NodeInfo, RawWriter};
 use crate::channel::route::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 use crate::write::{HidppFeatureErrorKind, HidppOperation, WriteError};
 use openlogi_core::device::{LightValueUnit, RawDeviceAddress};
 
-/// Where the scripted light lists `0x1990`.
 const INDEX: u8 = 0x06;
 
 /// `HAS_EVENTS | HAS_LINEAR_LEVELS`.
@@ -30,25 +32,18 @@ const LINEAR: u8 = 0b0011;
 /// [`LINEAR`] plus `HAS_DYNAMIC_MAXIMUM`.
 const DYNAMIC: u8 = 0b1011;
 
-/// How a scripted light departs from a well-behaved one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quirk {
     None,
-    /// The root lookup does not list `0x1990`.
     NoIllumination,
-    /// `getBrightnessInfo` answers with a HID++ error.
     RejectsReads,
-    /// Setters are acknowledged without changing anything.
     IgnoresWrites,
-    /// Setters answer with a HID++ error.
     RejectsWrites,
-    /// Nothing is answered any more, as after the light was unplugged.
+    /// As after the light was unplugged.
     Gone,
-    /// Setters change the light without announcing it.
     Unannounced,
 }
 
-/// A scripted Litra's feature table and state.
 #[derive(Clone)]
 struct Light {
     quirk: Quirk,
@@ -59,12 +54,11 @@ struct Light {
     on: bool,
     lumens: u16,
     kelvin: u16,
-    /// `getBrightnessEffectiveMax`; `0` is no limit. A brighter request is
-    /// lowered to it, as the specification describes.
+    /// `0` is no limit. A brighter request is lowered to it, as the
+    /// specification describes.
     effective_max: u16,
-    /// Every `0x1990` request, as `(function, first parameter bytes)`.
+    /// `(function, first parameter bytes)`.
     requests: Vec<(u8, [u8; 2])>,
-    /// Where the light's notifications go once a HID++ channel is open.
     notify: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     /// Brightnesses the button sets while the light answers
     /// `getColorTemperature`, one per answer, each announced before the
@@ -91,8 +85,7 @@ impl Light {
         }
     }
 
-    /// Send the `0x1990` notification `sub_id` with `payload`, as the light
-    /// does after any change, including one OpenLogi asked for.
+    /// The light announces any change, including one OpenLogi asked for.
     fn announce(&self, sub_id: u8, payload: &[u8]) {
         let Some(notify) = &self.notify else {
             return;
@@ -106,7 +99,6 @@ impl Light {
         let _ = notify.send(report);
     }
 
-    /// Announce a write OpenLogi asked for, unless this light does not.
     fn echo(&self, sub_id: u8, payload: &[u8]) {
         if self.quirk != Quirk::Unannounced {
             self.announce(sub_id, payload);
@@ -125,75 +117,70 @@ impl Light {
             return None;
         }
         // A directly attached device answers at `0xff` only.
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) || request[1] != 0xff {
+        if request.get(1) != Some(&0xff) {
             return None;
         }
-        let function = request[3] >> 4;
-        let argument = u16::from_be_bytes([request[4], request[5]]);
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            // Root ping, then the feature lookup.
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if argument == 0x1990 && self.quirk != Quirk::NoIllumination {
-                    payload[0] = INDEX;
-                    payload[2] = self.version;
-                }
-            }
-            (INDEX, function) => {
-                self.requests.push((function, [request[4], request[5]]));
-                if function == 2 && self.quirk == Quirk::RejectsReads {
-                    // ERR_INVALID_FUNCTION_ID.
-                    return Some(feature_error(request, 0x07));
-                }
-                let setter = matches!(function, 1 | 4 | 9);
-                if setter && self.quirk == Quirk::RejectsWrites {
-                    // ERR_INVALID_ARGUMENT.
-                    return Some(feature_error(request, 0x02));
-                }
-                match function {
-                    _ if setter && self.quirk == Quirk::IgnoresWrites => {}
-                    0 => payload[0] = u8::from(self.on),
-                    1 => {
-                        self.on = request[4] & 1 != 0;
-                        self.echo(0, &[u8::from(self.on)]);
+        let feature = (self.quirk != Quirk::NoIllumination).then_some(ScriptedFeature {
+            id: 0x1990,
+            index: INDEX,
+            version: self.version,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let argument = u16::from_be_bytes([request[4], request[5]]);
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (INDEX, function) => {
+                    self.requests.push((function, [request[4], request[5]]));
+                    if function == 2 && self.quirk == Quirk::RejectsReads {
+                        // ERR_INVALID_FUNCTION_ID.
+                        return Some(feature_error(request, 0x07));
                     }
-                    2 => info(&mut payload, self.brightness_flags, self.brightness),
-                    3 => payload[..2].copy_from_slice(&self.lumens.to_be_bytes()),
-                    4 => {
-                        self.lumens = match self.effective_max {
-                            0 => argument,
-                            limit => argument.min(limit),
-                        };
-                        self.echo(1, &self.lumens.to_be_bytes());
+                    let setter = matches!(function, 1 | 4 | 9);
+                    if setter && self.quirk == Quirk::RejectsWrites {
+                        // ERR_INVALID_ARGUMENT.
+                        return Some(feature_error(request, 0x02));
                     }
-                    7 => info(&mut payload, LINEAR, self.temperature),
-                    8 => {
-                        if !self.presses_during_reads.is_empty() {
-                            self.lumens = self.presses_during_reads.remove(0);
-                            self.announce(1, &self.lumens.to_be_bytes());
+                    match function {
+                        _ if setter && self.quirk == Quirk::IgnoresWrites => {}
+                        0 => payload[0] = u8::from(self.on),
+                        1 => {
+                            self.on = request[4] & 1 != 0;
+                            self.echo(0, &[u8::from(self.on)]);
                         }
-                        payload[..2].copy_from_slice(&self.kelvin.to_be_bytes());
+                        2 => info(&mut payload, self.brightness_flags, self.brightness),
+                        3 => payload[..2].copy_from_slice(&self.lumens.to_be_bytes()),
+                        4 => {
+                            self.lumens = match self.effective_max {
+                                0 => argument,
+                                limit => argument.min(limit),
+                            };
+                            self.echo(1, &self.lumens.to_be_bytes());
+                        }
+                        7 => info(&mut payload, LINEAR, self.temperature),
+                        8 => {
+                            if !self.presses_during_reads.is_empty() {
+                                self.lumens = self.presses_during_reads.remove(0);
+                                self.announce(1, &self.lumens.to_be_bytes());
+                            }
+                            payload[..2].copy_from_slice(&self.kelvin.to_be_bytes());
+                        }
+                        9 => {
+                            self.kelvin = argument;
+                            self.echo(2, &self.kelvin.to_be_bytes());
+                        }
+                        12 => payload[..2].copy_from_slice(&self.effective_max.to_be_bytes()),
+                        _ => return None,
                     }
-                    9 => {
-                        self.kelvin = argument;
-                        self.echo(2, &self.kelvin.to_be_bytes());
-                    }
-                    12 => payload[..2].copy_from_slice(&self.effective_max.to_be_bytes()),
-                    _ => return None,
                 }
+                _ => return None,
             }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 
-/// A `get<Control>Info` reply: flags, then big-endian min, max and resolution.
+/// Flags, then big-endian min, max and resolution.
 fn info(payload: &mut [u8; 16], flags: u8, (min, max, resolution): (u16, u16, u16)) {
     payload[0] = flags;
     payload[1..3].copy_from_slice(&min.to_be_bytes());
@@ -201,20 +188,14 @@ fn info(payload: &mut [u8; 16], flags: u8, (min, max, resolution): (u16, u16, u1
     payload[5..7].copy_from_slice(&resolution.to_be_bytes());
 }
 
-/// How the backend answers a HID++ open of the light's node.
 #[derive(Clone, Copy)]
 enum Opens {
-    /// A channel to the scripted [`Light`].
     Hidpp,
-    /// A channel to a device that never answers.
     Silent,
-    /// The node carries no HID++ collection.
     NotHidpp,
-    /// The backend refuses the open this time.
     Fails,
 }
 
-/// A backend with Litra nodes, a capturing raw writer and a scripted light.
 struct LitraBackend {
     nodes: Vec<NodeInfo>,
     opens: Opens,
@@ -234,14 +215,13 @@ impl LitraBackend {
         }
     }
 
-    /// The route the standalone inventory publishes for the first node.
     fn route(&self) -> DeviceRoute {
         let node = &self.nodes[0];
         DeviceRoute::from(&RawDeviceAddress {
-            vendor_id: node.vendor_id,
-            product_id: node.product_id,
-            usage_page: node.usage_page,
-            usage_id: node.usage_id,
+            vendor_id: node.usb.vendor,
+            product_id: node.usb.product,
+            usage_page: node.usage.page,
+            usage_id: node.usage.id,
             identity: node.identity(),
         })
     }
@@ -264,29 +244,27 @@ impl LitraBackend {
         self.hidpp_opens.load(Ordering::SeqCst)
     }
 
-    /// Change the light as its own buttons do, and announce notification
-    /// `sub_id` with the payload `change` returns.
     fn press(&self, sub_id: u8, change: impl FnOnce(&mut Light) -> Vec<u8>) {
         let mut light = self.light.lock().unwrap_or_else(PoisonError::into_inner);
         let payload = change(&mut light);
         light.announce(sub_id, &payload);
     }
 
-    /// Change the light the way `change` does without announcing it yet.
     fn change_silently(&self, change: impl FnOnce(&mut Light)) {
         change(&mut self.light.lock().unwrap_or_else(PoisonError::into_inner));
     }
 }
 
-/// A Litra Glow node whose OS id and serial are unique to `tag`, so tests
-/// never share a remembered raw-only answer.
+/// The OS id and serial are unique to `tag`, so tests never share a remembered
+/// raw-only answer.
 fn litra_node(tag: &str) -> NodeInfo {
     NodeInfo {
         id: NodeId::from(format!("litra-hidpp-test-{tag}")),
-        vendor_id: crate::LOGITECH_VENDOR_ID,
-        product_id: super::LITRA_GLOW_PRODUCT_ID,
-        usage_page: 0xff43,
-        usage_id: 0x0202,
+        usb: UsbId::logitech(super::LITRA_GLOW_PRODUCT_ID),
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0202,
+        },
         name: "Litra Glow".into(),
         manufacturer: Some("Logitech".into()),
         serial_number: Some(format!("LITRA-{tag}")),
@@ -355,10 +333,45 @@ impl HidBackend for LitraBackend {
 }
 
 #[tokio::test]
+async fn raw_commands_resolve_the_model_from_the_complete_route() {
+    let mut backend = LitraBackend::new("beam-route", Opens::NotHidpp, Light::glow());
+    backend.nodes[0].usb = UsbId::logitech(super::LITRA_BEAM_PRODUCT_ID);
+    let mut route = backend.route();
+    apply(&backend, &route, LightCommand::BrightnessNative(350))
+        .await
+        .unwrap();
+    assert_eq!(
+        &backend.raw_reports()[0][..6],
+        &[0x11, 0xff, 0x04, 0x4c, 1, 94]
+    );
+
+    let DeviceRoute::RawHid { usage_id, .. } = &mut route else {
+        panic!("the light has a raw route");
+    };
+    *usage_id += 1;
+    let error = apply(&backend, &route, LightCommand::Power(true))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, WriteError::LightUnsupported { control } if control == "raw_hid_route")
+    );
+    assert!(matches!(
+        read_state(&backend, &route).await,
+        Err(WriteError::LightUnsupported { .. })
+    ));
+    assert!(matches!(
+        watch(&backend, &route).await,
+        Err(WriteError::LightUnsupported { .. })
+    ));
+    assert_eq!(backend.raw_reports().len(), 1);
+    assert_eq!(backend.hidpp_opens(), 1);
+}
+
+#[tokio::test]
 async fn reads_the_light_through_the_index_its_root_feature_reports() {
     let backend = LitraBackend::new("read", Opens::Hidpp, Light::glow());
 
-    let state = read_state(&backend, &backend.route(), LitraModel::Glow)
+    let state = read_state(&backend, &backend.route())
         .await
         .expect("the light answers")
         .expect("a HID++ light reads back");
@@ -398,7 +411,7 @@ async fn the_effective_maximum_needs_version_one_and_the_dynamic_maximum_flag() 
             ..Light::glow()
         };
         let backend = LitraBackend::new(&format!("limit-{case}"), Opens::Hidpp, light);
-        let state = read_state(&backend, &backend.route(), LitraModel::Glow)
+        let state = read_state(&backend, &backend.route())
             .await
             .expect("the light answers")
             .expect("a HID++ light reads back");
@@ -418,8 +431,7 @@ async fn a_write_goes_to_the_resolved_feature_and_is_read_back() {
     let state = apply(
         &backend,
         &backend.route(),
-        LitraModel::Glow,
-        LightCommand::BrightnessPercent(50),
+        LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50)),
     )
     .await
     .expect("the write succeeds")
@@ -451,7 +463,6 @@ async fn a_brightness_above_the_limit_comes_back_as_the_value_the_light_kept() {
     let state = apply(
         &backend,
         &backend.route(),
-        LitraModel::Glow,
         LightCommand::BrightnessNative(200),
     )
     .await
@@ -472,7 +483,7 @@ async fn a_value_the_light_already_holds_is_not_written() {
         LightCommand::BrightnessNative(100),
         LightCommand::TemperatureKelvin(4000),
     ] {
-        apply(&backend, &route, LitraModel::Glow, command)
+        apply(&backend, &route, command)
             .await
             .expect("the light answers");
     }
@@ -491,25 +502,15 @@ async fn power_and_temperature_writes_are_read_back() {
     let backend = LitraBackend::new("power", Opens::Hidpp, Light::glow());
     let route = backend.route();
 
-    let off = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::Power(false),
-    )
-    .await
-    .expect("the write succeeds")
-    .expect("a HID++ light reads back");
+    let off = apply(&backend, &route, LightCommand::Power(false))
+        .await
+        .expect("the write succeeds")
+        .expect("a HID++ light reads back");
     assert!(!off.on);
-    let warm = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::TemperatureKelvin(2700),
-    )
-    .await
-    .expect("the write succeeds")
-    .expect("a HID++ light reads back");
+    let warm = apply(&backend, &route, LightCommand::TemperatureKelvin(2700))
+        .await
+        .expect("the write succeeds")
+        .expect("a HID++ light reads back");
     assert_eq!(warm.temperature_kelvin, Some(2700));
 
     let light = backend.light();
@@ -533,7 +534,7 @@ async fn the_returned_state_is_what_the_light_reports_not_what_was_sent() {
         LightCommand::BrightnessNative(200),
         LightCommand::TemperatureKelvin(6500),
     ] {
-        let state = apply(&backend, &route, LitraModel::Glow, command)
+        let state = apply(&backend, &route, command)
             .await
             .expect("the setter is acknowledged")
             .expect("a HID++ light reads back");
@@ -558,14 +559,9 @@ async fn a_rejected_hidpp_write_is_returned_and_not_repeated_raw() {
     };
     let backend = LitraBackend::new("rejects", Opens::Hidpp, light);
 
-    let error = apply(
-        &backend,
-        &backend.route(),
-        LitraModel::Glow,
-        LightCommand::Power(false),
-    )
-    .await
-    .expect_err("the light refused the write");
+    let error = apply(&backend, &backend.route(), LightCommand::Power(false))
+        .await
+        .expect_err("the light refused the write");
     assert!(
         matches!(
             error,
@@ -592,23 +588,17 @@ async fn values_are_checked_against_the_ranges_the_light_reports() {
     let backend = LitraBackend::new("range", Opens::Hidpp, light);
     let route = backend.route();
 
-    let state = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(280),
-    )
-    .await
-    .expect("280 lm is inside the light's own range")
-    .expect("a HID++ light reads back");
+    let state = apply(&backend, &route, LightCommand::BrightnessNative(280))
+        .await
+        .expect("280 lm is inside the light's own range")
+        .expect("a HID++ light reads back");
     assert_eq!(state.brightness, Some(280));
 
     for (command, control) in [
         (LightCommand::BrightnessNative(285), "brightness_native"),
         (LightCommand::TemperatureKelvin(2750), "temperature_kelvin"),
-        (LightCommand::BrightnessPercent(101), "brightness_percent"),
     ] {
-        let error = apply(&backend, &route, LitraModel::Glow, command)
+        let error = apply(&backend, &route, command)
             .await
             .expect_err("off the light's grid");
         assert!(
@@ -632,34 +622,19 @@ async fn a_light_that_is_not_hidpp_gets_the_raw_report_and_is_not_asked_again() 
     let backend = LitraBackend::new("not-hidpp", Opens::NotHidpp, Light::glow());
     let route = backend.route();
 
-    let state = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::TemperatureKelvin(4600),
-    )
-    .await
-    .expect("the raw report goes out");
+    let state = apply(&backend, &route, LightCommand::TemperatureKelvin(4600))
+        .await
+        .expect("the raw report goes out");
     assert_eq!(state, None, "a raw report reads nothing back");
     let expected = encode_command(LitraModel::Glow, LightCommand::TemperatureKelvin(4600))
         .expect("valid")
         .to_vec();
     assert_eq!(backend.raw_reports(), [expected]);
 
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::Power(true),
-    )
-    .await
-    .expect("the raw report goes out");
-    assert_eq!(
-        read_state(&backend, &route, LitraModel::Glow)
-            .await
-            .expect("no error"),
-        None
-    );
+    apply(&backend, &route, LightCommand::Power(true))
+        .await
+        .expect("the raw report goes out");
+    assert_eq!(read_state(&backend, &route).await.expect("no error"), None);
     assert_eq!(backend.hidpp_opens(), 1, "the answer is remembered");
     assert_eq!(backend.raw_reports().len(), 2);
 }
@@ -670,14 +645,9 @@ async fn a_light_that_does_not_answer_falls_back_at_the_resolve_deadline() {
     let route = backend.route();
 
     let started = tokio::time::Instant::now();
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::Power(false),
-    )
-    .await
-    .expect("the raw report goes out");
+    apply(&backend, &route, LightCommand::Power(false))
+        .await
+        .expect("the raw report goes out");
     let waited = started.elapsed();
     assert!(
         waited >= RESOLVE_TIMEOUT && waited < hidpp::channel::SEND_RESPONSE_TIMEOUT,
@@ -685,14 +655,9 @@ async fn a_light_that_does_not_answer_falls_back_at_the_resolve_deadline() {
     );
     assert_eq!(backend.raw_reports().len(), 1);
 
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::Power(true),
-    )
-    .await
-    .expect("the raw report goes out");
+    apply(&backend, &route, LightCommand::Power(true))
+        .await
+        .expect("the raw report goes out");
     assert_eq!(
         backend.hidpp_opens(),
         1,
@@ -711,14 +676,9 @@ async fn a_light_without_0x1990_gets_the_raw_report() {
     let route = backend.route();
 
     for _ in 0..2 {
-        apply(
-            &backend,
-            &route,
-            LitraModel::Glow,
-            LightCommand::Power(true),
-        )
-        .await
-        .expect("the raw report goes out");
+        apply(&backend, &route, LightCommand::Power(true))
+            .await
+            .expect("the raw report goes out");
     }
     assert_eq!(backend.raw_reports().len(), 2);
     assert_eq!(backend.hidpp_opens(), 1);
@@ -735,14 +695,9 @@ async fn a_light_whose_state_cannot_be_read_gets_the_raw_report() {
     let route = backend.route();
 
     for _ in 0..2 {
-        let state = apply(
-            &backend,
-            &route,
-            LitraModel::Glow,
-            LightCommand::Power(false),
-        )
-        .await
-        .expect("the raw report goes out");
+        let state = apply(&backend, &route, LightCommand::Power(false))
+            .await
+            .expect("the raw report goes out");
         assert_eq!(state, None);
     }
     assert_eq!(backend.raw_reports().len(), 2);
@@ -760,14 +715,9 @@ async fn a_refused_open_falls_back_for_that_command_only() {
     let route = backend.route();
 
     for _ in 0..2 {
-        apply(
-            &backend,
-            &route,
-            LitraModel::Glow,
-            LightCommand::Power(true),
-        )
-        .await
-        .expect("the raw report goes out");
+        apply(&backend, &route, LightCommand::Power(true))
+            .await
+            .expect("the raw report goes out");
     }
     assert_eq!(backend.raw_reports().len(), 2);
     assert_eq!(
@@ -784,14 +734,9 @@ async fn two_nodes_answering_to_one_route_are_refused() {
     twin.id = NodeId::from("litra-hidpp-test-twin-2".to_owned());
     backend.nodes.push(twin);
 
-    let error = apply(
-        &backend,
-        &backend.route(),
-        LitraModel::Glow,
-        LightCommand::Power(true),
-    )
-    .await
-    .expect_err("two nodes match one route");
+    let error = apply(&backend, &backend.route(), LightCommand::Power(true))
+        .await
+        .expect_err("two nodes match one route");
     assert!(matches!(error, WriteError::AmbiguousRawDevice), "{error:?}");
     assert_eq!(backend.hidpp_opens(), 0);
     assert!(backend.raw_reports().is_empty());
@@ -805,7 +750,6 @@ async fn another_light_of_the_same_model_is_not_the_routed_one() {
     apply(
         &backend,
         &backend.route(),
-        LitraModel::Glow,
         LightCommand::BrightnessNative(120),
     )
     .await
@@ -820,14 +764,9 @@ async fn a_disconnected_light_is_not_found() {
     let route = backend.route();
     backend.nodes.clear();
 
-    let error = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::Power(true),
-    )
-    .await
-    .expect_err("nothing answers to the route");
+    let error = apply(&backend, &route, LightCommand::Power(true))
+        .await
+        .expect_err("nothing answers to the route");
     assert!(matches!(error, WriteError::DeviceNotFound), "{error:?}");
 }
 
@@ -846,7 +785,6 @@ fn a_control_range_keeps_its_top_on_the_resolution_grid() {
     assert_eq!(control_range(300, 250, 1, lumens), None, "a reversed range");
 }
 
-/// The watcher's next change, failing the test rather than hanging.
 /// The agent awaits [`LightWatch::next`] inside `tokio::spawn`, so its
 /// future must be `Send`. This fails to compile otherwise.
 #[test]
@@ -866,7 +804,7 @@ async fn next_change(watch: &mut LightWatch) -> Option<LightChange> {
 }
 
 async fn watching(backend: &LitraBackend) -> LightWatch {
-    watch(backend, &backend.route(), LitraModel::Glow)
+    watch(backend, &backend.route())
         .await
         .expect("the light answers")
         .expect("a HID++ light can be watched")
@@ -879,23 +817,13 @@ async fn later_commands_reuse_the_open_link_but_still_read_the_light() {
     let backend = LitraBackend::new("reuse", Opens::Hidpp, Light::glow());
     let route = backend.route();
 
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(120),
-    )
-    .await
-    .expect("the brightness is written");
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::TemperatureKelvin(5000),
-    )
-    .await
-    .expect("the temperature is written");
-    read_state(&backend, &route, LitraModel::Glow)
+    apply(&backend, &route, LightCommand::BrightnessNative(120))
+        .await
+        .expect("the brightness is written");
+    apply(&backend, &route, LightCommand::TemperatureKelvin(5000))
+        .await
+        .expect("the temperature is written");
+    read_state(&backend, &route)
         .await
         .expect("the light reads back");
 
@@ -912,26 +840,16 @@ async fn later_commands_reuse_the_open_link_but_still_read_the_light() {
 async fn a_link_that_stops_answering_is_opened_again() {
     let backend = LitraBackend::new("gone", Opens::Hidpp, Light::glow());
     let route = backend.route();
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(120),
-    )
-    .await
-    .expect("the brightness is written");
+    apply(&backend, &route, LightCommand::BrightnessNative(120))
+        .await
+        .expect("the brightness is written");
 
     // From here on nothing answers, so the deadlines pass at once.
     tokio::time::pause();
     backend.change_silently(|light| light.quirk = Quirk::Gone);
-    let applied = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(150),
-    )
-    .await
-    .expect("the raw report is sent");
+    let applied = apply(&backend, &route, LightCommand::BrightnessNative(150))
+        .await
+        .expect("the raw report is sent");
 
     assert_eq!(
         applied, None,
@@ -966,17 +884,14 @@ async fn a_change_made_on_the_light_is_reported() {
     assert_eq!(watch.state(), change.state);
 }
 
-/// Whether the watcher reports nothing for a while. Real time: the scripted
-/// light answers from the runtime, and a paused clock could run a deadline out
-/// before it does.
+/// Real time: the scripted light answers from the runtime, and a paused clock
+/// could run a deadline out before it does.
 async fn stays_quiet(watch: &mut LightWatch) -> bool {
     tokio::time::timeout(Duration::from_millis(200), watch.next())
         .await
         .is_err()
 }
 
-/// The watcher's next change made on the light, past the states it reports
-/// for OpenLogi's own writes.
 async fn next_change_on_light(watch: &mut LightWatch) -> LightChange {
     loop {
         let change = next_change(watch).await.expect("the watcher keeps running");
@@ -998,7 +913,7 @@ async fn openlogis_own_write_is_reported_once_and_not_as_a_change_on_the_light()
         LightCommand::BrightnessNative(200),
         LightCommand::TemperatureKelvin(5000),
     ] {
-        let applied = apply(&backend, &route, LitraModel::Glow, command)
+        let applied = apply(&backend, &route, command)
             .await
             .expect("the command is written")
             .expect("the light reads back");
@@ -1018,7 +933,6 @@ async fn openlogis_own_write_is_reported_once_and_not_as_a_change_on_the_light()
             "the echo of {command:?} is not reported again"
         );
     }
-    // Then its power button is pressed.
     backend.press(0, |light| {
         light.on = true;
         vec![1]
@@ -1048,15 +962,10 @@ async fn a_write_the_light_does_not_announce_is_reported_too() {
     let route = backend.route();
     let mut watch = watching(&backend).await;
 
-    let applied = apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(200),
-    )
-    .await
-    .expect("the brightness is written")
-    .expect("the light reads back");
+    let applied = apply(&backend, &route, LightCommand::BrightnessNative(200))
+        .await
+        .expect("the brightness is written")
+        .expect("the light reads back");
 
     let change = next_change(&mut watch)
         .await
@@ -1081,14 +990,9 @@ async fn a_write_does_not_hide_a_change_made_on_the_light_meanwhile() {
     // The brightness button is pressed, a temperature write runs before the
     // light's notification arrives, and then the notification arrives.
     backend.change_silently(|light| light.lumens = 150);
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::TemperatureKelvin(5000),
-    )
-    .await
-    .expect("the temperature is written");
+    apply(&backend, &route, LightCommand::TemperatureKelvin(5000))
+        .await
+        .expect("the temperature is written");
     backend.press(1, |light| light.lumens.to_be_bytes().to_vec());
 
     // The write's own state may be reported first; the press still is.
@@ -1118,21 +1022,15 @@ async fn a_change_on_the_light_is_reported_even_when_a_write_already_read_it() {
     // The brightness button is pressed, and a temperature write reads the
     // new brightness back before the light's notification arrives.
     backend.change_silently(|light| light.lumens = 150);
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::TemperatureKelvin(5000),
-    )
-    .await
-    .expect("the temperature is written");
+    apply(&backend, &route, LightCommand::TemperatureKelvin(5000))
+        .await
+        .expect("the temperature is written");
     let written = next_change(&mut watch)
         .await
         .expect("the write is reported");
     assert_eq!(written.on_light, LightControls::default());
     assert_eq!(written.state.brightness, Some(150));
 
-    // The light's state is already reported; the press still is.
     backend.press(1, |light| light.lumens.to_be_bytes().to_vec());
     let change = next_change(&mut watch)
         .await
@@ -1304,7 +1202,6 @@ async fn a_light_that_keeps_notifying_during_reads_is_read_again_next_time() {
     assert!(stays_quiet(&mut watch).await);
 }
 
-/// A light at 100 lm under a steady 120 lm limit.
 fn under_a_steady_limit() -> Light {
     let mut light = Light::glow();
     light.brightness_flags = DYNAMIC;
@@ -1312,7 +1209,6 @@ fn under_a_steady_limit() -> Light {
     light
 }
 
-/// The clamp notification `0x1990` sends, from `source`, at `lumens`.
 fn clamp(source: u8, lumens: u16) -> Vec<u8> {
     let mut payload = vec![source];
     payload.extend_from_slice(&lumens.to_be_bytes());
@@ -1626,15 +1522,10 @@ async fn a_read_after_a_notification_replaces_an_older_write_reading() {
 
     // OpenLogi writes 200 lm, then the brightness button lowers it to 150 lm
     // before the watcher takes the write's reading.
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(200),
-    )
-    .await
-    .expect("the brightness is written")
-    .expect("the light reads back");
+    apply(&backend, &route, LightCommand::BrightnessNative(200))
+        .await
+        .expect("the brightness is written")
+        .expect("the light reads back");
     backend.press(1, |light| {
         light.lumens = 150;
         150u16.to_be_bytes().to_vec()
@@ -1668,16 +1559,12 @@ async fn a_read_after_a_notification_replaces_an_older_write_reading() {
 async fn a_raw_only_light_cannot_be_watched_and_a_refused_open_can_be_retried() {
     let raw_only = LitraBackend::new("watch-raw", Opens::NotHidpp, Light::glow());
     assert!(matches!(
-        watch(&raw_only, &raw_only.route(), LitraModel::Glow).await,
+        watch(&raw_only, &raw_only.route()).await,
         Ok(None)
     ));
 
     let refused = LitraBackend::new("watch-refused", Opens::Fails, Light::glow());
-    assert!(
-        watch(&refused, &refused.route(), LitraModel::Glow)
-            .await
-            .is_err()
-    );
+    assert!(watch(&refused, &refused.route()).await.is_err());
 }
 
 #[tokio::test]
@@ -1689,14 +1576,9 @@ async fn a_watcher_ends_when_its_link_is_retired() {
     // From here on nothing answers, so the deadlines pass at once.
     tokio::time::pause();
     backend.change_silently(|light| light.quirk = Quirk::Gone);
-    apply(
-        &backend,
-        &route,
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(150),
-    )
-    .await
-    .expect("the raw report is sent");
+    apply(&backend, &route, LightCommand::BrightnessNative(150))
+        .await
+        .expect("the raw report is sent");
 
     assert_eq!(next_change(&mut watch).await, None);
 }
@@ -1710,14 +1592,9 @@ async fn a_watcher_ends_when_its_light_comes_back_as_another_node() {
     let mut after = LitraBackend::new("moved", Opens::Hidpp, Light::glow());
     after.nodes[0].id = NodeId::from("litra-hidpp-test-moved-again".to_string());
     assert_eq!(after.route(), before.route());
-    apply(
-        &after,
-        &after.route(),
-        LitraModel::Glow,
-        LightCommand::BrightnessNative(150),
-    )
-    .await
-    .expect("the brightness is written over the new node");
+    apply(&after, &after.route(), LightCommand::BrightnessNative(150))
+        .await
+        .expect("the brightness is written over the new node");
 
     assert_eq!(next_change(&mut watch).await, None);
 }

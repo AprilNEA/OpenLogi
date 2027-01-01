@@ -96,7 +96,7 @@ fn set_class(conn: &RustConnection, window: Window, class: &[u8]) {
     .unwrap();
 }
 
-/// Play the window manager: name `window` in the root's `_NET_ACTIVE_WINDOW`.
+/// Play the window manager.
 fn focus(conn: &RustConnection, root: Window, net_active_window: Atom, window: Window) {
     conn.change_property32(
         PropMode::REPLACE,

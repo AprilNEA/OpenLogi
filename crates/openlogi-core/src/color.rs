@@ -6,11 +6,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// An RGB color, parsed once at the boundary from the config/UI hex form
-/// `"RRGGBB"` (exactly 6 hex digits, no leading `#`).
-///
-/// Serializes as that hex string, so the type is drop-in TOML- and
-/// wire-compatible with the raw `String` field it replaces.
+/// Serializes as the hex string `"RRGGBB"` (no leading `#`), so the type is
+/// drop-in TOML- and wire-compatible with the raw `String` field it replaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Rgb {
@@ -46,7 +43,6 @@ impl Rgb {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid RGB color {input:?}: expected 6 hex digits (\"RRGGBB\", no '#')")]
 pub struct RgbParseError {
-    /// The rejected input.
     input: String,
 }
 

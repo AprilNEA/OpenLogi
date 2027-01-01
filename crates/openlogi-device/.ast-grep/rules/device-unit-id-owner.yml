@@ -13,8 +13,12 @@ note: |
   DeviceInformation record for a report, not an identity, and is exempt.
 files:
   - crates/openlogi-device/src/write/**/*.rs
+  - crates/openlogi-device/src/session/**/*.rs
 ignores:
   - crates/openlogi-device/src/write/unit_id.rs
   - crates/openlogi-device/src/write/diagnostics.rs
 rule:
-  pattern: open_feature::<DeviceInformationFeature>($$$ARGS)
+  any:
+    - pattern: open_feature::<DeviceInformationFeature>($$$ARGS)
+    - pattern: find_feature::<DeviceInformationFeature>($$$ARGS)
+    - pattern: $ROOT.get_feature(DeviceInformationFeature::ID)

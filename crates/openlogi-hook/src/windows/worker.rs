@@ -1,10 +1,6 @@
-//! Pure lifecycle state for the Windows hook worker.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
 use std::sync::{Mutex, PoisonError};
-
-use crate::ForegroundApp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkerPhase {
@@ -56,45 +52,12 @@ impl NotificationLatch {
         }
     }
 
-    /// Claim responsibility for queueing the next delivery.
     pub(super) fn claim(&self) -> bool {
         !self.pending.swap(true, Ordering::AcqRel)
     }
 
-    /// Allow a later native notification to queue another delivery.
     pub(super) fn delivered(&self) {
         self.pending.store(false, Ordering::Release);
-    }
-}
-
-/// The last semantic foreground snapshot delivered by the Windows observer.
-pub(super) struct ForegroundChanges {
-    published: PublishedForeground,
-}
-
-enum PublishedForeground {
-    NotYet,
-    Value(Option<ForegroundApp>),
-}
-
-impl Default for ForegroundChanges {
-    fn default() -> Self {
-        Self {
-            published: PublishedForeground::NotYet,
-        }
-    }
-}
-
-impl ForegroundChanges {
-    pub(super) fn observe(&mut self, current: Option<&ForegroundApp>) -> bool {
-        if matches!(
-            &self.published,
-            PublishedForeground::Value(published) if published.as_ref() == current
-        ) {
-            return false;
-        }
-        self.published = PublishedForeground::Value(current.cloned());
-        true
     }
 }
 
@@ -123,13 +86,83 @@ impl WorkerStatus {
     }
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) struct MessageThread {
+    thread_id: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+    worker: std::sync::Arc<WorkerStatus>,
+}
+
+#[cfg(target_os = "windows")]
+impl MessageThread {
+    pub(super) fn new(
+        thread_id: u32,
+        join: std::thread::JoinHandle<()>,
+        worker: std::sync::Arc<WorkerStatus>,
+    ) -> Self {
+        Self {
+            thread_id,
+            join: Some(join),
+            worker,
+        }
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.worker.phase().is_running()
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "posts a pointer-free quit message to an initialized Win32 queue"
+    )]
+    pub(super) fn stop(&mut self) {
+        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+
+        if self.worker.transition(WorkerEvent::StopRequested) == WorkerPhase::Running {
+            // SAFETY: startup returned this thread id only after creating its queue.
+            if unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) } == 0 {
+                // SAFETY: GetLastError immediately follows the failed post.
+                let code = unsafe { GetLastError() };
+                tracing::warn!(code, "could not post WM_QUIT to Windows message thread");
+            }
+        }
+        if let Some(join) = self.join.take()
+            && let Err(error) = join.join()
+        {
+            tracing::warn!(?error, "Windows message thread panicked while stopping");
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "creates the calling thread's Win32 message queue"
+)]
+pub(super) fn create_message_queue() -> u32 {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW, WM_USER};
+
+    let mut message = MSG::default();
+    // SAFETY: a live MSG and null HWND inspect the current thread's queue;
+    // PeekMessageW creates it before another thread can post a stop request.
+    unsafe {
+        PeekMessageW(
+            &raw mut message,
+            std::ptr::null_mut(),
+            WM_USER,
+            WM_USER,
+            PM_NOREMOVE,
+        )
+    };
+    // SAFETY: GetCurrentThreadId has no preconditions.
+    unsafe { GetCurrentThreadId() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn app(id: &str) -> ForegroundApp {
-        ForegroundApp::unnamed(id.to_owned())
-    }
 
     #[test]
     fn worker_stop_has_an_explicit_terminal_path() {
@@ -169,19 +202,5 @@ mod tests {
         assert!(!latch.claim());
         latch.delivered();
         assert!(latch.claim());
-    }
-
-    #[test]
-    fn foreground_changes_publish_the_initial_snapshot_and_semantic_changes() {
-        let mut changes = ForegroundChanges::default();
-
-        assert!(changes.observe(None));
-        assert!(!changes.observe(None));
-        let one = app("c:\\apps\\one.exe");
-        assert!(changes.observe(Some(&one)));
-        assert!(!changes.observe(Some(&one)));
-        let two = app("c:\\apps\\two.exe");
-        assert!(changes.observe(Some(&two)));
-        assert!(changes.observe(None));
     }
 }

@@ -16,6 +16,7 @@ members = [
     "crates/openlogi-cli",
     "crates/openlogi-ipc",
     "crates/openlogi-flow",
+    "crates/openlogi-clipboard",
     "crates/openlogi-agent-core",
     "crates/openlogi-agent",
     "crates/openlogi-desktop",
@@ -24,39 +25,40 @@ members = [
     "crates/openlogi-hook",
     "xtask",
 ]
-# The CLI used to be the root package, so a bare `cargo build` / `cargo run`
-# built it alone. Keep that: without this, a virtual workspace defaults to every
-# member, dragging GPUI's Metal shader toolchain into the simplest build there is.
+# Without this, a virtual workspace defaults to every member, dragging GPUI's
+# Metal shader toolchain into the simplest build there is.
 default-members = ["crates/openlogi"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
 # Tracks current stable rather than trailing it. OpenLogi ships as an app —
 # prebuilt installers, and no crate here has an external reverse dependency —
 # so a floor below stable buys nobody compatibility and only costs us APIs.
 # Raise this freely the day a release lands something worth using; the `msrv`
 # CI matrix keeps the number honest for `cargo install`.
-rust-version = "1.99"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/AprilNEA/OpenLogi"
 authors = ["AprilNEA <dev@aprilnea.me>"]
 description = "Lightweight, local-first alternative to Logitech Options+ for HID++ devices"
 
 [workspace.dependencies]
-hidpp = { package = "openlogi-hidpp", path = "crates/openlogi-hidpp", version = "0.9.0" }
-openlogi-device-registry = { path = "crates/openlogi-device-registry", version = "0.9.0" }
-openlogi-fixture = { path = "crates/openlogi-fixture", version = "0.9.0" }
-async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.1" }
+hidpp = { package = "openlogi-hidpp", path = "crates/openlogi-hidpp", version = "0.9.1" }
+openlogi-device-registry = { path = "crates/openlogi-device-registry", version = "0.9.1" }
+openlogi-fixture = { path = "crates/openlogi-fixture", version = "0.9.1" }
+async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.2" }
 interprocess = { version = "2", features = ["tokio"] }
-# The agent <-> GUI RPC layer itself, over the `interprocess` transport above.
 # 0.38 is a hard floor: earlier releases hard-depend on opentelemetry 0.30 (not
 # feature-gated — google/tarpc#564), which drags the vulnerable
 # opentelemetry_sdk 0.30 into the graph (GHSA-w9wp-h8wv-79jx).
 tarpc = { version = "0.38", features = ["serde1", "serde-transport", "serde-transport-bincode", "tokio1"] }
 windows-sys = "0.61"
+windows = "0.62.2"
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "time"] }
+tokio-util = { version = "0.7", default-features = false }
 futures-lite = "2"
+futures-concurrency = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
@@ -95,6 +97,7 @@ objc2-io-kit = { version = "0.3.2", default-features = false }
 objc2-service-management = { version = "0.3.2", default-features = false }
 objc2-security = { version = "0.3.2", default-features = false }
 objc2-av-foundation = { version = "0.3.2", default-features = false }
+objc2-core-audio = { version = "0.3.2", default-features = false }
 objc2-core-media = { version = "0.3.2", default-features = false }
 objc2-core-media-io = { version = "0.3.2", default-features = false }
 objc2-core-video = { version = "0.3.2", default-features = false }
@@ -104,16 +107,19 @@ dispatch2 = "0.3.1"
 # grant watchers wake on; compiles to a heartbeat-only watch elsewhere.
 axwatch = "0.1"
 
-# Version-aligned GPUI snapshots. Keep the core and platform on one release so
-# the desktop, overlay, and their integrations share the same GPUI types.
-gpui = { package = "gpui-pre", version = "=0.3.10" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "x11", "wayland"] }
-# Keep Kit on a release checkout: build.rs embeds its repository-level themes.
-# Use the default upstream GPUI backend, without the experimental gpui-fast feature.
-gpui-kit = { git = "https://github.com/longbridge/gpui-kit", tag = "v0.8.1" }
+# Official GPUI, on the release Kit pins. Keep the core and platform on one
+# release so the desktop, overlay, and their integrations share the same GPUI
+# types.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11", "wayland"] }
+# Keep Kit on a git checkout: build.rs embeds its repository-level themes.
+# In v1.2.0 a wheel scroll never shows an auto-hiding scrollbar. This commit is
+# the fix (longbridge/gpui-kit#5287); return to a tag at the next Kit release.
+# Use the default GPUI backend, without the experimental gpui-fast feature.
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "0e11398908127d4063964aa374ae8a934224fbb6" }
 
-swr-core = "0.1"
-swr-gpui = { package = "swr-gpui-pre", version = "0.1" }
+swr-core = "0.4"
+swr-gpui = "0.4"
 
 [workspace.lints.rust]
 # Denied workspace-wide, but `deny` (not `forbid`) so a crate that genuinely

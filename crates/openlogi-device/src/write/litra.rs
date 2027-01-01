@@ -20,16 +20,16 @@ mod link;
 #[cfg(test)]
 mod hidpp_tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::device::{LightCapabilities, LightState, LightValueRange, LightValueUnit};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use openlogi_device_registry::{HidUsage, UsbId};
 use tracing::{debug, info};
 
-use crate::backend::{HidBackend, NodeId, NodeInfo};
-use crate::channel::route::{DeviceRoute, find_raw_route_node};
+use crate::backend::{HidBackend, NodeInfo};
+use crate::channel::route::{DeviceRoute, RouteLocks, find_raw_route_node};
 
 use self::illumination::RESOLVE_TIMEOUT;
 use self::link::{LinkKey, LiveLink};
@@ -38,7 +38,7 @@ use super::WriteError;
 pub use self::link::{LightChange, LightControls, LightWatch};
 
 // LightCommand is pure IPC wire data with no HID++ I/O, so it lives in
-// `openlogi_core::hid::light`; the Litra writes name it through here.
+// `openlogi_core::hid::light`.
 pub use openlogi_core::hid::light::LightCommand;
 pub use openlogi_device_registry::litra::{
     LITRA_BEAM_PRODUCT_ID, LITRA_GLOW_PRODUCT_ID, LitraDescriptor, LitraModel, find_litra,
@@ -75,8 +75,7 @@ const TEMPERATURE_RANGE: LightValueRange = validated_range(
     LightValueUnit::Kelvin,
 );
 
-/// Resolve a model only when the complete raw-HID route matches a registered
-/// Litra interface.
+/// `None` unless the complete route matches a registered Litra interface.
 #[must_use]
 pub fn litra_model_for_route(route: &DeviceRoute) -> Option<LitraModel> {
     let DeviceRoute::RawHid {
@@ -89,7 +88,17 @@ pub fn litra_model_for_route(route: &DeviceRoute) -> Option<LitraModel> {
     else {
         return None;
     };
-    find_litra(*vendor_id, *product_id, *usage_page, *usage_id).map(|device| device.model)
+    find_litra(
+        UsbId {
+            vendor: *vendor_id,
+            product: *product_id,
+        },
+        HidUsage {
+            page: *usage_page,
+            id: *usage_id,
+        },
+    )
+    .map(|device| device.model)
 }
 
 pub(crate) const fn litra_capabilities(model: LitraModel) -> LightCapabilities {
@@ -106,6 +115,52 @@ pub(crate) const fn litra_capabilities(model: LitraModel) -> LightCapabilities {
     }
 }
 
+/// A semantic command checked against the selected transport's capabilities.
+enum NativeCommand {
+    Power(bool),
+    Brightness(u16),
+    Temperature(u16),
+}
+
+impl NativeCommand {
+    fn resolve(command: LightCommand, capabilities: LightCapabilities) -> Result<Self, WriteError> {
+        match command {
+            LightCommand::Power(enabled) => Ok(Self::Power(enabled)),
+            LightCommand::BrightnessPercent(percent) => {
+                let range = capabilities
+                    .brightness
+                    .ok_or_else(|| unsupported("brightness"))?;
+                let value = range.native_for_percent(percent);
+                Ok(Self::Brightness(value))
+            }
+            LightCommand::BrightnessNative(value) => {
+                let range = capabilities
+                    .brightness
+                    .ok_or_else(|| unsupported("brightness"))?;
+                if !range.contains(value) {
+                    return Err(WriteError::InvalidLightValue {
+                        control: "brightness_native".into(),
+                        value,
+                    });
+                }
+                Ok(Self::Brightness(value))
+            }
+            LightCommand::TemperatureKelvin(value) => {
+                let range = capabilities
+                    .temperature
+                    .ok_or_else(|| unsupported("temperature"))?;
+                if !range.contains(value) {
+                    return Err(WriteError::InvalidLightValue {
+                        control: "temperature_kelvin".into(),
+                        value,
+                    });
+                }
+                Ok(Self::Temperature(value))
+            }
+        }
+    }
+}
+
 /// Encode a semantic command into the exact fixed-width Litra report.
 pub fn encode_command(
     model: LitraModel,
@@ -114,62 +169,21 @@ pub fn encode_command(
     let mut report = [0; REPORT_LEN];
     report[0] = REPORT_ID;
     report[1..3].copy_from_slice(&REPORT_PREFIX);
-    match command {
-        LightCommand::Power(enabled) => {
+    match NativeCommand::resolve(command, litra_capabilities(model))? {
+        NativeCommand::Power(enabled) => {
             report[3] = COMMAND_POWER;
             report[4] = u8::from(enabled);
         }
-        LightCommand::BrightnessPercent(percent) => {
+        NativeCommand::Brightness(value) => {
             report[3] = COMMAND_BRIGHTNESS;
-            let range = litra_capabilities(model)
-                .brightness
-                .ok_or_else(|| unsupported("brightness"))?;
-            let lumens = percent_to_native(percent, range)?;
-            report[4..6].copy_from_slice(&lumens.to_be_bytes());
-        }
-        LightCommand::TemperatureKelvin(kelvin) => {
-            report[3] = COMMAND_TEMPERATURE;
-            let range = litra_capabilities(model)
-                .temperature
-                .ok_or_else(|| unsupported("temperature"))?;
-            if !range.contains(kelvin) {
-                return Err(WriteError::InvalidLightValue {
-                    control: "temperature_kelvin".into(),
-                    value: kelvin,
-                });
-            }
-            report[4..6].copy_from_slice(&kelvin.to_be_bytes());
-        }
-        LightCommand::BrightnessNative(value) => {
-            report[3] = COMMAND_BRIGHTNESS;
-            let range = litra_capabilities(model)
-                .brightness
-                .ok_or_else(|| unsupported("brightness"))?;
-            if !range.contains(value) {
-                return Err(WriteError::InvalidLightValue {
-                    control: "brightness_native".into(),
-                    value,
-                });
-            }
             report[4..6].copy_from_slice(&value.to_be_bytes());
+        }
+        NativeCommand::Temperature(kelvin) => {
+            report[3] = COMMAND_TEMPERATURE;
+            report[4..6].copy_from_slice(&kelvin.to_be_bytes());
         }
     }
     Ok(report)
-}
-
-fn percent_to_native(percent: u8, range: LightValueRange) -> Result<u16, WriteError> {
-    if percent > 100 {
-        return Err(WriteError::InvalidLightValue {
-            control: "brightness_percent".into(),
-            value: u16::from(percent),
-        });
-    }
-    range
-        .native_for_percent(percent)
-        .ok_or_else(|| WriteError::InvalidLightValue {
-            control: "brightness_percent".into(),
-            value: percent.into(),
-        })
 }
 
 fn unsupported(control: &str) -> WriteError {
@@ -178,53 +192,30 @@ fn unsupported(control: &str) -> WriteError {
     }
 }
 
-/// One command at a time per route; a route's lock is held across the
-/// light's I/O.
-///
-/// The map itself is a `std::sync::Mutex`, held only to find a route's lock
-/// and never across an await. Every runtime in the process shares it, so a
-/// command that waited on it asynchronously would leave its own runtime idle
-/// while another runtime held it, and paused time would run on past the
-/// command.
-static DEVICE_LOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
-    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+/// Serialize commands and notification read-back across runtimes.
+static DEVICE_LOCKS: RouteLocks = RouteLocks::new();
 
-async fn device_lock(route: &DeviceRoute) -> OwnedMutexGuard<()> {
-    let lock = Arc::clone(
-        DEVICE_LOCKS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(route.to_string())
-            .or_default(),
-    );
-    lock.lock_owned().await
-}
-
-/// Litra nodes that did not answer HID++ `0x1990`, by route and OS node.
-///
-/// Asking again would hold every command for up to [`RESOLVE_TIMEOUT`]. The
-/// answer belongs to the OS node, so a light that comes back as a different
-/// node is asked again; it lasts until the process exits otherwise.
-static RAW_ONLY: LazyLock<std::sync::Mutex<HashSet<(String, NodeId)>>> =
+/// Asking a light that did not answer HID++ `0x1990` again would hold every
+/// command for up to [`RESOLVE_TIMEOUT`]. The answer belongs to the OS node, so a
+/// light that comes back as a different node is asked again; it lasts until the
+/// process exits otherwise.
+static RAW_ONLY: LazyLock<std::sync::Mutex<HashSet<LinkKey>>> =
     LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
-/// How the light on a route is reached.
 enum Link {
-    /// HID++ `0x1990`, with read-back; `state` was just read.
+    /// `state` was just read.
     Illumination {
         link: Arc<LiveLink>,
         state: LightState,
     },
-    /// Only the fixed-index raw report, on this node. `refused` holds the
-    /// error when the backend refused the HID++ open this time only.
+    /// `refused` holds the error when the backend refused the HID++ open this
+    /// time only.
     Raw {
         node: NodeInfo,
         refused: Option<crate::backend::BackendError>,
     },
 }
 
-/// Find the light `route` addresses and work out how to reach it.
-///
 /// Opening the node as HID++ can fail for reasons that say nothing about
 /// the light — the backend refused it this time — so that failure falls back
 /// for this command only. A light that opened but did not answer the root
@@ -236,7 +227,7 @@ async fn connect(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<Link, 
     let Some(node) = find_raw_route_node(backend, route).await? else {
         return Err(WriteError::DeviceNotFound);
     };
-    let key: LinkKey = (route.to_string(), node.id.clone());
+    let key: LinkKey = (route.clone(), node.id.clone());
     if RAW_ONLY
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -298,7 +289,7 @@ async fn connect(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<Link, 
     }
 }
 
-fn remember_raw_only(key: (String, NodeId), route: &DeviceRoute, reason: &dyn std::fmt::Display) {
+fn remember_raw_only(key: LinkKey, route: &DeviceRoute, reason: &dyn std::fmt::Display) {
     info!(route = %route, %reason, "Litra does not answer HID++ 0x1990 — using its fixed raw report");
     RAW_ONLY
         .lock()
@@ -306,29 +297,15 @@ fn remember_raw_only(key: (String, NodeId), route: &DeviceRoute, reason: &dyn st
         .insert(key);
 }
 
-/// Whether `route` names `model`'s registered Litra interface.
-fn check_route(route: &DeviceRoute, model: LitraModel) -> Result<(), WriteError> {
-    let Some(route_model) = litra_model_for_route(route) else {
-        return Err(unsupported("raw_hid_route"));
-    };
-    if route_model != model {
-        return Err(unsupported("litra_model"));
-    }
-    Ok(())
-}
-
-/// Apply a semantic Litra command to the light on `route`.
-///
-/// Returns the state the light reports afterwards, or `None` when it is
-/// reached only through the raw report, which reads nothing back.
+/// Returns the state the light reports afterwards, or `None` when it is reached
+/// only through the raw report, which reads nothing back.
 pub async fn apply(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
     command: LightCommand,
 ) -> Result<Option<LightState>, WriteError> {
-    check_route(route, model)?;
-    let _guard = device_lock(route).await;
+    let model = litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
+    let _guard = DEVICE_LOCKS.lock(route).await;
     let node = match connect(backend, route).await? {
         Link::Illumination { link, state } => {
             // The command reached the light over HID++ from here on, so a
@@ -351,33 +328,29 @@ pub async fn apply(
     Ok(None)
 }
 
-/// Read the state of the light on `route`, or `None` when it is reached only
-/// through the raw report, which reads nothing back.
+/// `None` when the light is reached only through the raw report, which reads
+/// nothing back.
 pub async fn read_state(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
 ) -> Result<Option<LightState>, WriteError> {
-    check_route(route, model)?;
-    let _guard = device_lock(route).await;
+    litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
+    let _guard = DEVICE_LOCKS.lock(route).await;
     match connect(backend, route).await? {
         Link::Illumination { state, .. } => Ok(Some(state)),
         Link::Raw { .. } => Ok(None),
     }
 }
 
-/// Watch the light on `route` for changes made on the light itself.
-///
-/// Returns `None` for a light reached only through the raw report, which
-/// announces nothing. A HID++ open the backend refused this time is an
-/// error, so the caller can try again later.
+/// `None` for a light reached only through the raw report, which announces
+/// nothing. A HID++ open the backend refused this time is an error, so the caller
+/// can try again later.
 pub async fn watch(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
-    model: LitraModel,
 ) -> Result<Option<LightWatch>, WriteError> {
-    check_route(route, model)?;
-    let _guard = device_lock(route).await;
+    litra_model_for_route(route).ok_or_else(|| unsupported("raw_hid_route"))?;
+    let _guard = DEVICE_LOCKS.lock(route).await;
     match connect(backend, route).await? {
         Link::Illumination { link, state } => Ok(Some(LightWatch::new(route.clone(), link, state))),
         Link::Raw {
@@ -391,54 +364,12 @@ pub async fn watch(
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
-    use std::sync::{PoisonError, TryLockError, mpsc};
-    use std::time::Duration;
 
     use super::{
-        COMMAND_BRIGHTNESS, COMMAND_POWER, COMMAND_TEMPERATURE, DEVICE_LOCKS, LightCommand,
-        LitraModel, REPORT_ID, device_lock, encode_command, litra_capabilities,
-        litra_model_for_route,
+        COMMAND_BRIGHTNESS, COMMAND_POWER, COMMAND_TEMPERATURE, LightCommand, LitraModel,
+        REPORT_ID, encode_command, litra_capabilities, litra_model_for_route,
     };
     use crate::{DeviceRoute, WriteError};
-
-    /// Another runtime holding the lock map must not leave this one idle:
-    /// paused time would then run on past the command (#2446).
-    #[tokio::test(start_paused = true)]
-    async fn a_lock_map_held_by_another_runtime_does_not_let_paused_time_run() {
-        let route = DeviceRoute::RawHid {
-            vendor_id: 0x046d,
-            product_id: 0xc900,
-            usage_page: 0xff43,
-            usage_id: 0x0202,
-            identity: "serial:device-lock-map".into(),
-        };
-        // The holder lets go after 200 ms. A lookup that starts later finds the
-        // map free and proves nothing, so that round is run again.
-        for _round in 0..5 {
-            let (held, holding) = mpsc::channel();
-            let holder = std::thread::spawn(move || {
-                let _map = DEVICE_LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-                held.send(()).expect("the test waits for the held map");
-                std::thread::sleep(Duration::from_millis(200));
-            });
-            holding.recv().expect("the holder takes the map");
-            let contended = matches!(DEVICE_LOCKS.try_lock(), Err(TryLockError::WouldBlock));
-            if contended {
-                tokio::select! {
-                    biased;
-                    _guard = device_lock(&route) => {}
-                    () = tokio::time::sleep(Duration::from_secs(5)) => {
-                        panic!("paused time ran on while the command waited for the lock map");
-                    }
-                }
-            }
-            holder.join().expect("the holder does not panic");
-            if contended {
-                return;
-            }
-        }
-        panic!("the lock map was already free each time the command looked it up");
-    }
 
     #[test]
     fn glow_power_reports_are_fixed_width() {
@@ -453,17 +384,26 @@ mod tests {
 
     #[test]
     fn glow_brightness_uses_big_endian_native_lumens() {
-        let report =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(50)).expect("valid");
+        let report = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(50)),
+        )
+        .expect("valid");
         assert_eq!(&report[3..6], &[COMMAND_BRIGHTNESS, 0, 0x87]);
     }
 
     #[test]
     fn glow_brightness_maps_normalized_boundaries_to_native_range() {
-        let minimum =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(0)).expect("valid");
-        let maximum =
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(100)).expect("valid");
+        let minimum = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(0)),
+        )
+        .expect("valid");
+        let maximum = encode_command(
+            LitraModel::Glow,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(100)),
+        )
+        .expect("valid");
         assert_eq!(&minimum[3..6], &[COMMAND_BRIGHTNESS, 0, 20]);
         assert_eq!(&maximum[3..6], &[COMMAND_BRIGHTNESS, 0, 250]);
     }
@@ -495,10 +435,16 @@ mod tests {
             .expect("Beam advertises brightness");
         assert_eq!((range.min(), range.max()), (30, 400));
 
-        let minimum =
-            encode_command(LitraModel::Beam, LightCommand::BrightnessPercent(0)).expect("valid");
-        let maximum =
-            encode_command(LitraModel::Beam, LightCommand::BrightnessPercent(100)).expect("valid");
+        let minimum = encode_command(
+            LitraModel::Beam,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(0)),
+        )
+        .expect("valid");
+        let maximum = encode_command(
+            LitraModel::Beam,
+            LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(100)),
+        )
+        .expect("valid");
         assert_eq!(&minimum[3..6], &[COMMAND_BRIGHTNESS, 0, 30]);
         assert_eq!(&maximum[3..6], &[COMMAND_BRIGHTNESS, 0x01, 0x90]);
 
@@ -537,18 +483,6 @@ mod tests {
                 Err(WriteError::InvalidLightValue { .. })
             );
         }
-    }
-
-    #[test]
-    fn invalid_values_are_rejected() {
-        assert_matches!(
-            encode_command(LitraModel::Glow, LightCommand::BrightnessPercent(101)),
-            Err(WriteError::InvalidLightValue { .. })
-        );
-        assert_matches!(
-            encode_command(LitraModel::Glow, LightCommand::TemperatureKelvin(2750)),
-            Err(WriteError::InvalidLightValue { .. })
-        );
     }
 
     #[test]

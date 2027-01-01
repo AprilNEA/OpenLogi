@@ -26,23 +26,20 @@ use openlogi_hidpp_derive::Feature;
 pub use event::RgbEffectsEvent;
 pub use types::{
     ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, DisplayPersistencyCapabilities,
-    EventsNotificationFlags, LED_BIN_PARAM_COUNT, LedBinIndex, ONBOARD_INFO_PARAM_COUNT,
-    PowerModeTarget, RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities,
-    RgbNvCapabilities, RgbNvConfig, RgbPersistence, RgbPowerMode, RgbPowerModeConfig, RgbSwControl,
-    SlotInfoType, SwControlFlags,
+    EventsNotificationFlags, LED_BIN_PARAM_COUNT, ONBOARD_INFO_PARAM_COUNT, PowerModeTarget,
+    RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities,
+    RgbNvConfig, RgbPersistence, RgbPowerMode, RgbPowerModeConfig, RgbSwControl, SlotInfoType,
+    SwControlFlags,
 };
 
-use self::types::{ALL_CLUSTERS, ALL_EFFECTS, GetOrSet, be16};
+use self::types::{ALL_CLUSTERS, ALL_EFFECTS, GetOrSet};
 use crate::{
-    feature::{EventSource, FeatureEndpoint},
-    protocol::v20::{self, Hidpp20Error},
+    feature::{EventSource, FeatureEndpoint, LedBinIndex},
+    protocol::v20::{self, Hidpp20Error, be16},
 };
 
-/// `typeOfInfo` value selecting general info in `getInfo`.
 const TYPE_GENERAL_INFO: u8 = 0x00;
-/// `typeOfInfo` value selecting onboard-stored effect info in `getInfo`.
 const TYPE_ONBOARD_EFFECT: u8 = 0x01;
-/// `getOrSet` value requesting a backup read in `manageRgbLedBinInfo`.
 const GET_BACKUP: u8 = 0x02;
 /// Bit offset of the power-mode target in the `setRgbClusterEffect` flags byte.
 const POWER_TARGET_SHIFT: u8 = 2;
@@ -51,10 +48,8 @@ const POWER_TARGET_SHIFT: u8 = 2;
 #[derive(Feature)]
 #[creatable(id = 0x8071, version = 0)]
 pub struct RgbEffectsFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<RgbEffectsEvent>,
 }
 
@@ -69,9 +64,6 @@ impl RgbEffectsFeature {
         Ok(RgbDeviceInfo::from_payload(&payload))
     }
 
-    /// Retrieves cluster-level information for `cluster_index` (`getInfo` cluster
-    /// mode).
-    ///
     /// The reply must be long and must echo `cluster_index` in byte 0; a short
     /// reply (which would zero-fill the fields) or the info of another cluster
     /// is refused with [`Hidpp20Error::UnsupportedResponse`].
@@ -93,8 +85,7 @@ impl RgbEffectsFeature {
         Ok(info)
     }
 
-    /// Retrieves effect-level information for an effect of a cluster (`getInfo`
-    /// effect mode).
+    /// Retrieves effect-level information (`getInfo` effect mode).
     pub async fn get_effect_info(
         &self,
         cluster_index: u8,
@@ -108,8 +99,6 @@ impl RgbEffectsFeature {
         Ok(RgbEffectInfo::from_payload(&payload))
     }
 
-    /// Retrieves raw information about an onboard-stored effect slot.
-    ///
     /// The returned parameters' meaning depends on `slot_info_type` (see the
     /// feature spec): e.g. slot state, defaults, UUID bytes, or effect-name
     /// characters.
@@ -134,12 +123,8 @@ impl RgbEffectsFeature {
         Ok(params)
     }
 
-    /// Applies effect `cluster_effect_index` to `cluster_index`.
-    ///
     /// `params` are effect-specific (discoverable via [`Self::get_effect_info`]).
-    /// `persistence` controls volatile/non-volatile storage and `power_mode`
-    /// selects which power mode the effect applies to. Requires software control
-    /// (see [`Self::set_sw_control`]).
+    /// Requires software control (see [`Self::set_sw_control`]).
     ///
     /// Drive this future to completion even if its requester cancels: it waits
     /// for native write completion before bounding the response wait. See
@@ -171,8 +156,6 @@ impl RgbEffectsFeature {
         Ok(())
     }
 
-    /// Reads one non-volatile configuration `capability`.
-    ///
     /// The reply must be long: its six parameters are what
     /// [`Self::set_nv_config`] writes back.
     pub async fn get_nv_config(
@@ -196,11 +179,9 @@ impl RgbEffectsFeature {
         })
     }
 
-    /// Writes one non-volatile configuration entry (to EEPROM).
-    ///
-    /// Outside this crate `config` can only come from [`Self::get_nv_config`]:
-    /// edit the fields to change, and every other parameter is written back
-    /// as read.
+    /// Writes to EEPROM. Outside this crate `config` can only come from
+    /// [`Self::get_nv_config`]: edit the fields to change, and every other
+    /// parameter is written back as read.
     pub async fn set_nv_config(&self, config: &RgbNvConfig) -> Result<(), Hidpp20Error> {
         let [cap_hi, cap_lo] = config.capability.bits().to_be_bytes();
         let mut args = [0; 16];
@@ -210,8 +191,6 @@ impl RgbEffectsFeature {
         Ok(())
     }
 
-    /// Reads raw manufacturing LED bin parameters.
-    ///
     /// `backup` reads the backup copy instead of the active one.
     pub async fn get_led_bin_info(
         &self,
@@ -263,8 +242,6 @@ impl RgbEffectsFeature {
         })
     }
 
-    /// Sets the software-control and event-notification flags.
-    ///
     /// Drive to completion, as for [`Self::set_rgb_cluster_effect`]. The
     /// [v4 spec, pp. 26–28](https://drive.google.com/file/d/1lecrJQgAC7wnXlo8PEnwVSb3L0GioALG/view)
     /// returns all three request fields; matching them keeps a late claim ACK
@@ -280,9 +257,8 @@ impl RgbEffectsFeature {
         Ok(())
     }
 
-    /// Applies an effect-sync `drift_value` (milliseconds) correction.
-    ///
-    /// A `cluster_index` of `0xff` targets all clusters.
+    /// `drift_value` is in milliseconds. A `cluster_index` of `0xff` targets all
+    /// clusters.
     pub async fn set_effect_sync_correction(
         &self,
         cluster_index: u8,
@@ -337,8 +313,7 @@ impl RgbEffectsFeature {
         RgbPowerMode::try_from(payload[1]).map_err(|_| Hidpp20Error::UnsupportedResponse)
     }
 
-    /// Sets the RGB power mode. Requires software control of power modes (see
-    /// [`Self::set_sw_control`]).
+    /// Requires software control of power modes (see [`Self::set_sw_control`]).
     pub async fn set_power_mode(&self, mode: RgbPowerMode) -> Result<(), Hidpp20Error> {
         self.endpoint
             .call(8, [GetOrSet::Set.into(), mode.into(), 0])
@@ -346,8 +321,6 @@ impl RgbEffectsFeature {
         Ok(())
     }
 
-    /// Shuts down the RGB system.
-    ///
     /// Requires [`RgbExtCapabilities::SHUTDOWN`].
     pub async fn shutdown(&self) -> Result<(), Hidpp20Error> {
         self.endpoint.call(9, [0; 3]).await?;

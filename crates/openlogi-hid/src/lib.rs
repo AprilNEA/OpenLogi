@@ -22,23 +22,20 @@ pub mod permissions;
 pub mod probe_cache;
 pub mod recording;
 
-// The device layer, verbatim. `host` shadows the entry points that need a
-// backend with versions that supply this host's; everything else is the same
-// item under a shorter path.
+// `host` shadows the entry points that need a backend with versions that supply
+// this host's; everything else is the same item under a shorter path.
 pub use openlogi_device::*;
 pub use openlogi_device::{backend, inventory, pairing, session, write};
 
 pub use hidpp::feature::FeatureType;
 pub use hidpp::feature::device_information::DeviceEntityType;
 pub use host::{
-    apply_litra, channel_pool, dump_features, dump_firmware_entities, dump_reprog_controls,
-    enumerate, enumerate_hid_only, enumerate_standalone, get_backlight, get_dpi, get_dpi_info,
-    get_onboard, get_pointer_scaling, get_scroll_wheel_mode, get_sidetone, get_smartshift_status,
-    list_pairing_receivers, play_haptic, raw_feature_calls, read_battery_raw, read_litra_state,
-    set_dpi, set_fn_lock, set_keyboard_color, set_keyboard_color_with, set_pointer_scaling,
-    set_scroll_inversion, set_scroll_resolution, set_scroll_wheel_mode, set_sidetone,
+    apply_litra, channel_pool, dump_features, dump_firmware_entities, dump_reprog_reporting,
+    enumerate, enumerate_hid_only, enumerate_standalone, get_dpi, get_dpi_info, get_onboard,
+    get_pointer_scaling, get_scroll_wheel_mode, get_sidetone, get_smartshift_status,
+    raw_feature_calls, read_battery_raw, read_litra_state, release_reprog_controls, set_dpi,
+    set_keyboard_color_with, set_pointer_scaling, set_scroll_resolution, set_sidetone,
     set_smartshift, set_smartshift_sensitivity, set_smartshift_torque, toggle_smartshift,
-    update_backlight, walk_per_key_zones, watch_button_spy, watch_hotplug, watch_litra,
+    walk_per_key_zones, watch_button_spy, watch_litra,
 };
-pub use lighting::{set_keyboard_color_on, set_keyboard_color_with_on};
 pub use probe_cache::FileProbeCacheStore;

@@ -1,16 +1,13 @@
-//! The Gestures2 thumb wheel (gesture 46) on a device without `0x2150`:
-//! arming, reports, the wake re-divert and teardown.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gestures2::{Gestures2Feature, THUMBWHEEL_GESTURE_ID};
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
-/// The `0x6501` index the device sits at when it is armed.
 const ARMED_INDEX: u8 = 13;
 
 /// Diversion write bodies (`offset, 0x01, mask, value`) for gesture 46 at
@@ -18,9 +15,7 @@ const ARMED_INDEX: u8 = 13;
 const DIVERT: [u8; 4] = [0, 1, 1, 1];
 const NATIVE: [u8; 4] = [0, 1, 1, 0];
 
-/// A mouse without `0x2150` whose `0x6501` sits at `index` (`0` means
-/// absent). Gesture 46 is the first divertable descriptor entry and reads as
-/// not diverted; diversion writes are echoed.
+/// `0x6501` sits at `index` (`0` means absent).
 fn gesture46_responder(
     index: Arc<AtomicU8>,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
@@ -50,7 +45,6 @@ fn gesture46_responder(
     }
 }
 
-/// The body of every diversion write sent to feature `index`, in order.
 fn diversion_writes(handle: &crate::replay::ReplayChannelHandle, index: u8) -> Vec<[u8; 4]> {
     handle
         .written_reports()
@@ -78,14 +72,12 @@ fn thumbwheel_spec() -> CaptureSpec {
     }
 }
 
-/// A device of [`gesture46_responder`] armed for thumb-wheel capture with
-/// `0x6501` at [`ARMED_INDEX`].
 struct ArmedGesture46 {
     armed: ArmedControls,
     shared: SharedChannel,
     registry: ChannelRegistry,
     handle: crate::replay::ReplayChannelHandle,
-    /// Where `0x6501` sits now; a test moves it to change the feature table.
+    /// A test moves it to change the feature table.
     index: Arc<AtomicU8>,
 }
 
@@ -101,7 +93,9 @@ async fn arm_gesture46() -> ArmedGesture46 {
         channel.clone(),
     );
     let shared = SharedChannel::new(channel.clone(), route());
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -115,7 +109,6 @@ async fn arm_gesture46() -> ArmedGesture46 {
     }
 }
 
-/// Hand `armed` back through the capture restore path.
 async fn hand_back(armed: ArmedControls, shared: &SharedChannel, registry: &ChannelRegistry) {
     let pending = armed
         .into_pending(shared)
@@ -126,14 +119,13 @@ async fn hand_back(armed: ArmedControls, shared: &SharedChannel, registry: &Chan
     ));
 }
 
-/// A report on the armed `0x6501` whose payload starts with `head`.
 fn gesture46_report(head: [u8; 4]) -> v20::Message {
     let mut payload = [0; 16];
     payload[..4].copy_from_slice(&head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: ARMED_INDEX,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(ARMED_INDEX),
             function_id: U4::from_lo(0),
             software_id: U4::from_lo(0),
         },
@@ -153,8 +145,7 @@ fn scroll(increments: i16) -> CapturedInput {
     }
 }
 
-/// Without `0x2150`, thumb-wheel capture diverts gesture 46 and owns it. Its
-/// steps scroll as they are: gesture 46 reports no resolution.
+/// Steps scroll as they are: gesture 46 reports no resolution.
 #[tokio::test]
 async fn a_wheel_without_0x2150_is_captured_through_gesture46() {
     let device = arm_gesture46().await;
@@ -163,7 +154,7 @@ async fn a_wheel_without_0x2150_is_captured_through_gesture46() {
 
     let capture = GestureCapture::new(device.armed);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     // The roll's start marker carries no step.
     handler(&gesture46_report([0x11, 0x00, 0x00, 0x00]));
     handler(&step_report(2));
@@ -174,19 +165,21 @@ async fn a_wheel_without_0x2150_is_captured_through_gesture46() {
     );
 }
 
-/// A wake drops volatile diversion, so the session diverts gesture 46 again.
+/// A wake drops volatile diversion.
 #[tokio::test]
 async fn gesture46_is_diverted_again_after_a_wake() {
     let device = arm_gesture46().await;
-    assert!(device.armed.rearm().await);
+    device
+        .armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     assert_eq!(
         diversion_writes(&device.handle, ARMED_INDEX),
         vec![DIVERT, DIVERT]
     );
 }
 
-/// Teardown selects native reporting on the feature the root reports at
-/// teardown, not the index found at arming.
 #[tokio::test]
 async fn restore_finds_gesture46_again_instead_of_reusing_the_arming_index() {
     let device = arm_gesture46().await;
@@ -201,7 +194,6 @@ async fn restore_finds_gesture46_again_instead_of_reusing_the_arming_index() {
     );
 }
 
-/// A device that no longer reports `0x6501` has nothing to restore.
 #[tokio::test]
 async fn restore_writes_nothing_when_gestures2_is_gone() {
     let device = arm_gesture46().await;
@@ -210,15 +202,16 @@ async fn restore_writes_nothing_when_gestures2_is_gone() {
     assert_eq!(diversion_writes(&device.handle, ARMED_INDEX), vec![DIVERT]);
 }
 
-/// A transport failure on the divert cannot prove the firmware ignored it, so
-/// arming fails with gesture 46 still owned and owed a restore.
+/// A transport failure on the divert cannot prove the firmware ignored it.
 #[tokio::test]
 async fn a_failed_gesture46_divert_still_owes_a_restore() {
     let index = Arc::new(AtomicU8::new(ARMED_INDEX));
     let (raw, _handle) =
         ScriptedRawHidChannel::with_failing_writes(gesture46_responder(index), is_diversion_write);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await

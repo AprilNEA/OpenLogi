@@ -31,7 +31,7 @@
 - Package contents are declarative, not coded: Linux `.deb`/`.rpm` in
   `packaging/linux/nfpm.yaml` (plus udev rules, systemd unit, desktop entry beside it),
   Windows MSI in `packaging/windows/OpenLogi.wxs`. Packaging env overrides
-  (`OPENLOGI_SIGN_IDENTITY`, `OPENLOGI_BUNDLE_ASSETS`, `PKG_ARCH`, …) are documented in
+  (`OPENLOGI_SIGN_IDENTITY`, `OPENLOGI_BUNDLE_ASSETS`, …) are documented in
   `docs/DEVELOPMENT.md`.
 - `cargo xtask ci` is the local CI runner (`xtask/src/commands/ci/`). Facts about a
   job — CI name, the names it answers to, the hosts CI gives it, whether a bare run

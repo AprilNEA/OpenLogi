@@ -1,6 +1,3 @@
-//! `release version`: what a release tag says, checked against the commit it
-//! names.
-
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, ensure};
@@ -19,16 +16,8 @@ pub(crate) struct Args {
     tag: String,
 }
 
-/// Print the tag's `channel`, `version`, `build_version`, `stamp_version` and
-/// `previous_tag` as `key=value` lines, and append them to the step's GitHub
-/// Actions outputs. `stamp_version` is [`ReleaseTag::stamp_version`], empty
-/// for a stable tag. `previous_tag` is [`ReleaseTag::notes_base`], empty for
-/// the first release.
-///
-/// Fails unless `HEAD` is the tagged commit and carries the workspace version
-/// [`ReleaseTag::tagged_workspace_version`] names: a stable tag's own version,
-/// or for a beta the stable release it follows. A beta's number must also be
-/// the count of commits from that stable release.
+/// Among the outputs, `stamp_version` is empty for a stable tag, and
+/// `previous_tag` for the first release.
 pub(crate) fn run(args: &Args) -> Result<()> {
     let sh = Shell::new()?;
     let root = PathBuf::from(cmd!(sh, "git rev-parse --show-toplevel").quiet().read()?);
@@ -48,17 +37,17 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         tagged == head,
         "{tag} is {tagged}, but HEAD is {head}; check the tag out first"
     );
-    let merged: Vec<String> = cmd!(sh, "git tag --merged {name} --list v*")
-        .quiet()
-        .read()?
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let merged = ReleaseTag::list(
+        cmd!(sh, "git tag --merged {name} --list v*")
+            .quiet()
+            .read()?
+            .lines(),
+    );
     let base = tag.beta_base(&merged)?;
     let workspace = workspace_package(&root)?.version;
     let expected = tag.tagged_workspace_version(base.as_ref());
     ensure!(
-        workspace == expected.to_string(),
+        &workspace == expected,
         "{tag} needs workspace version {expected} on the tagged commit, but it is {workspace}"
     );
 
@@ -79,13 +68,15 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         .map_or_else(Default::default, ToString::to_string);
     let build = BuildVersion::of(&tag, beta)?.to_string();
     let version = tag.version().to_string();
-    let previous = tag.notes_base(&merged).unwrap_or_default();
+    let previous = tag
+        .notes_base(&merged)
+        .map_or_else(String::new, ToString::to_string);
     let outputs = [
         ("channel", tag.channel().as_str()),
         ("version", version.as_str()),
         ("build_version", build.as_str()),
         ("stamp_version", stamp.as_str()),
-        ("previous_tag", previous),
+        ("previous_tag", previous.as_str()),
     ];
     for (key, value) in outputs {
         println!("{key}={value}");

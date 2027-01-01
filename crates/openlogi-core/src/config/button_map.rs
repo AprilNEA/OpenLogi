@@ -1,6 +1,3 @@
-//! Deserialization of [`ButtonId`]-keyed tables that rejects one control
-//! named twice.
-//!
 //! A control has more than one spelling — `KeyScreenCapture` and
 //! `control:0x010a` load as the same [`ButtonId`] — so TOML's own duplicate-key
 //! check cannot see the collision, and a plain map's last-wins insert would
@@ -12,10 +9,9 @@ use std::marker::PhantomData;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 
+use crate::app::AppProfileKey;
 use crate::binding::ButtonId;
 
-/// Deserialize a `ButtonId`-keyed table, failing on a control that appears
-/// under two spellings.
 pub(super) fn deserialize_button_map<'de, D, V>(
     deserializer: D,
 ) -> Result<BTreeMap<ButtonId, V>, D::Error>
@@ -26,16 +22,14 @@ where
     deserializer.deserialize_map(ButtonMapVisitor(PhantomData))
 }
 
-/// Deserialize the per-app overlays — a table of `ButtonId`-keyed tables —
-/// with the same guard on every inner table.
 pub(super) fn deserialize_button_maps_by_app<'de, D, V>(
     deserializer: D,
-) -> Result<BTreeMap<String, BTreeMap<ButtonId, V>>, D::Error>
+) -> Result<BTreeMap<AppProfileKey, BTreeMap<ButtonId, V>>, D::Error>
 where
     D: Deserializer<'de>,
     V: Deserialize<'de>,
 {
-    let maps = BTreeMap::<String, ButtonMap<V>>::deserialize(deserializer)?;
+    let maps = BTreeMap::<AppProfileKey, ButtonMap<V>>::deserialize(deserializer)?;
     Ok(maps.into_iter().map(|(app, map)| (app, map.0)).collect())
 }
 

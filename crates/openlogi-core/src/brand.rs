@@ -11,7 +11,7 @@
 //! touches one file.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
@@ -24,27 +24,24 @@ pub const HELP_URL: &str = "https://github.com/AprilNEA/OpenLogi#readme";
 /// The "latest release" page.
 pub const RELEASES_URL: &str = "https://github.com/AprilNEA/OpenLogi/releases/latest";
 
-/// The application identifier: the Wayland xdg-toplevel `app_id` (and X11
-/// `WM_CLASS`) the GUI advertises, the root of the macOS bundle-id family
-/// (`org.openlogi.agent`, `org.openlogi.openlogi-dev`), and the value the Linux
-/// `.desktop` file pins as `StartupWMClass`. Defined once here so the window the
-/// compositor sees, the launcher that groups it, and the frontmost backend that
-/// self-identifies OpenLogi can never disagree. The `.desktop` file carries its
-/// own literal copy (it can't reference Rust) — keep the two in sync.
+/// The Wayland xdg-toplevel `app_id` (and X11 `WM_CLASS`) the GUI advertises,
+/// the root of the macOS bundle-id family (`org.openlogi.agent`,
+/// `org.openlogi.openlogi-dev`), and the value the Linux `.desktop` file pins as
+/// `StartupWMClass`. One constant, so the window the compositor sees, the
+/// launcher that groups it, and the frontmost backend that self-identifies
+/// OpenLogi can never disagree. The `.desktop` file carries its own literal copy
+/// (it can't reference Rust) — keep the two in sync.
 pub const APP_ID: &str = "org.openlogi.openlogi";
 
-/// The always-on agent's bundle identifier — the process that owns the hook and
-/// holds the Accessibility grant, shipped as a nested login item.
+/// The bundle identifier of the agent, which holds the Accessibility grant.
 pub const AGENT_ID: &str = "org.openlogi.agent";
 
 /// The Actions Ring overlay's bundle identifier, the second nested login item.
 pub const OVERLAY_ID: &str = "org.openlogi.overlay";
 
-/// The agent's macOS launchd service label: the `Label` in the app bundle's
-/// embedded `Contents/Library/LaunchAgents/<label>.plist`, what `SMAppService`
-/// registers, and the name `launchctl` addresses (`gui/<uid>/<label>`). Dev
-/// bundles use [`dev_id`] of this, so a dev registration can never collide
-/// with the shipped one.
+/// The `Label` in the app bundle's embedded
+/// `Contents/Library/LaunchAgents/<label>.plist`. Dev bundles use [`dev_id`] of
+/// this, so a dev registration can never collide with the shipped one.
 ///
 /// A launchd label is a *namespace key*, not a TCC identity — deliberately not
 /// [`AGENT_ID`], although the two look related: `org.openlogi.agent` is the
@@ -55,38 +52,29 @@ pub const OVERLAY_ID: &str = "org.openlogi.overlay";
 /// orphans the registration users already approved in Login Items.
 pub const AGENT_SERVICE_LABEL: &str = "org.openlogi.agent.service";
 
-/// What a dev build appends to every identifier above, so a local build can
-/// never claim a shipped TCC grant and System Settings shows which of the two
-/// installed copies a row belongs to.
+/// With it a local build can never claim a shipped TCC grant, and System
+/// Settings shows which of the two installed copies a row belongs to.
 const DEV_SUFFIX: &str = "-dev";
 
-/// `id`'s dev-channel counterpart.
-///
-/// Packaging (`cargo xtask macos`) stamps the result into every `Info.plist`;
-/// the agent matches running GUI processes against it. Defined here so the
-/// identity a dev bundle carries and the identity anything looks for cannot
-/// diverge.
+/// Defined here so the identity a dev bundle carries and the identity anything
+/// looks for cannot diverge.
 #[must_use]
 pub fn dev_id(id: &str) -> String {
     format!("{id}{DEV_SUFFIX}")
 }
 
-/// The app's display name: the outer bundle's `CFBundleName` and
-/// `CFBundleDisplayName`, and the root the helpers' names are formed from.
+/// The outer bundle's `CFBundleName` and `CFBundleDisplayName`.
 pub const APP_NAME: &str = "OpenLogi";
 
-/// The GUI's executable, as cargo builds it and as the macOS bundle and the
-/// Linux packages ship it. The helpers' executables are [`Helper::executable`].
+/// As cargo builds it and as the macOS bundle and the Linux packages ship it.
 pub const GUI_EXECUTABLE: &str = "openlogi-desktop";
 
-/// The CLI's executable — the command users type, so it never changes. The
-/// Windows installer ships the GUI under the same name in another case
-/// (`OpenLogi.exe`), which the case-insensitive match below covers.
+/// The command users type, so it never changes. The Windows installer ships the
+/// GUI under the same name in another case (`OpenLogi.exe`), which the
+/// case-insensitive match below covers.
 pub const CLI_EXECUTABLE: &str = "openlogi";
 
-/// `name`'s dev-channel counterpart, the way [`dev_id`] is for identifiers:
-/// what System Settings shows for a local build's bundle, and the directory a
-/// dev helper lives in.
+/// `name`'s dev-channel counterpart, the way [`dev_id`] is for identifiers.
 #[must_use]
 pub fn dev_name(name: &str) -> String {
     format!("{name} Dev")
@@ -95,22 +83,16 @@ pub fn dev_name(name: &str) -> String {
 /// Where the app bundle nests its login-item helpers, relative to its root.
 pub const LOGIN_ITEMS_DIR: &str = "Contents/Library/LoginItems";
 
-/// Where the app bundle carries the agent's launchd service plist, relative
-/// to its root.
+/// Where the bundle carries the agent's launchd plist, relative to its root.
 pub const LAUNCH_AGENTS_DIR: &str = "Contents/Library/LaunchAgents";
 
-/// The nested login-item helpers the app bundle embeds.
-///
 /// Each helper's directory is named exactly like its display name, because
 /// macOS privacy panes fall back to a bundle's filename whenever its metadata
 /// is stale — a spelling that differs from the display name, or a dev helper
-/// named like the shipped one, renders as a row nobody can trust. Packaging
-/// writes these names and both the app and the agent look the helpers up by
-/// them at runtime, so they are defined once here.
+/// named like the shipped one, renders as a row nobody can trust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Helper {
-    /// The always-on agent: the process that owns the hook and holds the
-    /// Accessibility grant.
+    /// The always-on agent, which owns the hook and holds the Accessibility grant.
     Agent,
     /// The Actions Ring renderer.
     Overlay,
@@ -135,8 +117,7 @@ impl Helper {
         }
     }
 
-    /// The helper's executable: how cargo names the binary, and how the
-    /// process shows up in a process list.
+    /// How cargo names the binary, and how the process shows up in a process list.
     #[must_use]
     pub const fn executable(self) -> &'static str {
         match self {
@@ -157,16 +138,14 @@ impl Helper {
         format!("{LOGIN_ITEMS_DIR}/{}.app", dev_name(self.display_name()))
     }
 
-    /// The helper's executable inside `bundle_dir`, one of [`Self::bundle_dir`]
-    /// or [`Self::dev_bundle_dir`].
+    /// `bundle_dir` is [`Self::bundle_dir`] or [`Self::dev_bundle_dir`].
     #[must_use]
     pub fn executable_in(self, bundle_dir: &str) -> String {
         format!("{bundle_dir}/Contents/MacOS/{}", self.executable())
     }
 
-    /// The bundle name this helper shipped under before it took its display
-    /// name. History, so spelled out rather than derived: a future rename must
-    /// not quietly stop old installs from being found.
+    /// History, so spelled out rather than derived: a future rename must not
+    /// quietly stop old installs from being found.
     const fn legacy_bundle_name(self) -> &'static str {
         match self {
             Self::Agent => "OpenLogiAgent",
@@ -174,10 +153,7 @@ impl Helper {
         }
     }
 
-    /// Every path, relative to the app bundle's root, at which this helper's
-    /// executable has ever shipped, newest layout first: the dev-suffixed
-    /// name, the shipped name, and the pre-rename name for bundles built
-    /// before the helpers took their display names.
+    /// Relative to the app bundle's root; every layout ever shipped, newest first.
     #[must_use]
     pub fn executable_candidates(self) -> [String; 3] {
         let legacy = format!("{LOGIN_ITEMS_DIR}/{}.app", self.legacy_bundle_name());
@@ -187,19 +163,41 @@ impl Helper {
             self.executable_in(&legacy),
         ]
     }
+
+    /// Candidate images beside a running executable, including legacy macOS
+    /// bundle layouts. Missing images remain candidates for process eviction.
+    #[must_use]
+    pub fn images_beside(self, executable: &Path) -> Vec<PathBuf> {
+        let sibling = executable.parent().map(|directory| {
+            directory.join(format!(
+                "{}{}",
+                self.executable(),
+                std::env::consts::EXE_SUFFIX
+            ))
+        });
+        let bundled = executable
+            .ancestors()
+            .filter(|path| {
+                cfg!(target_os = "macos")
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+            })
+            .flat_map(|app| {
+                self.executable_candidates()
+                    .map(|relative| app.join(relative))
+            });
+        sibling.into_iter().chain(bundled).collect()
+    }
 }
 
-/// The `.app` root of a packaged helper binary — `…/Foo.app/Contents/MacOS/foo`
-/// gives `…/Foo.app` — and `None` for a bare binary such as a cargo build
-/// output.
+/// `None` for a bare binary such as a cargo build output.
 #[must_use]
 pub fn helper_bundle_root(executable: &Path) -> Option<&Path> {
     let bundle = executable.ancestors().nth(3)?;
     (bundle.extension()? == "app").then_some(bundle)
 }
 
-/// Whether `id` names a dev build — the inverse of [`dev_id`].
-///
 /// The profile split keys off this: a dev bundle gets its own config directory
 /// and IPC socket, so a false negative points a dev build at the user's real
 /// config. That asymmetry is why the legacy `.dev` spelling is still accepted —
@@ -210,18 +208,13 @@ pub fn is_dev_id(id: &str) -> bool {
     strip_dev_suffix(id) != id
 }
 
-/// Whether `id` — a foreground-application identifier, as
-/// [`ForegroundApp::id`](crate::app::ForegroundApp::id) defines one — names one
-/// of OpenLogi's own three processes.
-///
 /// The frontmost-app reader sees the GUI whenever its window is in front, so
 /// without this OpenLogi would offer itself as a target for a per-app profile.
-/// Both identifier shapes are recognised: the bundle-id family above (macOS
-/// bundle ids, and the `WM_CLASS` / `app_id` the GUI advertises on Linux), dev
-/// builds included; and the Windows executable path, matched on its file name
-/// — the installed names from `packaging/windows/OpenLogi.wxs` (which carries
-/// its own literal copy, since it can't reference Rust — keep the two in sync)
-/// plus the cargo artifact name a dev build's GUI runs under.
+///
+/// A Windows executable path matches on its file name: the installed names from
+/// `packaging/windows/OpenLogi.wxs` (which carries its own literal copy, since
+/// it can't reference Rust — keep the two in sync) plus the cargo artifact name
+/// a dev build's GUI runs under.
 #[must_use]
 pub fn is_openlogi_foreground_id(id: &str) -> bool {
     const WINDOWS_SUFFIX: &str = ".exe";
@@ -247,7 +240,6 @@ pub fn is_openlogi_foreground_id(id: &str) -> bool {
 /// The dev suffix before it was hyphenated. Recognised, never produced.
 const LEGACY_DEV_SUFFIX: &str = ".dev";
 
-/// `id` with a recognised dev suffix removed, or `id` unchanged.
 fn strip_dev_suffix(id: &str) -> &str {
     [DEV_SUFFIX, LEGACY_DEV_SUFFIX]
         .iter()
@@ -263,20 +255,9 @@ fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
             .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
-/// The release page for a specific version tag (e.g. the running build).
-#[must_use]
-pub fn release_tag_url(version: &str) -> String {
-    format!("{REPO_URL}/releases/tag/v{version}")
-}
-
-/// A GUI action the agent's tray (or any external caller) requests by opening
-/// an `openlogi://<name>` URL, or `openlogi://<name>/<argument>` for a command
-/// that names its target. macOS delivers it to the running GUI via an Apple
-/// Event; the GUI parses it back into this enum and dispatches.
-///
-/// The agent builds URLs with [`DeeplinkCommand::to_url`]; the GUI reads them
-/// with [`DeeplinkCommand::parse_url`]. Both go through this one type, so the
-/// command names and the argument encoding cannot drift apart.
+/// macOS delivers the URL to the running GUI via an Apple Event. Building and
+/// parsing both go through this one type, so the command names and the argument
+/// encoding cannot drift apart.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeeplinkCommand {
     /// Show / foreground the main window.
@@ -285,35 +266,27 @@ pub enum DeeplinkCommand {
     OpenSettings,
     /// Open Settings on the About page.
     OpenAbout,
-    /// Run a manual update check and open Settings on the Updates page, where
-    /// its status is rendered.
+    /// Run a manual update check and open Settings on the Updates page.
     CheckForUpdates,
-    /// Quit the GUI.
-    Quit,
-    /// Open one device's detail page. A GUI launched by the link opens it once
-    /// the agent's device list arrives.
+    /// A GUI launched by the link opens it once the agent's device list arrives.
     OpenDevice(DeviceLink),
     /// Open the Add Device window.
     AddDevice,
-    /// Open the per-application profile the selected device runs this
-    /// application under — a [`ForegroundApp::id`], never empty.
-    ///
-    /// [`ForegroundApp::id`]: crate::app::ForegroundApp::id
-    OpenAppProfile(String),
+    /// Takes a [`ForegroundApp::id`](crate::app::ForegroundApp::id), never empty.
+    OpenAppProfile(crate::app::AppId),
     /// Open the Flow window.
     OpenFlow,
-    /// Open a camera's page on its device information, which leaves the
-    /// camera off — by the camera's settings key (`camera:…`), never empty.
+    /// Open a camera's page on its device information, which leaves the camera off
+    /// — by the camera's settings key (`camera:…`), never empty.
     OpenCamera(String),
-    /// Open a camera's live preview, which turns the camera on — by the
-    /// camera's settings key (`camera:…`), never empty.
+    /// Open a camera's live preview, which turns the camera on — by the camera's
+    /// settings key (`camera:…`), never empty.
     PreviewCamera(String),
 }
 
-/// A device an `openlogi://` link may open: a [`PhysicalDeviceKey`] that names
-/// the device itself. A receiver's pairing-slot key is refused, because it
-/// passes to whichever device is paired into that slot next, and a link holding
-/// one could open the replacement.
+/// A receiver's pairing-slot key is refused, because it passes to whichever
+/// device is paired into that slot next, and a link holding one could open the
+/// replacement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceLink(PhysicalDeviceKey);
 
@@ -331,9 +304,8 @@ impl DeviceLink {
     }
 }
 
-/// What a command argument escapes in its path segment: everything outside
-/// RFC 3986's unreserved set except `:`, so a `/`, `?`, `#` or `%` in a serial
-/// number or an executable path cannot end the segment early.
+/// Everything outside RFC 3986's unreserved set except `:`, so a `/`, `?`, `#`
+/// or `%` in a serial number or an executable path cannot end the segment early.
 const ARGUMENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -345,15 +317,12 @@ impl DeeplinkCommand {
     /// The URL scheme OpenLogi registers with LaunchServices.
     pub const SCHEME: &str = "openlogi";
 
-    /// The command's wire name, which is its URL's host component, and the
-    /// argument that follows as the URL's one path segment.
     fn wire(&self) -> (&'static str, Option<&str>) {
         match self {
             Self::Show => ("show", None),
             Self::OpenSettings => ("open-settings", None),
             Self::OpenAbout => ("open-about", None),
             Self::CheckForUpdates => ("check-for-updates", None),
-            Self::Quit => ("quit", None),
             Self::OpenDevice(device) => ("open-device", Some(device.as_str())),
             Self::AddDevice => ("add-device", None),
             Self::OpenAppProfile(app) => ("open-app-profile", Some(app)),
@@ -363,20 +332,17 @@ impl DeeplinkCommand {
         }
     }
 
-    /// The inverse of [`Self::wire`]. A command without an argument ignores
-    /// any it is given.
     fn from_wire(name: &str, argument: Option<String>) -> Option<Self> {
         Some(match (name, argument) {
             ("show", _) => Self::Show,
             ("open-settings", _) => Self::OpenSettings,
             ("open-about", _) => Self::OpenAbout,
             ("check-for-updates", _) => Self::CheckForUpdates,
-            ("quit", _) => Self::Quit,
             ("open-device", Some(key)) => {
                 Self::OpenDevice(DeviceLink::new(PhysicalDeviceKey::parse(&key)?)?)
             }
             ("add-device", _) => Self::AddDevice,
-            ("open-app-profile", Some(app)) => Self::OpenAppProfile(app),
+            ("open-app-profile", Some(app)) => Self::OpenAppProfile(app.into()),
             ("open-flow", _) => Self::OpenFlow,
             ("open-camera", Some(camera)) => Self::OpenCamera(camera),
             ("preview-camera", Some(camera)) => Self::PreviewCamera(camera),
@@ -397,12 +363,8 @@ impl DeeplinkCommand {
         }
     }
 
-    /// Parse a full `openlogi://…` URL. The command lives in the URL's host
-    /// component and its argument, if it takes one, in the single path segment
-    /// after it. A query or fragment is ignored, and so is the path of a
-    /// command that takes no argument (`openlogi://show/`,
-    /// `openlogi://show?x=1`). Returns `None` for a foreign scheme, an unknown
-    /// command, or a missing, empty, multi-segment or invalid argument.
+    /// The command lives in the URL's host component and its argument, if it takes
+    /// one, in the single path segment after it.
     #[must_use]
     pub fn parse_url(url: &str) -> Option<Self> {
         let rest = url.strip_prefix(Self::SCHEME)?.strip_prefix("://")?;
@@ -433,7 +395,7 @@ mod tests {
     }
 
     fn app(id: &str) -> DeeplinkCommand {
-        DeeplinkCommand::OpenAppProfile(id.to_owned())
+        DeeplinkCommand::OpenAppProfile(id.into())
     }
 
     #[test]
@@ -443,7 +405,6 @@ mod tests {
             DeeplinkCommand::OpenSettings,
             DeeplinkCommand::OpenAbout,
             DeeplinkCommand::CheckForUpdates,
-            DeeplinkCommand::Quit,
             DeeplinkCommand::AddDevice,
             DeeplinkCommand::OpenFlow,
             device("unit:4f4c4401"),
@@ -555,11 +516,24 @@ mod tests {
             Helper::Overlay.dev_bundle_dir(),
             "Contents/Library/LoginItems/OpenLogi Overlay Dev.app"
         );
-        // Bundles built before the helpers took their display names are
-        // still found, after the current layouts.
         assert_eq!(
             Helper::Agent.executable_candidates()[2],
             "Contents/Library/LoginItems/OpenLogiAgent.app/Contents/MacOS/openlogi-agent"
+        );
+    }
+
+    #[test]
+    fn unbundled_helpers_are_siblings_with_the_host_executable_suffix() {
+        let directory = Path::new("target").join("debug");
+        let executable = directory.join("openlogi-desktop");
+        let expected = if cfg!(windows) {
+            "openlogi-agent.exe"
+        } else {
+            "openlogi-agent"
+        };
+        assert_eq!(
+            Helper::Agent.images_beside(&executable),
+            vec![directory.join(expected)]
         );
     }
 

@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_hid::reprog_controls::BACK_CIDS;
+use openlogi_hid::reprog_controls::{BACK_CIDS, ControlId};
+use openlogi_hid::session::gesture::CaptureRole;
 
 use super::*;
 use crate::runtime::PointerSelection;
@@ -11,12 +12,26 @@ use crate::runtime::PointerSelection;
 #[test]
 fn a_new_route_does_not_rearm_an_existing_capture() {
     let mut orch = orchestrator(Config::default());
-    let old = direct_inventory(Some("old"), [1, 2, 3, 4]);
-    let mut new = direct_inventory(Some("new"), [5, 6, 7, 8]);
+    let old = direct_inventory(Some("old"), [1, 2, 3, 4].into());
+    let mut new = direct_inventory(Some("new"), [5, 6, 7, 8].into());
     new.receiver.product_id = 0xb042;
-    orch.refresh_inventory(std::slice::from_ref(&old), &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&old)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = orch.shared.capture_plans.borrow().plans()[0].target.clone();
-    orch.refresh_inventory(&[old, new], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![old, new],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let plans = orch.shared.capture_plans.borrow();
     let retained = plans
         .plans()
@@ -30,13 +45,82 @@ fn a_new_route_does_not_rearm_an_existing_capture() {
 }
 
 #[test]
+fn only_a_system_resume_restarts_a_keyboard_capture_on_its_route() {
+    let mut keyboard = direct_inventory(Some("keyboard"), [1, 2, 3, 4].into());
+    keyboard.paired[0].kind = DeviceKind::Keyboard;
+    let refresh = |orch: &mut Orchestrator, online: bool| {
+        let mut inventory = keyboard.clone();
+        inventory.paired[0].online = online;
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![inventory],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
+        sole_keyboard_spec(orch)
+    };
+    let mut orch = orchestrator(Config::default());
+    refresh(&mut orch, true);
+    let mut config = orch.config.clone();
+    config.edit_device(&orch.devices[0].config_key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::control(0x00e7), Binding::Single(Action::Copy));
+    });
+    orch.reload_config(config);
+    let before = sole_keyboard_spec(&orch).expect("bound keyboard");
+
+    orch.reapply_reconnected_on_next_refresh();
+    assert_eq!(
+        refresh(&mut orch, true).as_ref(),
+        Some(&before),
+        "the running session re-arms itself on the keyboard's own reconnect broadcast"
+    );
+    refresh(&mut orch, false);
+    assert_eq!(
+        refresh(&mut orch, true).as_ref(),
+        Some(&before),
+        "the session outlives the keyboard's naps"
+    );
+
+    orch.reapply_after_system_resume();
+    let resumed = refresh(&mut orch, true).expect("bound keyboard");
+    assert_eq!(resumed.route, before.route);
+    assert_ne!(
+        resumed, before,
+        "the machine's sleep can lose the reconnect broadcast"
+    );
+    assert_eq!(
+        refresh(&mut orch, true),
+        Some(resumed),
+        "one resume restarts the session once"
+    );
+}
+
+#[test]
 fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
     let mut orch = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("old"), [1, 2, 3, 4]);
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    let inventory = direct_inventory(Some("old"), [1, 2, 3, 4].into());
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = orch.shared.capture_plans.borrow().clone();
-    orch.reapply_volatile_on_next_refresh();
-    orch.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orch.reapply_reconnected_on_next_refresh();
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(
         orch.shared.capture_plans.borrow().as_ref(),
         before.as_ref(),
@@ -48,14 +132,28 @@ fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
 fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
     for resume_first in [false, true] {
         let mut orch = orchestrator(Config::default());
-        let old = direct_inventory(Some("old"), [1, 2, 3, 4]);
-        let mut other = direct_inventory(Some("other"), [5, 6, 7, 8]);
+        let old = direct_inventory(Some("old"), [1, 2, 3, 4].into());
+        let mut other = direct_inventory(Some("other"), [5, 6, 7, 8].into());
         other.receiver.product_id = 0xb042;
         let devices = [old, other];
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let before = orch.shared.capture_plans.borrow().clone();
         orch.reapply_reconnected_on_next_refresh();
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert_eq!(
             orch.shared.capture_plans.borrow().as_ref(),
             before.as_ref(),
@@ -68,7 +166,14 @@ fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
             orch.reapply_reconnected_on_next_refresh();
             orch.reapply_after_system_resume();
         }
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let resumed = orch.shared.capture_plans.borrow().clone();
         for (old, new) in before.plans().iter().zip(resumed.plans()) {
             assert_ne!(
@@ -76,7 +181,14 @@ fn a_device_wake_does_not_rearm_other_routes_but_system_resume_does() {
                 "a system wake must retain its request to rearm every online route"
             );
         }
-        orch.refresh_inventory(&devices, &[], false);
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: devices.to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         assert_eq!(
             orch.shared.capture_plans.borrow().as_ref(),
             resumed.as_ref(),
@@ -122,7 +234,6 @@ fn desktop_switches_follow_the_animation_setting() {
     );
 }
 
-/// The published capture plan's Back binding for the first device, if any.
 fn published_back_binding(orch: &Orchestrator) -> Option<Action> {
     let published = orch.shared.capture_plans.borrow();
     published.plans().first().and_then(|plan| {
@@ -133,12 +244,13 @@ fn published_back_binding(orch: &Orchestrator) -> Option<Action> {
     })
 }
 
-/// The published plan carries the held-wheel inversion of the device's
-/// link, which `plan_for_device` alone cannot resolve.
+/// `plan_for_device` alone cannot resolve the inversion of the device's link.
 #[test]
 fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     let mut config = Config::default();
-    config.set_invert_scroll("a", false);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.invert_scroll = false;
+    });
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         scroll_inversion: true,
@@ -148,7 +260,7 @@ fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     link.overrides.invert_scroll = Some(true);
     config
         .devices
-        .entry("a".to_owned())
+        .entry(ConfigKey::legacy_model("a"))
         .or_default()
         .links
         .insert(stable_id(&device).route_key(), link);
@@ -163,13 +275,12 @@ fn published_plans_carry_the_held_wheel_inversion_of_the_link() {
     assert!(plan.dispatch.invert_wheel);
 }
 
-/// A smooth-wheel device's published plan asks its session to divert the
-/// wheel once the hook may post the scrolling, and leaves it native again
-/// when the hook goes away.
 #[test]
 fn published_plans_divert_the_main_wheel_only_while_the_hook_runs() {
     let mut config = Config::default();
-    config.set_smooth_wheel("a", true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.smooth_wheel = true;
+    });
     let mut device = dev("a", 1, true);
     device.capabilities = Some(Capabilities {
         hires_wheel: true,
@@ -211,12 +322,13 @@ fn app_switch_republishes_capture_plans() {
     // diverted button keeps firing the previous app's actions.
     let mut config = Config::default();
     config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
-    config.set_per_app_binding(
-        "a",
-        "com.example.editor",
-        ButtonId::Back,
-        Some(Action::Undo),
-    );
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(
+            &"com.example.editor".into(),
+            ButtonId::Back,
+            Some(Action::Undo),
+        );
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.rebuild();
@@ -232,7 +344,9 @@ fn app_switch_republishes_capture_plans() {
 #[test]
 fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     let mut config = Config::default();
-    config.set_per_app_binding("a", "editor", ButtonId::Back, Some(Action::Undo));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"editor".into(), ButtonId::Back, Some(Action::Undo));
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.rebuild();
@@ -240,7 +354,6 @@ fn app_switch_cancels_held_buttons_only_when_a_per_app_override_is_involved() {
     // app must not end its own hold (#1634).
     assert!(!orch.set_current_app(Some(ForegroundApp::unnamed("finder".into()))));
     assert!(!orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
-    // Entering or leaving an app with a profile changes the bindings.
     assert!(orch.set_current_app(Some(ForegroundApp::unnamed("editor".into()))));
     assert!(orch.set_current_app(Some(ForegroundApp::unnamed("safari".into()))));
 }
@@ -250,20 +363,24 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     use openlogi_hook::{PointerContext, PointerTarget};
 
     let mut config = Config::default();
-    config.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
-    config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
-    config.set_per_app_binding("keyboard", "browser", ButtonId::Back, Some(Action::Copy));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
+    });
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::Copy));
+    });
     let mut orch = orchestrator(config.clone());
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
     orch.devices = vec![dev("a", 1, true), keyboard];
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
     let window = PointerTarget::Window {
-        process_id: 41,
+        process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
         window_id: 7,
     };
     assert!(orch.set_pointer_context(PointerContext {
@@ -291,7 +408,7 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     let keyboard = published
         .plans()
         .iter()
-        .find(|plan| plan.dispatch.config_key == "keyboard")
+        .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("keyboard"))
         .expect("keyboard plan");
     assert_eq!(
         keyboard.dispatch.bindings[&ButtonId::Back].click_action(),
@@ -301,7 +418,6 @@ fn pointer_profiles_switch_to_desktop_without_changing_keyboard_focus() {
     drop(published);
     assert_eq!(orch.current_app.as_deref(), Some("browser"));
 
-    // The explicit option takes effect immediately without moving the pointer.
     config.app_settings.mouse_profile_target = openlogi_core::config::MouseProfileTarget::Focused;
     orch.reload_config(config);
     assert_eq!(published_back_binding(&orch), Some(Action::BrowserBack));
@@ -319,10 +435,20 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     // #2214: over the desktop or an unfocused window, a press sends its
     // keystrokes only when the focused app binds the button the same way.
     let mut config = Config::default();
-    config.set_binding("a", ButtonId::Back, Binding::Single(Action::Copy));
-    config.set_per_app_binding("a", "editor", ButtonId::Forward, Some(Action::Undo));
-    config.set_per_app_binding("a", "browser", ButtonId::Forward, Some(Action::Undo));
-    config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"editor".into(), ButtonId::Forward, Some(Action::Undo));
+    });
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Forward, Some(Action::Undo));
+    });
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     let unlike_focus = |orch: &Orchestrator| {
@@ -359,12 +485,11 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
     orch.set_pointer_context(PointerContext {
         app: Some(ForegroundApp::unnamed("browser".into())),
         target: PointerTarget::Window {
-            process_id: 41,
+            process_id: openlogi_core::app::ProcessId::new(41).unwrap(),
             window_id: 7,
         },
     });
     assert_eq!(unlike_focus(&orch), BTreeSet::from([ButtonId::Back]));
-    // Focus moves into the hovered app.
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
     assert_eq!(unlike_focus(&orch), BTreeSet::new());
 }
@@ -373,12 +498,14 @@ fn pointer_selection_names_the_buttons_bound_unlike_the_focused_app() {
 fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     use openlogi_hook::{PointerContext, PointerTarget};
     let mut config = Config::default();
-    config.set_binding(
-        "a",
-        ButtonId::Back,
-        Binding::Single(Action::PreviousDesktop),
-    );
-    config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+    });
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_per_app_binding(&"browser".into(), ButtonId::Back, Some(Action::BrowserBack));
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.set_current_app(Some(ForegroundApp::unnamed("browser".into())));
@@ -403,10 +530,8 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
     }));
     assert_eq!(published_back_binding(&orch), Some(Action::PreviousDesktop));
 
-    // An overlay or a failed lookup leaves the target unidentified, possibly
-    // for the whole session. The mouse then uses the focused application's
-    // profile, as `mouse_profile_target = "focused"` would, never the
-    // desktop's, and every press stays revalidated against the pointer.
+    // An overlay or a failed lookup leaves the target unidentified, possibly for
+    // the whole session.
     assert!(
         orch.set_pointer_context(PointerContext {
             app: None,
@@ -420,8 +545,6 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
         Some(PointerTarget::Unavailable)
     );
 
-    // Reaching an identified target ends presses resolved against the
-    // focused profile, exactly as moving between two windows does.
     assert!(orch.set_pointer_context(PointerContext {
         app: None,
         target: PointerTarget::Desktop,
@@ -444,17 +567,21 @@ fn unidentified_pointer_context_uses_the_focused_profile_never_the_desktop() {
 #[test]
 fn unidentified_pointer_context_without_a_focused_app_uses_the_global_bindings() {
     use openlogi_hook::{PointerContext, PointerTarget};
-    // Before the foreground watcher publishes an app there is no focused
-    // profile to fall back on. The global bindings then apply, exactly as
-    // `mouse_profile_target = "focused"` applies them in the same state, and
-    // the press stays pointer-scoped so it ends once a target is identified.
+    // Before the foreground watcher publishes an app there is no focused profile to
+    // fall back on.
     let bindings = |config: &mut Config| {
-        config.set_binding(
-            "a",
-            ButtonId::Back,
-            Binding::Single(Action::PreviousDesktop),
-        );
-        config.set_per_app_binding("a", "browser", ButtonId::Back, Some(Action::BrowserBack));
+        config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+            device
+                .bindings
+                .insert(ButtonId::Back, Binding::Single(Action::PreviousDesktop));
+        });
+        config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+            device.set_per_app_binding(
+                &"browser".into(),
+                ButtonId::Back,
+                Some(Action::BrowserBack),
+            );
+        });
     };
     let mut config = Config::default();
     bindings(&mut config);
@@ -498,7 +625,7 @@ fn hook_maps_publish_selection_and_preserve_capture_observations() {
     {
         let mut maps = orch.shared.hook_maps.write().expect("hook maps");
         assert_eq!(maps.selected_device.as_deref(), Some("a"));
-        maps.shift_held.insert("a".to_owned());
+        maps.shift_held.insert(ConfigKey::legacy_model("a"));
     }
 
     // Config/app rebuilds replace binding maps but hardware observations must
@@ -523,7 +650,7 @@ fn hook_maps_name_the_selected_route_its_diversions_are_kept_under() {
         assert_eq!(maps.selected_device.as_deref(), Some("a"));
         assert_eq!(maps.selected_route.as_ref(), Some(&route));
         maps.diverted_buttons.record(
-            &crate::runtime::HidppSessionId::with_epoch("a", 3),
+            &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("a"), 3),
             &route,
             ButtonId::MiddleClick,
         );
@@ -537,9 +664,9 @@ fn hook_maps_name_the_selected_route_its_diversions_are_kept_under() {
     );
 }
 
-/// A mouse seen on two links has an entry per link under one key. The hook
-/// names the link of the entry selection picked, where its capture session
-/// runs, not the first entry with that key.
+/// A mouse seen on two links has an entry per link under one key. Its capture
+/// session runs on the link of the entry selection picked, not on the first
+/// entry with that key.
 #[test]
 fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
     let direct = DeviceRoute::Direct {
@@ -555,7 +682,7 @@ fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
         },
     ];
     orch.reload_config(Config::default());
-    assert_eq!(orch.current_key(), Some("mx"));
+    assert_eq!(orch.current_key().map(ConfigKey::as_str), Some("mx"));
     let maps = orch.shared.hook_maps.read().expect("hook maps");
     assert_eq!(
         maps.selected_route.as_ref(),
@@ -566,7 +693,9 @@ fn hook_maps_name_the_route_of_the_selected_entry_when_two_links_share_a_key() {
 
 fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(button: ButtonId) {
     let mut config = Config::default();
-    config.set_gesture_mode("a", button, true);
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.set_gesture_mode(button, true);
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("a", 1, true)];
     orch.rebuild();
@@ -577,9 +706,9 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         orch.shared.capture_plans.borrow().plans()[0]
             .target
             .spec
-            .divert_gesture_buttons
+            .controls
             .iter()
-            .any(|&(_, b)| b == button)
+            .any(|control| control.role == CaptureRole::Gesture && control.button == button)
     };
     assert!(
         !side_gesture_is_requested(&orch),
@@ -591,7 +720,11 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         capture_plans
             .has_changed()
             .expect("publication remains open"),
-        cfg!(any(target_os = "macos", target_os = "windows")),
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )),
         "only a semantic capture-plan change should wake reconciliation"
     );
     let _ = capture_plans.borrow_and_update();
@@ -604,7 +737,11 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         assert!(!hook_maps.bindings.contains_key(&button));
         assert!(!hook_maps.gestures.contains_key(&button));
         assert!(side_gesture_is_requested(&orch));
-    } else if cfg!(any(target_os = "macos", target_os = "windows")) {
+    } else if cfg!(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux"
+    )) {
         assert!(hook_maps.gestures.contains_key(&button));
         assert!(
             side_gesture_is_requested(&orch),
@@ -621,7 +758,11 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
         capture_plans
             .has_changed()
             .expect("publication remains open"),
-        cfg!(any(target_os = "macos", target_os = "windows")),
+        cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )),
         "only a semantic capture-plan change should wake reconciliation"
     );
     assert!(
@@ -635,7 +776,9 @@ fn assert_side_gesture_capture_follows_platform_ownership_and_hook_availability(
 #[test]
 fn a_spy_only_mouse_keeps_its_side_gestures_in_the_os_hook() {
     let mut config = Config::default();
-    config.set_gesture_mode("0407f", ButtonId::Back, true);
+    config.edit_device(&ConfigKey::legacy_model("0407f"), |device| {
+        device.set_gesture_mode(ButtonId::Back, true);
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("0407f", 1, true)];
     orch.rebuild();
@@ -668,11 +811,12 @@ fn keyboard_control_bindings_never_enter_the_mouse_capture_plan() {
     // not appear in that plan's divert set or the two sessions would each
     // divert the same control on the same channel.
     let mut config = Config::default();
-    config.set_binding(
-        "keyboard",
-        ButtonId::control(0x010a),
-        Binding::Single(Action::Screenshot),
-    );
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
+        device.bindings.insert(
+            ButtonId::control(0x010a),
+            Binding::Single(Action::Screenshot),
+        );
+    });
     let mut orch = orchestrator(config);
     let mut keyboard = dev("keyboard", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
@@ -683,14 +827,18 @@ fn keyboard_control_bindings_never_enter_the_mouse_capture_plan() {
     let plan = published.plans().first().expect("keyboard plan");
     let spec = &plan.target.spec;
     let diverted_controls: Vec<u16> = spec
-        .divert_buttons
+        .controls
         .iter()
-        .chain(&spec.divert_gesture_buttons)
-        .filter(|(_, button)| button.cid().is_some())
-        .map(|(cid, _)| *cid)
+        .filter(|control| control.button.cid().is_some())
+        .map(|control| control.cid.0)
         .collect();
     assert!(diverted_controls.is_empty(), "{diverted_controls:#06x?}");
-    assert!(!spec.divert_gesture_sources.contains(&0x010a));
+    assert!(
+        !spec
+            .controls
+            .iter()
+            .any(|control| control.cid == ControlId(0x010a))
+    );
     assert_eq!(
         plan.dispatch.bindings[&ButtonId::control(0x010a)].click_action(),
         Action::Screenshot,
@@ -698,11 +846,9 @@ fn keyboard_control_bindings_never_enter_the_mouse_capture_plan() {
     );
 }
 
-/// One `0x1b04` control, one owner. A K380's multiplatform Back key is both
-/// a Back-family member the mouse plan diverts for a non-default `Back`
-/// binding and, bound by number, a key of the keyboard session. The explicit
-/// key binding wins: the keyboard's plan releases exactly that control and
-/// keeps diverting the rest of the family.
+/// A K380's multiplatform Back key is both a Back-family member the mouse plan
+/// diverts for a non-default `Back` binding and, bound by number, a key of the
+/// keyboard session.
 #[test]
 fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
     let [
@@ -712,12 +858,17 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
         back_generic,
     ] = BACK_CIDS;
     let mut config = Config::default();
-    config.set_binding("kbd", ButtonId::Back, Binding::Single(Action::Copy));
-    config.set_binding(
-        "kbd",
-        ButtonId::control(multiplatform_back),
-        Binding::Single(Action::Paste),
-    );
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.bindings.insert(
+            ButtonId::control(multiplatform_back),
+            Binding::Single(Action::Paste),
+        );
+    });
     let mut orch = orchestrator(config);
     let mut keyboard = dev("kbd", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
@@ -726,16 +877,17 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
 
     let spec = sole_keyboard_spec(&orch).expect("the bound key publishes a spec");
     assert_eq!(
-        spec.wanted.keys().copied().collect::<Vec<_>>(),
-        [multiplatform_back]
+        spec.wanted.iter().copied().collect::<Vec<_>>(),
+        [ControlId(multiplatform_back)]
     );
     let published = orch.shared.capture_plans.borrow();
     let diverted: Vec<u16> = published.plans()[0]
         .target
         .spec
-        .divert_buttons
+        .controls
         .iter()
-        .map(|(cid, _)| *cid)
+        .filter(|control| control.role == CaptureRole::Press)
+        .map(|control| control.cid.0)
         .collect();
     assert!(
         !diverted.contains(&multiplatform_back),
@@ -749,13 +901,15 @@ fn a_control_the_keyboard_session_owns_leaves_the_keyboard_capture_plan() {
     }
 }
 
-/// Without a competing key binding, a hand-edited `Back` on a keyboard keeps
-/// its whole family in the mouse plan — the release is per owned control,
-/// not a blanket ban on keyboards.
+/// The release is per owned control, not a blanket ban on keyboards.
 #[test]
 fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
     let mut config = Config::default();
-    config.set_binding("kbd", ButtonId::Back, Binding::Single(Action::Copy));
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
     let mut orch = orchestrator(config);
     let mut keyboard = dev("kbd", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
@@ -767,24 +921,25 @@ fn a_back_binding_alone_keeps_its_whole_family_on_a_keyboard() {
     let diverted: Vec<u16> = published.plans()[0]
         .target
         .spec
-        .divert_buttons
+        .controls
         .iter()
-        .map(|(cid, _)| *cid)
+        .filter(|control| control.role == CaptureRole::Press)
+        .map(|control| control.cid.0)
         .collect();
     for cid in BACK_CIDS {
         assert!(diverted.contains(&cid), "{cid:#06x}");
     }
 }
 
-/// A keyboard that binds a key only for one app keeps its capture session
-/// while other apps are in front, with nothing diverted. A focus change then
-/// changes the divert set of the same target in place, instead of arming the
-/// keyboard from scratch (#2140).
+/// A focus change changes the divert set of the same target in place, instead
+/// of arming the keyboard from scratch (#2140).
 #[test]
 fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     const KEY: u16 = 0x00e7;
     let mut config = Config::default();
-    config.set_per_app_binding("kbd", "editor", ButtonId::control(KEY), Some(Action::Copy));
+    config.edit_device(&ConfigKey::legacy_model("kbd"), |device| {
+        device.set_per_app_binding(&"editor".into(), ButtonId::control(KEY), Some(Action::Copy));
+    });
     let mut orch = orchestrator(config);
     let mut keyboard = dev("kbd", 2, true);
     keyboard.kind = DeviceKind::Keyboard;
@@ -798,27 +953,24 @@ fn a_per_app_only_key_keeps_the_keyboard_session_with_nothing_diverted() {
     assert_eq!(in_editor.route, elsewhere.route);
     assert_eq!(
         in_editor.wanted.into_iter().collect::<Vec<_>>(),
-        [(KEY, ButtonId::control(KEY))]
+        [ControlId(KEY)]
     );
 }
-/// On a route two inventory entries share, a keyboard that binds keys only
-/// for another app never takes the session from a keyboard whose bindings
-/// apply now, even when it comes first in inventory order. On routes of
-/// their own, each holds a session.
 #[test]
 fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     let mut config = Config::default();
-    config.set_per_app_binding(
-        "editor-only",
-        "editor",
-        ButtonId::control(0x00e7),
-        Some(Action::Copy),
-    );
-    config.set_binding(
-        "everywhere",
-        ButtonId::control(0x00e8),
-        Binding::Single(Action::Paste),
-    );
+    config.edit_device(&ConfigKey::legacy_model("editor-only"), |device| {
+        device.set_per_app_binding(
+            &"editor".into(),
+            ButtonId::control(0x00e7),
+            Some(Action::Copy),
+        );
+    });
+    config.edit_device(&ConfigKey::legacy_model("everywhere"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::control(0x00e8), Binding::Single(Action::Paste));
+    });
     let mut orch = orchestrator(config);
     let keyboards = || {
         [("editor-only", 2), ("everywhere", 3)].map(|(key, index)| {
@@ -832,7 +984,7 @@ fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     assert_eq!(
         orch.keyboard_specs_for()
             .into_iter()
-            .map(|spec| (spec.config_key, spec.wanted.is_empty()))
+            .map(|spec| (spec.config_key.into_string(), spec.wanted.is_empty()))
             .collect::<Vec<_>>(),
         [
             ("editor-only".to_owned(), true),
@@ -846,18 +998,20 @@ fn a_keyboard_with_current_bindings_wins_over_a_per_app_only_one() {
     orch.rebuild();
     assert_eq!(
         sole_keyboard_spec(&orch).expect("spec").config_key,
-        "everywhere"
+        ConfigKey::legacy_model("everywhere")
     );
 }
 #[test]
 fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     let mut config = Config::default();
-    config.set_device_enabled("mouse", false);
+    config.edit_device(&ConfigKey::legacy_model("mouse"), |device| {
+        device.enabled = false;
+    });
     let mut orch = orchestrator(config);
     let mut mouse = dev("mouse", 2, true);
-    mouse.unit_id = [0x01, 0x02, 0x03, 0x04];
+    mouse.unit_id = [0x01, 0x02, 0x03, 0x04].into();
     mouse.route = Some(DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     });
     orch.devices = vec![dev("other", 1, true), mouse];
@@ -870,14 +1024,14 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
             published
                 .plans()
                 .iter()
-                .all(|plan| plan.dispatch.config_key != "mouse"),
+                .all(|plan| plan.dispatch.config_key != ConfigKey::legacy_model("mouse")),
             "disabling capture must not arm a session"
         );
         assert!(
             published
                 .plans()
                 .iter()
-                .any(|plan| plan.dispatch.config_key == "other"),
+                .any(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("other")),
             "an enabled device still publishes a capture plan"
         );
         assert_eq!(
@@ -889,7 +1043,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     let mut publication = orch.shared.capture_plans.clone();
     let _ = publication.borrow_and_update();
     orch.devices[1].route = Some(DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     });
     orch.devices[1].slot = 1;
@@ -904,7 +1058,7 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
         published
             .plans()
             .iter()
-            .all(|plan| plan.dispatch.config_key != "mouse")
+            .all(|plan| plan.dispatch.config_key != ConfigKey::legacy_model("mouse"))
     );
     assert_eq!(
         published.restore_route(&key).cloned(),
@@ -912,19 +1066,20 @@ fn a_disabled_mouse_keeps_its_latest_route_for_restore() {
     );
 }
 
-/// Bolt route named by the disabled-mouse restore test.
 fn mouse_route(receiver_uid: &str, slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: receiver_uid.to_owned(),
+        receiver_uid: receiver_uid.into(),
         slot,
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_device_global() {
     let mut config = Config::default();
-    config.set_gesture_mode("selected", ButtonId::Forward, true);
+    config.edit_device(&ConfigKey::legacy_model("selected"), |device| {
+        device.set_gesture_mode(ButtonId::Forward, true);
+    });
     let mut orch = orchestrator(config);
     orch.devices = vec![dev("selected", 1, true), dev("other", 2, true)];
     orch.rebuild();
@@ -934,12 +1089,12 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
     let selected = published
         .plans()
         .iter()
-        .find(|plan| plan.dispatch.config_key == "selected")
+        .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("selected"))
         .expect("selected device plan");
     let other = published
         .plans()
         .iter()
-        .find(|plan| plan.dispatch.config_key == "other")
+        .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model("other"))
         .expect("other device plan");
     assert!(
         selected
@@ -959,6 +1114,50 @@ fn two_mouse_hidpp_plans_are_device_scoped_while_hook_fallback_is_selected_devic
     assert_eq!(hook_maps.selected_device.as_deref(), Some("selected"));
     assert!(
         hook_maps.gestures.contains_key(&ButtonId::Forward),
-        "the passive Windows fallback is one selected-device map, not a per-source map"
+        "the passive hook fallback is one selected-device map, not a per-source map"
     );
+}
+
+/// The keyboard session diverts and hands back keys in place as apps change
+/// (#2140). The gesture session on the same keyboard must neither restart for
+/// that nor clear a key the keyboard session diverts while it arms. A keyboard
+/// that binds no key has no such session, so its leaks are released like a
+/// mouse's (#917).
+#[test]
+fn a_keyboards_gesture_capture_ignores_the_keys_its_keyboard_session_diverts() {
+    let key = ButtonId::Control(openlogi_core::binding::Cid::RIGHT_PAGING);
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("keyboard"), |device| {
+        device.set_per_app_binding(&"editor".into(), key, Some(Action::Undo));
+    });
+    let mut orch = orchestrator(config);
+    let mut keyboard = dev("keyboard", 2, true);
+    keyboard.kind = DeviceKind::Keyboard;
+    let mut unbound_keyboard = dev("unbound keyboard", 3, true);
+    unbound_keyboard.kind = DeviceKind::Keyboard;
+    orch.devices = vec![dev("mouse", 1, true), keyboard, unbound_keyboard];
+    let target = |orch: &Orchestrator, key: &str| {
+        let published = orch.shared.capture_plans.borrow();
+        published
+            .plans()
+            .iter()
+            .find(|plan| plan.dispatch.config_key == ConfigKey::legacy_model(key))
+            .expect("a published plan")
+            .target
+            .clone()
+    };
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("finder".into())));
+    let unbound = target(&orch, "keyboard");
+    let spec = sole_keyboard_spec(&orch).expect("the keyboard session stays up");
+    assert!(spec.wanted.is_empty());
+
+    orch.set_current_app(Some(ForegroundApp::unnamed("editor".into())));
+    let spec = sole_keyboard_spec(&orch).expect("the keyboard session stays up");
+    assert!(!spec.wanted.is_empty(), "the editor profile binds a key");
+    assert_eq!(target(&orch, "keyboard"), unbound);
+
+    assert!(!unbound.spec.release_leaks);
+    assert!(target(&orch, "mouse").spec.release_leaks);
+    assert!(target(&orch, "unbound keyboard").spec.release_leaks);
 }

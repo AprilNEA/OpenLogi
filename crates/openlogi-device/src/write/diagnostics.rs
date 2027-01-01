@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use hidpp::{
-    channel::{HidppChannel, LONG_REPORT_LENGTH},
-    device::Device,
+    channel::LONG_REPORT_LENGTH,
     feature::CreatableFeature,
     feature::FeatureType,
     feature::adc_measurement::AdcMeasurementFeature,
@@ -15,32 +14,33 @@ use hidpp::{
     feature::root::RootFeature,
     feature::unified_battery::{BatteryInfo as UnifiedBatteryInfo, UnifiedBatteryFeature},
     nibble::U4,
-    protocol::v20::{self, ErrorType, Hidpp20Error},
+    protocol::v20::{self, ErrorType, FeatureIndex, Hidpp20Error},
 };
 
+use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
-use crate::reprog_controls::{self, CidFlags, CidInfo, ReprogControlsV4};
-use crate::write::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use crate::reprog_controls::{
+    self, CidFlags, CidInfo, CidReporting, CidReportingChange, ControlId, ReprogControlsV4,
+};
+use crate::session::capture_restore::release_change;
+use crate::write::{HidppOperation, WriteError, classify_hidpp_error, with_route};
 
-/// Snapshot of one HID++ feature exposed by a device: protocol ID +
-/// version. Returned by [`dump_features`] for diagnostics.
+/// Snapshot of one HID++ feature exposed by a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeatureEntry {
     /// Position of the entry in the device's feature table.
-    pub index: u8,
+    pub index: FeatureIndex,
     /// HID++ feature ID.
     pub id: u16,
     /// Feature version reported by the device.
     pub version: u8,
-    /// Obsolete / hidden / engineering flags the device advertises alongside
-    /// the feature.
+    /// Obsolete / hidden / engineering flags.
     pub typ: FeatureType,
 }
 
-/// Snapshot of one HID++ `0x1b04` reprogrammable control. Returned by
-/// [`dump_reprog_controls`] for diagnostics so new device controls can be
-/// identified before OpenLogi maps them to a first-class button.
+/// Lets new device controls be identified before OpenLogi maps them to a
+/// first-class button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReprogControlEntry {
     /// HID++ control ID.
@@ -61,12 +61,41 @@ impl From<CidInfo> for ReprogControlEntry {
     }
 }
 
-/// Enumerate every HID++ feature the device on `route` reports — used by
-/// `openlogi diag features` to confirm which DPI / SmartShift / etc.
-/// feature IDs a given peripheral actually exposes (e.g. whether a mouse
-/// speaks `0x2201 AdjustableDpi`, `0x2202 ExtendedAdjustableDpi`, or both —
-/// `write::dpi` drives either).
+/// Holds the volatile diversion bits a capture session writes and a process that
+/// never tore down leaks, so a dead pointer can be traced to the control holding
+/// it rather than guessed at.
 ///
+/// Kept apart from [`ReprogControlEntry`] because the identity dump is a
+/// recorded fixture operation whose wire exchanges must stay exactly the
+/// `getCidInfo` walk the cassettes hold; the extra `getCidReporting` round
+/// trips belong to this read alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReprogControlReporting {
+    /// The control's identity and capabilities.
+    pub control: ReprogControlEntry,
+    /// `None` when the device refused `getCidReporting` for this control or
+    /// answered for another one.
+    pub reporting: Option<CidReporting>,
+}
+
+impl ReprogControlReporting {
+    /// A diversion the host kernel makes on `route` is not a leak. An unreadable
+    /// control is unknown, so it does not count as leaked.
+    #[must_use]
+    pub fn is_leaked_on(&self, route: &DeviceRoute) -> bool {
+        self.release_on(route).is_some()
+    }
+
+    fn release_on(&self, route: &DeviceRoute) -> Option<CidReportingChange> {
+        release_change(
+            route,
+            ControlId(self.control.cid),
+            self.control.flags,
+            self.reporting?,
+        )
+    }
+}
+
 /// Index `0` is the root feature. Most devices list it in their FeatureSet
 /// table, and the dump keeps that row. [`FeatureSetFeature`] reserves the
 /// index, though, and some firmware refuses it: the Yeti X answers
@@ -77,22 +106,16 @@ pub async fn dump_features(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<FeatureEntry>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        dump_features_on_channel(&channel, index).await
+        dump_features_on(&channel).await
     })
     .await
 }
 
-/// [`dump_features`] against an already-open channel, the shape the tests
-/// drive a scripted device through.
-pub(crate) async fn dump_features_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn dump_features_on(
+    shared: &SharedChannel,
 ) -> Result<Vec<FeatureEntry>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     // The root feature exposes the FeatureSet (0x0001) at a fixed
     // address; we look it up directly rather than going through
     // `enumerate_features` so the iteration is observable.
@@ -110,9 +133,12 @@ pub(crate) async fn dump_features_on_channel(
     })?;
     let mut entries = Vec::with_capacity(usize::from(count) + 1);
     for i in 0..=count {
+        let i = FeatureIndex::new(i);
         let info = match feature_set.get_feature(i).await {
             Ok(info) => info,
-            Err(Hidpp20Error::Feature(ErrorType::InvalidArgument)) if i == 0 => continue,
+            Err(Hidpp20Error::Feature(ErrorType::InvalidArgument)) if i == FeatureIndex::ROOT => {
+                continue;
+            }
             Err(e) => {
                 return Err(classify_hidpp_error(
                     e,
@@ -131,12 +157,10 @@ pub(crate) async fn dump_features_on_channel(
     Ok(entries)
 }
 
-/// Parameter bytes one long HID++ 2.0 report carries, and the length of
-/// every [`RawFeatureReply::Payload`].
+/// Parameter bytes one long HID++ 2.0 report carries.
 pub const RAW_FEATURE_PARAMS: usize = LONG_REPORT_LENGTH - 4;
 
-/// One raw call to a HID++ 2.0 feature, for [`raw_feature_calls`]: a
-/// function number and the parameters of a long report.
+/// One raw call to a HID++ 2.0 feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawFeatureCall {
     function: U4,
@@ -144,16 +168,12 @@ pub struct RawFeatureCall {
 }
 
 impl RawFeatureCall {
-    /// The call of `function` with `params`, or `None` past function 15: a
-    /// HID++ 2.0 function number is four bits, and a larger one would go out
-    /// as a different function.
+    /// `None` past function 15: a HID++ 2.0 function number is four bits, and a
+    /// larger one would go out as a different function.
     #[must_use]
     pub fn new(function: u8, params: [u8; RAW_FEATURE_PARAMS]) -> Option<Self> {
-        if function > 0x0f {
-            return None;
-        }
         Some(Self {
-            function: U4::from_lo(function),
+            function: U4::new(function)?,
             params,
         })
     }
@@ -171,12 +191,10 @@ impl RawFeatureCall {
     }
 }
 
-/// What one raw call to a HID++ 2.0 feature got back. For
-/// [`raw_feature_calls`].
+/// What one raw call to a HID++ 2.0 feature got back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RawFeatureReply {
-    /// The response payload; a short response is zero-padded to
-    /// [`RAW_FEATURE_PARAMS`] bytes.
+    /// A short response is zero-padded to [`RAW_FEATURE_PARAMS`] bytes.
     Payload([u8; RAW_FEATURE_PARAMS]),
     /// The error the feature answered with.
     Error(ErrorType),
@@ -186,54 +204,45 @@ pub enum RawFeatureReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawFeatureAnswers {
     /// The feature's index in the device's feature table.
-    pub index: u8,
-    /// One reply per call, in call order, up to the first call that got
-    /// none.
+    pub index: FeatureIndex,
+    /// One reply per call, up to the first call that got none.
     pub replies: Vec<RawFeatureReply>,
-    /// Why the call after the last reply got no answer; the calls after it
-    /// were not sent. `None` when every call was answered.
+    /// Why the call after the last reply got no answer; the calls after it were
+    /// not sent.
     pub failure: Option<WriteError>,
 }
 
-/// Call feature `feature_id` of the device on `route` once for each of
-/// `calls`, in order, over one channel, and return what they got back.
-/// `None` when the device has no such feature. Each call goes out as a long
-/// report.
+/// `None` when the device has no such feature.
 ///
 /// A call that gets no answer stops the rest, and the answers before it are
 /// kept: earlier calls may already have changed the device.
 ///
-/// For `openlogi diag hidpp`, to learn an undocumented feature's functions
-/// from their answers. Nothing checks what a function does: a call can write
-/// as easily as read, so the caller picks the functions.
+/// Nothing checks what a function does: a call can write as easily as read, so
+/// the caller picks the functions.
 pub async fn raw_feature_calls(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
     feature_id: u16,
     calls: &[RawFeatureCall],
 ) -> Result<Option<RawFeatureAnswers>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        raw_feature_calls_on_channel(&channel, index, feature_id, calls).await
+        raw_feature_calls_on(&channel, feature_id, calls).await
     })
     .await
 }
 
-/// [`raw_feature_calls`] against an already-open channel, the shape the
-/// tests drive a scripted device through.
-pub(crate) async fn raw_feature_calls_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn raw_feature_calls_on(
+    shared: &SharedChannel,
     feature_id: u16,
     calls: &[RawFeatureCall],
 ) -> Result<Option<RawFeatureAnswers>, WriteError> {
-    let device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let channel = shared.channel();
+    let index = shared.device_index();
+    let device = shared.open().await?;
     // The root answers a lookup of itself with index 0, which reads as
     // absent, but it lives at index 0 on every HID++ 2.0 device.
     let feature_index = if feature_id == RootFeature::ID {
-        0
+        FeatureIndex::ROOT
     } else {
         let Some(info) = device
             .root()
@@ -273,49 +282,21 @@ pub(crate) async fn raw_feature_calls_on_channel(
     Ok(Some(answers))
 }
 
-/// Enumerate the device's HID++ `0x1b04` reprogrammable controls. This is a
-/// diagnostics-only probe used to discover controls for newly released devices.
-/// For example, MX Master 4 has both a Gesture Button and a separate Haptic
-/// Sense Panel in the thumb area; this probe lets us identify the panel's CID
-/// and capabilities before wiring it into the capture/remapping model.
+/// Diagnostics-only: identifies the CID and capabilities of a newly released
+/// device's control, such as the MX Master 4's Haptic Sense Panel, before it is
+/// wired into the capture/remapping model.
 pub async fn dump_reprog_controls(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<ReprogControlEntry>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        let device = Device::new(Arc::clone(&channel), index)
-            .await
-            .map_err(|_| WriteError::DeviceUnreachable { index })?;
-        let info = device
-            .root()
-            .get_feature(reprog_controls::FEATURE_ID)
-            .await
-            .map_err(|e| {
-                classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
-            })?
-            .ok_or(WriteError::FeatureUnsupported {
-                feature_hex: reprog_controls::FEATURE_ID,
-            })?;
-        let rc = ReprogControlsV4::new(Arc::clone(&channel), index, info.index);
-        let count = rc.get_count().await.map_err(|e| {
-            classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
-        })?;
-        let mut entries = Vec::with_capacity(usize::from(count));
-        for i in 0..count {
-            let control = rc.get_cid_info(i).await.map_err(|e| {
-                classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
-            })?;
-            entries.push(control.into());
-        }
-        Ok(entries)
+        let rc = open_reprog_controls(&channel).await?;
+        read_control_identities(&rc).await
     })
     .await
 }
 
-/// The battery features [`read_battery_raw`] reads, in the order it tries
-/// them: unified `0x1004`, legacy `0x1000`, voltage `0x1001`, then the `0x1F20`
-/// ADC. A device exposing none of them has no battery this command can read.
+/// The battery features [`read_battery_raw`] reads, in the order it tries them.
 pub const RAW_BATTERY_FEATURES: [u16; 4] = [
     UnifiedBatteryFeature::ID,
     BatteryStatusFeature::ID,
@@ -323,13 +304,129 @@ pub const RAW_BATTERY_FEATURES: [u16; 4] = [
     AdcMeasurementFeature::ID,
 ];
 
-/// Diagnostic read of the device's raw battery report — the unified `0x1004`
-/// fields, the legacy `0x1000` `discharge_level`/`next_level`/`status`, the
-/// `0x1001` measured voltage and charging flags, or the `0x1F20` ADC voltage
-/// and charging state. For
-/// `openlogi diag battery`: surfaces exactly what the firmware reports so a
-/// claim like "MX2S shows 0% while charging" can be confirmed against the wire
-/// instead of guessed (the GUI only ever shows the mapped value).
+/// A diversion a dead process left in device RAM is seen in the table, not
+/// inferred from a pointer that stopped moving.
+pub async fn dump_reprog_reporting(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<Vec<ReprogControlReporting>, WriteError> {
+    with_route(backend, route, move |channel| async move {
+        dump_reprog_reporting_on(&channel).await
+    })
+    .await
+}
+
+pub(crate) async fn dump_reprog_reporting_on(
+    shared: &SharedChannel,
+) -> Result<Vec<ReprogControlReporting>, WriteError> {
+    let rc = open_reprog_controls(shared).await?;
+    read_control_table(&rc).await
+}
+
+/// Land every `0x1b04` control of the device on `route` on native reporting,
+/// leaving the remap target and every other bit alone. A control already native
+/// costs no write. A diversion the host kernel made on `route` is not a leak and
+/// stays.
+///
+/// The recovery for a device some process left captured — an agent that was
+/// killed or uninstalled, an older OpenLogi, another Logitech client on
+/// another host — without waiting for an OpenLogi session to arm and
+/// release it. A refused write is an error, not a shrug: the caller asked for
+/// the device to be fixed. Returns the released controls in the state they were
+/// found, so the caller can say what was wrong.
+///
+/// A control whose reporting the device would not read is left alone; the
+/// dump reports it as unreadable.
+pub async fn release_reprog_controls(
+    backend: &dyn HidBackend,
+    route: &DeviceRoute,
+) -> Result<Vec<ReprogControlReporting>, WriteError> {
+    with_route(backend, route, move |channel| async move {
+        release_reprog_controls_on(&channel).await
+    })
+    .await
+}
+
+pub(crate) async fn release_reprog_controls_on(
+    shared: &SharedChannel,
+) -> Result<Vec<ReprogControlReporting>, WriteError> {
+    let route = shared.route();
+    let rc = open_reprog_controls(shared).await?;
+    let mut released = Vec::new();
+    for found in read_control_table(&rc).await? {
+        let Some(change) = found.release_on(route) else {
+            continue;
+        };
+        let cid = found.control.cid;
+        rc.set_cid_reporting(ControlId(cid), change)
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("setCidReporting {cid:#06x}: {e:?}")))?;
+        released.push(found);
+    }
+    Ok(released)
+}
+
+async fn open_reprog_controls(shared: &SharedChannel) -> Result<ReprogControlsV4, WriteError> {
+    let device = shared.open().await?;
+    let info = device
+        .root()
+        .get_feature(reprog_controls::FEATURE_ID)
+        .await
+        .map_err(|e| {
+            classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID)
+        })?
+        .ok_or(WriteError::FeatureUnsupported {
+            feature_hex: reprog_controls::FEATURE_ID,
+        })?;
+    Ok(ReprogControlsV4::new(
+        Arc::clone(shared.channel()),
+        shared.device_index(),
+        info.index,
+    ))
+}
+
+/// The exact exchange sequence the recorded `reprogrammable-controls` fixtures
+/// replay, so nothing else may be read in between.
+async fn read_control_identities(
+    rc: &ReprogControlsV4,
+) -> Result<Vec<ReprogControlEntry>, WriteError> {
+    let classify =
+        |e| classify_hidpp_error(e, HidppOperation::DumpFeatures, reprog_controls::FEATURE_ID);
+    let count = rc.get_count().await.map_err(classify)?;
+    let mut entries = Vec::with_capacity(usize::from(count));
+    for i in 0..count {
+        entries.push(rc.get_cid_info(i).await.map_err(classify)?.into());
+    }
+    Ok(entries)
+}
+
+/// A `getCidReporting` the device declines is one control's `None`, not a
+/// failed table: the identity row is still evidence. A channel failure ends
+/// the read — the route is gone, not the control.
+async fn read_control_table(
+    rc: &ReprogControlsV4,
+) -> Result<Vec<ReprogControlReporting>, WriteError> {
+    let mut table = Vec::new();
+    for control in read_control_identities(rc).await? {
+        let reporting = match rc.get_cid_reporting(ControlId(control.cid)).await {
+            Ok(reporting) => Some(reporting),
+            Err(Hidpp20Error::Feature(_) | Hidpp20Error::UnsupportedResponse) => None,
+            Err(e) => {
+                return Err(classify_hidpp_error(
+                    e,
+                    HidppOperation::DumpFeatures,
+                    reprog_controls::FEATURE_ID,
+                ));
+            }
+        };
+        table.push(ReprogControlReporting { control, reporting });
+    }
+    Ok(table)
+}
+
+/// Surfaces exactly what the firmware reports so a claim like "MX2S shows 0%
+/// while charging" can be confirmed against the wire instead of guessed (the GUI
+/// only ever shows the mapped value).
 ///
 /// Fails with [`WriteError::FeatureUnsupported`] naming `0x1004`, the preferred
 /// feature, when the device exposes none of [`RAW_BATTERY_FEATURES`].
@@ -337,77 +434,55 @@ pub async fn read_battery_raw(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<String, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        read_battery_raw_on_channel(&channel, index).await
+        read_battery_raw_on(&channel).await
     })
     .await
 }
 
-/// [`read_battery_raw`] against an already-open channel, the shape the tests
-/// drive a scripted device through.
-pub(crate) async fn read_battery_raw_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<String, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+pub(crate) async fn read_battery_raw_on(shared: &SharedChannel) -> Result<String, WriteError> {
+    let mut device = shared.open().await?;
 
-    match super::open_feature_with_version::<UnifiedBatteryFeature>(&mut device).await {
-        Ok((feature, version)) => {
-            let info = feature
-                .get_battery_info()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(unified_battery_line(version, info));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some((feature, version)) =
+        super::find_feature_with_version::<UnifiedBatteryFeature>(&mut device).await?
+    {
+        let info = feature
+            .get_battery_info()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(unified_battery_line(version, info));
     }
 
-    match open_feature::<BatteryStatusFeature>(&mut device).await {
-        Ok(feature) => {
-            let info = feature
-                .get_battery_level_status()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!(
-                "0x1000 BatteryStatus: discharge_level={} next_level={} status={:?}",
-                info.discharge_level, info.next_level, info.status
-            ));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<BatteryStatusFeature>(&mut device).await? {
+        let info = feature
+            .get_battery_level_status()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!(
+            "0x1000 BatteryStatus: discharge_level={} next_level={} status={:?}",
+            info.discharge_level, info.next_level, info.status
+        ));
     }
 
     // The measured voltage, not the percentage the inventory interpolates from
     // it: checking that estimate against the wire is what this command is for.
-    match open_feature::<BatteryVoltageFeature>(&mut device).await {
-        Ok(feature) => {
-            let info = feature
-                .get_battery_info()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!(
-                "0x1001 BatteryVoltage: voltage_mv={} critical={} status={:?}",
-                info.voltage_mv, info.critical, info.status
-            ));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<BatteryVoltageFeature>(&mut device).await? {
+        let info = feature
+            .get_battery_info()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!(
+            "0x1001 BatteryVoltage: voltage_mv={} critical={} status={:?}",
+            info.voltage_mv, info.critical, info.status
+        ));
     }
 
-    match open_feature::<AdcMeasurementFeature>(&mut device).await {
-        Ok(feature) => {
-            let measurement = feature
-                .get_adc_measurement()
-                .await
-                .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
-            return Ok(format!("0x1F20 AdcMeasurement: {measurement:?}"));
-        }
-        Err(WriteError::FeatureUnsupported { .. }) => {}
-        Err(e) => return Err(e),
+    if let Some(feature) = super::find_feature::<AdcMeasurementFeature>(&mut device).await? {
+        let measurement = feature
+            .get_adc_measurement()
+            .await
+            .map_err(|e| WriteError::Hidpp(format!("{e:?}")))?;
+        return Ok(format!("0x1F20 AdcMeasurement: {measurement:?}"));
     }
 
     // Reached only when none of the read features is present; report the
@@ -417,9 +492,6 @@ pub(crate) async fn read_battery_raw_on_channel(
     })
 }
 
-/// The [`read_battery_raw`] line for a `0x1004` status at feature `version`.
-/// The fields after the charging status print as raw bytes; a field that the
-/// version or a short reply leaves out is not printed.
 fn unified_battery_line(version: u8, info: UnifiedBatteryInfo) -> String {
     let extended = info.extended(version);
     let fields: String = [
@@ -442,35 +514,27 @@ fn unified_battery_line(version: u8, info: UnifiedBatteryInfo) -> String {
     )
 }
 
-/// Firmware fields for one entity whose record the device answered and this
-/// parser decoded.
-///
 /// Owned, constructible data converted from `hidpp`'s
-/// `DeviceEntityFirmwareInfo`, the same way [`ReprogControlEntry`] is
-/// converted from `CidInfo`: consumers get the structured record and decide
-/// how to render it, rather than being handed a pre-formatted string with the
-/// rest of the fields dropped.
+/// `DeviceEntityFirmwareInfo`: consumers get the structured record and decide how
+/// to render it, rather than being handed a pre-formatted string with the rest of
+/// the fields dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirmwareEntityInfo {
-    /// What the entity is: main application, bootloader, radio stack, and so
-    /// on.
+    /// What the entity is, such as main application, bootloader or radio stack.
     pub kind: DeviceEntityType,
     /// Three-letter prefix of the firmware name, e.g. `MPM`.
     pub prefix: String,
     /// Firmware number, decoded by the protocol layer from packed BCD, or from
     /// binary when the firmware sends binary.
     pub number: u8,
-    /// Firmware revision, decoded by the protocol layer from packed BCD, or from
-    /// binary when the firmware sends binary.
+    /// Firmware revision, decoded as `number` is.
     pub revision: u8,
-    /// Firmware build, decoded by the protocol layer from packed BCD, or from
-    /// binary when the firmware sends binary.
+    /// Firmware build, decoded as `number` is.
     pub build: u16,
     /// Whether this is the entity currently running.
     pub active: bool,
-    /// Product ID of the device on the link the request used, as
-    /// [`DeviceEntityFirmwareInfo::transport_pid`] decides it. `None` for every
-    /// entity whose transport-specific bytes are not known to hold a PID.
+    /// Product ID on the link the request used. `None` for every entity whose
+    /// transport-specific bytes are not known to hold a PID.
     pub transport_pid: Option<u16>,
     /// Reply bytes 9 to 15, the transport-specific region, verbatim. Their
     /// meaning depends on the entity and the link, and a device that fills
@@ -493,13 +557,8 @@ impl From<DeviceEntityFirmwareInfo> for FirmwareEntityInfo {
     }
 }
 
-/// One firmware entity a device reports through HID++ `0x0003` function 1.
-/// Returned by [`dump_firmware_entities`] so a device report can name the
-/// exact firmware it is running.
-///
-/// There are two states and only two: the device answered with a record that
-/// decoded, or it did not. An enum makes "a version with no kind" and "an
-/// error alongside a version" unrepresentable rather than merely unreachable.
+/// An enum makes "a version with no kind" and "an error alongside a version"
+/// unrepresentable rather than merely unreachable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirmwareEntity {
     /// The entity's record was read and decoded.
@@ -509,8 +568,6 @@ pub enum FirmwareEntity {
         /// The decoded firmware record.
         info: FirmwareEntityInfo,
     },
-    /// The device declared the entity, but its record could not be read.
-    ///
     /// Reported rather than dropped: omitting the row would claim the device
     /// has fewer firmware images than it says it has, and a device that cannot
     /// describe one of its own images is what a bug report needs to say.
@@ -522,12 +579,8 @@ pub enum FirmwareEntity {
     },
 }
 
-/// Read every firmware entity the device on `route` reports.
-///
-/// A device lists its main application firmware alongside its bootloader and,
-/// on many models, a separate radio stack. `openlogi diag features` prints
-/// them so a bug report names the firmware that produced the behaviour rather
-/// than just the model.
+/// Lets a bug report name the firmware that produced the behaviour rather than
+/// just the model.
 ///
 /// A single entity the *device* declined or answered unparseably does not fail
 /// the call — see [`FirmwareEntity::Unreadable`]. A channel failure does: the
@@ -536,23 +589,16 @@ pub async fn dump_firmware_entities(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<Vec<FirmwareEntity>, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        dump_firmware_entities_on_channel(&channel, index).await
+        dump_firmware_entities_on(&channel).await
     })
     .await
 }
 
-/// [`dump_firmware_entities`] against an already-open channel, the shape the
-/// tests drive a scripted device through.
-pub(crate) async fn dump_firmware_entities_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(crate) async fn dump_firmware_entities_on(
+    shared: &SharedChannel,
 ) -> Result<Vec<FirmwareEntity>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let feature = open_feature::<DeviceInformationFeature>(&mut device).await?;
+    let feature = shared.open_feature::<DeviceInformationFeature>().await?;
     let info = feature.get_device_info().await.map_err(|e| {
         classify_hidpp_error(
             e,

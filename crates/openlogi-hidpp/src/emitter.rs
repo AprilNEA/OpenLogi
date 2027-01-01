@@ -25,9 +25,6 @@ impl<T: Clone> EventEmitter<T> {
         rx
     }
 
-    /// Emits an event to all senders. Senders whose receivers were dropped are
-    /// removed from the list.
-    ///
     /// `try_send` rather than a blocking send: every channel here is
     /// [`async_channel::unbounded`], so the only way a send fails is a closed
     /// receiver — which is precisely the pruning condition. Blocking would be

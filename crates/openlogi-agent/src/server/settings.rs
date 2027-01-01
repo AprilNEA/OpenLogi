@@ -1,7 +1,3 @@
-//! Device settings the agent changes and saves itself, for the menu-bar
-//! item, reloaded the way every saved edit is: through
-//! [`AgentServer::reload`].
-
 use std::sync::Arc;
 
 use openlogi_agent_core::orchestrator::{ConfigReload, DeviceSettings};

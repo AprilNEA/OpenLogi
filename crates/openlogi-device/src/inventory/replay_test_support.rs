@@ -1,19 +1,22 @@
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
 };
-use openlogi_fixture::{
-    CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
-};
+use openlogi_fixture::{CassetteExchange, HidCassette};
+
+pub(super) use crate::replay::test_support::short;
+use crate::replay::test_support::{cassette, exact, h20, node_info, replay_channel};
 
 use crate::replay::{
-    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReceiverLinkState,
-    ReceiverSlot, ReceiverSlotState, ReplayChannel, ReplayNode,
+    NodePresence, OpenOutcome, RawWriterAvailability, ReceiverLinkState, ReceiverSlot,
+    ReceiverSlotState, ReplayChannel, ReplayNode,
 };
-use crate::{DeviceRoute, NodeId, NodeInfo};
+use crate::{DeviceRoute, NodeId};
 
 pub(super) const DIRECT_CHANNEL: &str = "scenario-direct";
 pub(super) const BOLT_CHANNEL: &str = "scenario-bolt";
 pub(super) const BOLT_UID: &str = "A1B2C3D4E5F60708";
+/// The wireless product id every scenario Bolt slot pairs and connects with.
+const BOLT_SLOT_WPID: u16 = 0xb35b;
 
 pub(super) struct DirectFixture {
     pub(super) node_id: NodeId,
@@ -103,12 +106,9 @@ pub(super) struct HeadsetFixture {
     pub(super) cassette: HidCassette,
 }
 
-/// A G733-style headset dongle: its feature table is `FeatureSet` plus
-/// `0x1F20` at index 2 and nothing else, so the battery feature is the only
-/// evidence that a device sits behind the node. `adc_answers` scripts each
-/// successive `getAdcMeasurement` answer (see [`adc_reading`] /
-/// [`adc_error`]): the first rides the full probe, each later one a cache-hit
-/// battery re-read.
+/// A G733-style headset dongle: its battery feature is the only evidence that a
+/// device sits behind the node. The first of `adc_answers` rides the full probe,
+/// each later one a cache-hit battery re-read.
 pub(super) fn headset_fixture(adc_answers: &[Vec<u8>]) -> HeadsetFixture {
     battery_only_fixture(
         0x1f20,
@@ -118,14 +118,11 @@ pub(super) fn headset_fixture(adc_answers: &[Vec<u8>]) -> HeadsetFixture {
     )
 }
 
-/// The product id [`headset_fixture`] lists its dongle under.
 pub(super) const HEADSET_PRODUCT_ID: u16 = 0x0ab5;
 
-/// A node whose feature table is `FeatureSet` plus one battery feature
-/// (`feature_id`) at index 2 and nothing else. `answers` scripts each
-/// successive function-`0` read of that feature: the first rides the full
-/// probe, each later one a cache-hit battery re-read. A legacy `0x1000` also
-/// answers the probe's [`legacy_capability`] read.
+/// `feature_id` sits at index 2. The first of `answers` rides the full probe,
+/// each later one a cache-hit battery re-read. A legacy `0x1000` also answers
+/// the probe's [`legacy_capability`] read.
 pub(super) fn battery_only_fixture(
     feature_id: u16,
     product_id: u16,
@@ -178,12 +175,9 @@ pub(super) fn battery_only_fixture(
     }
 }
 
-/// A battery-powered keyboard or mouse: `FeatureSet`, the legacy `0x1000`
-/// battery at index 2, and one settings feature (`feature_id`, such as
-/// `0x40a3` or `0x2202`) at index 3 that the inventory probe lists but never
-/// reads. The battery answers 50 % to each of `battery_reads` reads: the
-/// first rides the full probe, each later one a cache-hit re-read. The probe
-/// also reads the battery's [`legacy_capability`].
+/// The legacy `0x1000` battery sits at index 2. `feature_id` sits at index 3;
+/// the inventory probe lists it but never reads it. The first battery read rides
+/// the full probe, each later one is a cache-hit re-read.
 pub(super) fn setting_fixture(
     feature_id: u16,
     product_id: u16,
@@ -239,8 +233,8 @@ pub(super) fn setting_fixture(
     }
 }
 
-/// A [`setting_fixture`] keyboard whose setting feature is the `0x4220`
-/// lock-key state at index 3. It answers one `getLockState` read with `keys`.
+/// The `0x4220` lock-key state sits at index 3 and answers one `getLockState`
+/// read.
 pub(super) fn lock_key_fixture(
     product_id: u16,
     name: &str,
@@ -255,8 +249,7 @@ pub(super) fn lock_key_fixture(
     fixture
 }
 
-/// The legacy `0x1000` `getBatteryCapability` answer for a battery at index 2,
-/// read once per full probe: four levels, rechargeable, no mileage, like the
+/// Read once per full probe: four levels, rechargeable, no mileage, like the
 /// `50`/`20` steps these fixtures report.
 fn legacy_capability() -> CassetteExchange {
     h20(
@@ -265,19 +258,16 @@ fn legacy_capability() -> CassetteExchange {
     )
 }
 
-/// A linked `getAdcMeasurement` answer.
 pub(super) fn adc_reading(voltage_mv: u16, flags: u8) -> Vec<u8> {
     let [high, low] = voltage_mv.to_be_bytes();
     short(0xff, 0x02, 0x00, [high, low, flags])
 }
 
-/// A HID++ 2.0 error answer to `getAdcMeasurement`.
 pub(super) fn adc_error(code: u8) -> Vec<u8> {
     vec![0x10, 0xff, 0xff, 0x02, 0x00, code, 0]
 }
 
-/// A `0x1001` `getBatteryInfo` answer for [`battery_only_fixture`]: the
-/// voltage as big-endian millivolts, then the charging flags.
+/// The voltage as big-endian millivolts, then the charging flags.
 pub(super) fn voltage_reading(voltage_mv: u16, flags: u8) -> Vec<u8> {
     let [high, low] = voltage_mv.to_be_bytes();
     short(0xff, 0x02, 0x00, [high, low, flags])
@@ -313,14 +303,14 @@ pub(super) fn bolt_fixture(tag: &str, slots: &[BoltSlot], pass_count: usize) -> 
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: Some(BOLT_UID.to_string()),
+                unique_id: Some(BOLT_UID.into()),
             },
             paired: slots
                 .iter()
                 .map(|spec| PairedDevice {
                     slot: spec.slot,
                     codename: Some(slot_name(spec.slot)),
-                    wpid: None,
+                    wpid: Some(BOLT_SLOT_WPID),
                     kind: DeviceKind::Mouse,
                     online: spec.online,
                     battery: None,
@@ -424,7 +414,7 @@ fn pairing_response(spec: BoltSlot) -> Vec<u8> {
     response[..4].copy_from_slice(&[0x11, 0xff, 0x83, 0xb5]);
     response[4] = 0x50 + spec.slot;
     response[5] = 0x02 | u8::from(!spec.online) << 6;
-    response[6..8].copy_from_slice(&0xb35b_u16.to_le_bytes());
+    response[6..8].copy_from_slice(&BOLT_SLOT_WPID.to_le_bytes());
     response[8..12].copy_from_slice(&[0, 0, 0, spec.slot]);
     response
 }
@@ -484,7 +474,7 @@ pub(super) fn malformed_dpi_fixture() -> DpiFixture {
     DpiFixture {
         node_id: bolt.node_id,
         route: DeviceRoute::Bolt {
-            receiver_uid: BOLT_UID.to_string(),
+            receiver_uid: BOLT_UID.into(),
             slot: 1,
         },
         node: bolt.node,
@@ -498,61 +488,6 @@ pub(super) fn connection_notification(slot: u8) -> Vec<u8> {
     let mut report = vec![0; 20];
     report[..3].copy_from_slice(&[0x11, slot, 0x41]);
     report[4] = 0x02;
-    report[5..7].copy_from_slice(&0xb35b_u16.to_le_bytes());
+    report[5..7].copy_from_slice(&BOLT_SLOT_WPID.to_le_bytes());
     report
-}
-
-fn replay_channel(id: &str) -> ReplayChannel {
-    ReplayChannel {
-        id: id.to_string(),
-        connection: ChannelConnection::Connected,
-        report_support: ReportSupport::ShortAndLong,
-    }
-}
-
-fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
-    NodeInfo {
-        id,
-        vendor_id: 0x046d,
-        product_id,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
-        name: name.to_string(),
-        manufacturer: Some("Logitech".to_string()),
-        serial_number: None,
-    }
-}
-
-fn cassette(name: &str, channel: &str, exchanges: Vec<CassetteExchange>) -> HidCassette {
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: name.to_string(),
-        channel: channel.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
-}
-
-fn exact(request: Vec<u8>, response: Option<Vec<u8>>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Exact,
-        request,
-        response,
-        required: true,
-    }
-}
-
-fn h20(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-pub(super) fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10, device, feature, function, payload[0], payload[1], payload[2],
-    ]
 }

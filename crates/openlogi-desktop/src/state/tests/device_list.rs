@@ -1,19 +1,21 @@
 //! From agent snapshots to the device list: the canonical profile's projection, folding, battery-only changes, and forgetting a device.
 
 use super::*;
+use openlogi_core::device::UnitId;
 
-/// A mouse paired to a Bolt receiver, reachable by receiver UID + slot.
+use crate::state::{RecordKey, SettingsKey};
+
 /// Shares its receiver UID (`82839805`) and unit id (`6be9d300`) with
 /// `identity::tests::settings_still_under_the_pre_upgrade_key_are_read_from_it`,
-/// so a config entry pre-seeded at `"receiver:82839805:slot:1"` is exactly
-/// the legacy, route-keyed entry `adopt_routes` folds into `"unit:6be9d300"`.
+/// so a config entry pre-seeded at `"receiver:82839805:slot:1"` is exactly the
+/// legacy, route-keyed entry `adopt_routes` folds into `"unit:6be9d300"`.
 fn receiver_inventory() -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("82839805".to_string()),
+            unique_id: Some("82839805".into()),
         },
         paired: vec![PairedDevice {
             slot: 1,
@@ -25,7 +27,7 @@ fn receiver_inventory() -> DeviceInventory {
             model_info: Some(DeviceModelInfo {
                 entity_count: 1,
                 serial_number: None,
-                unit_id: [0x6b, 0xe9, 0xd3, 0x00],
+                unit_id: [0x6b, 0xe9, 0xd3, 0x00].into(),
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -77,10 +79,10 @@ fn canonical_profile_state(
     commands: tokio::sync::mpsc::UnboundedSender<crate::services::ipc::Command>,
 ) -> AppState {
     let resolver = AssetResolver::new();
-    AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands))
+    AppState::new(Sources::in_memory(Config::default(), &resolver, commands))
 }
 
-fn profile_device(state: &AppState, unit_id: [u8; 4]) -> &DeviceRecord {
+fn profile_device(state: &AppState, unit_id: UnitId) -> &DeviceRecord {
     state
         .devices()
         .iter()
@@ -112,12 +114,15 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(state.agent_status(), Some(&snapshot.status));
     assert_eq!(state.devices().len(), 5);
 
-    let receiver_mouse = profile_device(&state, [79, 76, 68, 1]);
-    assert_eq!(receiver_mouse.config_key, "unit:4f4c4401");
+    let receiver_mouse = profile_device(&state, [79, 76, 68, 1].into());
+    assert_eq!(
+        receiver_mouse.config_key,
+        ConfigKey::legacy_model("unit:4f4c4401")
+    );
     assert_eq!(
         receiver_mouse.route,
         Some(DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0001".to_string(),
+            receiver_uid: "OL-BOLT-UID-0001".into(),
             slot: 1,
         })
     );
@@ -136,23 +141,26 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     assert_eq!(
         offline_mouse.route,
         Some(DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0001".to_string(),
+            receiver_uid: "OL-BOLT-UID-0001".into(),
             slot: 2,
         })
     );
     assert_eq!(offline_mouse.capabilities, None);
     assert_eq!(offline_mouse.battery, None);
 
-    let keyboard = profile_device(&state, [79, 76, 68, 2]);
-    assert_eq!(keyboard.config_key, "unit:4f4c4402");
+    let keyboard = profile_device(&state, [79, 76, 68, 2].into());
+    assert_eq!(
+        keyboard.config_key,
+        ConfigKey::legacy_model("unit:4f4c4402")
+    );
     assert_eq!(
         keyboard.capabilities,
         profile.inventories[0].paired[2].capabilities
     );
     assert_eq!(percentage_of(keyboard.battery.as_ref()), Some(100));
 
-    let direct = profile_device(&state, [79, 76, 68, 3]);
-    assert_eq!(direct.config_key, "unit:4f4c4403");
+    let direct = profile_device(&state, [79, 76, 68, 3].into());
+    assert_eq!(direct.config_key, ConfigKey::legacy_model("unit:4f4c4403"));
     assert_eq!(
         direct.route,
         Some(DeviceRoute::Direct {
@@ -166,8 +174,8 @@ fn canonical_profile_projects_identity_routes_capabilities_and_battery() {
     );
     assert_eq!(percentage_of(direct.battery.as_ref()), Some(55));
 
-    let light = profile_device(&state, [79, 76, 68, 4]);
-    assert_eq!(light.config_key, "unit:4f4c4404");
+    let light = profile_device(&state, [79, 76, 68, 4].into());
+    assert_eq!(light.config_key, ConfigKey::legacy_model("unit:4f4c4404"));
     assert_eq!(
         light.route,
         Some(DeviceRoute::RawHid {
@@ -206,11 +214,11 @@ fn canonical_profile_snapshots_replace_online_state_and_remove_absent_receivers(
     replaced.inventory[1].paired[0].battery = None;
     replaced.inventory[1].paired[0].capabilities = None;
     state.apply_agent_snapshot(&replaced, &resolver, &[]);
-    let receiver_mouse = profile_device(&state, [79, 76, 68, 1]);
+    let receiver_mouse = profile_device(&state, [79, 76, 68, 1].into());
     assert!(!receiver_mouse.is_online());
     assert_eq!(receiver_mouse.battery, None);
     assert_eq!(receiver_mouse.capabilities, None);
-    let direct_mouse = profile_device(&state, [79, 76, 68, 3]);
+    let direct_mouse = profile_device(&state, [79, 76, 68, 3].into());
     assert!(!direct_mouse.is_online());
     assert_eq!(direct_mouse.battery, None);
     assert_eq!(direct_mouse.capabilities, None);
@@ -236,18 +244,15 @@ fn canonical_profile_snapshots_replace_online_state_and_remove_absent_receivers(
     }));
 }
 
-/// A device whose receiver drops out of the snapshot keeps its card as the
-/// last listing showed it — online, writable on its route — through the miss
-/// grace, and goes on the next miss. The card itself does not report a
-/// change until then. The receiver leaving or returning does: the Receivers
-/// page lists it. A listing in between starts the grace over.
+/// The card does not report a change until it goes. The receiver leaving or
+/// returning does: the Receivers page lists it.
 #[test]
 fn a_card_missing_from_snapshots_stays_as_last_listed_through_the_grace() {
     let resolver = AssetResolver::new();
     let (mut state, _commands) = state_with(&[receiver_inventory()]);
     let [listed] = state.devices().to_vec().try_into().expect("one card");
     let route = DeviceRoute::Bolt {
-        receiver_uid: "82839805".to_string(),
+        receiver_uid: "82839805".into(),
         slot: 1,
     };
     assert_eq!(listed.addressable_route(), Some(&route));
@@ -313,7 +318,7 @@ fn canonical_profile_light_setting_errors_reach_desktop_state() {
     let light_index = state
         .devices()
         .iter()
-        .position(|record| record.unit_id == [79, 76, 68, 4])
+        .position(|record| record.unit_id == [79, 76, 68, 4].into())
         .expect("canonical light is projected");
     let _ = state.select_device(light_index);
     let mut reloads = 0;
@@ -393,19 +398,20 @@ fn canonical_profile_light_setting_errors_reach_desktop_state() {
 
 #[test]
 fn failed_fold_persist_does_not_orphan_the_device_list() {
-    // Reproduces the bug traced in the pre-PR review: `refresh_inventories`
-    // folds a legacy route-keyed config entry into the device's canonical
-    // identity key, then tries to persist. When the write fails (here,
-    // `ConfigPersistence::ReadOnly`), `persist_config` rolls `self.config`
-    // back to its pre-fold, legacy-keyed state — but without the fix,
-    // `refresh_inventories` still assigned `self.device_list` from the
-    // now-stale, folded `merged_list`. From then on `device_list` names a
-    // `config_key` that does not exist in `config`, so every
+    // When the write fails, `persist_config` rolls `self.config` back to its
+    // pre-fold, legacy-keyed state — but without the fix, `refresh_inventories`
+    // still took its records from the now-stale, folded `merged_list`. From then on
+    // they name a `config_key` that does not exist in `config`, so every
     // `config.devices.get(record.config_key)` lookup silently misses.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut config = Config::ephemeral();
-    config.set_dpi("receiver:82839805:slot:1", Dpi::new(3200));
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:82839805:slot:1"),
+        |device| {
+            device.dpi = Some(Dpi::new(3200));
+        },
+    );
     let mut state = AppState::new(Sources {
         persistence: ConfigPersistence::ReadOnly("simulated unwritable config.toml".to_string()),
         ..Sources::in_memory(config, &resolver, commands)
@@ -449,51 +455,62 @@ fn failed_fold_persist_does_not_orphan_the_device_list() {
     }
 }
 
-/// A card kept through the miss grace is not a sighting, even while it shows
-/// online. A probe that half-read a receiver mouse (no unit id) lists it under
-/// the legacy key its settings still live under; once the full read folds
-/// that key into the mouse's identity, the half-read card is grace-kept
-/// under the retired key and must not write an entry back under it.
+/// A probe that half-read a receiver mouse (no unit id) lists it under the
+/// legacy key its settings still live under; once the full read folds that key
+/// into the mouse's identity, the half-read card is grace-kept under the
+/// retired key and must not write an entry back under it.
 #[test]
 fn a_grace_kept_card_does_not_bring_back_the_key_adoption_retired() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut config = Config::ephemeral();
-    config.set_dpi("receiver:82839805:slot:1", Dpi::new(3200));
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:82839805:slot:1"),
+        |device| {
+            device.dpi = Some(Dpi::new(3200));
+        },
+    );
     let mut state = AppState::new(Sources::in_memory(config, &resolver, commands));
     let mut half_read = receiver_inventory();
     half_read.paired[0]
         .model_info
         .as_mut()
         .expect("the fixture carries model info")
-        .unit_id = [0; 4];
+        .unit_id = UnitId::UNKNOWN;
     let _ = state.refresh_inventories(&[half_read], &[], &resolver, &[]);
-    assert_eq!(state.devices()[0].config_key, "receiver:82839805:slot:1");
+    assert_eq!(
+        state.devices()[0].config_key,
+        ConfigKey::legacy_model("receiver:82839805:slot:1")
+    );
 
     for snapshot in 1..=INVENTORY_MISS_GRACE + 1 {
         let _ = state.refresh_inventories(&[receiver_inventory()], &[], &resolver, &[]);
         assert_eq!(
-            state.config.devices.keys().collect::<Vec<_>>(),
+            state
+                .config
+                .devices
+                .keys()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
             ["unit:6be9d300"],
             "after {snapshot} full reads"
         );
     }
 }
 
-/// A battery reading that changed on an otherwise identical device must reach
-/// the device list. The old guard compared nine hand-picked fields and
-/// `battery` was not among them, so the rebuilt list — carrying the fresh
-/// percentage — was discarded and every battery readout in the UI (gallery
-/// card, detail page, native Device menu) stayed frozen until some *other*
-/// compared field happened to move.
+/// The old guard compared nine hand-picked fields and `battery` was not among
+/// them, so the rebuilt list — carrying the fresh percentage — was discarded
+/// and every battery readout in the UI (gallery card, detail page, native
+/// Device menu) stayed frozen until some *other* compared field happened to
+/// move.
 #[test]
 fn a_battery_only_change_reaches_the_device_list() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let unit_id = [1, 2, 3, 4];
+    let unit_id = UnitId::new([1, 2, 3, 4]);
     let mut state = AppState::new(Sources {
         inventories: &[inventory_with_battery(unit_id, 50)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     assert_eq!(percentage_of(state.devices()[0].battery.as_ref()), Some(50));
 
@@ -512,17 +529,16 @@ fn a_battery_only_change_reaches_the_device_list() {
     );
 }
 
-/// The guard still exists: an identical snapshot is a no-op, so quiet cycles
-/// cost no window refresh. Without this the previous test could be satisfied
-/// by simply always returning `true`.
+/// Without this the previous test could be satisfied by simply always reporting
+/// a change.
 #[test]
 fn an_identical_snapshot_is_still_a_no_op() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let unit_id = [1, 2, 3, 4];
+    let unit_id = UnitId::new([1, 2, 3, 4]);
     let mut state = AppState::new(Sources {
         inventories: &[inventory_with_battery(unit_id, 50)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     assert!(
@@ -532,12 +548,11 @@ fn an_identical_snapshot_is_still_a_no_op() {
     );
 }
 
-/// The percentage of an optional battery reading, if it has one.
 fn percentage_of(battery: Option<&BatteryInfo>) -> Option<u8> {
     battery.and_then(|battery| battery.percentage)
 }
 
-fn inventory_with_battery(unit_id: [u8; 4], percentage: u8) -> DeviceInventory {
+fn inventory_with_battery(unit_id: UnitId, percentage: u8) -> DeviceInventory {
     let mut inventory = direct_inventory(unit_id);
     inventory.paired[0].battery = Some(BatteryInfo {
         percentage: Some(percentage),
@@ -547,13 +562,11 @@ fn inventory_with_battery(unit_id: [u8; 4], percentage: u8) -> DeviceInventory {
     inventory
 }
 
-/// One offline placeholder seeded from a persisted identity — the shape a
-/// sleeping Bluetooth mouse leaves behind after a restart.
+/// The shape a sleeping Bluetooth mouse leaves behind after a restart.
 fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
-    let mut config = Config::ephemeral();
-    config.set_device_identity(
-        "2b034",
-        DeviceIdentity {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("2b034"), |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Anywhere 3S".to_string(),
             kind: DeviceKind::Mouse,
             capabilities: Capabilities::presumed_from_kind(DeviceKind::Mouse),
@@ -561,7 +574,7 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
             model_info: Some(DeviceModelInfo {
                 entity_count: 0,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 transports: DeviceTransports::default(),
                 model_ids: [0xb034, 0, 0],
                 extended_model_id: 2,
@@ -569,8 +582,8 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
             codename: Some("MX Anywhere 3S".to_string()),
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     AppState::new(Sources {
         persistence,
@@ -578,8 +591,8 @@ fn state_with_an_offline_identity(persistence: ConfigPersistence) -> AppState {
     })
 }
 
-/// Forgetting an offline device removes both its placeholder card and its
-/// persisted entry, so no later inventory refresh can reseed it.
+/// The persisted entry goes too, so no later inventory refresh can reseed the
+/// card.
 #[test]
 fn forgetting_an_offline_device_drops_its_card_and_config_entry() {
     let mut state = state_with_an_offline_identity(ConfigPersistence::MemoryOnly);
@@ -589,7 +602,7 @@ fn forgetting_an_offline_device_drops_its_card_and_config_entry() {
         state.devices()[0].route.is_none(),
         "the fixture has no USB or receiver route"
     );
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
 
     assert_eq!(
         state.forget_device(&record_key),
@@ -605,38 +618,33 @@ fn forgetting_an_offline_device_drops_its_card_and_config_entry() {
     );
 }
 
-/// A live device refuses deletion — the next snapshot would simply
-/// re-register it.
 #[test]
 fn a_live_device_refuses_to_be_forgotten() {
     let mut state = state_with_a_known_mouse();
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
 
     assert!(state.forget_device(&record_key).is_empty());
     assert_eq!(state.devices().len(), 1);
 }
 
-/// A save that cannot land keeps the card: the config store restores the
-/// persisted revision and `forget_device` reports the failure, instead of the
-/// card vanishing until the next refresh resurrects it.
 #[test]
 fn a_failed_save_keeps_the_forgotten_device() {
     let mut state = state_with_an_offline_identity(ConfigPersistence::ReadOnly("read-only".into()));
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
 
     assert!(state.forget_device(&record_key).is_empty());
 
     assert_eq!(state.devices().len(), 1, "the card must stay");
     assert!(
-        state
-            .config
-            .edit(|config| config.device_identity("2b034").is_some()),
+        state.config.edit(|config| config
+            .device(&ConfigKey::legacy_model("2b034"))
+            .identity
+            .as_ref()
+            .is_some()),
         "the persisted entry must survive the failed save"
     );
 }
 
-/// The Bolt mouse from [`receiver_inventory`], asleep, plus the commands the
-/// state sends the agent.
 fn state_with_an_offline_receiver_mouse() -> (
     AppState,
     tokio::sync::mpsc::UnboundedReceiver<crate::services::ipc::Command>,
@@ -646,29 +654,27 @@ fn state_with_an_offline_receiver_mouse() -> (
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), commands)
+        ..Sources::in_memory(Config::default(), &AssetResolver::new(), commands)
     });
     (state, receiver)
 }
 
-/// The record to forget, and the settings entry it owns — given a DPI, so
-/// there is an entry to lose.
-fn forget_target(state: &mut AppState) -> (String, String) {
+/// The settings entry is given a DPI, so there is an entry to lose.
+fn forget_target(state: &mut AppState) -> (RecordKey, SettingsKey) {
     let record = &state.devices()[0];
-    let record_key = record.record_key();
+    let record_key = record.record_identity();
     let config_key = record
-        .persistent_config_key()
-        .expect("a unit id makes the mouse persistent")
-        .to_string();
-    state
-        .config
-        .edit(|config| config.set_dpi(&config_key, Dpi::new(1600)));
-    assert!(state.config.devices.contains_key(&config_key));
+        .settings_key()
+        .expect("a unit id makes the mouse persistent");
+    state.config.edit(|config| {
+        config.edit_device(config_key.device_key(), |device| {
+            device.dpi = Some(Dpi::new(1600));
+        });
+    });
+    assert!(state.config.devices.contains_key(config_key.as_str()));
     (record_key, config_key)
 }
 
-/// The receiver keeps a pairing until it is told to drop it, so a device on
-/// one is unpaired first and its card goes only once the receiver agrees.
 #[test]
 fn forgetting_a_receiver_device_unpairs_it_before_dropping_the_card() {
     use crate::services::ipc::{Command, UnpairDevice, UnpairIntent};
@@ -695,7 +701,7 @@ fn forgetting_a_receiver_device_unpairs_it_before_dropping_the_card() {
     };
     assert_eq!(Some(&sent_route), route.as_ref());
     assert_eq!(sent_key, record_key);
-    assert_eq!(sent_config.as_deref(), Some(config_key.as_str()));
+    assert_eq!(sent_config.as_ref(), Some(&config_key));
     assert!(pending.is_empty());
 
     assert_eq!(
@@ -703,11 +709,9 @@ fn forgetting_a_receiver_device_unpairs_it_before_dropping_the_card() {
         [StateEvent::InventoryChanged]
     );
     assert!(state.devices().is_empty());
-    assert!(!state.config.devices.contains_key(&config_key));
+    assert!(!state.config.devices.contains_key(config_key.as_str()));
 }
 
-/// A receiver that refuses keeps the device, and the user hears why instead
-/// of the delete silently doing nothing.
 #[test]
 fn a_refused_unpair_keeps_the_device_and_says_why() {
     use crate::services::ipc::UnpairFailure;
@@ -724,7 +728,7 @@ fn a_refused_unpair_keeps_the_device_and_says_why() {
         [StateEvent::DeviceRemovalFailed { name, failure }]
     );
     assert_eq!(state.devices().len(), 1);
-    assert!(state.config.devices.contains_key(&config_key));
+    assert!(state.config.devices.contains_key(config_key.as_str()));
 }
 
 /// The rescan an unpair triggers can drop the card before the agent's answer
@@ -732,22 +736,21 @@ fn a_refused_unpair_keeps_the_device_and_says_why() {
 #[test]
 fn an_unpaired_device_loses_its_settings_even_after_its_card_is_gone() {
     let (mut state, _commands) = state_with_an_offline_receiver_mouse();
-    let (_, config_key) = forget_target(&mut state);
+    let (record_key, config_key) = forget_target(&mut state);
     let route = state.devices()[0].route.clone().expect("a Bolt route");
 
-    let _ = state.apply_device_unpaired("already-gone", &route, Some(&config_key), Ok(()));
+    state.devices.replace(Vec::new(), 0);
+    let _ = state.apply_device_unpaired(&record_key, &route, Some(&config_key), Ok(()));
 
-    assert!(!state.config.devices.contains_key(&config_key));
+    assert!(!state.config.devices.contains_key(config_key.as_str()));
 }
 
-/// A mouse seen online on slot 1, then asleep, forgotten from `route`, and
-/// seen again as `after` before the unpair answer arrives.
-fn forget_then_see(after: DeviceInventory) -> (AppState, String, DeviceRoute, String) {
+fn forget_then_see(after: DeviceInventory) -> (AppState, RecordKey, DeviceRoute, SettingsKey) {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[receiver_inventory()],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let mut asleep = receiver_inventory();
     asleep.paired[0].online = false;
@@ -759,8 +762,6 @@ fn forget_then_see(after: DeviceInventory) -> (AppState, String, DeviceRoute, St
     (state, record_key, route, config_key)
 }
 
-/// An unpair answer that arrives after the device came back through another
-/// route must not delete the device it now is: its card and settings stay.
 #[test]
 fn an_unpair_answer_leaves_a_device_back_through_another_route() {
     let mut repaired = receiver_inventory();
@@ -773,11 +774,9 @@ fn an_unpair_answer_leaves_a_device_back_through_another_route() {
             .is_empty()
     );
     assert!(state.devices()[0].is_online());
-    assert!(state.config.devices.contains_key(&config_key));
+    assert!(state.config.devices.contains_key(config_key.as_str()));
 }
 
-/// Online on the slot just unpaired can only be a sighting from before the
-/// unpair: the device still goes.
 #[test]
 fn a_device_seen_on_the_unpaired_slot_still_goes() {
     let (mut state, record_key, route, config_key) = forget_then_see(receiver_inventory());
@@ -787,19 +786,18 @@ fn a_device_seen_on_the_unpaired_slot_still_goes() {
         [StateEvent::InventoryChanged]
     );
     assert!(state.devices().is_empty());
-    assert!(!state.config.devices.contains_key(&config_key));
+    assert!(!state.config.devices.contains_key(config_key.as_str()));
 }
 
-/// The MX Mechanical a Bolt receiver paired three times, shaped like a real
-/// receiver's report with synthetic identities: one unit id and serial in
-/// every listed slot, online only in the slot given.
+/// Shaped like a real receiver's report with synthetic identities: one unit id
+/// and serial in every listed slot.
 fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "Bolt Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc548,
-            unique_id: Some("OL-BOLT-UID-0002".to_string()),
+            unique_id: Some("OL-BOLT-UID-0002".into()),
         },
         paired: slots
             .iter()
@@ -813,7 +811,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
                 model_info: Some(DeviceModelInfo {
                     entity_count: 1,
                     serial_number: Some("OLKB00000001".to_string()),
-                    unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                    unit_id: [0x4f, 0x4c, 0x4b, 0x01].into(),
                     transports: DeviceTransports::default(),
                     model_ids: [0xb366, 0, 0],
                     extended_model_id: 0,
@@ -828,7 +826,7 @@ fn keyboard_pairings(slots: &[u8], online_slot: Option<u8>) -> DeviceInventory {
 
 fn bolt_slot(slot: u8) -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: "OL-BOLT-UID-0002".to_string(),
+        receiver_uid: "OL-BOLT-UID-0002".into(),
         slot,
     }
 }
@@ -842,13 +840,11 @@ fn state_with(
     let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories,
-        ..Sources::in_memory(Config::ephemeral(), &AssetResolver::new(), commands)
+        ..Sources::in_memory(Config::default(), &AssetResolver::new(), commands)
     });
     (state, receiver)
 }
 
-/// One keyboard in three slots of one receiver is one card, on the live slot,
-/// carrying the two leftover slots for cleanup.
 #[test]
 fn leftover_pairings_of_one_device_fold_into_its_live_card() {
     let (state, _commands) = state_with(&[keyboard_pairings(&[2, 3, 4], Some(4))]);
@@ -861,8 +857,6 @@ fn leftover_pairings_of_one_device_fold_into_its_live_card() {
     assert_eq!(card.stale_pairings, [bolt_slot(2), bolt_slot(3)]);
 }
 
-/// Asleep, the keyboard is still one card — on the slot that owns its
-/// settings, so its panels keep reading the same entry.
 #[test]
 fn an_asleep_device_stays_one_card_on_the_slot_owning_its_settings() {
     let resolver = AssetResolver::new();
@@ -883,8 +877,6 @@ fn an_asleep_device_stays_one_card_on_the_slot_owning_its_settings() {
     assert_eq!(card.stale_pairings, [bolt_slot(2), bolt_slot(3)]);
 }
 
-/// A card shown for a slot that the next snapshot folds as a leftover is not
-/// a missing device, so the miss grace must not keep it beside the live card.
 #[test]
 fn a_slot_folded_as_a_leftover_is_not_grace_kept() {
     let resolver = AssetResolver::new();
@@ -902,12 +894,10 @@ fn a_slot_folded_as_a_leftover_is_not_grace_kept() {
     assert_eq!(card.stale_pairings, [bolt_slot(2)]);
 }
 
-/// The same device on two receivers may be two Easy-Switch hosts on purpose:
-/// neither is a leftover of the other.
 #[test]
 fn pairings_on_different_receivers_are_not_leftovers() {
     let mut other = keyboard_pairings(&[1], None);
-    other.receiver.unique_id = Some("0000000000000001".to_string());
+    other.receiver.unique_id = Some("0000000000000001".into());
     let (state, _commands) = state_with(&[keyboard_pairings(&[4], Some(4)), other]);
 
     assert_eq!(state.devices().len(), 2);
@@ -919,14 +909,12 @@ fn pairings_on_different_receivers_are_not_leftovers() {
     );
 }
 
-/// Removing the leftovers unpairs exactly those slots and nothing else: the
-/// device, its card, and its settings stay.
 #[test]
 fn removing_leftover_pairings_unpairs_only_the_leftover_slots() {
     use crate::services::ipc::{Command, UnpairDevice, UnpairIntent};
 
     let (mut state, mut commands) = state_with(&[keyboard_pairings(&[2, 3, 4], Some(4))]);
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
     let name = state.devices()[0].display_name.clone();
     while commands.try_recv().is_ok() {}
 
@@ -965,7 +953,6 @@ fn removing_leftover_pairings_unpairs_only_the_leftover_slots() {
     assert!(state.config.devices.contains_key(&config_key));
 }
 
-/// A receiver that keeps a leftover slot says why, and the device stays.
 #[test]
 fn a_refused_leftover_removal_says_why() {
     use crate::services::ipc::{UnpairFailure, UnpairIntent};
@@ -993,15 +980,12 @@ fn a_refused_leftover_removal_says_why() {
     assert_eq!(state.devices().len(), 1);
 }
 
-/// Forgetting a folded card unpairs its leftover slots too, one at a time,
-/// and the settings go only once the last slot is gone — otherwise the next
-/// inventory would bring a leftover back as a card without them.
 #[test]
 fn forgetting_a_folded_card_unpairs_every_slot_before_dropping_settings() {
     use crate::services::ipc::{Command, UnpairDevice, UnpairIntent};
 
     let (mut state, mut commands) = state_with(&[keyboard_pairings(&[2, 3, 4], None)]);
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
     let config_key = state.devices()[0].config_key.clone();
     let own_route = state.devices()[0].route.clone().expect("a Bolt route");
     let mut expected = state.devices()[0].stale_pairings.clone();
@@ -1009,7 +993,7 @@ fn forgetting_a_folded_card_unpairs_every_slot_before_dropping_settings() {
     expected.push(own_route.clone());
     state
         .config
-        .edit(|config| config.set_dpi(&config_key, Dpi::new(1600)));
+        .edit(|config| config.edit_device(&config_key, |device| device.dpi = Some(Dpi::new(1600))));
     while commands.try_recv().is_ok() {}
 
     assert!(state.forget_device(&record_key).is_empty());
@@ -1040,15 +1024,13 @@ fn forgetting_a_folded_card_unpairs_every_slot_before_dropping_settings() {
     assert!(!state.config.devices.contains_key(&config_key));
 }
 
-/// A leftover slot that fails to unpair stops the forget: the device and its
-/// settings stay, and the user hears why.
 #[test]
 fn a_refused_leftover_unpair_keeps_the_forgotten_device() {
     use crate::services::ipc::{Command, UnpairDevice, UnpairFailure};
     use openlogi_ipc::PairingFailure;
 
     let (mut state, mut commands) = state_with(&[keyboard_pairings(&[2, 4], None)]);
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
     let name = state.devices()[0].display_name.clone();
     while commands.try_recv().is_ok() {}
     assert!(state.forget_device(&record_key).is_empty());
@@ -1065,10 +1047,10 @@ fn a_refused_leftover_unpair_keeps_the_forgotten_device() {
     assert_eq!(state.devices().len(), 1);
 }
 
-/// An asleep keyboard's card keeps rendering its last Disable Keys snapshot;
-/// forgetting the keyboard takes that snapshot with the card. Nothing else
-/// would: the catalog-wide cleanup runs only on a rescan that changes the
-/// list, and the list did not change since the drop.
+/// An asleep keyboard's card keeps rendering its last Disable Keys snapshot.
+/// Nothing but forgetting the keyboard would take it: the catalog-wide cleanup
+/// runs only on a rescan that changes the list, and the list did not change
+/// since the drop.
 #[test]
 fn a_forgotten_keyboard_takes_its_disable_keys_snapshot_with_it() {
     use crate::services::ipc::{Command, UnpairDevice};
@@ -1076,7 +1058,7 @@ fn a_forgotten_keyboard_takes_its_disable_keys_snapshot_with_it() {
 
     let resolver = AssetResolver::new();
     let (mut state, mut commands) = state_with(&[keyboard_pairings(&[4], Some(4))]);
-    let record_key = state.devices()[0].record_key();
+    let record_key = state.devices()[0].record_identity();
     let device_key = state.devices()[0].device_key();
     state.disable_keys_reads.set_confirmed(
         &device_key,
@@ -1106,14 +1088,15 @@ fn a_forgotten_keyboard_takes_its_disable_keys_snapshot_with_it() {
     assert_eq!(state.disable_keys_reads.load(&device_key), Load::Unknown);
 }
 
-/// With every slot asleep and the settings saved under a legacy slot key, the
-/// card stays on that slot, so its panels read the saved settings rather than
-/// defaults.
+/// The card stays on the slot with the saved settings, so its panels read them
+/// rather than defaults.
 #[test]
 fn an_asleep_device_stays_on_the_slot_holding_legacy_settings() {
     let slot_key = "receiver:ol-bolt-uid-0002:slot:4";
-    let mut config = Config::ephemeral();
-    config.set_dpi(slot_key, Dpi::new(1600));
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(slot_key), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[keyboard_pairings(&[2, 3, 4], None)],
@@ -1124,12 +1107,10 @@ fn an_asleep_device_stays_on_the_slot_holding_legacy_settings() {
         panic!("one keyboard must be one card: {:?}", state.devices());
     };
     assert_eq!(card.route, Some(bolt_slot(4)));
-    assert_eq!(card.config_key, slot_key);
+    assert_eq!(card.config_key, ConfigKey::legacy_model(slot_key));
     assert_eq!(card.stale_pairings, [bolt_slot(2), bolt_slot(3)]);
 }
 
-/// A leftover slot whose identity was saved under its own slot key is still
-/// folded: the saved entry does not come back as a separate offline card.
 #[test]
 fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
     let identity = DeviceIdentity {
@@ -1142,8 +1123,13 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
         driver_id: None,
         registry_model_id: None,
     };
-    let mut config = Config::ephemeral();
-    config.set_device_identity("receiver:ol-bolt-uid-0002:slot:2", identity);
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model("receiver:ol-bolt-uid-0002:slot:2"),
+        |device| {
+            device.set_identity(identity);
+        },
+    );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[keyboard_pairings(&[2, 4], Some(4))],
@@ -1160,8 +1146,8 @@ fn a_saved_leftover_slot_does_not_return_as_a_placeholder() {
     assert_eq!(card.stale_pairings, [bolt_slot(2)]);
 }
 
-/// The Bolt probe snapshot may list only occupied slots; after the card fold,
-/// Settings → Receivers must still show each leftover with an unpair action.
+/// The Bolt probe snapshot may list only occupied slots; Settings → Receivers
+/// must still show each leftover with an unpair action.
 #[test]
 fn bolt_probe_to_receiver_slots_preserves_old_pairings() {
     use crate::state::SlotOccupant;
@@ -1185,8 +1171,6 @@ fn bolt_probe_to_receiver_slots_preserves_old_pairings() {
     );
 }
 
-/// The Receivers page lists all six Bolt slots: the live one as the device,
-/// the folded leftovers as old pairings of it, and the rest as empty.
 #[test]
 fn a_bolt_receiver_lists_every_slot_with_its_leftovers_marked() {
     use crate::state::SlotOccupant;
@@ -1229,21 +1213,18 @@ fn a_bolt_receiver_lists_every_slot_with_its_leftovers_marked() {
             (6, SlotOccupant::Empty),
         ]
     );
-    // Every occupied slot names the device by its card, not by a snapshot
-    // taken when the receiver was listed.
     for slot in &receiver.slots[1..4] {
         assert_eq!(slot.occupant.display_name(state.devices()), name);
     }
 }
 
-/// A rename changes the name the Receivers page reads, without waiting for
-/// another inventory snapshot to rebuild the receiver list.
 #[test]
 fn renaming_a_device_renames_its_receiver_slots() {
     let (mut state, _commands) = state_with(&[keyboard_pairings(&[2, 3, 4], Some(4))]);
-    let record_key = state.devices()[0].record_key();
+    let settings_key = state.devices()[0].settings_key().unwrap();
+    let record_key = state.devices()[0].record_identity();
 
-    let _ = state.commit_device_custom_name(&record_key, "Desk keyboard");
+    let _ = state.commit_device_custom_name(&record_key, &settings_key, "Desk keyboard");
 
     let [receiver] = state.receivers() else {
         panic!("one receiver: {:?}", state.receivers());
@@ -1255,7 +1236,6 @@ fn renaming_a_device_renames_its_receiver_slots() {
     assert_eq!(names, ["Desk keyboard"; 3]);
 }
 
-/// A direct device's inventory has no receiver behind it and no slots.
 #[test]
 fn a_direct_device_is_not_a_receiver() {
     let mut direct = keyboard_pairings(&[0xff], Some(0xff));
@@ -1267,7 +1247,6 @@ fn a_direct_device_is_not_a_receiver() {
     assert!(state.receivers().is_empty());
 }
 
-/// A receiver whose capacity is not recorded lists only what it reported.
 #[test]
 fn a_receiver_of_unknown_capacity_lists_only_occupied_slots() {
     let mut lightspeed = keyboard_pairings(&[1], Some(1));
@@ -1288,8 +1267,6 @@ fn a_receiver_of_unknown_capacity_lists_only_occupied_slots() {
     );
 }
 
-/// A receiver plugged in with nothing paired changes no card, but its slots
-/// still have to reach the page.
 #[test]
 fn an_empty_receiver_appearing_is_an_inventory_change() {
     let resolver = AssetResolver::new();
@@ -1306,8 +1283,6 @@ fn an_empty_receiver_appearing_is_an_inventory_change() {
     assert_eq!(receiver.slots.len(), 6);
 }
 
-/// One leftover slot removed from the Receivers page unpairs that slot only,
-/// as a leftover — the device and its settings stay.
 #[test]
 fn removing_one_leftover_slot_unpairs_only_that_slot() {
     use crate::services::ipc::{Command, UnpairDevice, UnpairIntent};

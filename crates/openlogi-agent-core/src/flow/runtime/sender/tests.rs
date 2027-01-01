@@ -4,27 +4,33 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::HostSlot;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
+use openlogi_flow::session::TrustedInitialState;
 use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, RpcEvent,
     message_envelope,
 };
-use openlogi_hid::{DeviceIoSignal, HostSwitchError, device_io_channel};
+use openlogi_hid::{DeviceIoSignal, HostSwitchError, PrepareHostSwitchError, device_io_channel};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 use super::{
     Negotiation, SendReport, Switch, acquire_and_prepare, negotiate, new_transfer_id, prepare_all,
 };
 use crate::flow::devices::LocalDevices;
+use crate::flow::follow_up::{FollowUp, Validity};
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::hello;
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
 };
 
+mod busy_receiver;
+
 const WAIT: Duration = Duration::from_secs(5);
 
-/// A scripted write: counts that it started, then takes `delay`.
 struct FakeSwitch {
     started: Arc<AtomicUsize>,
     delay: Duration,
@@ -38,7 +44,6 @@ impl Switch for FakeSwitch {
     }
 }
 
-/// Two endpoints over loopback, connected.
 struct Pair {
     _endpoints: (FlowEndpoint, FlowEndpoint),
     sender: Arc<FlowConnection>,
@@ -55,14 +60,14 @@ async fn pair() -> Pair {
         loopback,
         local,
         PeerTrust::pinned([remote_key]),
-        hello(local_key),
+        hello(local_key, &[]),
     )
     .expect("bind the sender");
     let peer = FlowEndpoint::bind(
         loopback,
         remote,
         PeerTrust::pinned([local_key]),
-        hello(remote_key),
+        hello(remote_key, &[]),
     )
     .expect("bind the peer");
     let address = peer.local_addr().expect("peer address");
@@ -80,16 +85,24 @@ async fn pair() -> Pair {
 
 struct Run {
     started: Arc<AtomicUsize>,
-    /// Controls the device-I/O gate the writes check; it starts open.
+    /// Starts open.
     io: DeviceIoSignal,
     result: oneshot::Sender<proto::HandoffResult>,
     stop: watch::Sender<bool>,
     report: tokio::task::JoinHandle<SendReport>,
 }
 
-/// Start negotiating transfer `transfer_id` for two devices whose writes take
-/// `delay`.
 fn start(pair: &Pair, transfer_id: u64, delay: Duration, stopped: bool) -> Run {
+    start_following(pair, transfer_id, delay, stopped, None)
+}
+
+fn start_following(
+    pair: &Pair,
+    transfer_id: u64,
+    delay: Duration,
+    stopped: bool,
+    follows: Option<Validity>,
+) -> Run {
     let started = Arc::new(AtomicUsize::new(0));
     let (result, result_rx) = oneshot::channel();
     let (stop, stop_rx) = watch::channel(stopped);
@@ -106,13 +119,23 @@ fn start(pair: &Pair, transfer_id: u64, delay: Duration, stopped: bool) -> Run {
     entry.velocity.get_or_insert_default().x = -1.0;
     let negotiation = Negotiation {
         connection: Arc::clone(&pair.sender),
-        transfer_id,
+        transfer_id: crate::flow::handoff::TransferId::new(transfer_id).unwrap(),
         entry,
         switches: vec![
             (unit_identity(0x0a), switch()),
             (unit_identity(0x0b), switch()),
         ],
         result: result_rx,
+        follows,
+        clipboard: ClipboardSync::default(),
+        state: watch::channel(TrustedInitialState {
+            peer_state: proto::PeerState {
+                revision: 17,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .1,
         stop: stop_rx,
         device_io,
     };
@@ -125,7 +148,6 @@ fn start(pair: &Pair, transfer_id: u64, delay: Duration, stopped: bool) -> Run {
     }
 }
 
-/// Answer the peer's next request with `answer`; return the request.
 async fn answer(
     peer: &FlowConnection,
     answer: impl FnOnce(&proto::HandoffRequest) -> Envelope,
@@ -133,7 +155,6 @@ async fn answer(
     answer_after(peer, Duration::ZERO, answer).await
 }
 
-/// Answer the peer's next request with `answer`, `delay` after it arrives.
 async fn answer_after(
     peer: &FlowConnection,
     delay: Duration,
@@ -172,7 +193,6 @@ fn arrived(transfer_id: u64) -> proto::HandoffResult {
     }
 }
 
-/// The transfer's report, and how many writes started.
 async fn report(
     report: tokio::task::JoinHandle<SendReport>,
     started: &AtomicUsize,
@@ -204,6 +224,7 @@ async fn an_accepted_transfer_writes_every_device_and_reports_the_result() {
     let run = start(&pair, 7, Duration::ZERO, false);
     let request = answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
     assert_eq!(request.transfer_id, 7);
+    assert_eq!(request.state_revision, Some(17));
     assert_eq!(
         request.devices,
         vec![unit_identity(0x0a), unit_identity(0x0b)]
@@ -305,6 +326,38 @@ async fn stopping_before_the_writes_cancels_with_shutdown() {
     assert_eq!(started, 0);
 }
 
+/// The mouse can come back while the request of a keyboard that follows it waits
+/// for its answer. No write starts then, and none does without a request when
+/// the mouse came back earlier.
+#[tokio::test]
+async fn devices_that_need_not_follow_any_more_are_not_written() {
+    let pair = pair().await;
+    let plan = || {
+        let entry = proto::EntryPoint::default();
+        let sender = pair.peer.peer_key();
+        FollowUp::new(sender, entry, &[], std::iter::empty(), Instant::now())
+    };
+
+    let waiting = plan();
+    let follows = Some(waiting.validity());
+    let run = start_following(&pair, 15, Duration::ZERO, false, follows);
+    answer(&pair.peer, |request| {
+        drop(waiting);
+        accept(request.transfer_id, 5_000)
+    })
+    .await;
+    let superseded = proto::HandoffCancelReason::Superseded;
+    assert_eq!(next_cancel(&pair.peer).await.reason, superseded);
+    let ended = report(run.report, &run.started).await;
+    assert_eq!(ended, (SendReport::Cancelled(superseded), 0));
+
+    let follows = Some(plan().validity());
+    let run = start_following(&pair, 16, Duration::ZERO, false, follows);
+    let (report, started) = report(run.report, &run.started).await;
+    assert_eq!(report, SendReport::Withdrawn);
+    assert_eq!(started, 0);
+}
+
 /// Sleep or a user switch can suspend device I/O while the request waits for
 /// its answer. No write may start then, and the peer is told to disarm.
 #[tokio::test]
@@ -379,12 +432,32 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
         delay: Duration::ZERO,
     };
 
-    // The mouse prepares; the keyboard's slot for the peer is empty.
+    // Both read-only preparations must be in flight before either returns.
+    // The resulting writes are still ordered mouse first, then keyboard.
+    let barrier = tokio::sync::Barrier::new(2);
+    let parallel = tokio::time::timeout(
+        WAIT,
+        prepare_all(&devices, |_| async {
+            barrier.wait().await;
+            Ok(Some(switch()))
+        }),
+    )
+    .await
+    .expect("the second preparation must start before the first one returns")
+    .expect("both devices prepare");
+    assert_eq!(parallel[0].0, devices[0].identity);
+    assert_eq!(parallel[1].0, devices[1].identity);
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+
     let split = prepare_all(&devices, |device| {
         let prepared = if device.identity == devices[0].identity {
             Ok(Some(switch()))
         } else {
-            Err(HostSwitchError::HostSlotEmpty { host: 1 })
+            Err(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::HostSlotEmpty {
+                    host: HostSlot::new(1).unwrap(),
+                },
+            ))
         };
         std::future::ready(prepared)
     })
@@ -406,9 +479,67 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
     assert_eq!(moved[0].0, devices[0].identity);
 }
 
+/// A keyboard the peer is said to hold goes along when it answers here. When
+/// it does not, it is away, and that must not keep the mouse here. One that
+/// answers but cannot switch is here, so the mouse stays with it.
+#[tokio::test]
+async fn a_claimed_device_goes_along_only_when_it_answers() {
+    let config = config(vec![
+        configured(MOUSE, Some(1)),
+        configured(KEYBOARD, Some(1)),
+    ]);
+    let records = [
+        record(MOUSE, DeviceKind::Mouse, 0x0a, true),
+        record(KEYBOARD, DeviceKind::Keyboard, 0x0b, true),
+    ];
+    let mut devices = LocalDevices::join(&config, &records).outgoing(&peer());
+    assert!(devices.iter().all(|device| !device.claimed));
+    devices[1].claimed = true;
+    let names = |switches: Vec<(proto::DeviceIdentity, ())>| -> Vec<String> {
+        switches
+            .into_iter()
+            .map(|(device, ())| device.name)
+            .collect()
+    };
+
+    let answered = prepare_all(&devices, |_| std::future::ready(Ok(Some(()))))
+        .await
+        .expect("both devices answer");
+    assert_eq!(names(answered), [MOUSE, KEYBOARD]);
+
+    let away = prepare_all(&devices, |device| {
+        std::future::ready(if device.claimed {
+            Err(PrepareHostSwitchError::NoAnswer(
+                HostSwitchError::TargetNotFound,
+            ))
+        } else {
+            Ok(Some(()))
+        })
+    })
+    .await
+    .expect("the mouse still moves");
+    assert_eq!(names(away), [MOUSE]);
+
+    let refused = prepare_all(&devices, |device| {
+        std::future::ready(if device.claimed {
+            Err(PrepareHostSwitchError::CannotSwitch(
+                HostSwitchError::Hidpp("busy".to_owned()),
+            ))
+        } else {
+            Ok(Some(()))
+        })
+    })
+    .await
+    .err();
+    assert_eq!(
+        refused,
+        Some(SendReport::NotStarted("a device could not be prepared"))
+    );
+}
+
 #[test]
 fn transfer_ids_are_distinct_and_never_zero() {
-    let ids: std::collections::HashSet<u64> = (0..1_000).map(|_| new_transfer_id()).collect();
+    let ids: std::collections::HashSet<u64> = (0..1_000).map(|_| new_transfer_id().get()).collect();
     assert_eq!(ids.len(), 1_000);
     assert!(!ids.contains(&0));
 }

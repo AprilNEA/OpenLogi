@@ -1,9 +1,6 @@
-//! The glide-shape picker: one clickable tile per [`GlideShape`], each
-//! drawing its glide's speed over time with the curve the agent glides by
-//! ([`GlideCurve`]). The curves follow the other glide settings — a faster
-//! max speed or a longer notch raises their top, a longer glide stretches
-//! them, a repeat speed-up shows as a faint, higher copy — with every effect
-//! exaggerated so a change is plain to see.
+//! The tiles draw with the curve the agent glides by ([`GlideCurve`]), with
+//! every effect of the other glide settings exaggerated so a change is plain to
+//! see.
 
 use std::time::Duration;
 
@@ -20,13 +17,11 @@ use crate::ui::choice_card::ChoiceCard;
 use crate::ui::slider_row::SliderRow;
 use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
 
-/// Points each curve is drawn through.
 const SAMPLES: u16 = 48;
-/// Height of a tile's plot.
 const PLOT_HEIGHT: f32 = 64.0;
 
-/// One tile's curve as fractions of its plot: how high it starts, how far
-/// right it runs before it stops, and how high a repeated spin starts.
+/// Fractions of the plot: how high the curve starts, how far right it runs
+/// before it stops, and how high a repeated spin starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CurveGeometry {
     shape: GlideShape,
@@ -35,16 +30,14 @@ struct CurveGeometry {
     repeat_top: Option<f32>,
 }
 
-/// Where `value`, already inside `min..=max`, sits in that range, `0.0` to
-/// `1.0`, on a log scale: each setting's stops grow by ratios, so equal
-/// steps read as equal moves.
+/// `value` is already inside `min..=max`. On a log scale: each setting's stops
+/// grow by ratios, so equal steps read as equal moves.
 fn position(value: f64, min: u16, max: u16) -> f64 {
     let (min, max) = (f64::from(min), f64::from(max));
     (value / min).ln() / (max / min).ln()
 }
 
-/// `shape`'s curve under `params` — the settings the sliders show, a dragged
-/// thumb's stop included, so the curves move with the drag.
+/// `params` include a dragged thumb's stop, so the curves move with the drag.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "plot fractions in 0..=1 fit an f32"
@@ -87,8 +80,6 @@ fn geometry(shape: GlideShape, params: &MomentumParams) -> CurveGeometry {
     }
 }
 
-/// The curve through `plot`, from its top-left start to where it reaches the
-/// baseline, then along the baseline to the plot's right edge.
 fn curve_path(plot: Bounds<Pixels>, shape: GlideShape, top: f32, width: f32) -> PathBuilder {
     let curve = GlideCurve::new(1.0, shape, Duration::from_secs(1));
     let duration = curve.duration();
@@ -164,8 +155,6 @@ fn shape_hint(shape: GlideShape) -> SharedString {
     }
 }
 
-/// One shape's tile: its curve over its name and hint, ringed in the accent
-/// colour while it is the `current` shape. Clicking it picks the shape.
 fn tile(
     scope: MomentumScope,
     shape: GlideShape,
@@ -215,9 +204,6 @@ fn tile(
     .on_click(move |_, _, cx| commit(cx, scope, |m| m.glide_shape = shape))
 }
 
-/// The picker: its label and `current` shape, what it does, and the tiles
-/// drawn under `params`, laid out like the slider rows around it. A tile
-/// commits its shape to `scope`'s settings.
 pub(super) fn glide_shape_picker(
     scope: MomentumScope,
     current: GlideShape,
@@ -294,8 +280,7 @@ mod tests {
         assert!(repeat_top > on.top && repeat_top <= 1.0);
     }
 
-    /// A hand-edited config outside the ranges draws like its nearest
-    /// in-range value: core clamps it once, the graph never does.
+    /// A hand-edited config: core clamps it once, the graph never does.
     #[test]
     fn an_out_of_range_config_draws_inside_the_plot() {
         let wild = geometry(

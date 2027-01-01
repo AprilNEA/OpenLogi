@@ -18,7 +18,8 @@
 //! is ambiguous for one tick (every replace unlinks before it writes), so it
 //! only means "uninstalled" once it has held for [`MISSING_TICKS_UNTIL_GONE`]
 //! ticks, and then the agent shuts down through its normal path, which drops
-//! the hook and detaches the tap.
+//! the hook and detaches the tap — and takes a running GUI with it, as every
+//! deliberate exit does.
 //!
 //! Limitation: the path is resolved once via `current_exe`, which returns the
 //! fully-resolved target (`/proc/self/exe` on Linux). Installs that update by
@@ -45,24 +46,18 @@ use crate::shutdown::{ShutdownRequest, ShutdownRequestSender};
 /// to the 2 s HID enumerate — while keeping the update-to-restart window short.
 const BINARY_CHECK_PERIOD: Duration = Duration::from_secs(10);
 
-/// What "the binary changed" means: a different size or mtime at the same
-/// path. Every real update path rewrites the file, so content hashing would
-/// buy nothing.
+/// Every real update path rewrites the file, so content hashing would buy
+/// nothing over size and mtime.
 type Fingerprint = (u64, SystemTime);
 
-/// What one stat of our own path saw.
-///
 /// Absence and failure are different answers, and only one of them may condemn
 /// the agent: a stat that fails for any other reason — a permission change on a
 /// parent directory, an I/O error, a filesystem that cannot report a
 /// modification time — says nothing about whether the app is still installed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sighting {
-    /// The file is there, with this fingerprint.
     Seen(Fingerprint),
-    /// The path confirmably does not exist.
     Absent,
-    /// The stat did not answer the question.
     Unknown,
 }
 
@@ -78,33 +73,23 @@ fn sight(path: &Path) -> Sighting {
     }
 }
 
-/// How many consecutive ticks with nothing at our path mean the app is gone
-/// rather than being replaced. At [`BINARY_CHECK_PERIOD`] that is 30 s of
-/// absence — far longer than the unlink/write window of any install path, and
-/// short enough that an uninstall does not leave an armed event tap behind for
-/// long.
+/// At [`BINARY_CHECK_PERIOD`] that is 30 s of absence — far longer than the
+/// unlink/write window of any install path, and short enough that an uninstall
+/// does not leave an armed event tap behind for long.
 const MISSING_TICKS_UNTIL_GONE: u32 = 3;
 
-/// What one watch tick concluded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tick {
-    /// Nothing has settled; keep watching.
     Watch,
-    /// The file at our path settled on new content — restart as it.
     Restart,
-    /// Our executable has been gone long enough to mean uninstalled.
     Uninstalled,
 }
 
-/// What the watcher carries between ticks.
 #[derive(Debug)]
 struct Watch {
-    /// A changed fingerprint waiting to be confirmed by the next tick.
     pending: Option<Fingerprint>,
-    /// Consecutive ticks that found nothing at our path.
     missing: u32,
-    /// Whether a sustained absence may be read as an uninstall at all. False
-    /// for a translocated bundle, whose mount can go away on its own.
+    /// False for a translocated bundle, whose mount can go away on its own.
     condemn_on_absence: bool,
 }
 
@@ -117,8 +102,6 @@ impl Watch {
         }
     }
 
-    /// Fold one observation into the watch state.
-    ///
     /// A change must hold still for two consecutive ticks before it triggers a
     /// restart: a non-atomic replacement (`cp`, the linker rewriting the file in
     /// place) is observable mid-write, and exec'ing a half-written image would
@@ -153,30 +136,26 @@ impl Watch {
             self.pending = None;
             return Tick::Watch;
         }
-        // The same non-baseline fingerprint twice in a row means the write has
-        // settled; the first sighting only arms.
         let settled = self.pending == Some(now);
         self.pending = Some(now);
         if settled { Tick::Restart } else { Tick::Watch }
     }
 }
 
-/// Whether `path` sits inside a macOS App Translocation mount — the randomized,
-/// read-only copy the system runs a quarantined bundle from. That path can
-/// vanish for reasons that have nothing to do with an uninstall, so the
-/// gone-for-good verdict stays off there. No such path exists off macOS.
+/// App Translocation is the randomized, read-only mount macOS runs a
+/// quarantined bundle from. That path can vanish for reasons that have nothing
+/// to do with an uninstall, so the gone-for-good verdict stays off there. No
+/// such path exists off macOS.
 fn is_translocated(path: &Path) -> bool {
     path.components()
         .any(|component| component.as_os_str() == "AppTranslocation")
 }
 
-/// Spawn the watcher thread. The executable path and its baseline fingerprint
-/// are resolved once, up front; if either fails the watch is disabled (logged)
-/// rather than guessing at a path.
+/// If the executable path or its baseline fingerprint cannot be resolved, the
+/// watch is disabled rather than guessing at a path.
 ///
-/// Settled replacement and uninstall decisions are sent to the lifecycle
-/// owner. This thread never replaces or exits the process itself: doing so
-/// would bypass the HID++ managers that own firmware diversion.
+/// This thread never replaces or exits the process itself: doing so would
+/// bypass the HID++ managers that own firmware diversion.
 pub fn spawn(requests: ShutdownRequestSender) {
     let Ok(path) = std::env::current_exe() else {
         warn!("could not resolve own executable — binary-update watch disabled");
@@ -189,8 +168,6 @@ pub fn spawn(requests: ShutdownRequestSender) {
         );
         return;
     };
-    // A translocated bundle already lives on a randomized, ephemeral mount, so
-    // its path disappearing says nothing about whether the app is installed.
     let mut watch = Watch::new(!is_translocated(&path));
     let spawn_result = std::thread::Builder::new()
         .name("openlogi-binary-watch".into())
@@ -223,6 +200,13 @@ pub fn spawn(requests: ShutdownRequestSender) {
                             path = %path.display(),
                             "own executable is gone — the app was removed; shutting down"
                         );
+                        // The GUI goes too, as on every deliberate exit: left
+                        // behind, its unreachable→spawn reflex would keep
+                        // kickstarting a service whose binary is gone.
+                        #[cfg(target_os = "macos")]
+                        crate::tray::quit_gui();
+                        #[cfg(target_os = "windows")]
+                        crate::tray_windows::quit_gui();
                         let _ = requests.send(ShutdownRequest::Uninstalled);
                         return;
                     }
@@ -252,9 +236,7 @@ mod tests {
         let baseline = fp(100, 1);
         let new = fp(200, 2);
         let mut watch = Watch::new(true);
-        // First differing sighting arms but does not restart…
         assert_eq!(watch.tick(baseline, Sighting::Seen(new)), Tick::Watch);
-        // …the same fingerprint on the next tick restarts.
         assert_eq!(watch.tick(baseline, Sighting::Seen(new)), Tick::Restart);
     }
 
@@ -283,13 +265,11 @@ mod tests {
         let baseline = fp(100, 1);
         let new = fp(200, 2);
         let mut watch = Watch::new(true);
-        // The unlink half of a replace, for every tick but the last one that
-        // would condemn it…
+        // The unlink half of a replace.
         for _ in 1..MISSING_TICKS_UNTIL_GONE {
             assert_eq!(watch.tick(baseline, Sighting::Absent), Tick::Watch);
         }
-        // …then the new file lands and settles: a restart, and the absence
-        // count is forgotten.
+        // The new file lands and settles.
         assert_eq!(watch.tick(baseline, Sighting::Seen(new)), Tick::Watch);
         assert_eq!(watch.tick(baseline, Sighting::Seen(new)), Tick::Restart);
         for _ in 1..MISSING_TICKS_UNTIL_GONE {
@@ -337,7 +317,6 @@ mod tests {
         }
         assert_eq!(watch.tick(baseline, Sighting::Unknown), Tick::Watch);
         assert_eq!(watch.tick(baseline, Sighting::Absent), Tick::Watch);
-        // Absent from a clean start still condemns.
         for _ in 2..MISSING_TICKS_UNTIL_GONE {
             assert_eq!(watch.tick(baseline, Sighting::Absent), Tick::Watch);
         }

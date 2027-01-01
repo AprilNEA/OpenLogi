@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature,
@@ -9,13 +8,10 @@ use hidpp::{
     },
 };
 
-use crate::{SharedChannel, backend::HidBackend, channel::route::DeviceRoute};
+use crate::SharedChannel;
 use openlogi_core::hid::{DisableKeysMask, DisableKeysState};
 
-use super::{
-    HidppOperation, WriteError, classify_hidpp_error, open_feature, open_feature_write_through,
-    with_route,
-};
+use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature_write_through};
 
 enum Operation<'a> {
     Bounded,
@@ -29,17 +25,6 @@ impl Operation<'_> {
             Self::Owned(check) => check(),
         }
     }
-}
-
-async fn read_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<DisableKeysState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    let feature = open_feature::<DisableKeysFeature>(&mut device).await?;
-    read_feature(&feature, &Operation::Bounded).await
 }
 
 async fn read_feature(
@@ -76,23 +61,25 @@ async fn read_feature(
     })
 }
 
-async fn set_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+/// Every submitted report drains its native write before returning. `check`
+/// rejects cancelled or retired work between reports.
+///
+/// Drive this future to completion even after the requester stops waiting.
+/// A stuck native driver retains the owner's guards; only the response wait
+/// is bounded, never a native operation without cancellation.
+pub async fn set_disable_keys_write_through_on(
+    shared: &SharedChannel,
     desired: DisableKeysMask,
-    operation: Operation<'_>,
+    check: impl Fn() -> Result<(), WriteError> + Sync,
 ) -> Result<DisableKeysState, WriteError> {
+    let operation = Operation::Owned(&check);
     operation.checkpoint()?;
-    let mut device = match operation {
-        Operation::Bounded => Device::new(Arc::clone(channel), index).await,
-        Operation::Owned(_) => Device::new_write_through(Arc::clone(channel), index).await,
-    }
-    .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let index = shared.device_index();
+    let mut device = Device::new_write_through(Arc::clone(shared.channel()), index)
+        .await
+        .map_err(|_| WriteError::DeviceUnreachable { index: index.get() })?;
     operation.checkpoint()?;
-    let feature = match operation {
-        Operation::Bounded => open_feature::<DisableKeysFeature>(&mut device).await,
-        Operation::Owned(_) => open_feature_write_through::<DisableKeysFeature>(&mut device).await,
-    }?;
+    let feature = open_feature_write_through::<DisableKeysFeature>(&mut device).await?;
     let before = read_feature(&feature, &operation).await?;
     let replacement = before.replacement_for(desired)?;
     operation.checkpoint()?;
@@ -121,67 +108,8 @@ async fn set_on_channel(
     Ok(after)
 }
 
-/// Read exact Disable Keys capabilities and current state for `route`.
-pub async fn get_disable_keys(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-) -> Result<DisableKeysState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        read_on_channel(&channel, index).await
-    })
-    .await
-}
-
 /// Read exact Disable Keys capabilities and current state on an open channel.
 pub async fn get_disable_keys_on(shared: &SharedChannel) -> Result<DisableKeysState, WriteError> {
-    read_on_channel(shared.channel(), shared.device_index()).await
-}
-
-/// Replace the desired known disabled-key set for `route` after validating it.
-pub async fn set_disable_keys(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    desired: DisableKeysMask,
-) -> Result<DisableKeysState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        set_on_channel(&channel, index, desired, Operation::Bounded).await
-    })
-    .await
-}
-
-/// Replace the desired known disabled-key set on an open channel after validation.
-pub async fn set_disable_keys_on(
-    shared: &SharedChannel,
-    desired: DisableKeysMask,
-) -> Result<DisableKeysState, WriteError> {
-    set_on_channel(
-        shared.channel(),
-        shared.device_index(),
-        desired,
-        Operation::Bounded,
-    )
-    .await
-}
-
-/// Replace keys in an independently owned transaction. Every submitted report,
-/// including discovery, queries and readback, drains its native write before
-/// returning. `check` runs between reports to reject cancelled or retired work.
-///
-/// Drive this future to completion even after the requester stops waiting.
-/// A stuck native driver deliberately retains the owner's guards; only the
-/// response wait is bounded, never a native operation without cancellation.
-pub async fn set_disable_keys_write_through_on(
-    shared: &SharedChannel,
-    desired: DisableKeysMask,
-    check: impl Fn() -> Result<(), WriteError> + Sync,
-) -> Result<DisableKeysState, WriteError> {
-    set_on_channel(
-        shared.channel(),
-        shared.device_index(),
-        desired,
-        Operation::Owned(&check),
-    )
-    .await
+    let feature = shared.open_feature::<DisableKeysFeature>().await?;
+    read_feature(&feature, &Operation::Bounded).await
 }

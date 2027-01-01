@@ -1,5 +1,4 @@
-//! Implements the `DeviceTypeAndName` feature (ID `0x0005`) that provides some
-//! information about the marketing type and name of a device.
+//! Implements the `DeviceTypeAndName` feature (ID `0x0005`).
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use openlogi_hidpp_derive::Feature;
@@ -13,7 +12,6 @@ use crate::{
 #[derive(Clone, Feature)]
 #[creatable(id = 0x0005, version = 0)]
 pub struct DeviceTypeAndNameFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -23,16 +21,8 @@ impl DeviceTypeAndNameFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Retrieves a chunk of characters of the marketing name of the device,
-    /// starting at a specific index (inclusive).
-    ///
-    /// Depending on the device and channel capabilities, this function will
-    /// return at most 3 or 16 characters of the device name.
-    ///
-    /// Use this function in conjunction with [`Self::get_device_name_count`] to
-    /// retrieve the whole device name.\
-    /// A convenience wrapper implementing this functionality is provided as
-    /// [`Self::get_whole_device_name`].
+    /// Returns at most 3 or 16 characters, depending on the device and channel
+    /// capabilities.
     pub async fn get_device_name(&self, index: u8) -> Result<Vec<u8>, Hidpp20Error> {
         let response = self.endpoint.call(1, [index, 0x00, 0x00]).await?;
 
@@ -42,10 +32,6 @@ impl DeviceTypeAndNameFeature {
         }
     }
 
-    /// Retrieves the whole marketing name of the device by first calling
-    /// [`Self::get_device_name_count`] once and then repeatedly calling
-    /// [`Self::get_device_name`] until all characters were received.
-    ///
     /// The chunks are joined before decoding: a multi-byte UTF-8 character
     /// can straddle two of them.
     pub async fn get_whole_device_name(&self) -> Result<String, Hidpp20Error> {
@@ -71,8 +57,7 @@ impl DeviceTypeAndNameFeature {
     }
 }
 
-/// Represents the type of a HID++2.0 device as returned by the
-/// [`DeviceTypeAndNameFeature`] feature.
+/// Device type from [`DeviceTypeAndNameFeature::get_device_type`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -129,7 +114,10 @@ mod tests {
         channel::mock::{MockRawHidChannel, channel_with_reader},
         feature::CreatableFeature,
         nibble::U4,
-        protocol::v20::{Message, MessageHeader},
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Message, MessageHeader},
+        },
     };
 
     const DEVICE_INDEX: u8 = 2;
@@ -137,8 +125,8 @@ mod tests {
 
     fn reply(function: u8, head: &[u8]) -> Message {
         let header = MessageHeader {
-            device_index: DEVICE_INDEX,
-            feature_index: FEATURE_INDEX,
+            device_index: DeviceIndex::new(DEVICE_INDEX),
+            feature_index: FeatureIndex::new(FEATURE_INDEX),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         };
@@ -155,7 +143,11 @@ mod tests {
         let (name, char_indices) = futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceTypeAndNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceTypeAndNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(0, &[17]).into());
             handle.queue_response(reply(1, b"Fifteen bytes..\xc3").into());
             handle.queue_response(reply(1, &[0xa9]).into());

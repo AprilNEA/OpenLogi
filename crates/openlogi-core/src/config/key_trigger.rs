@@ -1,5 +1,3 @@
-//! Keyboard key triggers and the global keyboard-bindings section.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -8,8 +6,6 @@ use thiserror::Error;
 use super::FunctionKey;
 use crate::binding::Action;
 
-/// Detectable modifier state: what a keyboard trigger requires, and what the
-/// OS hook reports with each key event (`openlogi-hook` re-exports this type).
 /// `Fn` is absent: firmware-internal, never reported on non-function-row keys,
 /// and so unusable as a trigger (function-key-remapper spec, Appendix A).
 #[derive(
@@ -38,19 +34,36 @@ impl KeyModifiers {
     }
 }
 
-/// A keyboard trigger: a keycode plus an optional modifier mask. The parse
-/// format is `[mod+]+key`, e.g. `"f1"`, `"shift+cmd+f5"`. Modifier names:
-/// `shift`, `control` (alias `ctrl`), `option` (alias `alt`), `command`
-/// (alias `cmd`). Key names are [`FunctionKey`]'s: `esc`, `f1`..`f19`.
-///
 /// Serializes as its string form (via `Display`) so it can be a TOML map key:
-/// `[keyboard.bindings]` keys are `"f1"`, `"shift+f2"`, etc.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// `[keyboard.bindings]` keys are `[mod+]+key`, e.g. `"f1"` or
+/// `"shift+cmd+f5"`.
+///
+/// A trigger requires a [`FunctionKey`], so an arbitrary virtual keycode cannot
+/// become a binding:
+///
+/// ```compile_fail
+/// use openlogi_core::config::{KeyModifiers, KeyTrigger};
+/// let trigger = KeyTrigger { key: 0x7a, modifiers: KeyModifiers::default() };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct KeyTrigger {
-    /// Platform virtual keycode (macOS `kVK_*`).
-    pub keycode: u16,
+    /// The programmable function-row key.
+    pub key: FunctionKey,
     /// Modifier mask that must also be held.
     pub modifiers: KeyModifiers,
+}
+
+impl Ord for KeyTrigger {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Persisted binding rows follow virtual keycodes, not function-row order.
+        (self.key.keycode(), self.modifiers).cmp(&(other.key.keycode(), other.modifiers))
+    }
+}
+
+impl PartialOrd for KeyTrigger {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl std::fmt::Display for KeyTrigger {
@@ -68,12 +81,10 @@ impl std::fmt::Display for KeyTrigger {
                 separator = "+";
             }
         }
-        let key = FunctionKey::from_keycode(self.keycode).ok_or(std::fmt::Error)?;
-        write!(f, "{separator}{}", key.name())
+        write!(f, "{separator}{}", self.key.name())
     }
 }
 
-// String-form serde so KeyTrigger can be a TOML map key.
 impl Serialize for KeyTrigger {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
@@ -99,7 +110,6 @@ impl std::str::FromStr for KeyTrigger {
         if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
             return Err(ParseTriggerError("empty segment".into()));
         }
-        // All but the last segment must be modifiers; the last is the key.
         let (mod_parts, key_part) = parts.split_at(parts.len() - 1);
         for part in mod_parts {
             match part.to_ascii_lowercase().as_str() {
@@ -111,11 +121,10 @@ impl std::str::FromStr for KeyTrigger {
             }
         }
         let key = key_part[0].to_ascii_lowercase();
-        let keycode = FunctionKey::from_name(&key)
-            .ok_or_else(|| ParseTriggerError(format!("unknown key '{key}'")))?
-            .keycode();
+        let key = FunctionKey::from_name(&key)
+            .ok_or_else(|| ParseTriggerError(format!("unknown key '{key}'")))?;
         Ok(KeyTrigger {
-            keycode,
+            key,
             modifiers: mods,
         })
     }
