@@ -13,6 +13,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Selectable as _, h_flex, v_flex};
 use openlogi_core::binding::{Action, GridSlot};
 use openlogi_core::config::{ConfigKey, LiveKey, LiveSource};
+use openlogi_ui::lucide;
 
 use super::FunctionRowView;
 use crate::features::binding_editor::editor_section;
@@ -215,6 +216,10 @@ impl FunctionRowView {
         let Some(live) = live else {
             return content;
         };
+        content = content.child(div().text_caption().text_color(pal.text_muted).child(tr!(
+            "keyboard.live_name_hint",
+            tab = tr!("keyboard.key_appearance")
+        )));
         let draft = self.live.as_ref().filter(|draft| draft.slot == slot);
         content = content
             .child(editor_section(tr!("keyboard.live_source"), pal))
@@ -257,6 +262,38 @@ impl FunctionRowView {
                 );
         }
         content.child(div().h(px(2.)))
+    }
+}
+
+/// How the keypad's render shows a live key, whose value only the key itself
+/// has: what the value is of.
+pub(super) struct ShownSource {
+    pub(super) name: SharedString,
+    /// The icon the agent draws for the source, without its reading. `None`
+    /// for a source the key shows as text alone.
+    pub(super) icon: Option<SharedString>,
+}
+
+pub(super) fn shown_source(source: &LiveSource, state: &AppState) -> ShownSource {
+    let (name, icon) = match source {
+        LiveSource::Clock => (tr!("keyboard.live_source_clock"), None),
+        LiveSource::Volume => (tr!("keyboard.live_source_volume"), Some("volume-2")),
+        LiveSource::Command(_) => (tr!("keyboard.live_source_command"), None),
+        LiveSource::Battery(key) => (
+            state
+                .live_battery_devices()
+                .into_iter()
+                .find(|(device, _)| device == key)
+                .map_or_else(
+                    || tr!("keyboard.live_show_value"),
+                    |(_, name)| SharedString::from(name),
+                ),
+            Some("battery-medium"),
+        ),
+    };
+    ShownSource {
+        name,
+        icon: icon.map(|icon| lucide::asset_path(icon).into()),
     }
 }
 

@@ -1385,7 +1385,7 @@ struct KeySlot {
     bound: bool,
     /// The agent paints exactly this icon on the keypad's LCD, so the render
     /// mirrors it.
-    lcd_icon: Option<&'static str>,
+    lcd_icon: Option<SharedString>,
     /// The face the user styled this LCD key with on the edited page, when
     /// it differs from the default.
     face: Option<KeyFaceStyle>,
@@ -1451,6 +1451,13 @@ fn key_slots_from_layouts(
                 KeyTarget::Grid(slot) => key_actions.get(&ButtonId::Grid(*slot)).cloned(),
                 target => state.and_then(|state| bound_action(state, target)),
             };
+            let live = match &layout.target {
+                KeyTarget::Grid(slot) => state.and_then(|state| {
+                    let live = state.current_live_key(*slot)?;
+                    Some(live_key::shown_source(&live.source, state))
+                }),
+                _ => None,
+            };
             let (binding, binding_icon) = match &bound {
                 Some(action) => (localized_action_label(action), action_icon_path(action)),
                 None => unbound_binding(&layout.target),
@@ -1469,12 +1476,14 @@ fn key_slots_from_layouts(
                 label: layout.legend.into(),
                 x_frac: layout.point.x_frac,
                 y_frac: layout.point.y_frac,
-                binding,
+                binding: live.as_ref().map_or(binding, |source| source.name.clone()),
                 binding_icon,
                 bound: bound.is_some(),
-                lcd_icon: bound
-                    .as_ref()
-                    .map(|action| ActionRingIcon::for_action(action).asset_path()),
+                lcd_icon: live.and_then(|source| source.icon).or_else(|| {
+                    bound
+                        .as_ref()
+                        .map(|action| ActionRingIcon::for_action(action).asset_path().into())
+                }),
                 face,
                 target: layout.target,
             }

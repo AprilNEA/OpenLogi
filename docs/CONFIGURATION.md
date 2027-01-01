@@ -602,6 +602,12 @@ The keypad's LCD keys have four more per-device settings:
   `source` is `"Volume"`, `"Clock"`, `{ Battery = "<device key>" }` or
   `{ Command = "<shell command>" }`, whose first output line (or a JSON
   object with `label` and `progress` 0–100) becomes the key's text and bar.
+  The key also says what the value is of: a battery source draws a battery
+  filled to its charge (red when low, with a bolt while charging) and the
+  device's name, and a volume source draws a speaker. The key's own
+  `key_faces` entry names any live value: its `symbol` replaces that icon, its
+  `label` stands under the value in place of the device's name, and
+  `icon = false` hides the icon. A clock shows the time alone.
   The command runs through the same shell as `RunShellCommand`, at most every
   `refresh_secs` (1–3600) and for at most five seconds; a command still
   running is not started again, at most four commands run at once, and a slow

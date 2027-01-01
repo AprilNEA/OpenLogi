@@ -276,7 +276,7 @@ impl RenderOnce for PhotoKey {
         };
         let face = matches!(self.slot.target, KeyTarget::Grid(_)).then(|| {
             lcd_face(
-                self.slot.lcd_icon,
+                self.slot.lcd_icon.clone(),
                 self.slot.binding.clone(),
                 self.slot.face.as_ref(),
                 shape,
@@ -358,7 +358,7 @@ fn face_picture(path: std::path::PathBuf, key: KeyShape) -> gpui::Img {
 /// The face as the device shows it, with the same icon the agent writes to the
 /// key. A styled face shows its label in place of the action's name.
 fn lcd_face(
-    icon: Option<&'static str>,
+    icon: Option<SharedString>,
     binding: SharedString,
     style: Option<&KeyFaceStyle>,
     key: KeyShape,
@@ -454,7 +454,7 @@ fn lcd_face(
 /// icon's place, whatever `icon` says — the symbol the keypad itself draws
 /// ([`KeyFaceStyle::drawn_symbol`]), so the preview shows what the key does.
 pub(super) fn face_glyph(
-    icon: Option<&'static str>,
+    icon: Option<SharedString>,
     style: Option<&KeyFaceStyle>,
 ) -> Option<FaceGlyph> {
     match style.and_then(KeyFaceStyle::drawn_symbol) {
@@ -462,7 +462,7 @@ pub(super) fn face_glyph(
         Some(KeySymbol::Emoji(text)) => Some(FaceGlyph::Emoji(text.into())),
         None => icon
             .filter(|_| style.is_none_or(|style| style.icon))
-            .map(|icon| FaceGlyph::Svg(icon.into())),
+            .map(FaceGlyph::Svg),
     }
 }
 

@@ -131,23 +131,23 @@ fn key_preview_uses_normalized_symbol() {
         symbol: Some(symbol),
         ..KeyFaceStyle::default()
     };
-    let icon = Some("action-icons/keyboard.svg");
+    let icon = || Some("action-icons/keyboard.svg".into());
 
     assert_eq!(
-        face_glyph(icon, Some(&with(KeySymbol::Lucide(" Camera ".into())))),
+        face_glyph(icon(), Some(&with(KeySymbol::Lucide(" Camera ".into())))),
         Some(FaceGlyph::Svg(
             openlogi_ui::lucide::asset_path("camera").into()
         ))
     );
     let long = "🎨".repeat(KeySymbol::MAX_EMOJI_CHARS + 4);
     assert_eq!(
-        face_glyph(icon, Some(&with(KeySymbol::Emoji(format!(" {long} "))))),
+        face_glyph(icon(), Some(&with(KeySymbol::Emoji(format!(" {long} "))))),
         Some(FaceGlyph::Emoji(
             "🎨".repeat(KeySymbol::MAX_EMOJI_CHARS).into()
         ))
     );
     assert_eq!(
-        face_glyph(icon, Some(&with(KeySymbol::Emoji("  ".into())))),
+        face_glyph(icon(), Some(&with(KeySymbol::Emoji("  ".into())))),
         Some(FaceGlyph::Svg("action-icons/keyboard.svg".into()))
     );
 }

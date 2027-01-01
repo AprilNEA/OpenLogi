@@ -826,3 +826,44 @@ fn key_editor_hints_follow_language(cx: &mut gpui::TestAppContext) {
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
+
+/// The render of a live key says what its value is of, as the key does: the
+/// device of a battery, and the icon of a battery or a volume, in place of
+/// the activation the key runs.
+#[test]
+fn the_preview_of_a_live_key_shows_its_source() {
+    use openlogi_core::config::{LiveKey, LiveSource};
+
+    let (mut state, _commands) = crate::state::tests::keypad_pages::keypad_state();
+    let (battery_of, name) = state
+        .live_battery_devices()
+        .pop()
+        .expect("the keypad keeps settings");
+    let mut shown = |source| {
+        let _ = state.commit_live_key(TOP_LEFT, Some(LiveKey::new(source)));
+        let slots = key_slots_from_layouts(
+            key_surface(None, mx_keypad(), None, None).slots(),
+            Some(&state),
+            KeyEditScope {
+                page: KeypadPage::FIRST,
+                g_profile: GKeyProfile::M1,
+                gaming_mode: GamingKeyMode::default(),
+            },
+        );
+        let slot = slots
+            .into_iter()
+            .find(|slot| slot.target == KeyTarget::Grid(TOP_LEFT))
+            .expect("the grid key shows");
+        (slot.binding, slot.lcd_icon)
+    };
+    let icon = |name| {
+        assert!(openlogi_ui::lucide::svg(name).is_some(), "{name}");
+        Some(SharedString::from(openlogi_ui::lucide::asset_path(name)))
+    };
+
+    assert_eq!(
+        shown(LiveSource::Battery(battery_of)),
+        (name.into(), icon("battery-medium"))
+    );
+    assert_eq!(shown(LiveSource::Volume).1, icon("volume-2"));
+}
