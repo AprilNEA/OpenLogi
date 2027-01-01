@@ -294,6 +294,7 @@ impl Orchestrator {
         let written_dpi = settings
             .dpi
             .or_else(|| speed_write.as_ref().and_then(SpeedWrite::dpi));
+        self.shared.sensor_dpis.reconnected(&route);
         if let Ok(mut cycles) = self.shared.dpi_cycle.write() {
             cycles.reconnected(key);
             if let Some(dpi) = written_dpi {
@@ -472,21 +473,13 @@ impl Orchestrator {
             precision,
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
-        let cycles = Arc::clone(&self.shared.dpi_cycle);
         write_pointer_speed_in_background(
             self.shared.device(&route),
             ticket,
             target,
             precision.led(),
             None,
-            move |dpi| {
-                precision.applied(&speeds);
-                if let Some(dpi) = dpi
-                    && let Ok(mut cycles) = cycles.write()
-                {
-                    cycles.landed_at(&route, dpi);
-                }
-            },
+            move || precision.applied(&speeds),
             || {},
         );
     }

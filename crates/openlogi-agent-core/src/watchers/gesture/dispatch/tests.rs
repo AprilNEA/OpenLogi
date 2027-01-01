@@ -190,3 +190,112 @@ fn shift_layer_stays_on_until_every_shift_button_is_released() {
     assert!(held.release(&session, ButtonId::Forward));
     assert!(!held.active(&session));
 }
+
+/// Counts the drags that started, and plays none of them.
+#[derive(Default)]
+struct StartedDrags(std::sync::atomic::AtomicUsize);
+
+impl super::held::DragOutput for StartedDrags {
+    fn begin(
+        &self,
+        _: openlogi_core::binding::HeldDrag,
+        _: f64,
+        _: f64,
+        _: Instant,
+    ) -> Option<Box<dyn super::held::PlayingDrag>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+}
+
+/// The chosen DPI stays at 1600, as it does while precision mode is on.
+#[tokio::test]
+async fn a_drag_hold_starts_by_the_dpi_the_mouse_took() {
+    use openlogi_core::binding::{DragHoldBinding, HeldDrag};
+    use openlogi_hid::{DeviceRoute, Dpi, DpiTarget};
+
+    let key = ConfigKey::legacy_model("mouse-a");
+    let route = DeviceRoute::Bolt {
+        receiver_uid: "AA00".into(),
+        slot: 1,
+    };
+    let access = crate::test_support::device_access();
+    crate::test_support::publish_dpi_mouse(&access.registry, route.clone(), || true).await;
+    let mouse = access.registry.lookup(&route).unwrap();
+    let mut state = crate::DpiCycleState::new(Vec::new(), route.clone());
+    state.reapplied(Dpi::new(1600));
+    let mut cycles = crate::DpiCycles::default();
+    cycles.by_key.insert(key.clone(), state);
+    let (requests, _received) = tokio::sync::mpsc::unbounded_channel();
+    let mut actions = crate::runtime::ActionRuntime::new(
+        std::sync::Arc::new(std::sync::RwLock::new(cycles)),
+        std::sync::Arc::default(),
+        access.clone(),
+        requests,
+    )
+    .unwrap();
+    let mut scroll = crate::runtime::scroll::ScrollRuntime::spawn(std::sync::Arc::new(
+        crate::runtime::scroll::ScrollPreferences::new(
+            false,
+            openlogi_core::config::VerticalScrollSensitivity::default(),
+        ),
+    ))
+    .unwrap();
+    let started = std::sync::Arc::new(StartedDrags::default());
+    let mut outputs = GestureOutputs::new(
+        actions.dispatcher(),
+        scroll.input(),
+        SharedHookMaps::default(),
+    );
+    outputs.drags = started.clone();
+    let mut dispatcher = InputDispatcher::new(outputs);
+    let mut plan = crate::capture_plan::plan_for_device(
+        &openlogi_core::config::Config::default(),
+        crate::capture_plan::PlanDevice {
+            physical_key: openlogi_core::device_order::PhysicalDeviceKey::parse("unit:00000001")
+                .unwrap(),
+            config_key: &key,
+            route,
+            layout: None,
+        },
+        None,
+        0,
+        true,
+    )
+    .dispatch;
+    plan.bindings.insert(
+        ButtonId::Back,
+        Binding::DragHold(DragHoldBinding::new(
+            Action::Paste,
+            HeldDrag::ThreeFingerSwipe,
+        )),
+    );
+
+    // 0.3 mm is about 10 counts at 800 DPI and about 19 at 1600.
+    for (epoch, dpi, counts, starts) in [(1, 800, 10, 1), (2, 1600, 15, 0), (3, 1600, 20, 1)] {
+        access
+            .sensor_dpis
+            .write(&mouse, DpiTarget::Value(Dpi::new(dpi)))
+            .await
+            .unwrap();
+        let session = HidppSessionId::with_epoch(&key, epoch);
+        let before = started.0.load(std::sync::atomic::Ordering::SeqCst);
+        dispatcher.dispatch(&session, &plan, CapturedInput::ButtonDown(ButtonId::Back));
+        dispatcher.dispatch(
+            &session,
+            &plan,
+            CapturedInput::Motion {
+                button: ButtonId::Back,
+                dx: 0,
+                dy: counts,
+                at: Instant::now(),
+            },
+        );
+        let after = started.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after - before, starts, "{counts} counts at {dpi} DPI");
+        dispatcher.cancel_session(&session);
+    }
+
+    scroll.shutdown();
+    actions.shutdown();
+}
