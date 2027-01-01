@@ -273,8 +273,8 @@ pub struct FlowConfig {
     pub enabled: bool,
     /// Whether Control must be held to cross an edge. Carries no invariant.
     pub require_modifier: bool,
-    /// Whether text copied on this machine goes with the pointer to the peer
-    /// it crosses to, and text that comes with it from a peer replaces this
+    /// Whether text and files copied on this machine go with the pointer to the
+    /// peer it crosses to, and what comes with it from a peer replaces this
     /// machine's clipboard. Both machines must have it on. Carries no
     /// invariant.
     pub clipboard: bool,

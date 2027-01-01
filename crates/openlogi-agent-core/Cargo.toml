@@ -30,8 +30,11 @@ backon = { workspace = true }
 # the keypad's image write carries. resvg matches the version gpui links.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 resvg = { version = "0.49", default-features = false }
+# Files that come with a Flow crossing.
+tempfile = { workspace = true }
+walkdir = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 # The machine name Flow peers show for this computer.
@@ -45,7 +48,6 @@ openlogi-device = { path = "../openlogi-device", features = ["test-support"] }
 # Only to advance virtual time in the DeviceOp/timed timeout test without a
 # real multi-second sleep.
 openlogi-fixture = { workspace = true, features = ["fs"] }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

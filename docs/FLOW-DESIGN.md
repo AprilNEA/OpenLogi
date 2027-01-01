@@ -2,8 +2,8 @@
 
 Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
 on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
-sync carries plain text between Windows computers. Clipboard sync on macOS and
-Linux, copied files, and outgoing handoffs on Wayland are not implemented; see
+sync carries plain text and files between Windows computers. Clipboard sync on
+macOS and Linux and outgoing handoffs on Wayland are not implemented; see
 [Milestones](#milestones-demo-first). This document records the architecture,
 the protocol decisions and their rationale, and the prior-art research they rest
 on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
@@ -158,7 +158,7 @@ IPC client; nothing about the three-process model changes.
 |---|---|---|
 | Peer networking | `openlogi-flow` (new) | Discovery, pairing, encrypted transport, peer message protocol. Pure network — knows no HID, no hook. |
 | Flow orchestration | `openlogi-agent-core/src/flow/` (new) | Edge detection, device↔channel mapping, the handoff state machine, keyboard-follow linkage. Bridges `openlogi-flow` to device I/O and the hook. |
-| Clipboard access | `openlogi-clipboard` | Read and write the OS clipboard's plain text. Windows only so far. |
+| Clipboard access | `openlogi-clipboard` | Read and write plain text and copied files on the OS clipboard. Windows only so far. |
 | Config | `openlogi-core` | `[flow]` TOML section: enabled, peer trust store reference, edge layout. |
 | IPC surface | `openlogi-ipc` | Appended RPCs + snapshot fields for status, pairing, layout (see [IPC integration](#ipc-integration)). |
 | GUI | `openlogi-desktop` | Settings page: discovered peers, pairing confirmation, screen-arrangement editor. |
@@ -594,7 +594,7 @@ moving-target and positioning costs, not just feasibility.
   `0x41` notification needs verification per transport during milestone 3.
 - Three-machine topologies: full mesh of pairwise links, or transitive trust?
   (Leaning full mesh; pairwise pairing is three codes at worst.)
-- Clipboard formats beyond text (images, file lists) and their per-OS
+- Clipboard formats beyond text and files (images) and their per-OS
   representations — deliberately deferred to milestone 5.
 - Where the per-machine private key lives on each OS (keychain/keyring vs a
   mode-0600 file beside the config) — decided in milestone 2.

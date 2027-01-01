@@ -175,7 +175,7 @@ Feature coverage depends on what each device reports; the app shows only the con
 | Media keys | Native | Native | D-Bus MPRIS |
 | Microphone mute action | Core Audio | Core Audio | Native microphone mute key |
 | Microphone mute indicator | ✓ | — | — |
-| Copied text goes along with [Flow](docs/CONFIGURATION.md#copied-text) | — | Between Windows computers | — |
+| Copied text and files go along with [Flow](docs/CONFIGURATION.md#copied-text-and-files) | — | Between Windows computers | — |
 | Window-manager actions (desktops, Mission Control, …) | Native | Native equivalents | GNOME, KDE (KWin), Hyprland; some macOS-only actions do nothing |
 | Menu-bar / tray icon | ✓ | ✓ | — |
 | Device controls in the menu-bar / tray menu | ✓ | — | — |

@@ -12,7 +12,7 @@ use openlogi_flow::transport::{
 use openlogi_ipc::{FlowLinkState, FlowStatus};
 
 use super::{FlowController, FlowInput, FlowRuntime, FlowStart, supervise};
-use crate::flow::runtime::{Binding, hello};
+use crate::flow::runtime::{Binding, ClipboardSync, hello};
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config_with_key, configured, no_hardware, peer, record,
 };
@@ -161,7 +161,7 @@ async fn only_a_change_to_the_connections_ends_them() {
                         address: loopback,
                         mdns: false,
                         probe: false,
-                        clipboard: None,
+                        clipboard: ClipboardSync::default(),
                     },
                 );
                 Some(started.expect("start the generation"))

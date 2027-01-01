@@ -48,7 +48,7 @@ mod sender;
 mod tests;
 
 use actor::{Actor, ActorInputs, ActorPeer};
-use clipboard::{Clipboard, ClipboardSync};
+pub(super) use clipboard::ClipboardSync;
 pub(crate) use sender::FlowHardware;
 use sender::SendReport;
 
@@ -176,8 +176,7 @@ pub(super) struct Binding {
     /// Without the pointer probe, as on Wayland or with no display, the
     /// generation still receives handoffs.
     pub(super) probe: bool,
-    /// The clipboard to sync, unless this machine does not.
-    pub(super) clipboard: Option<Arc<dyn Clipboard>>,
+    pub(super) clipboard: ClipboardSync,
 }
 
 impl FlowRuntime {
@@ -185,7 +184,11 @@ impl FlowRuntime {
         let identity = tokio::task::spawn_blocking(identity::load)
             .await
             .map_err(|_| FlowRuntimeError::IdentityTask)??;
-        let clipboard = start.config.clipboard.then(clipboard::system).flatten();
+        let clipboard = if start.config.clipboard {
+            ClipboardSync::system()
+        } else {
+            ClipboardSync::default()
+        };
         Self::start_on(
             start,
             Binding {
@@ -218,7 +221,6 @@ impl FlowRuntime {
             .iter()
             .map(|peer| PublicKey::new(*peer.public_key.as_bytes()))
             .collect();
-        let clipboard = clipboard.map_or_default(ClipboardSync::new);
         let endpoint = Arc::new(bind(
             address,
             identity,

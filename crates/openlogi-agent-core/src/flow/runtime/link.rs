@@ -94,7 +94,9 @@ async fn serve(
                 reads.spawn(async move {
                     match inbound.read().await {
                         Ok(RpcEvent::Request(rpc)) => match rpc.request().kind {
-                            FrameKind::ClipboardFetch => clipboard.serve(peer, rpc).await,
+                            FrameKind::ClipboardFetch | FrameKind::FileFetch => {
+                                clipboard.serve(peer, rpc).await;
+                            }
                             _ => {
                                 let _ = events.send(Event::Request { peer, rpc }).await;
                             }
