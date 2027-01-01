@@ -36,7 +36,7 @@ Find the first failing layer before proposing a permission change or code fix.
 | Device appears, one feature fails | Reported feature ID/version, capability gating, then the owning operation |
 
 For macOS symptoms, load the existing
-[permission skill](../../../.claude/skills/openlogi-macos-permissions/SKILL.md).
+[permission skill](../openlogi-macos-permissions/SKILL.md).
 Use its identity map and read-only diagnosis; do not duplicate TCC procedures.
 For Linux access failures, inspect the relevant `hidraw`, `input/event`, and
 `uinput` permissions using [Linux access guidance](../../../docs/INSTALL-linux.md).
