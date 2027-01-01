@@ -282,6 +282,7 @@ impl DeviceAccess {
             access: self.clone(),
             route: route.clone(),
             unit: None,
+            settings_invalidation: None,
         }
     }
 }
@@ -296,6 +297,18 @@ pub struct DeviceOp {
     /// The `0x0003` unit ID the device on the route must report; `None` reaches
     /// whichever device is there.
     unit: Option<UnitId>,
+    settings_invalidation: Option<Arc<SettingsInvalidation>>,
+}
+
+struct SettingsInvalidation {
+    observable: Arc<crate::observable::ObservableState>,
+    route: DeviceRoute,
+}
+
+impl Drop for SettingsInvalidation {
+    fn drop(&mut self) {
+        self.observable.announce_settings_changed(&self.route);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -326,6 +339,18 @@ impl From<Unresolved> for WriteError {
 }
 
 impl DeviceOp {
+    /// The last owner publishes invalidation after the background operation ends.
+    pub(crate) fn invalidating_settings(
+        mut self,
+        observable: &Arc<crate::observable::ObservableState>,
+    ) -> Self {
+        self.settings_invalidation = Some(Arc::new(SettingsInvalidation {
+            observable: Arc::clone(observable),
+            route: self.route.clone(),
+        }));
+        self
+    }
+
     /// The unit ID is read on the channel the write goes through, after the
     /// receiver lease is held: a device paired into a receiver slot after a change
     /// was asked for the one that left it never takes that change. Only
@@ -1250,6 +1275,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
         access: op.access.clone(),
         route: op.route.clone(),
         unit: None,
+        settings_invalidation: op.settings_invalidation.clone(),
     };
     let index = op.route.device_index();
     let capture_plans = capture_plans.clone();

@@ -36,6 +36,7 @@ use super::publish::{Publications, write_value};
 #[derive(Clone)]
 pub struct SharedHandles {
     pub(super) hardware: HardwareContext,
+    observable: Arc<ObservableState>,
     /// Behind one lock so a rebuild publishes both maps atomically (see
     /// [`HookMaps`]).
     ///
@@ -130,6 +131,7 @@ impl SharedHandles {
         );
         let host_switch_links = publications.host_switch_links.subscribe();
         Self {
+            observable: Arc::clone(observable),
             device_io: hardware.device_io(),
             channel_pool: hardware.channel_pool(),
             hardware,
@@ -571,7 +573,8 @@ impl SharedHandles {
 
     pub(super) fn write_fn_lock_in_background(&self, route: &DeviceRoute, fn_lock: bool) {
         crate::hardware::write_fn_lock_in_background(
-            self.keyboard_device(route),
+            self.keyboard_device(route)
+                .invalidating_settings(&self.observable),
             self.write_orders.fn_lock.request(route),
             fn_lock,
         );
@@ -579,7 +582,7 @@ impl SharedHandles {
 
     pub(super) fn write_force_sensing_in_background(&self, route: &DeviceRoute, force: u16) {
         crate::hardware::write_force_sensing_in_background(
-            self.device(route),
+            self.device(route).invalidating_settings(&self.observable),
             self.write_orders.force_sensing.request(route),
             force,
         );

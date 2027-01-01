@@ -196,7 +196,6 @@ impl Orchestrator {
         devices: &[AgentDevice],
         targets: &ReapplyTargets,
     ) {
-        let mut recovery_started = false;
         for &idx in &targets.disabled_keys {
             let Some(route) = &devices[idx].route else {
                 continue;
@@ -204,14 +203,10 @@ impl Orchestrator {
             if !targets.volatile.contains(&idx) {
                 let _ = self.shared.reapply_disabled_keys(route);
             }
-            self.inventory.bump_settings_epoch(route);
-            recovery_started = true;
+            self.observable.announce_settings_changed(route);
         }
         // Each recovery write above already holds its place in the keyboard's
         // queue, so a client's next read waits for it and sees the result.
-        if recovery_started {
-            self.publish_inventory();
-        }
         for dev in devices {
             if dev.online
                 && !self
@@ -307,7 +302,10 @@ impl Orchestrator {
         }
         if !settings.is_empty() {
             crate::hardware::reapply_mouse_volatile_in_background(
-                &self.shared.device(&route),
+                &self
+                    .shared
+                    .device(&route)
+                    .invalidating_settings(&self.observable),
                 settings,
                 &self.shared.write_orders.report_rate,
                 &self.shared.write_orders.wheel,
@@ -474,7 +472,9 @@ impl Orchestrator {
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
         write_pointer_speed_in_background(
-            self.shared.device(&route),
+            self.shared
+                .device(&route)
+                .invalidating_settings(&self.observable),
             ticket,
             target,
             precision.led(),
