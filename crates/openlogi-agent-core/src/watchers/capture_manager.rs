@@ -100,8 +100,10 @@ pub(super) fn abandon_waiting_restores<'a, Restore: OwedRestore + 'a>(
     }
 }
 
+/// The device may be asleep, or may never have been asked because something else
+/// held its receiver.
 pub(super) fn warn_unrestored(route: &DeviceRoute) {
-    warn!(%route, "device did not answer — stopping without restoring its controls");
+    warn!(%route, "restore not confirmed before stopping — the device's controls may still be diverted");
 }
 
 pub(super) fn has_pending_restores<'a, Restore: 'a>(

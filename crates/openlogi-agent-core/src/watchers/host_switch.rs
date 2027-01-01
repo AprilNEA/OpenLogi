@@ -295,8 +295,22 @@ struct HostSwitchManagerState {
     last_epoch: SessionEpoch,
     transition: Option<TransitionPhase>,
     task_failed: bool,
-    /// Runs once a terminal stop has ended every session.
-    grace: RestoreGrace,
+    phase: ManagerPhase,
+}
+
+/// Moves forward only, and only in [`HostSwitchManagerState::advance_phase`].
+enum ManagerPhase {
+    Running,
+    /// A terminal stop was requested, and a session has yet to end.
+    StoppingSessions,
+    /// Every session has ended; only the restores they left are owed.
+    Restoring(RestoreGrace),
+}
+
+impl ManagerPhase {
+    fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Running)
+    }
 }
 
 /// Only a queued linked switch waits for a held host key before the keys are
@@ -321,7 +335,7 @@ impl HostSwitchManagerState {
             last_epoch: SessionEpoch(0),
             transition: None,
             task_failed: false,
-            grace: RestoreGrace::default(),
+            phase: ManagerPhase::Running,
         }
     }
 
@@ -331,16 +345,24 @@ impl HostSwitchManagerState {
             .any(|slot| matches!(slot, HostSwitchSlot::Recovering(_)))
     }
 
-    /// Once a terminal stop has waited long enough, give up the restores it
-    /// still owes. One that a task is running may have a write the host
-    /// accepted, so it stays.
-    fn limit_owed_restores(&mut self, device_io_allowed: bool) {
-        if self.has_running_sessions() {
-            return;
+    fn advance_phase(&mut self, stop_requested: bool) {
+        if stop_requested && !self.phase.is_terminal() {
+            self.phase = ManagerPhase::StoppingSessions;
         }
+        if matches!(self.phase, ManagerPhase::StoppingSessions) && !self.has_running_sessions() {
+            self.phase = ManagerPhase::Restoring(RestoreGrace::default());
+        }
+    }
+
+    /// Once the grace is over, give up the restores still owed. One that a task
+    /// is running may have a write the host accepted, so it stays.
+    fn limit_owed_restores(&mut self, device_io_allowed: bool) {
+        let ManagerPhase::Restoring(grace) = &mut self.phase else {
+            return;
+        };
         let now = Instant::now();
-        self.grace.track(device_io_allowed, now);
-        if !self.grace.is_over(now) {
+        grace.track(device_io_allowed, now);
+        if !grace.is_over(now) {
             return;
         }
         self.slots.retain(|slot| {
@@ -457,6 +479,10 @@ impl HostSwitchManagerState {
             Some(TransitionPhase::Waiting(intent)) => Some(intent.expires_at),
             _ => None,
         };
+        let grace = match &self.phase {
+            ManagerPhase::Restoring(grace) => grace.deadline(Instant::now()),
+            ManagerPhase::Running | ManagerPhase::StoppingSessions => None,
+        };
         self.slots
             .iter()
             .filter_map(|slot| match slot {
@@ -481,7 +507,7 @@ impl HostSwitchManagerState {
                 | HostSwitchSlot::Recovering(_) => None,
             })
             .chain(expiry)
-            .chain(self.grace.deadline(Instant::now()))
+            .chain(grace)
             .min()
     }
 
@@ -578,6 +604,9 @@ impl HostSwitchManagerState {
     }
 
     fn spawn_successors(&mut self, wanted: &[HostSwitchLink], services: &SessionServices) {
+        if self.phase.is_terminal() {
+            return;
+        }
         for link in wanted {
             if self.owns_keyboard(&link.keyboard) {
                 continue;
@@ -715,10 +744,11 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         events,
     };
     let mut state = HostSwitchManagerState::new();
-    let mut terminal = false;
     let mut switch_requests_open = true;
 
     loop {
+        state.advance_phase(false);
+        let terminal = state.phase.is_terminal();
         let requests = receiver_requests.borrow_and_update().clone();
         let published = std::sync::Arc::clone(&links.borrow_and_update());
         let io_allowed = device_io.allows_io();
@@ -731,14 +761,10 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         if io_allowed || terminal {
             state.stop_sessions(&wanted, &requests, terminal, state.transition.is_some());
         }
-        if terminal {
-            state.limit_owed_restores(io_allowed);
-        }
+        state.limit_owed_restores(io_allowed);
         if io_allowed {
             state.reconcile_recoveries(&published, &requests, &services, terminal);
-            if !terminal {
-                state.spawn_successors(&wanted, &services);
-            }
+            state.spawn_successors(&wanted, &services);
         }
         if let Some(completion) = state.terminal_completion(terminal) {
             return completion;
@@ -754,7 +780,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
             biased;
 
             _ = &mut shutdown, if !terminal => {
-                terminal = true;
+                state.advance_phase(true);
             }
             Some(event) = event_rx.recv() => {
                 let published = links.borrow().clone();
@@ -1799,6 +1825,57 @@ mod tests {
             state.terminal_completion(true),
             Some(ManagerCompletion::Graceful)
         ));
+    }
+
+    #[tokio::test]
+    async fn the_manager_phase_only_moves_forward() {
+        let (_signal, device_io) = openlogi_hid::device_io_channel();
+        let (events, _events) = mpsc::unbounded_channel();
+        let services = SessionServices {
+            channel_pool: openlogi_hid::channel_pool(),
+            registry: ChannelRegistry::default(),
+            receiver_access: ReceiverAccess::default(),
+            device_io,
+            events,
+        };
+        let mut state = HostSwitchManagerState::new();
+        state.advance_phase(false);
+        assert!(matches!(state.phase, ManagerPhase::Running));
+        state.spawn_successors(&[link(2)], &services);
+        assert!(state.has_running_sessions());
+
+        state.advance_phase(true);
+        state.limit_owed_restores(true);
+        assert!(
+            matches!(state.phase, ManagerPhase::StoppingSessions),
+            "the grace starts only once the last session has ended"
+        );
+
+        state.slots.clear();
+        state.advance_phase(false);
+        state.limit_owed_restores(true);
+        let ManagerPhase::Restoring(grace) = &state.phase else {
+            panic!("no session is left to stop");
+        };
+        let deadline = grace.deadline(Instant::now());
+        assert!(deadline.is_some());
+
+        state.spawn_successors(&[link(2)], &services);
+        assert!(
+            !state.has_running_sessions(),
+            "a stopping manager arms nothing"
+        );
+        for stop_requested in [false, true] {
+            state.advance_phase(stop_requested);
+            let ManagerPhase::Restoring(grace) = &state.phase else {
+                panic!("the phase went back");
+            };
+            assert_eq!(
+                grace.deadline(Instant::now()),
+                deadline,
+                "the grace restarted"
+            );
+        }
     }
 
     #[test]
