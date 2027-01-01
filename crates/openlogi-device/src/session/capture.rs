@@ -762,10 +762,7 @@ async fn probe_capture<A: ArmedCapture>(
                     "thumb wheel repair unsupported, switching to root pings"
                 );
             } else {
-                warn!(
-                    ?error,
-                    "thumb wheel repair failed, will check again on idle"
-                );
+                warn!(?error, "thumb wheel repair failed");
             }
         }
     }
