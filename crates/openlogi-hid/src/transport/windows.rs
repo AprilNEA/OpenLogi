@@ -13,6 +13,7 @@ use futures_lite::StreamExt as _;
 use hidpp::channel::{LONG_REPORT_ID, SHORT_REPORT_ID};
 #[cfg(target_os = "windows")]
 use hidpp::{async_trait, channel::RawHidChannel};
+use openlogi_device_registry::HidUsage;
 #[cfg(target_os = "windows")]
 use tokio::sync::Mutex;
 #[cfg(target_os = "windows")]
@@ -31,21 +32,14 @@ use super::HID_BACKEND;
 enum ReportEndpoint {
     Short,
     Long,
-    /// The vendor collection at this index of the channel's
-    /// [`VendorCollection`]s.
+    /// Index into the channel's [`VendorCollection`]s.
     Vendor(usize),
 }
 
-/// The collection a report with `report_id` is written to, given the report
-/// ids of the channel's vendor collections, in order.
-///
 /// Windows splits a device's top-level collections into separate handles, and
 /// a handle takes only the reports its own collection declares: the MX
 /// Creative Keypad's long handle refuses its image report `0x14` with
-/// `ERROR_INVALID_FUNCTION` (#2281). Report `0x10` goes to the short
-/// collection, a report a vendor collection carries goes to that collection,
-/// and every other report to the long handle — the node the device was matched
-/// on, which carries the long HID++ report.
+/// `ERROR_INVALID_FUNCTION` (#2281).
 fn endpoint_for_report_id(
     report_id: u8,
     vendor_report_ids: impl IntoIterator<Item = u8>,
@@ -64,62 +58,34 @@ fn endpoint_for_report_id(
 /// MX Creative Keypad.
 const LOGITECH_VENDOR_PAGE: u16 = 0xff43;
 
-/// A top-level collection's usage page and usage id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CollectionUsage {
-    page: u16,
-    id: u16,
-}
-
-#[cfg(target_os = "windows")]
-impl From<&DeviceInfo> for CollectionUsage {
-    fn from(info: &DeviceInfo) -> Self {
-        Self {
-            page: info.usage_page,
-            id: info.usage_id,
-        }
-    }
-}
-
-impl CollectionUsage {
-    /// The report a [`LOGITECH_VENDOR_PAGE`] collection carries, decoded from
-    /// its usage id: the low byte sets one bit, and bit `n` is report
-    /// `0x10 + n`.
-    ///
-    /// - `0x0202`, `0x0602` and `0x1a02` carry the 20-byte long report `0x11`.
-    /// - `0x0604` carries the 64-byte very-long report `0x12`: the wired
-    ///   G-series collection that OpenRGB opens as a second handle on Windows
-    ///   for exactly that report.
-    /// - The MX Creative Keypad's `0x1a08` and `0x1a10` decode to its vendor
-    ///   input `0x13` (grid keys, image acknowledgements) and its vendor
-    ///   output `0x14` (LCD images).
-    ///
-    /// `None` off that page, or when the low byte does not set exactly one bit.
-    fn vendor_report_id(self) -> Option<u8> {
-        let [_, report_bit] = self.id.to_be_bytes();
-        if self.page != LOGITECH_VENDOR_PAGE || report_bit.count_ones() != 1 {
-            return None;
-        }
-        u8::try_from(report_bit.trailing_zeros())
-            .ok()
-            .map(|bit| SHORT_REPORT_ID + bit)
-    }
-
-    /// The report this collection carries when it sits beside the matched
-    /// `long` collection and carries a report that neither the short nor the
-    /// long handle does: the only siblings the channel opens.
-    fn vendor_report_beside(self, long: Self) -> Option<u8> {
-        if long.page != LOGITECH_VENDOR_PAGE || self == long {
-            return None;
-        }
-        self.vendor_report_id().filter(|&id| id > LONG_REPORT_ID)
-    }
-}
-
-/// Read the next input report from whichever of `readers` delivers one first.
+/// The low byte of a [`LOGITECH_VENDOR_PAGE`] collection's usage id sets one
+/// bit, and bit `n` is report `0x10 + n`:
 ///
-/// Each handle reads into its own scratch buffer, sized like `buf`, and the
-/// winner's report is copied out. Dropping the losing reads loses no report:
+/// - `0x0202`, `0x0602` and `0x1a02` carry the 20-byte long report `0x11`.
+/// - `0x0604` carries the 64-byte very-long report `0x12`: the wired
+///   G-series collection that OpenRGB opens as a second handle on Windows
+///   for exactly that report.
+/// - The MX Creative Keypad's `0x1a08` and `0x1a10` decode to its vendor
+///   input `0x13` (grid keys, image acknowledgements) and its vendor
+///   output `0x14` (LCD images).
+fn vendor_report_id(usage: HidUsage) -> Option<u8> {
+    let [_, report_bit] = usage.id.to_be_bytes();
+    if usage.page != LOGITECH_VENDOR_PAGE || report_bit.count_ones() != 1 {
+        return None;
+    }
+    u8::try_from(report_bit.trailing_zeros())
+        .ok()
+        .map(|bit| SHORT_REPORT_ID + bit)
+}
+
+fn vendor_report_beside(usage: HidUsage, long: HidUsage) -> Option<u8> {
+    if long.page != LOGITECH_VENDOR_PAGE || usage == long {
+        return None;
+    }
+    vendor_report_id(usage).filter(|&id| id > LONG_REPORT_ID)
+}
+
+/// Dropping the losing reads loses no report:
 /// async-hid's win32 `IoBuffer` owns each in-flight OVERLAPPED read and its
 /// buffer (not the future), so the pending operation survives the drop, and
 /// the next call — re-locking these same per-endpoint readers — resumes it.
@@ -158,8 +124,6 @@ fn copy_report(src: &[u8], len: usize, dst: &mut [u8]) -> HidResult<usize> {
     Ok(len)
 }
 
-/// One collection's output path: the async-hid writer, with the native Win32
-/// fallback beside it.
 #[cfg(target_os = "windows")]
 struct ReportWriter {
     writer: Mutex<DeviceWriter>,
@@ -201,8 +165,6 @@ impl ReportWriter {
     }
 }
 
-/// A HID++ collection the channel both reads and writes: the short or the long
-/// handle.
 #[cfg(target_os = "windows")]
 struct HidEndpoint {
     reader: Mutex<DeviceReader>,
@@ -219,9 +181,6 @@ impl HidEndpoint {
     }
 }
 
-/// A sibling collection that carries one vendor report neither HID++ handle
-/// does ([`CollectionUsage::vendor_report_beside`]), opened only in the
-/// directions it declares.
 #[cfg(target_os = "windows")]
 struct VendorCollection {
     report_id: u8,
@@ -231,10 +190,9 @@ struct VendorCollection {
 
 #[cfg(target_os = "windows")]
 impl VendorCollection {
-    /// Open `dev`, which carries `report_id`, for the report kinds it
-    /// declares. async-hid sizes a reader's buffer by the collection's input
-    /// report length, so a collection without input reports gets no reader.
-    /// `None` when `dev` can be neither read nor written.
+    /// async-hid sizes a reader's buffer by the collection's input report length,
+    /// so a collection without input reports gets no reader. `None` when `dev` can
+    /// be neither read nor written.
     async fn open(dev: &async_hid::Device, report_id: u8) -> Option<Self> {
         let info: &DeviceInfo = dev;
         let lengths = match ReportLengths::query(info) {
@@ -305,16 +263,13 @@ pub(super) struct WindowsHidppChannel {
     info: DeviceInfo,
     short: Option<HidEndpoint>,
     long: HidEndpoint,
-    /// Sibling collections that carry the device's other vendor reports, such
-    /// as the MX Creative Keypad's grid input `0x13` and image output `0x14`.
+    /// Such as the MX Creative Keypad's grid input `0x13` and image output `0x14`.
     vendor: Vec<VendorCollection>,
-    /// Rotates which handle [`read_first`] polls first, so a busy handle cannot
-    /// starve the others.
+    /// Rotated so a busy handle cannot starve the others.
     read_turn: AtomicUsize,
-    /// Cleared the first time either endpoint reports a permanently dead
-    /// handle. Read by [`RawHidChannel::is_connected`], which is what lets
-    /// `inventory::ledger` evict this channel — the node-vanish path never
-    /// fires for a cabled device whose receiver keeps the HID node enumerated.
+    /// Read by [`RawHidChannel::is_connected`], which is what lets
+    /// `inventory::ledger` evict this channel — the node-vanish path never fires
+    /// for a cabled device whose receiver keeps the HID node enumerated.
     connected: AtomicBool,
     device_io: DeviceIoGate,
 }
@@ -391,7 +346,6 @@ impl WindowsHidppChannel {
         std::future::pending().await
     }
 
-    /// The writer for a report with `report_id` ([`endpoint_for_report_id`]).
     fn writer_for(&self, report_id: u8) -> io::Result<&ReportWriter> {
         let unsupported = |reason: &str| {
             io::Error::new(
@@ -415,8 +369,7 @@ impl WindowsHidppChannel {
     }
 }
 
-/// Whether an already-boxed transport error means the handle is permanently
-/// dead. [`ReportWriter::write_report`] boxes the `async_hid` error before the
+/// [`ReportWriter::write_report`] boxes the `async_hid` error before the
 /// channel sees it, so that path can only recognise the variant by downcast.
 #[cfg(target_os = "windows")]
 fn is_permanent_disconnect(error: &(dyn Error + Send + Sync + 'static)) -> bool {
@@ -425,8 +378,6 @@ fn is_permanent_disconnect(error: &(dyn Error + Send + Sync + 'static)) -> bool 
         .is_some_and(|e| matches!(e, async_hid::HidError::Disconnected))
 }
 
-/// The other collections of the physical interface `long_info` belongs to.
-///
 /// Pairs by physical interface, not by vendor/product/name. Two identical
 /// Logitech devices share all three, so an attribute match could splice one
 /// device's short handle onto another's long handle. The grouping key (derived
@@ -447,8 +398,6 @@ async fn interface_siblings(
         .collect())
 }
 
-/// The short (`0x10`) HID++ collection among `siblings`, if the matched long
-/// collection has one.
 #[cfg(target_os = "windows")]
 fn short_collection<'a>(
     long_info: &DeviceInfo,
@@ -461,7 +410,7 @@ fn short_collection<'a>(
     // request to a collection no other OS uses for HID++ — the likely reason
     // the headset never enumerated on Windows (#1957), while Linux, which
     // treats the interface as long-only, reads its battery.
-    if super::is_long_only_collection(long_info.usage_page, long_info.usage_id) {
+    if super::is_long_only_collection(super::hid_usage(long_info)) {
         return None;
     }
     siblings
@@ -469,8 +418,6 @@ fn short_collection<'a>(
         .find(|d| d.usage_page == 0xff00 && d.usage_id == 0x0001)
 }
 
-/// Open every sibling that carries a vendor report neither HID++ handle does.
-///
 /// macOS and Linux deliver every collection of an interface through one
 /// handle, so the matched node reads and writes all of them there. Windows
 /// gives each collection its own handle, and a report reaches the device only
@@ -480,11 +427,11 @@ async fn open_vendor_collections(
     long_info: &DeviceInfo,
     siblings: &[async_hid::Device],
 ) -> Vec<VendorCollection> {
-    let long = CollectionUsage::from(long_info);
+    let long = super::hid_usage(long_info);
     let mut collections = Vec::new();
     for dev in siblings {
-        let usage = CollectionUsage::from(&**dev);
-        let Some(report_id) = usage.vendor_report_beside(long) else {
+        let usage = super::hid_usage(dev);
+        let Some(report_id) = vendor_report_beside(usage, long) else {
             continue;
         };
         if let Some(collection) = VendorCollection::open(dev, report_id).await {
@@ -494,9 +441,8 @@ async fn open_vendor_collections(
     collections
 }
 
-/// The device-path key shared by the short and long HID++ collections of one
-/// physical interface. `None` for a non-path device id, which never occurs on
-/// Windows (every id is a `UncPath`).
+/// `None` for a non-path device id, which never occurs on Windows (every id is
+/// a `UncPath`).
 #[cfg(target_os = "windows")]
 fn grouping_key(info: &DeviceInfo) -> Option<String> {
     match &info.id {
@@ -505,10 +451,6 @@ fn grouping_key(info: &DeviceInfo) -> Option<String> {
     }
 }
 
-/// Collapse a Windows HID interface path to a key that is equal for the short
-/// (`&Col01`) and long (`&Col02`) collections of one physical interface and
-/// distinct across different interfaces or physical devices.
-///
 /// A receiver path looks like
 /// `\\?\HID#VID_046D&PID_C548&MI_02&Col01#7&348660ac&0&0000#{guid}`. The two
 /// HID++ collections share everything except the `&Col0X` hardware-id token and
@@ -586,8 +528,13 @@ impl RawHidChannel for WindowsHidppChannel {
         self.connected.load(Ordering::Acquire)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((self.short.is_some(), true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(if self.short.is_some() {
+            HidppReportSupport::ShortAndLong
+        } else {
+            HidppReportSupport::Long
+        })
     }
 
     async fn get_report_descriptor(
@@ -612,8 +559,8 @@ mod tests {
     /// The MX Creative Keypad's vendor output: LCD images.
     const KEYPAD_IMAGE_REPORT_ID: u8 = 0x14;
 
-    fn vendor(id: u16) -> CollectionUsage {
-        CollectionUsage {
+    fn vendor(id: u16) -> HidUsage {
+        HidUsage {
             page: LOGITECH_VENDOR_PAGE,
             id,
         }
@@ -633,7 +580,6 @@ mod tests {
             endpoint_for_report_id(VERY_LONG_REPORT_ID, []),
             ReportEndpoint::Long
         );
-        // Without a vendor collection the long handle stays the only target.
         assert_eq!(
             endpoint_for_report_id(KEYPAD_IMAGE_REPORT_ID, []),
             ReportEndpoint::Long
@@ -653,7 +599,6 @@ mod tests {
             endpoint_for_report_id(KEYPAD_INPUT_REPORT_ID, keypad),
             ReportEndpoint::Vendor(0)
         );
-        // The HID++ reports keep their handles.
         assert_eq!(
             endpoint_for_report_id(LONG_REPORT_ID, keypad),
             ReportEndpoint::Long
@@ -679,59 +624,55 @@ mod tests {
         ];
         for (usage_id, report_id) in cases {
             assert_eq!(
-                vendor(usage_id).vendor_report_id(),
+                vendor_report_id(vendor(usage_id)),
                 report_id,
                 "usage {usage_id:#06x}"
             );
         }
         // Only the vendor page encodes a report in its usage.
-        let receiver_long = CollectionUsage {
+        let receiver_long = HidUsage {
             page: 0xff00,
             id: 0x0002,
         };
-        assert_eq!(receiver_long.vendor_report_id(), None);
+        assert_eq!(vendor_report_id(receiver_long), None);
     }
 
     #[test]
     fn only_siblings_with_a_report_beyond_hidpp_are_vendor_collections() {
         let keypad = vendor(0x1a02);
         assert_eq!(
-            vendor(0x1a08).vendor_report_beside(keypad),
+            vendor_report_beside(vendor(0x1a08), keypad),
             Some(KEYPAD_INPUT_REPORT_ID)
         );
         assert_eq!(
-            vendor(0x1a10).vendor_report_beside(keypad),
+            vendor_report_beside(vendor(0x1a10), keypad),
             Some(KEYPAD_IMAGE_REPORT_ID)
         );
         assert_eq!(
-            vendor(0x0604).vendor_report_beside(vendor(0x0602)),
+            vendor_report_beside(vendor(0x0604), vendor(0x0602)),
             Some(VERY_LONG_REPORT_ID)
         );
-        // The matched node itself, and siblings the HID++ handles already
-        // cover, are not reopened.
-        assert_eq!(keypad.vendor_report_beside(keypad), None);
-        assert_eq!(vendor(0x0601).vendor_report_beside(vendor(0x0602)), None);
+        assert_eq!(vendor_report_beside(keypad, keypad), None);
+        assert_eq!(vendor_report_beside(vendor(0x0601), vendor(0x0602)), None);
         // The keypad's consumer-control and system-control collections.
-        let consumer = CollectionUsage {
+        let consumer = HidUsage {
             page: 0x000c,
             id: 0x0001,
         };
-        let system = CollectionUsage {
+        let system = HidUsage {
             page: 0x0001,
             id: 0x0080,
         };
-        assert_eq!(consumer.vendor_report_beside(keypad), None);
-        assert_eq!(system.vendor_report_beside(keypad), None);
-        // A receiver's long collection has no vendor siblings.
-        let receiver_long = CollectionUsage {
+        assert_eq!(vendor_report_beside(consumer, keypad), None);
+        assert_eq!(vendor_report_beside(system, keypad), None);
+        let receiver_long = HidUsage {
             page: 0xff00,
             id: 0x0002,
         };
-        assert_eq!(vendor(0x0604).vendor_report_beside(receiver_long), None);
+        assert_eq!(vendor_report_beside(vendor(0x0604), receiver_long), None);
     }
 
-    /// A handle that delivers `report` on every read, or never when it is
-    /// `None`.
+    /// `None` never delivers a report.
     struct ScriptedReader(Option<&'static [u8]>);
 
     impl AsyncHidRead for ScriptedReader {
@@ -789,9 +730,6 @@ mod tests {
         assert!(matches!(error, HidError::Message(_)), "{error:?}");
     }
 
-    /// `ReportWriter::write_report` boxes the `async_hid` error before the
-    /// channel sees it, so the permanent-disconnect check on that path only
-    /// works through a downcast — a plain `matches!` silently never fires.
     #[cfg(target_os = "windows")]
     #[test]
     fn a_boxed_disconnect_is_recognised_as_permanent() {

@@ -2,7 +2,7 @@
 //! and raw-XY reporting, the mechanism behind MX-line reprogrammable controls.
 //!
 //! The full protocol wrapper lives in `openlogi-hidpp`; this module keeps the
-//! raw-CID accessor the capture and host-switch sessions drive: `getCount` /
+//! typed accessor the capture and host-switch sessions drive: `getCount` /
 //! `getCtrlIdInfo` (walk the control table and confirm a control can divert or
 //! report raw XY), `getCidReporting` (snapshot a control before arming it) and
 //! `setCidReporting` (turn diversion on or off, and hand the control back).
@@ -22,9 +22,12 @@ use std::sync::Arc;
 
 use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
-    channel::HidppChannel,
+    channel::{ChannelError, HidppChannel},
     feature::{CreatableFeature, EmittingFeature as _, reprog_controls as hidpp_reprog},
-    protocol::v20::Hidpp20Error,
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
 };
 
 mod event;
@@ -66,23 +69,17 @@ pub const MULTIPLATFORM_GESTURE_BUTTON_CID: u16 = control_ids::MULTIPLATFORM_GES
 /// first raw-XY sample after contact is a large position jump; like every
 /// gesture source's first sample, it is discarded before feeding a swipe
 /// accumulator.
-///
-/// The typed source of truth is [`control_ids::HAPTIC_PANEL`].
 pub const HAPTIC_PANEL_CID: u16 = control_ids::HAPTIC_PANEL.0;
 
-/// Control IDs of the "DPI / ModeShift" button family. Whichever a device
-/// exposes (and can divert) is captured and mapped to
-/// [`ButtonId::DpiToggle`](openlogi_core::binding::ButtonId::DpiToggle): the MX
-/// wheel-mode "Smart Shift" button, plus the dedicated "DPI Change" / "DPI
-/// Switch" buttons on other models. Values from the `0x1b04` control-ID list,
+/// Control IDs of the "DPI / ModeShift" button family: the MX wheel-mode
+/// "Smart Shift" button, plus the dedicated "DPI Change" / "DPI Switch"
+/// buttons on other models. Values from the `0x1b04` control-ID list,
 /// cross-checked against Solaar `special_keys.py`.
 pub const DPI_MODE_SHIFT_CIDS: [u16; 3] = [0x00c4, 0x00ed, 0x00fd];
 
 /// Control IDs of the Back button family. MX Vertical and similar devices
 /// report Back via HID++ `0x1b04` rather than a standard OS mouse button,
-/// so macOS never translates them into `OtherMouseDown` events. Whichever a
-/// device exposes (and can divert) is captured and mapped to
-/// [`ButtonId::Back`](openlogi_core::binding::ButtonId::Back).
+/// so macOS never translates them into `OtherMouseDown` events.
 ///
 /// Known CIDs (from the `0x1b04` control-ID list / Solaar `special_keys.py`):
 /// - `0x0053` — Back (classic mouse CID, used by MX Vertical)
@@ -91,86 +88,29 @@ pub const DPI_MODE_SHIFT_CIDS: [u16; 3] = [0x00c4, 0x00ed, 0x00fd];
 /// - `0x00DB` — Back (generic)
 pub const BACK_CIDS: [u16; 4] = [0x0053, 0x00BD, 0x00CE, 0x00DB];
 
-/// Control IDs of the Forward button family. Counterpart to [`BACK_CIDS`]:
-/// captured and mapped to
-/// [`ButtonId::Forward`](openlogi_core::binding::ButtonId::Forward).
+/// Control IDs of the Forward button family. Counterpart to [`BACK_CIDS`].
 ///
 /// Known CIDs:
 /// - `0x0056` — Forward (classic mouse CID, used by MX Vertical)
 /// - `0x00CF` — Multiplatform Forward
 pub const FORWARD_CIDS: [u16; 2] = [0x0056, 0x00CF];
 
-/// Identity and capabilities of one reprogrammable control, as returned by
-/// `getCtrlIdInfo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CtrlIdInfo {
-    /// Control ID — stable across firmware (e.g. [`GESTURE_BUTTON_CID`]).
-    pub cid: u16,
-    /// Task ID — the control's default on-device action.
-    pub task_id: u16,
-    /// `KeyFlag` capability bitfield (response bytes 4 and 8 combined).
-    pub flags: u16,
-}
-
-impl CtrlIdInfo {
-    /// Typed view of the legacy raw [`Self::flags`] field.
-    #[must_use]
-    pub fn typed_flags(self) -> CidFlags {
-        CidFlags::from_bits_retain(self.flags)
-    }
-
-    /// Whether the control can be temporarily diverted to HID++ events.
-    #[must_use]
-    pub fn is_divertable(self) -> bool {
-        self.typed_flags().is_divertable()
-    }
-
-    /// Whether the control can report raw XY movement while held — required to
-    /// decode a swipe into a direction.
-    #[must_use]
-    pub fn supports_raw_xy(self) -> bool {
-        self.typed_flags().supports_raw_xy()
-    }
-
-    /// Whether the control can report the main wheel's movement while held,
-    /// in place of scrolling — required for a wheel-hold button.
-    #[must_use]
-    pub fn supports_raw_wheel(self) -> bool {
-        self.typed_flags().supports_raw_wheel()
-    }
-
-    /// Whether the control can report analytics key events.
-    #[must_use]
-    pub fn supports_analytics_events(self) -> bool {
-        self.typed_flags().supports_analytics_key_events()
-    }
-}
-
-impl From<CidInfo> for CtrlIdInfo {
-    fn from(info: CidInfo) -> Self {
-        Self {
-            cid: info.cid.into(),
-            task_id: info.task_id.0,
-            flags: info.flags.raw(),
-        }
-    }
-}
-
 /// `ReprogControlsV4` accessor bound to one device + resolved feature index.
-///
-/// Construct with the feature index obtained from the device's root feature
-/// (`get_feature(`[`FEATURE_ID`]`)`), then call the functions below. Cheap to
-/// clone (an `Arc` plus the feature index).
 #[derive(Clone)]
 pub struct ReprogControlsV4 {
     inner: Arc<hidpp_reprog::ReprogControlsFeature>,
-    feature_index: u8,
+    feature_index: FeatureIndex,
+    drain_writes: bool,
 }
 
 impl ReprogControlsV4 {
     /// Bind the feature to `(device_index, feature_index)` on `chan`.
     #[must_use]
-    pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         Self {
             inner: Arc::new(hidpp_reprog::ReprogControlsFeature::new(
                 chan,
@@ -178,13 +118,19 @@ impl ReprogControlsV4 {
                 feature_index,
             )),
             feature_index,
+            drain_writes: false,
         }
     }
 
-    /// The feature index this accessor talks to — used to match unsolicited
-    /// events in [`decode_event`].
+    /// Gesture owners retain their task and lease until native writes finish.
+    pub(crate) fn drain_writes(mut self) -> Self {
+        self.drain_writes = true;
+        self
+    }
+
+    /// The feature index this accessor talks to.
     #[must_use]
-    pub fn feature_index(&self) -> u8 {
+    pub fn feature_index(&self) -> FeatureIndex {
         self.feature_index
     }
 
@@ -198,44 +144,44 @@ impl ReprogControlsV4 {
         self.inner.get_cid_info(index).await
     }
 
-    /// Compatibility projection of [`Self::get_cid_info`].
-    pub async fn get_ctrl_id_info(&self, index: u8) -> Result<CtrlIdInfo, Hidpp20Error> {
-        Ok(self.get_cid_info(index).await?.into())
-    }
-
     /// Current reporting/remapping state for `cid`.
-    pub async fn get_cid_reporting(&self, cid: u16) -> Result<CidReporting, Hidpp20Error> {
-        self.inner.get_cid_reporting(ControlId(cid)).await
+    pub async fn get_cid_reporting(&self, cid: ControlId) -> Result<CidReporting, Hidpp20Error> {
+        self.inner.get_cid_reporting(cid).await
     }
 
     /// Apply the full `setCidReporting` packet.
-    pub async fn set_cid_reporting_full(
+    pub async fn set_cid_reporting(
         &self,
-        cid: u16,
+        cid: ControlId,
         change: CidReportingChange,
     ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
-        self.inner.set_cid_reporting(ControlId(cid), change).await
+        self.set_cid_reporting_until(cid, change, std::future::pending())
+            .await
     }
 
-    /// Divert `cid`'s reports to software. Raw XY stays off and remapping is
-    /// left untouched; the device then emits [`RawControlEvent`]s on this
-    /// feature index.
-    pub async fn divert_cid(&self, cid: u16) -> Result<(), Hidpp20Error> {
-        self.set_cid_reporting_full(
-            cid,
-            hidpp_reprog::CidReportingChange {
-                diverted: Some(true),
-                raw_xy: Some(false),
-                ..Default::default()
-            },
-        )
-        .await?;
-        Ok(())
+    /// As [`Self::set_cid_reporting`], but ends with [`ChannelError::Timeout`]
+    /// once `withdrawn` resolves. A draining accessor first lets the native
+    /// write finish, so the owner must drive the future to completion.
+    pub(crate) async fn set_cid_reporting_until(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        if self.drain_writes {
+            return self
+                .inner
+                .set_cid_reporting_write_through(cid, change, withdrawn)
+                .await;
+        }
+        tokio::select! {
+            biased;
+            () = withdrawn => Err(ChannelError::Timeout.into()),
+            echo = self.inner.set_cid_reporting(cid, change) => echo,
+        }
     }
 
-    /// The reporting changes that other clients make on this feature, from
-    /// the feature's event stream: one [`CidReportingChangeEcho`] for every
-    /// `setCidReporting` that another client sent to the device. Another
+    /// The reporting changes that other clients make on this feature. Another
     /// client is another application (Logi Options+, for example) or another
     /// OpenLogi channel to the same HID node. This channel's own writes never
     /// appear, and only the changes made after this call arrive.

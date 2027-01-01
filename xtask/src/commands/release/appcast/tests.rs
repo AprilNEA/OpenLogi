@@ -90,14 +90,20 @@ fn every_architecture_needs_exactly_one_dmg() {
     );
     let dmgs = release_dmgs(dist.path()).unwrap();
     let found: Vec<_> = dmgs
-        .iter()
-        .map(|(arch, path)| (*arch, path.file_name().unwrap().to_str().unwrap()))
+        .into_iter()
+        .map(|(arch, path)| (arch, path.file_name().unwrap().to_str().unwrap().to_owned()))
         .collect();
     assert_eq!(
         found,
         [
-            (MacArch::Arm64, "OpenLogi-v0.8.14-macos-arm64.dmg"),
-            (MacArch::X86_64, "OpenLogi-v0.8.14-macos-x86_64.dmg"),
+            (
+                MacArch::Arm64,
+                "OpenLogi-v0.8.14-macos-arm64.dmg".to_owned()
+            ),
+            (
+                MacArch::X86_64,
+                "OpenLogi-v0.8.14-macos-x86_64.dmg".to_owned()
+            ),
         ]
     );
 
@@ -125,13 +131,11 @@ fn text<'a>(node: roxmltree::Node<'a, 'a>, ns: Option<&str>, name: &str) -> &'a 
     child(node, ns, name).text().unwrap_or_default()
 }
 
-fn release(notes: Option<&str>) -> Release<'static> {
+fn release(notes: Option<&str>) -> Release {
     Release {
-        bundle_version: "0.8.14",
-        version: "0.8.14",
-        channel: UpdateChannel::Stable,
+        build: "0.8.14".parse().unwrap(),
+        tag: crate::support::release_tag::ReleaseTag::parse("v0.8.14").unwrap(),
         pub_date: "Mon, 12 Oct 2026 01:02:03 +0000".into(),
-        page_url: "https://github.com/AprilNEA/OpenLogi/releases/tag/v0.8.14".into(),
         notes: notes.map(Into::into),
     }
 }
@@ -260,7 +264,6 @@ fn appcast_without_notes_has_no_description_item() {
     );
 }
 
-/// Arguments for a stable `tag`, whose build version is its version.
 fn args(dist: &Path, stage: &Path, tag: &str, public_key: &str) -> Args {
     Args {
         dist: dist.to_path_buf(),
@@ -288,8 +291,7 @@ fn release_dist() -> tempfile::TempDir {
     dist
 }
 
-/// A delta in `dist` with the metadata `release sparkle-deltas` writes next
-/// to it (`SparkleDelta::write_metadata`'s format).
+/// The metadata is in `SparkleDelta::write_metadata`'s format.
 fn delta(dist: &Path, dmg: &str, from: &str, to: &str, contents: &[u8]) -> String {
     let name = format!("{dmg}.from-{from}.sparkle.delta");
     touch(dist, &name, contents);

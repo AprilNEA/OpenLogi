@@ -1,0 +1,18 @@
+id: xtask-bundle-version-owner
+language: rust
+severity: error
+message: Use support::info_plist::stamp_bundle_version to stamp both version keys together.
+files:
+  - xtask/**/*.rs
+ignores:
+  - xtask/src/support/info_plist.rs
+  - xtask/**/tests.rs
+rule:
+  all:
+    - any:
+        - pattern: '"CFBundleShortVersionString"'
+        - pattern: '"CFBundleVersion"'
+    - not:
+        inside:
+          pattern: info_plist::read_plist_string($$$)
+          stopBy: end

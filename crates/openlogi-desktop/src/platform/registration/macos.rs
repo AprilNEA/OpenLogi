@@ -13,39 +13,30 @@ pub(super) fn status() -> ServiceStatus {
     backend::status()
 }
 
-/// What [`ensure_registered`] should do, if anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnsureAction {
-    /// The service is absent — register it.
     Register,
-    /// The service is registered but the registration cannot be used as it
-    /// stands — unregister-then-register, the dance Apple requires after an
-    /// update and the only way to rebuild a job launchd has dropped.
+    /// Unregister-then-register, the dance Apple requires after an update and the
+    /// only way to rebuild a job launchd has dropped.
     Reregister,
 }
 
-/// What launchd itself last said about the job, which is the one fact
-/// [`ServiceStatus`] cannot carry: `SMAppService` reads the Background Task
-/// Management record, not the launchd domain, and the two can disagree.
+/// The one fact [`ServiceStatus`] cannot carry: `SMAppService` reads the
+/// Background Task Management record, not the launchd domain, and the two can
+/// disagree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LaunchdJob {
-    /// Nothing observed — the ordinary convergence call.
     Unobserved,
     /// Something removed the job (a `launchctl bootout` / `unload`, from a
     /// cleanup tool or by hand) while the record survived it.
     Missing,
 }
 
-/// The pure convergence rule behind [`ensure_registered`] and
-/// [`reregister_missing_job`] (which is what the tests below pin down).
-///
-/// - Absent (`NotRegistered`) → register. `NotFound` also attempts it, so a
-///   broken bundle surfaces an informative framework error instead of
-///   silence.
-/// - `Enabled` with a stale version marker → re-register.
-/// - `Enabled` with no job left in launchd → re-register: registering again
-///   returns `kSMErrorAlreadyRegistered` against the surviving record and
-///   submits nothing, so the dance is what puts a startable job back.
+/// - `NotFound` also registers, so a broken bundle surfaces an informative
+///   framework error instead of silence.
+/// - `Enabled` with no job left in launchd: registering again returns
+///   `kSMErrorAlreadyRegistered` against the surviving record and submits
+///   nothing, so the dance is what puts a startable job back.
 /// - `RequiresApproval` → nothing, ever: the user's System Settings choice
 ///   outranks the update and repair paths too.
 fn ensure_action(status: ServiceStatus, stale: bool, job: LaunchdJob) -> Option<EnsureAction> {
@@ -62,10 +53,9 @@ pub(super) fn ensure_registered() -> Result<(), String> {
     converge(LaunchdJob::Unobserved)
 }
 
-/// Rebuild a registration whose launchd job is gone: the service still reports
-/// [`ServiceStatus::Enabled`], so nothing else here would touch it, yet every
-/// `launchctl kickstart` answers "Could not find service" and the agent can
-/// never be started again.
+/// The service still reports [`ServiceStatus::Enabled`], so nothing else here
+/// would touch it, yet every `launchctl kickstart` answers "Could not find
+/// service" and the agent can never be started again.
 ///
 /// # Errors
 ///
@@ -74,8 +64,6 @@ pub fn reregister_missing_job() -> Result<(), String> {
     converge(LaunchdJob::Missing)
 }
 
-/// Apply [`ensure_action`] and record the version that registered, so the next
-/// update is recognised as stale.
 fn converge(job: LaunchdJob) -> Result<(), String> {
     match ensure_action(backend::status(), registration_is_stale(), job) {
         Some(EnsureAction::Register) => {
@@ -100,8 +88,7 @@ fn converge(job: LaunchdJob) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the recorded registering version differs from this build. A
-/// missing marker reads as stale, so installs that registered before the
+/// A missing marker reads as stale, so installs that registered before the
 /// marker existed get their one catch-up re-registration.
 fn registration_is_stale() -> bool {
     registered_version_path()
@@ -109,8 +96,6 @@ fn registration_is_stale() -> bool {
         .is_none_or(|recorded| recorded.trim() != env!("CARGO_PKG_VERSION"))
 }
 
-/// Marker file under the data dir recording which app version last
-/// registered the service.
 fn registered_version_path() -> Option<std::path::PathBuf> {
     openlogi_core::paths::data_dir()
         .ok()
@@ -144,8 +129,6 @@ pub(super) fn open_login_items_settings() {
     }
 }
 
-/// The raw `SMAppService` calls, one place per operation, with the benign
-/// already-converged error code forgiven where it means success.
 mod backend {
     use objc2::rc::Retained;
     use objc2_foundation::{NSError, NSString};
@@ -153,8 +136,6 @@ mod backend {
 
     use super::{ServiceStatus, agent_service_label};
 
-    /// The domain `SMAppService` reports its errors in.
-    ///
     /// Spelled out on purpose. The framework has used this string since
     /// macOS 13 but exports it as the `SMAppServiceErrorDomain` symbol only
     /// from macOS 15, and a binary that imports that symbol is refused by
@@ -162,11 +143,9 @@ mod backend {
     /// checking to catch that, so the constant must never be linked here.
     const ERROR_DOMAIN: &str = "SMAppServiceErrorDomain";
 
-    /// Recognize `SMAppService` errors without importing its macOS 15-only
-    /// error-domain symbol.
     pub(super) trait SmAppServiceErrorExt {
-        /// Match both the framework's domain and `expected`: the same small
-        /// integers mean something else as POSIX or OSStatus codes.
+        /// Matches the framework's domain too: the same small integers mean something
+        /// else as POSIX or OSStatus codes.
         fn is_sm_app_service_error(&self, expected: core::ffi::c_uint) -> bool;
     }
 
@@ -177,7 +156,6 @@ mod backend {
         }
     }
 
-    /// The framework handle for the agent service's embedded plist.
     #[expect(unsafe_code, reason = "plain ObjC class method via objc2 bindings")]
     fn service() -> Retained<SMAppService> {
         let plist_name = NSString::from_str(&format!("{}.plist", agent_service_label()));
@@ -200,7 +178,6 @@ mod backend {
         }
     }
 
-    /// Register the service; an existing registration is success.
     #[expect(unsafe_code, reason = "plain ObjC call via objc2 bindings")]
     pub(super) fn register() -> Result<(), String> {
         use objc2_service_management::kSMErrorAlreadyRegistered;
@@ -210,7 +187,6 @@ mod backend {
         forgive(result, kSMErrorAlreadyRegistered)
     }
 
-    /// Unregister the service; an absent registration is success.
     #[expect(unsafe_code, reason = "plain ObjC call via objc2 bindings")]
     pub(super) fn unregister() -> Result<(), String> {
         use objc2_service_management::kSMErrorJobNotFound;
@@ -220,9 +196,8 @@ mod backend {
         forgive(result, kSMErrorJobNotFound)
     }
 
-    /// Treat exactly one framework error code — the "already in the desired
-    /// state" one for the operation — as success. Matched by the framework's
-    /// own constants, never bare ints.
+    /// `benign` is the operation's "already in the desired state" code, always one
+    /// of the framework's own constants, never a bare int.
     fn forgive(
         result: Result<(), Retained<NSError>>,
         benign: core::ffi::c_uint,
@@ -263,8 +238,6 @@ mod tests {
 
     #[test]
     fn a_missing_plist_still_attempts_registration() {
-        // NotFound means a broken or bare bundle; attempting the register
-        // surfaces an informative framework error instead of silence.
         assert_eq!(
             ensure_action(ServiceStatus::NotFound, false, LaunchdJob::Unobserved),
             Some(EnsureAction::Register)
@@ -289,11 +262,7 @@ mod tests {
 
     #[test]
     fn a_job_launchd_lost_is_reregistered() {
-        // The record outlived its launchd job (a `bootout` / `unload` from a
-        // cleanup tool or by hand). The version marker is current, so nothing
-        // else here would act — and registering again would return
-        // `kSMErrorAlreadyRegistered` without submitting a job, leaving every
-        // kickstart to answer "Could not find service".
+        // The version marker is current, so nothing else here would act.
         assert_eq!(
             ensure_action(ServiceStatus::Enabled, false, LaunchdJob::Missing),
             Some(EnsureAction::Reregister)
@@ -302,8 +271,6 @@ mod tests {
 
     #[test]
     fn a_system_settings_disable_is_never_overridden() {
-        // Not on a normal launch, not by the update path, and not by the
-        // repair either: the user's Login Items choice outranks all three.
         assert_eq!(
             ensure_action(
                 ServiceStatus::RequiresApproval,

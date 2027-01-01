@@ -13,7 +13,7 @@
 //! deliberately return the native `app_id` rather than a lossy WM_CLASS
 //! approximation (stripping reverse-DNS and capitalizing guesses wrong for many
 //! apps); reconciling the two namespaces belongs in a single normalization
-//! layer, not here. See the `FrontmostSource` trait doc in `linux.rs`.
+//! layer, not here.
 //!
 //! This protocol is implemented by wlroots-based compositors (sway, Hyprland,
 //! river, Wayfire, …). GNOME (Mutter) and KDE (KWin) do not advertise it, so
@@ -41,15 +41,12 @@
 //!   returns `None` so backend selection falls through — the same contract as
 //!   every other backend.
 //!
-//! Both wait through [`crate::linux::wayland`]: `poll(2)` via the `libc` crate
-//! (already a Linux dependency), `Instant`-based remaining-time accounting and
-//! `EINTR` retry.
+//! Both wait through [`crate::linux::wayland`].
 
 use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
-use crate::linux::wayland::poll_fd;
 use tracing::{debug, warn};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_callback;
@@ -65,25 +62,24 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_m
 use super::{
     FrontmostSource, PollResult, PublishAppId, RECONNECT_DELAY, StopToken, poll_source_or_stop,
 };
+use crate::linux::wayland::{poll_fd, read_events, roundtrip};
 
-/// Highest protocol version this backend understands. The events it relies on
-/// (`app_id`, `state`, `done`, `closed`) exist since v1, so binding is capped
-/// here to stay within what `wayland-protocols-wlr` generates.
+/// The events it relies on (`app_id`, `state`, `done`, `closed`) exist since
+/// v1, so binding is capped here to stay within what `wayland-protocols-wlr`
+/// generates.
 const MANAGER_MAX_VERSION: u32 = 3;
 
-/// Deadline for the two `wl_display.sync` round-trips in `Session::open`.
 /// Mirrors `gnome_shell::METHOD_TIMEOUT`: both keep backend selection and
 /// reconnect attempts from stalling indefinitely on a compositor socket.
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Maximum time the poll-path drain will wait for new Wayland events. Stale
-/// frontmost data within this window is acceptable by design.
+/// Stale frontmost data within this window is acceptable by design.
 const POLL_CAP_MS: u64 = 25;
 
-/// Accumulated per-toplevel data. wlr sends individual property events and then
-/// a `done` marking a consistent snapshot. Despite their names, `pending_*`
-/// hold the latest protocol-reported values, not one-shot unconsumed events:
-/// properties omitted from a later batch retain their previous value.
+/// wlr sends individual property events and then a `done` marking a consistent
+/// snapshot. Despite their names, `pending_*` hold the latest protocol-reported
+/// values, not one-shot unconsumed events: properties omitted from a later
+/// batch retain their previous value.
 #[derive(Default)]
 struct Toplevel {
     app_id: Option<String>,
@@ -105,7 +101,6 @@ impl Toplevel {
     }
 }
 
-/// Dispatch state: the bound manager plus the toplevels seen so far.
 #[derive(Default)]
 struct State {
     manager: Option<ZwlrForeignToplevelManagerV1>,
@@ -113,8 +108,6 @@ struct State {
     /// Set when the compositor sends `finished`; the source drops this session
     /// and reconnects instead of permanently disabling the backend.
     finished: bool,
-    /// Flipped to `true` by the `wl_callback::Done` handler; used by
-    /// `timed_roundtrip` to detect that the sync echo arrived.
     sync_done: bool,
 }
 
@@ -124,6 +117,7 @@ impl State {
             .values()
             .find(|toplevel| toplevel.activated)
             .and_then(|toplevel| toplevel.app_id.clone())
+            .filter(|app_id| !app_id.is_empty())
     }
 }
 
@@ -165,8 +159,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
                 state.toplevels.insert(toplevel.id(), Toplevel::default());
             }
             zwlr_foreign_toplevel_manager_v1::Event::Finished => {
-                // The compositor is reloading or restarting. Mark the session
-                // finished so the owning source can reconnect.
+                // The compositor is reloading or restarting.
                 warn!(
                     "wlr-foreign-toplevel: compositor sent Finished — \
                      will reconnect"
@@ -240,7 +233,6 @@ impl Dispatch<wl_callback::WlCallback, ()> for State {
 }
 
 /// The `state` event carries a `wl_array` of native-endian `u32` state values.
-/// A toplevel is frontmost iff the `activated` value is present in that set.
 fn is_activated(states: &[u8]) -> bool {
     use zwlr_foreign_toplevel_handle_v1::State;
 
@@ -250,9 +242,6 @@ fn is_activated(states: &[u8]) -> bool {
     })
 }
 
-/// Sends `wl_display.sync` and spins `flush → poll → read → dispatch_pending`
-/// until the sync callback fires or `deadline` is reached. Returns `true` on
-/// success, `false` on timeout or connection error.
 fn timed_roundtrip(
     conn: &Connection,
     queue: &mut EventQueue<State>,
@@ -260,13 +249,13 @@ fn timed_roundtrip(
     deadline: Instant,
 ) -> bool {
     state.sync_done = false;
-    crate::linux::wayland::roundtrip(conn, queue, state, deadline, |state| state.sync_done)
+    roundtrip(conn, queue, state, deadline, |state| state.sync_done)
 }
 
-/// Drains pending compositor events without blocking longer than `POLL_CAP_MS`
-/// for an explicit snapshot read while no observer owns the session. Stale data
-/// within the cap is acceptable; a genuine connection error marks the session
-/// finished so its next owner reconnects instead of returning stale state.
+/// For an explicit snapshot read while no observer owns the session. Stale data
+/// within `POLL_CAP_MS` is acceptable; a genuine connection error marks the
+/// session finished so its next owner reconnects instead of returning stale
+/// state.
 fn drain_events(queue: &mut EventQueue<State>, state: &mut State) {
     if queue.flush().is_err() || queue.dispatch_pending(state).is_err() {
         warn!("wlr-foreign-toplevel: connection error while draining — will reconnect");
@@ -282,7 +271,7 @@ fn drain_events(queue: &mut EventQueue<State>, state: &mut State) {
         Some(guard) => {
             let fd = guard.connection_fd().as_raw_fd();
             if poll_fd(fd, deadline)
-                && (guard.read().is_err() || queue.dispatch_pending(state).is_err())
+                && (read_events(guard).is_err() || queue.dispatch_pending(state).is_err())
             {
                 warn!("wlr-foreign-toplevel: connection error while draining — will reconnect");
                 state.finished = true;
@@ -292,8 +281,6 @@ fn drain_events(queue: &mut EventQueue<State>, state: &mut State) {
     }
 }
 
-/// One live Wayland session: connection + event queue + dispatch state.
-///
 /// Keeping all three in the source's single-owner session means they are
 /// dropped and rebuilt together when the compositor sends `Finished`.
 struct Session {
@@ -310,10 +297,6 @@ enum SessionOutcome {
 }
 
 impl Session {
-    /// Open a fresh connection, bind the manager, and do the initial two
-    /// timed round-trips to populate the toplevel list. Returns `None` when
-    /// the compositor doesn't advertise the protocol, the connection fails,
-    /// or either round-trip exceeds `INIT_TIMEOUT`.
     fn open() -> Option<Self> {
         let conn = Connection::connect_to_env()
             .map_err(|e| debug!("wlr-foreign-toplevel: no Wayland connection: {e}"))
@@ -350,7 +333,6 @@ impl Session {
         })
     }
 
-    /// Continuously dispatch native events until teardown or connection loss.
     /// `open` subscribed before its synchronized snapshot; changes after that
     /// snapshot remain queued on this same connection and cannot be missed.
     fn observe(&mut self, stop: &StopToken, publish: &PublishAppId) -> SessionOutcome {
@@ -367,9 +349,9 @@ impl Session {
                 continue;
             };
             let source_fd = guard.connection_fd().as_raw_fd();
-            match poll_source_or_stop(Some(source_fd), stop.wake_fd(), None) {
-                PollResult::SourceReady => {
-                    if guard.read().is_err() {
+            match poll_source_or_stop(source_fd, Some(stop.wake_fd()), None) {
+                PollResult::SourceReady | PollResult::SourceClosed => {
+                    if read_events(guard).is_err() {
                         return SessionOutcome::Disconnected;
                     }
                 }
@@ -381,8 +363,6 @@ impl Session {
     }
 }
 
-/// Wayland frontmost backend. The selected session moves onto the observer
-/// worker and is dropped/rebuilt there after compositor restart.
 struct WlrForeignToplevelSource {
     session: Option<Session>,
 }
@@ -460,15 +440,32 @@ impl FrontmostSource for WlrForeignToplevelSource {
     }
 }
 
-/// Candidate constructor registered in [`super::wayland_candidates`].
 pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
     WlrForeignToplevelSource::connect().map(|s| Box::new(s) as Box<dyn FrontmostSource>)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{State, Toplevel};
 
-    use super::Toplevel;
+    #[test]
+    fn activated_toplevel_requires_a_nonempty_app_id() {
+        let mut state = State::default();
+        let id = wayland_client::backend::ObjectId::null();
+        state.toplevels.insert(
+            id.clone(),
+            Toplevel {
+                activated: true,
+                app_id: Some(String::new()),
+                ..Toplevel::default()
+            },
+        );
+        assert_eq!(state.frontmost_app_id(), None);
+        state.toplevels.get_mut(&id).unwrap().app_id = Some("org.example.App".into());
+        assert_eq!(state.frontmost_app_id().as_deref(), Some("org.example.App"));
+        state.toplevels.get_mut(&id).unwrap().activated = false;
+        assert_eq!(state.frontmost_app_id(), None);
+    }
 
     #[test]
     fn done_reuses_latest_values_for_omitted_properties() {

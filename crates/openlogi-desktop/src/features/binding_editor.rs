@@ -4,31 +4,31 @@ use std::rc::Rc;
 
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, Role,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
-    svg,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
     Icon, IconName, Selectable as _, button::Button, h_flex, input::InputState,
     scroll::ScrollableElement, v_flex,
 };
-use openlogi_core::binding::{Action, ApplicationTarget, Category, GestureDirection};
+use openlogi_core::binding::{
+    Action, ActionRingIcon, ApplicationTarget, Category, GestureDirection,
+};
 
 pub(crate) use self::shortcut_recorder::{Recording, RecordsShortcut, ShortcutRecorder};
+pub(crate) use self::workflow::{WorkflowEditor, WorkflowScope, workflow_button};
+use crate::features::keyboard::editors::TextEditorKind;
 use crate::ui::action::localized_action_label;
 use crate::ui::components::{MenuRow, control_input};
 use crate::ui::section::section_label;
-use crate::ui::theme::{ACCENT_BLUE, Palette, Typography as _};
+use crate::ui::theme::{Palette, Typography as _};
 
 mod shortcut_recorder;
+mod workflow;
 
-/// Height cap shared by compact inspector and editor lists.
 pub(crate) const EDITOR_LIST_MAX_H: f32 = 360.;
 
-/// Commit callback invoked when an action row is clicked.
 pub(crate) type PickFn = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
-/// The action catalog grouped by [`Category`], preserving catalog order within
-/// each group and first-seen order across groups.
 pub(crate) fn grouped_catalog() -> Vec<(Category, Vec<Action>)> {
     let mut sections: Vec<(Category, Vec<Action>)> = Vec::new();
     for action in Action::catalog() {
@@ -45,13 +45,10 @@ pub(crate) fn grouped_catalog() -> Vec<(Category, Vec<Action>)> {
     sections
 }
 
-/// Icon for a gesture-mode button's five-direction summary.
 pub(crate) const GESTURE_BUTTON_ICON: &str = "action-icons/move.svg";
 
-/// Icon for one gesture direction: an arrow away from the centre, or the
-/// centre itself for the click. Four come from gpui-component's bundled set
-/// and the dot is vendored, but all five are lucide at the same stroke weight
-/// as the action icons they sit above.
+/// Four come from gpui-component's bundled set and the dot is vendored, but all
+/// five are lucide at the same stroke weight as the action icons they sit above.
 pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
     match direction {
         GestureDirection::Up => Icon::new(IconName::ArrowUp),
@@ -62,72 +59,22 @@ pub(crate) fn gesture_direction_icon(direction: GestureDirection) -> Icon {
     }
 }
 
-/// Asset path of the vendored glyph for an action. Exhaustive so a new action
-/// must deliberately choose an icon.
+/// The binding picker keeps its established glyphs where they differ from the ring.
 pub(crate) fn action_icon_path(action: &Action) -> &'static str {
     match action {
-        Action::None => "action-icons/ban.svg",
-        Action::LeftClick | Action::RightClick => "action-icons/mouse-pointer-click.svg",
-        Action::MiddleClick => "action-icons/mouse.svg",
-        Action::MouseBack => "action-icons/circle-arrow-left.svg",
-        Action::MouseForward => "action-icons/circle-arrow-right.svg",
-        Action::Copy => "action-icons/copy.svg",
-        Action::Paste => "action-icons/clipboard-paste.svg",
-        Action::Cut => "action-icons/scissors.svg",
-        Action::Undo => "action-icons/undo-2.svg",
-        Action::Redo => "action-icons/redo-2.svg",
-        Action::SelectAll | Action::Workflow(_) => "action-icons/list-checks.svg",
-        Action::Find => "action-icons/search.svg",
-        Action::Save => "action-icons/save.svg",
-        Action::BrowserBack => "action-icons/arrow-left.svg",
-        Action::BrowserForward => "action-icons/arrow-right.svg",
-        Action::NewTab => "action-icons/square-plus.svg",
-        Action::CloseTab => "action-icons/square-x.svg",
-        Action::ReopenTab => "action-icons/rotate-ccw.svg",
-        Action::NextTab | Action::NextKeypadPage => "action-icons/chevron-right.svg",
-        Action::PrevTab | Action::PreviousKeypadPage => "action-icons/chevron-left.svg",
-        Action::ReloadPage => "action-icons/rotate-cw.svg",
-        Action::MissionControl | Action::ShowActionsRing => "action-icons/layout-grid.svg",
-        Action::AppExpose | Action::GShift => "action-icons/layers.svg",
-        Action::PreviousDesktop => "action-icons/square-arrow-left.svg",
-        Action::NextDesktop => "action-icons/square-arrow-right.svg",
-        Action::ShowDesktop => "action-icons/monitor.svg",
-        Action::LaunchpadShow | Action::OpenApplication(_) => "action-icons/grid-3x3.svg",
-        Action::LockScreen => "action-icons/lock.svg",
-        Action::Screenshot | Action::CaptureRegion => "action-icons/camera.svg",
         Action::Sleep => "action-icons/moon.svg",
-        Action::PlayPause => "action-icons/play.svg",
-        Action::NextTrack => "action-icons/skip-forward.svg",
-        Action::PrevTrack => "action-icons/skip-back.svg",
-        Action::VolumeUp => "action-icons/volume-2.svg",
-        Action::VolumeDown => "action-icons/volume-1.svg",
-        Action::MuteVolume => "action-icons/volume-x.svg",
-        Action::CycleDpiPresets
-        | Action::SetDpiPreset(_)
-        | Action::TogglePrecisionMode
-        | Action::DpiShift => "action-icons/gauge.svg",
-        Action::ToggleSmartShift => "action-icons/refresh-cw.svg",
-        Action::EasySwitchChannel1 => "action-icons/square-1.svg",
-        Action::EasySwitchChannel2 => "action-icons/square-2.svg",
-        Action::EasySwitchChannel3 => "action-icons/square-3.svg",
-        Action::ScrollUp | Action::NextDpiPreset => "action-icons/chevrons-up.svg",
-        Action::ScrollDown | Action::PreviousDpiPreset => "action-icons/chevrons-down.svg",
-        Action::HorizontalScrollLeft => "action-icons/chevrons-left.svg",
-        Action::HorizontalScrollRight => "action-icons/chevrons-right.svg",
-        Action::CustomShortcut(_)
-        | Action::HoldShortcut(_)
-        | Action::TapKeyHoldingModifiers(_)
-        | Action::HoldModifier(_)
-        | Action::TypeText(_) => "action-icons/keyboard.svg",
+        Action::MuteMicrophone => "action-icons/microphone-off.svg",
+        Action::Workflow(_) => "action-icons/list-checks.svg",
         Action::RunAppleScript(_) | Action::RunShellCommand(_) => "action-icons/terminal.svg",
+        _ => ActionRingIcon::for_action(action).asset_path(),
     }
 }
 
-/// What a picker offers beyond the catalog, and what of it it leaves out.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ActionOffer<'a> {
     pub extra: &'a [Action],
     pub hidden: &'a [Action],
+    pub icon: Option<fn(&Action) -> &'static str>,
 }
 
 pub(crate) fn action_rows_with(
@@ -180,47 +127,24 @@ pub(crate) fn action_rows_with(
                     let selected = current == Some(&action);
                     let label = localized_action_label(&action);
                     let accessible_label = label.clone();
-                    let icon_path = action_icon_path(&action);
+                    let icon_path = offer.icon.unwrap_or(action_icon_path)(&action);
                     let on_pick = on_pick.clone();
-                    MenuRow::new((id_prefix, action_key))
-                        .debug_selector(|| format!("{id_prefix}-{action:?}"))
-                        .selected(selected)
-                        .role(Role::MenuItem)
-                        .aria_label(accessible_label)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    svg()
-                                        .path(icon_path)
-                                        .size_4()
-                                        .flex_none()
-                                        .text_color(pal.text_muted),
-                                )
-                                .child(div().child(label)),
-                        )
-                        .when(selected, |row| {
-                            row.child(
-                                div()
-                                    .debug_selector(|| format!("{id_prefix}-{action:?}-check"))
-                                    .flex_none()
-                                    .size_3()
-                                    .child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(rgb(ACCENT_BLUE)),
-                                    ),
-                            )
-                        })
-                        .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
+                    MenuRow::choice(
+                        (id_prefix, action_key),
+                        Icon::empty().path(icon_path).text_color(pal.text_muted),
+                        label,
+                    )
+                    .debug_selector(|| format!("{id_prefix}-{action:?}"))
+                    .selected(selected)
+                    .role(Role::MenuItem)
+                    .aria_label(accessible_label)
+                    .on_click(move |_event, window, cx| (on_pick)(action.clone(), window, cx))
                 })),
         );
     }
     sections
 }
 
-/// Shared card surface for compact binding panels and menus.
 pub(crate) fn compact_panel(pal: Palette) -> gpui::Div {
     v_flex()
         .bg(pal.panel)
@@ -231,12 +155,10 @@ pub(crate) fn compact_panel(pal: Palette) -> gpui::Div {
         .p_1p5()
 }
 
-/// A group heading inset to line up with the rows under it.
 pub(crate) fn editor_section(label: impl Into<gpui::SharedString>, pal: Palette) -> gpui::Div {
     section_label(label, pal).w_full().px_2().pt_2().pb_0p5()
 }
 
-/// Compact editor title.
 pub(crate) fn title(text: impl Into<gpui::SharedString>, pal: Palette) -> impl IntoElement {
     div()
         .px_2()
@@ -246,13 +168,11 @@ pub(crate) fn title(text: impl Into<gpui::SharedString>, pal: Palette) -> impl I
         .child(text.into())
 }
 
-/// Hairline separating compact editor regions.
 pub(crate) fn divider(pal: Palette) -> impl IntoElement {
     div().mb_1().h(px(1.)).w_full().bg(pal.border)
 }
 
-/// Height-capped scroll region for compact editor rows, with the app's
-/// scrollbar so a list taller than the cap shows that it scrolls.
+/// The app's scrollbar shows that a list taller than the cap scrolls.
 ///
 /// The cap sits on a wrapper, not on the scrolled element:
 /// [`ScrollableElement::overflow_y_scrollbar`] keeps that element as the
@@ -262,18 +182,18 @@ pub(crate) fn editor_scroll_list(
     id: &'static str,
     rows: impl IntoIterator<Item = impl IntoElement>,
 ) -> impl IntoElement {
-    v_flex().max_h(px(EDITOR_LIST_MAX_H)).child(div()
+    v_flex().max_h(px(EDITOR_LIST_MAX_H)).child(
+        div()
             .overflow_y_scrollbar()
             // Every list shares this call site, which is the default
             // scroll-state key; the caller's id keeps each list's position.
             .id(id)
-            .children(rows))
+            .children(rows),
+    )
 }
 
-/// A single-field "Open Application or Folder" editor, matching the Action
-/// Ring editor's `path_editor`. Shared by the mouse inspector and the keyboard
-/// key panel: `on_pick` receives the validated target, `on_invalid` runs when
-/// Add is pressed on a blank path so the owner can set `invalid`.
+/// `on_invalid` runs when Add is pressed on a blank path so the owner can set
+/// `invalid`.
 pub(crate) fn application_editor(
     id_prefix: &'static str,
     input: &Entity<InputState>,
@@ -297,10 +217,6 @@ pub(crate) fn application_editor(
     )
 }
 
-/// A single-field "Run Shell Command" editor, matching the Action Ring
-/// editor's Power User text field. Shared the same way as
-/// [`application_editor`]: `on_pick` receives the command, `on_invalid` runs
-/// when Add is pressed on a blank command so the owner can set `invalid`.
 pub(crate) fn command_editor(
     id_prefix: &'static str,
     input: &Entity<InputState>,
@@ -316,7 +232,7 @@ pub(crate) fn command_editor(
         tr!("actions.run_shell_command_heading"),
         input,
         invalid,
-        move |command, window, cx| match run_command_action(command) {
+        move |command, window, cx| match TextEditorKind::RunShellCommand.parse(command) {
             Some(action) => (on_pick)(action, window, cx),
             None => (on_invalid)(cx),
         },
@@ -324,21 +240,7 @@ pub(crate) fn command_editor(
     )
 }
 
-/// The action a Run Command field commits, or `None` for a blank command,
-/// which would run nothing.
-fn run_command_action(command: String) -> Option<Action> {
-    if command.trim().is_empty() {
-        None
-    } else {
-        Some(Action::RunShellCommand(command))
-    }
-}
-
-/// The heading, text field, Add button and inline error every single-field
-/// custom-action editor shares. `on_add` receives the field's text when Add
-/// is pressed. `field` names the debug selectors
-/// `{id_prefix}-custom-{field}-input`, `-add` and `-error`.
-fn add_field_editor(
+pub(crate) fn add_field_editor(
     id_prefix: &'static str,
     field: &'static str,
     heading: gpui::SharedString,
@@ -399,18 +301,17 @@ mod tests {
     #[test]
     fn run_command_field_commits_its_text_and_rejects_a_blank_command() {
         assert_eq!(
-            run_command_action("snipaste snip".to_string()),
+            TextEditorKind::RunShellCommand.parse("snipaste snip".to_string()),
             Some(Action::RunShellCommand("snipaste snip".to_string()))
         );
-        assert_eq!(run_command_action(String::new()), None);
-        assert_eq!(run_command_action("  \t".to_string()), None);
+        assert_eq!(TextEditorKind::RunShellCommand.parse(String::new()), None);
+        assert_eq!(
+            TextEditorKind::RunShellCommand.parse("  \t".to_string()),
+            None
+        );
     }
 
-    /// [`action_icon_path`] is exhaustive over [`Action`], so the compiler
-    /// catches a missing arm — but nothing checks that the path an arm names is
-    /// actually embedded, and an unembedded path renders as a blank slot with
-    /// no error anywhere. [`Action::catalog`] misses the parameterised arms,
-    /// which hold the only references to the keyboard and terminal glyphs.
+    /// An unembedded path renders a blank slot. The catalog omits payload actions.
     #[test]
     fn every_reachable_action_icon_is_embedded() {
         use gpui::AssetSource as _;

@@ -7,7 +7,10 @@ use super::types::{
     BrightnessClampedSource, BrightnessEffectiveMax, ControlCapabilities, ControlInfo,
     IlluminationState, LevelConfig, SetLevels,
 };
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
+use crate::protocol::{
+    DeviceIndex,
+    v20::{ErrorType, FeatureIndex, Hidpp20Error},
+};
 
 #[test]
 fn parses_control_info() {
@@ -142,11 +145,8 @@ fn pages_a_full_non_linear_table_with_one_level_count() {
             [1 << 5, (14 << 4) | 15]
         ]
     );
-    // The last page carries one value; the rest of its payload stays zero.
     assert!(pages[2][4..].iter().all(|&b| b == 0));
 
-    // Each page decodes as the matching slice of the table, so reading the
-    // table back page by page yields exactly what was written.
     let mut read_back = Vec::new();
     for (page, expected_start) in pages.iter().zip([0, 7, 14]) {
         let LevelConfig::NonLinear {
@@ -186,10 +186,10 @@ fn writes_every_page_of_a_non_linear_table() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = IlluminationFeature::new(channel, 3, 8);
+        let feature = IlluminationFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let header = MessageHeader {
-            device_index: 3,
-            feature_index: 8,
+            device_index: DeviceIndex::new(3),
+            feature_index: FeatureIndex::new(8),
             function_id: U4::from_lo(FN_SET_BRIGHTNESS_LEVELS),
             software_id: U4::from_lo(1),
         };
@@ -266,8 +266,6 @@ fn ignores_unknown_event_sub_id() {
     assert!(decode_event(9, &[0; 16]).is_none());
 }
 
-/// Totality: the clamp-source event must decode for any source byte; an
-/// unknown source folds to `Other(_)` and the brightness sibling survives.
 #[test]
 fn keeps_clamp_event_with_unknown_source() {
     for byte in 0..=u8::MAX {
@@ -286,8 +284,6 @@ fn keeps_clamp_event_with_unknown_source() {
     }
 }
 
-/// The reply a reader gets when the device answers function `function`
-/// with `reply`.
 fn read_with<T, F>(
     function: u8,
     read: impl FnOnce(super::IlluminationFeature) -> F,
@@ -306,11 +302,15 @@ where
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let mut pending = Box::pin(read(super::IlluminationFeature::new(channel, 3, 8)));
+        let mut pending = Box::pin(read(super::IlluminationFeature::new(
+            channel,
+            DeviceIndex::new(3),
+            FeatureIndex::new(8),
+        )));
         assert!(futures::poll!(pending.as_mut()).is_pending());
         let header = MessageHeader {
-            device_index: 3,
-            feature_index: 8,
+            device_index: DeviceIndex::new(3),
+            feature_index: FeatureIndex::new(8),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         };
@@ -391,9 +391,6 @@ fn info_and_level_reads_refuse_a_short_reply() {
     );
 }
 
-/// `getBrightnessEffectiveMax` goes out only from feature version 1, and only
-/// when the brightness control flags a dynamic maximum. Any other light gets
-/// `Unsupported` without a request.
 #[test]
 fn the_effective_maximum_needs_version_one_and_the_dynamic_maximum_flag() {
     use std::num::NonZeroU16;
@@ -434,11 +431,12 @@ fn the_effective_maximum_needs_version_one_and_the_dynamic_maximum_flag() {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = IlluminationFeature::new(channel, 3, 8);
+            let feature =
+                IlluminationFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
             if let Some(lumens) = answer {
                 let header = MessageHeader {
-                    device_index: 3,
-                    feature_index: 8,
+                    device_index: DeviceIndex::new(3),
+                    feature_index: FeatureIndex::new(8),
                     function_id: U4::from_lo(FN_GET_BRIGHTNESS_EFFECTIVE_MAX),
                     software_id: U4::from_lo(1),
                 };

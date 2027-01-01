@@ -28,29 +28,23 @@ use openlogi_hidpp_derive::Feature;
 
 pub use event::ColorLedEffectsEvent;
 pub use types::{
-    ColorLedInfo, CyclingDirection, EffectId, EffectSettings, ExtCapabilities, LedBinIndex,
-    LedBinInfo, LocationEffect, NvCapabilities, NvCapabilityState, NvConfig, Persistence,
-    PersistenceSource, PersistencyCapabilities, Rgb, SwControl, SwControlState,
-    ZONE_EFFECT_PARAM_COUNT, ZoneEffect, ZoneEffectInfo, ZoneInfo,
+    ColorLedInfo, CyclingDirection, EffectId, EffectSettings, ExtCapabilities, LedBinInfo,
+    LocationEffect, NvCapabilities, NvCapabilityState, NvConfig, Persistence, PersistenceSource,
+    PersistencyCapabilities, SwControl, SwControlState, ZONE_EFFECT_PARAM_COUNT, ZoneEffect,
+    ZoneEffectInfo, ZoneInfo,
 };
 
-use self::types::be16;
 use crate::{
-    feature::{EventSource, FeatureEndpoint},
-    protocol::v20::{self, ErrorType, Hidpp20Error},
+    feature::{EventSource, FeatureEndpoint, LedBinIndex, Rgb},
+    protocol::v20::{self, ErrorType, Hidpp20Error, be16},
 };
 
 /// Implements the `ColorLedEffects` / `0x8070` feature.
-///
-/// The functions that require feature version 1 are on
-/// [`ColorLedEffectsV1Feature`].
 #[derive(Feature)]
 #[creatable(id = 0x8070, version = 0)]
 pub struct ColorLedEffectsFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<ColorLedEffectsEvent>,
 }
 
@@ -61,8 +55,6 @@ impl ColorLedEffectsFeature {
         Ok(ColorLedInfo::from_payload(&payload))
     }
 
-    /// Retrieves information about `zone_index`.
-    ///
     /// The reply must be long and must echo `zone_index` in byte 0; anything
     /// else (a short reply that would zero-fill the fields, or the info of
     /// another zone) is refused with [`Hidpp20Error::UnsupportedResponse`].
@@ -92,9 +84,6 @@ impl ColorLedEffectsFeature {
         ZoneEffectInfo::from_payload(&payload)
     }
 
-    /// Applies effect `zone_effect_index` to `zone_index` with effect-specific
-    /// `params`.
-    ///
     /// The meaning of each parameter byte depends on the effect's
     /// [`EffectId`] (discoverable with [`Self::get_zone_effect_info`]). For
     /// example, the [`EffectId::FixedColor`] effect uses the first three
@@ -129,8 +118,6 @@ impl ColorLedEffectsFeature {
         LedBinInfo::from_payload(&payload)
     }
 
-    /// Reads the effect settings of `zone_index`.
-    ///
     /// Not supported when [`ExtCapabilities::NO_GET_EFFECT_SETTINGS`] is set.
     pub async fn get_effect_settings(
         &self,
@@ -145,8 +132,7 @@ impl ColorLedEffectsFeature {
         Ok(EffectSettings::from_payload(&payload))
     }
 
-    /// Clears the effect settings of `zone_index`, reverting it to the default
-    /// mode.
+    /// Reverts `zone_index` to the default mode.
     pub async fn clear_effect_settings(&self, zone_index: u8) -> Result<(), Hidpp20Error> {
         self.endpoint.call(10, [zone_index, 0, 0]).await?;
         Ok(())
@@ -175,8 +161,6 @@ impl ColorLedEffectsFeature {
         })
     }
 
-    /// Retrieves the currently configured effect of `zone_index`.
-    ///
     /// Requires [`ExtCapabilities::GET_ZONE_EFFECT`].
     pub async fn get_zone_effect(
         &self,
@@ -191,9 +175,7 @@ impl ColorLedEffectsFeature {
         Ok(ZoneEffect::from_payload(&payload))
     }
 
-    /// Stores manufacturing LED bin information and returns the device's echo.
-    ///
-    /// Requires [`ExtCapabilities::SET_LED_BIN_INFO`].
+    /// Returns the device's echo. Requires [`ExtCapabilities::SET_LED_BIN_INFO`].
     pub async fn set_led_bin_info(&self, info: &LedBinInfo) -> Result<LedBinInfo, Hidpp20Error> {
         let mut args = [0; 16];
         args[0] = info.zone_index;
@@ -207,9 +189,7 @@ impl ColorLedEffectsFeature {
     }
 }
 
-/// The `ColorLedEffects` / `0x8070` functions that require feature version 1
-/// or later: non-volatile configuration, software control and effect
-/// synchronization.
+/// The `0x8070` functions that require feature version 1 or later.
 ///
 /// [`Device::enumerate_features`](crate::device::Device::enumerate_features)
 /// provides this handle only for a device that reports version 1 or later. A
@@ -219,13 +199,10 @@ impl ColorLedEffectsFeature {
 #[derive(Feature)]
 #[creatable(id = 0x8070, version = 1)]
 pub struct ColorLedEffectsV1Feature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl ColorLedEffectsV1Feature {
-    /// Reads one non-volatile configuration `capability`.
-    ///
     /// Exactly one [`NvCapabilities`] bit must be set.
     pub async fn get_nv_config(
         &self,
@@ -273,8 +250,6 @@ impl ColorLedEffectsV1Feature {
         })
     }
 
-    /// Takes or releases software control of the LEDs.
-    ///
     /// `sync_events` enables the [`ColorLedEffectsEvent::SyncEffect`] event,
     /// which [`ColorLedEffectsFeature`] publishes. This is not stored in EEPROM.
     pub async fn set_sw_control(
@@ -288,11 +263,8 @@ impl ColorLedEffectsV1Feature {
         Ok(())
     }
 
-    /// Synchronizes effect timing across devices by applying a `drift_value`
-    /// correction (milliseconds).
-    ///
-    /// Valid only while sync events are enabled. A `zone_index` of `0xff` targets
-    /// all zones.
+    /// Valid only while sync events are enabled. `drift_value` is in
+    /// milliseconds. A `zone_index` of `0xff` targets all zones.
     pub async fn synchronize_effect(
         &self,
         zone_index: u8,

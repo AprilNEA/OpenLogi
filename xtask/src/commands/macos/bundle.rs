@@ -10,7 +10,6 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use clap::ValueEnum;
 use strum::VariantArray as _;
 use xshell::{Shell, cmd};
 
@@ -23,41 +22,10 @@ use crate::support::update_feed::{self, MacArch};
 use crate::support::xcode;
 use identity::{Channel, Component};
 
-// The rest of the macOS domain reaches these through `bundle::`, which is the
-// module that owns them conceptually even now that the code sits deeper.
 pub(super) use embed::{EmbeddedHelper, HELPERS, agent_service_label, write_agent_launch_plist};
 pub(super) use provisioning::{AGENT_PROFILE_ENV, AgentProfile};
-pub(super) use signing::{SIGN_IDENTITY_ENV, quoted_identity};
+pub(super) use signing::SIGN_IDENTITY_ENV;
 
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum DistributionTarget {
-    #[value(name = "aarch64-apple-darwin")]
-    Aarch64,
-    #[value(name = "x86_64-apple-darwin")]
-    X8664,
-}
-
-impl DistributionTarget {
-    fn triple(self) -> &'static str {
-        match self {
-            Self::Aarch64 => "aarch64-apple-darwin",
-            Self::X8664 => "x86_64-apple-darwin",
-        }
-    }
-
-    /// The architecture a bundle for `target` runs on: the host's when no
-    /// target is given.
-    pub(crate) fn arch(target: Option<Self>) -> Result<MacArch> {
-        match target {
-            Some(Self::Aarch64) => Ok(MacArch::Arm64),
-            Some(Self::X8664) => Ok(MacArch::X86_64),
-            None => MacArch::host().context("no macOS release architecture for this host"),
-        }
-    }
-}
-
-/// Build `OpenLogi.app` wearing `channel`'s identity, signing it with whatever
-/// local identity is available (dev) or leaving it unsigned (production).
 pub(crate) fn run(channel: Channel) -> Result<()> {
     build_bundle(
         channel,
@@ -67,20 +35,17 @@ pub(crate) fn run(channel: Channel) -> Result<()> {
         None,
         &BundleVersions::of_build(None),
     )
+    .map(|_| ())
 }
 
-/// Build the bundle that ships: always the production identity, signed with the
-/// Developer ID identity when one is given, and updating through Sparkle when
-/// given its `feed`. The agent embeds `agent_profile` when one is given; the
-/// caller checks that a signing identity comes with it. Every bundle carries
-/// `build_version` as its `CFBundleVersion` when one is given.
+/// The caller checks that a signing identity comes with `agent_profile`.
 pub(crate) fn run_for_distribution(
     sign_identity: Option<&str>,
     agent_profile: Option<&AgentProfile>,
-    target: Option<DistributionTarget>,
+    target: Option<MacArch>,
     feed: Option<&sparkle::Feed>,
     build_version: Option<&BuildVersion>,
-) -> Result<()> {
+) -> Result<PathBuf> {
     build_bundle(
         Channel::Production,
         sign_identity,
@@ -95,15 +60,15 @@ fn build_bundle(
     channel: Channel,
     sign_identity: Option<&str>,
     agent_profile: Option<&AgentProfile>,
-    target: Option<DistributionTarget>,
+    target: Option<MacArch>,
     feed: Option<&sparkle::Feed>,
     versions: &BundleVersions,
-) -> Result<()> {
+) -> Result<PathBuf> {
     let root = repo_root()?;
     let sh = Shell::new()?;
     let _repo = sh.push_dir(&root);
     let xcode_env = xcode::env()?;
-    let target_triple = target.map(DistributionTarget::triple);
+    let target_triple = target.map(MacArch::triple);
     let release_dir = release_dir(&root, target_triple);
 
     println!("==> app icon");
@@ -112,7 +77,7 @@ fn build_bundle(
     if env::var("OPENLOGI_BUNDLE_ASSETS").as_deref() == Ok("1") {
         println!("==> device assets: bundling (offline build)");
         cmd!(sh, "cargo run -p openlogi --release -- assets sync")
-            .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+            .envs(&xcode_env)
             .run()?;
     } else {
         println!("==> device assets: on-demand (not bundled; fetched at first launch)");
@@ -129,7 +94,7 @@ fn build_bundle(
     if !command_exists("cargo-bundle") {
         cmd!(sh, "cargo install cargo-bundle --locked")
             .env("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "/usr/bin/cc")
-            .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+            .envs(&xcode_env)
             .run()?;
     }
     embed::build_release_binaries(&root, &xcode_env, target_triple)?;
@@ -142,7 +107,7 @@ fn build_bundle(
         let _gui = sh.push_dir(gui_dir);
         cmd!(sh, "cargo bundle --release --format osx {target_args...}")
             .env("CARGO_BUNDLE_SKIP_BUILD", "1")
-            .envs(xcode_env.iter().map(|(key, value)| (key, value)))
+            .envs(&xcode_env)
             .run()?;
     }
 
@@ -195,7 +160,7 @@ fn build_bundle(
     }
     println!();
     println!("Bundle ready: {}", app.display());
-    Ok(())
+    Ok(app)
 }
 
 fn release_dir(root: &Path, target: Option<&str>) -> PathBuf {

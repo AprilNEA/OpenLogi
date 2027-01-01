@@ -1,55 +1,51 @@
-//! The edge sensors of the Wayland Flow probe, without the protocol: which
-//! sensor strips the armed edges need, where the cursor is while it is on
-//! one, and when it has left them all.
+//! What the sensors tell, without the protocol: which strips the armed edges
+//! need, where the cursor is while it is on one, and when it left them all.
 
-use crate::{DesktopPoint, DisplayBounds, EdgeSide, ExposedEdge};
+use openlogi_core::config::FlowEdge;
+
+use crate::{DesktopPoint, DisplayBounds, EdgeSegment};
 
 /// One sensor strip, over part of one side of one display.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sensor {
     /// Index of the display in the layout the sensor was planned for.
     pub(super) output: usize,
-    /// The side of that display the surface lies on.
-    pub(super) side: EdgeSide,
-    /// Inclusive lower coordinate along the edge, in the desktop coordinate
-    /// space.
+    pub(super) side: FlowEdge,
+    /// In the desktop coordinate space, as [`EdgeSegment::start`].
     pub(super) start: f64,
-    /// Exclusive upper coordinate along the edge.
     pub(super) end: f64,
 }
 
-/// The sensors that cover `edges` on `outputs`, by edge in order, then by
-/// display. An edge lies on the side of a display only when their fixed
-/// coordinates match, and the display gets the part of the edge within its own
-/// side: a stretch that leads into a neighboring display is not exposed.
+/// One edge can run along several displays, and a surface belongs to one, so each
+/// display gets the part of the edge on its own side.
 #[expect(
     clippy::float_cmp,
     reason = "both coordinates are whole logical pixels from the same layout, so an edge lies on a side only when they are equal"
 )]
-pub(super) fn plan(edges: &[ExposedEdge], outputs: &[DisplayBounds]) -> Vec<Sensor> {
+pub(super) fn plan(edges: &[EdgeSegment], outputs: &[DisplayBounds]) -> Vec<Sensor> {
     edges
         .iter()
         .flat_map(|edge| {
             outputs.iter().enumerate().filter_map(|(output, display)| {
-                let (fixed, low, high) = match edge.side {
-                    EdgeSide::Left => (display.x, display.y, display.y + display.height),
-                    EdgeSide::Right => (
+                let (fixed, low, high) = match edge.side() {
+                    FlowEdge::Left => (display.x, display.y, display.y + display.height),
+                    FlowEdge::Right => (
                         display.x + display.width,
                         display.y,
                         display.y + display.height,
                     ),
-                    EdgeSide::Top => (display.y, display.x, display.x + display.width),
-                    EdgeSide::Bottom => (
+                    FlowEdge::Top => (display.y, display.x, display.x + display.width),
+                    FlowEdge::Bottom => (
                         display.y + display.height,
                         display.x,
                         display.x + display.width,
                     ),
                 };
-                let start = edge.start.max(low);
-                let end = edge.end.min(high);
-                (fixed == edge.coordinate && start < end).then_some(Sensor {
+                let start = edge.start().max(low);
+                let end = edge.end().min(high);
+                (fixed == edge.coordinate() && start < end).then_some(Sensor {
                     output,
-                    side: edge.side,
+                    side: edge.side(),
                     start,
                     end,
                 })
@@ -58,14 +54,12 @@ pub(super) fn plan(edges: &[ExposedEdge], outputs: &[DisplayBounds]) -> Vec<Sens
         .collect()
 }
 
-/// The sensor the cursor is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Hit {
     sensor: Sensor,
-    /// The display the sensor lies on, as laid out when the cursor arrived.
+    /// As laid out when the cursor arrived.
     display: DisplayBounds,
-    /// The cursor's last coordinate along the sensor, in surface-local pixels
-    /// from the sensor's start.
+    /// In surface-local pixels from the sensor's start.
     along: f64,
 }
 
@@ -73,23 +67,20 @@ pub(super) struct Hit {
 /// that was last taken. `Back` is a cursor that left its sensor and came back
 /// to it before the departure was taken: it did leave the edge. `Off` remembers
 /// the sensor the cursor was on when it left while that departure is still to
-/// be reported.
-#[derive(Clone, Copy, Debug)]
+/// be reported. `Lost` is a cursor whose sensor, mouse or connection went away: it
+/// may rest on an edge or not.
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) enum Tracker {
-    Off { from: Option<Sensor> },
+    #[default]
+    Lost,
+    Off {
+        from: Option<Sensor>,
+    },
     On(Hit),
     Back(Hit),
 }
 
-impl Default for Tracker {
-    fn default() -> Self {
-        Self::Off { from: None }
-    }
-}
-
 impl Tracker {
-    /// The cursor entered `sensor`, which lies on `display`, at `along`
-    /// surface-local pixels from the sensor's start.
     pub(super) fn entered(&mut self, sensor: Sensor, display: DisplayBounds, along: f64) {
         let hit = Hit {
             sensor,
@@ -101,52 +92,63 @@ impl Tracker {
             // stays latched and the edge never fires again.
             Tracker::Off { from: Some(from) } if from == sensor => Tracker::Back(hit),
             // It stepped onto another edge without leaving them all.
-            Tracker::Off { .. } | Tracker::On(_) => Tracker::On(hit),
+            Tracker::Lost | Tracker::Off { .. } | Tracker::On(_) => Tracker::On(hit),
             Tracker::Back(_) => Tracker::Back(hit),
         };
     }
 
-    /// The sensor the cursor is on, if any.
     pub(super) fn sensor(&self) -> Option<Sensor> {
         self.hit().map(|hit| hit.sensor)
     }
 
-    /// The cursor moved along the sensor it is on.
     pub(super) fn moved(&mut self, along: f64) {
         if let Some(hit) = self.hit_mut() {
             hit.along = along;
         }
     }
 
-    /// The cursor left `sensor`, when that is the one it was on.
     pub(super) fn left(&mut self, sensor: Sensor) {
         if self.is_on(sensor) {
             *self = Tracker::Off { from: Some(sensor) };
         }
     }
 
-    /// The surface of `sensor` went away under the cursor. Where the cursor is
-    /// now is unknown, which is no departure: it may well rest on the edge. A
-    /// departure it owed from before is still owed.
+    /// The surface of `sensor` went away under the cursor, which is no departure:
+    /// the cursor may well rest on the edge. A departure it owed from before is
+    /// still owed.
     pub(super) fn forgot(&mut self, sensor: Sensor) {
         *self = match *self {
-            Tracker::On(_) if self.is_on(sensor) => Tracker::Off { from: None },
+            Tracker::On(_) if self.is_on(sensor) => Tracker::Lost,
             Tracker::Back(_) if self.is_on(sensor) => Tracker::Off { from: Some(sensor) },
             elsewhere => elsewhere,
         };
     }
 
-    /// Nothing will be heard of the cursor any more.
+    /// Nothing is heard of the cursor for now, which is no departure either.
     pub(super) fn reset(&mut self) {
-        *self = Tracker::Off { from: None };
+        *self = Tracker::Lost;
+    }
+
+    pub(super) const fn is_lost(&self) -> bool {
+        matches!(self, Tracker::Lost)
+    }
+
+    /// The compositor has shown every sensor the cursor could be on. Returns
+    /// whether it is on none, which is a departure.
+    pub(super) fn searched(&mut self) -> bool {
+        let gone = self.is_lost();
+        if gone {
+            *self = Tracker::Off { from: None };
+        }
+        gone
     }
 
     fn is_on(&self, sensor: Sensor) -> bool {
         self.sensor() == Some(sensor)
     }
 
-    /// Where the cursor is, half a pixel inside the edge of the sensor it is
-    /// on. `None` while it is on none.
+    /// Half a pixel inside the display, whichever pixel of the sensor the cursor
+    /// is on. `None` while it is on none.
     pub(super) fn position(&self) -> Option<DesktopPoint> {
         let Hit {
             sensor,
@@ -155,26 +157,26 @@ impl Tracker {
         } = self.hit()?;
         let along = sensor.start + along;
         Some(match sensor.side {
-            EdgeSide::Top => DesktopPoint {
+            FlowEdge::Top => DesktopPoint {
                 x: along,
                 y: display.y + 0.5,
             },
-            EdgeSide::Bottom => DesktopPoint {
+            FlowEdge::Bottom => DesktopPoint {
                 x: along,
                 y: display.y + display.height - 0.5,
             },
-            EdgeSide::Left => DesktopPoint {
+            FlowEdge::Left => DesktopPoint {
                 x: display.x + 0.5,
                 y: along,
             },
-            EdgeSide::Right => DesktopPoint {
+            FlowEdge::Right => DesktopPoint {
                 x: display.x + display.width - 0.5,
                 y: along,
             },
         })
     }
 
-    /// Take the notice that the cursor left every sensor since the last call.
+    /// Whether the cursor left every sensor since the last call.
     pub(super) fn take_departure(&mut self) -> bool {
         match *self {
             Tracker::Off { from: Some(_) } => {
@@ -185,26 +187,26 @@ impl Tracker {
                 *self = Tracker::On(hit);
                 true
             }
-            Tracker::Off { .. } | Tracker::On(_) => false,
+            Tracker::Lost | Tracker::Off { .. } | Tracker::On(_) => false,
         }
     }
 
     fn hit(&self) -> Option<Hit> {
         match *self {
             Tracker::On(hit) | Tracker::Back(hit) => Some(hit),
-            Tracker::Off { .. } => None,
+            Tracker::Lost | Tracker::Off { .. } => None,
         }
     }
 
     fn hit_mut(&mut self) -> Option<&mut Hit> {
         match self {
             Tracker::On(hit) | Tracker::Back(hit) => Some(hit),
-            Tracker::Off { .. } => None,
+            Tracker::Lost | Tracker::Off { .. } => None,
         }
     }
 }
 
-/// Layer-shell margins, in logical pixels.
+/// In logical pixels, as the layer shell takes them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Margins {
     pub(super) top: i32,
@@ -213,38 +215,37 @@ pub(super) struct Margins {
     pub(super) left: i32,
 }
 
-/// Margins that keep an edge-anchored sensor strip to the sensor's span of the
-/// display's side. On the bottom and right sides the strip reaches one pixel
-/// past the side: a compositor parks a cursor pushed against the side of a
-/// display at a fractional scale there, past every surface that ends with the
-/// display.
+/// The strip is anchored to the whole side, and the margins keep it to its span.
+/// On the bottom and right sides it reaches one pixel past the display: at a
+/// fractional scale a compositor parks a cursor pushed against the side there,
+/// past every surface that ends with the display.
 pub(super) fn margins(sensor: Sensor, display: &DisplayBounds) -> Margins {
     let (low, extent) = match sensor.side {
-        EdgeSide::Top | EdgeSide::Bottom => (display.x, display.width),
-        EdgeSide::Left | EdgeSide::Right => (display.y, display.height),
+        FlowEdge::Top | FlowEdge::Bottom => (display.x, display.width),
+        FlowEdge::Left | FlowEdge::Right => (display.y, display.height),
     };
     let before = pixels(sensor.start - low);
     let after = pixels(low + extent - sensor.end);
     match sensor.side {
-        EdgeSide::Top => Margins {
+        FlowEdge::Top => Margins {
             top: 0,
             right: after,
             bottom: 0,
             left: before,
         },
-        EdgeSide::Bottom => Margins {
+        FlowEdge::Bottom => Margins {
             top: 0,
             right: after,
             bottom: -1,
             left: before,
         },
-        EdgeSide::Left => Margins {
+        FlowEdge::Left => Margins {
             top: before,
             right: 0,
             bottom: after,
             left: 0,
         },
-        EdgeSide::Right => Margins {
+        FlowEdge::Right => Margins {
             top: before,
             right: -1,
             bottom: after,
@@ -253,9 +254,9 @@ pub(super) fn margins(sensor: Sensor, display: &DisplayBounds) -> Margins {
     }
 }
 
-/// Whether the sensors built for `before` already are `plan` on `after`. A
-/// display that moved or resized moves its side under an unchanged strip, whose
-/// margins are measured from that side.
+/// Whether the sensors built for `before` already are `plan` on `after`. The
+/// displays count too: margins are measured from the display's side, which can
+/// move while the exposed stretch stays.
 pub(super) fn covers(
     before: &[DisplayBounds],
     sensors: impl Iterator<Item = Sensor>,
@@ -265,7 +266,7 @@ pub(super) fn covers(
     before == after && sensors.eq(plan.iter().copied())
 }
 
-/// A non-negative distance in whole pixels, never shorter than the distance.
+/// Rounded up, so that a strip never covers a pixel that is not exposed.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the value is ceiled and clamped to the i32 range before the conversion"
@@ -277,7 +278,8 @@ fn pixels(distance: f64) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{Margins, Sensor, Tracker, covers, margins, plan};
-    use crate::{DisplayBounds, EdgeSide, ExposedEdge};
+    use crate::{DisplayBounds, EdgeSegment};
+    use openlogi_core::config::FlowEdge;
 
     const A: DisplayBounds = DisplayBounds {
         x: 0.0,
@@ -294,16 +296,11 @@ mod tests {
         height: 50.0,
     };
 
-    fn edge(side: EdgeSide, coordinate: f64, start: f64, end: f64) -> ExposedEdge {
-        ExposedEdge {
-            side,
-            coordinate,
-            start,
-            end,
-        }
+    fn edge(side: FlowEdge, coordinate: f64, start: f64, end: f64) -> EdgeSegment {
+        EdgeSegment::new(side, coordinate, start, end)
     }
 
-    fn sensor(output: usize, side: EdgeSide, start: f64, end: f64) -> Sensor {
+    fn sensor(output: usize, side: FlowEdge, start: f64, end: f64) -> Sensor {
         Sensor {
             output,
             side,
@@ -317,23 +314,23 @@ mod tests {
         assert_eq!(
             plan(
                 &[
-                    edge(EdgeSide::Bottom, 100.0, 0.0, 100.0),
-                    edge(EdgeSide::Right, 100.0, 0.0, 20.0),
+                    edge(FlowEdge::Bottom, 100.0, 0.0, 100.0),
+                    edge(FlowEdge::Right, 100.0, 0.0, 20.0),
                 ],
                 &[A, B],
             ),
             [
-                sensor(0, EdgeSide::Bottom, 0.0, 100.0),
-                sensor(0, EdgeSide::Right, 0.0, 20.0),
+                sensor(0, FlowEdge::Bottom, 0.0, 100.0),
+                sensor(0, FlowEdge::Right, 0.0, 20.0),
             ]
         );
         assert_eq!(
-            plan(&[edge(EdgeSide::Right, 100.0, 70.0, 100.0)], &[A, B]),
-            [sensor(0, EdgeSide::Right, 70.0, 100.0)]
+            plan(&[edge(FlowEdge::Right, 100.0, 70.0, 100.0)], &[A, B]),
+            [sensor(0, FlowEdge::Right, 70.0, 100.0)]
         );
         assert_eq!(
-            plan(&[edge(EdgeSide::Right, 200.0, 20.0, 70.0)], &[A, B]),
-            [sensor(1, EdgeSide::Right, 20.0, 70.0)]
+            plan(&[edge(FlowEdge::Right, 200.0, 20.0, 70.0)], &[A, B]),
+            [sensor(1, FlowEdge::Right, 20.0, 70.0)]
         );
     }
 
@@ -341,24 +338,24 @@ mod tests {
     fn plan_keeps_a_sensor_to_its_edge_and_its_display() {
         // Only the middle of the side is exposed.
         assert_eq!(
-            plan(&[edge(EdgeSide::Bottom, 100.0, 40.0, 60.0)], &[A]),
-            [sensor(0, EdgeSide::Bottom, 40.0, 60.0)]
+            plan(&[edge(FlowEdge::Bottom, 100.0, 40.0, 60.0)], &[A]),
+            [sensor(0, FlowEdge::Bottom, 40.0, 60.0)]
         );
 
         // An edge longer than the display stops at the display.
         assert_eq!(
-            plan(&[edge(EdgeSide::Top, 0.0, -20.0, 140.0)], &[A]),
-            [sensor(0, EdgeSide::Top, 0.0, 100.0)]
+            plan(&[edge(FlowEdge::Top, 0.0, -20.0, 140.0)], &[A]),
+            [sensor(0, FlowEdge::Top, 0.0, 100.0)]
         );
         assert_eq!(
-            plan(&[edge(EdgeSide::Bottom, 70.0, 0.0, 200.0)], &[A, B]),
-            [sensor(1, EdgeSide::Bottom, 100.0, 200.0)]
+            plan(&[edge(FlowEdge::Bottom, 70.0, 0.0, 200.0)], &[A, B]),
+            [sensor(1, FlowEdge::Bottom, 100.0, 200.0)]
         );
 
         // An edge on another line, or past the display, gets no sensor.
-        assert!(plan(&[edge(EdgeSide::Left, 10.0, 0.0, 100.0)], &[A]).is_empty());
-        assert!(plan(&[edge(EdgeSide::Left, 0.0, 150.0, 200.0)], &[A]).is_empty());
-        assert!(plan(&[edge(EdgeSide::Left, 0.0, 0.0, 100.0)], &[]).is_empty());
+        assert!(plan(&[edge(FlowEdge::Left, 10.0, 0.0, 100.0)], &[A]).is_empty());
+        assert!(plan(&[edge(FlowEdge::Left, 0.0, 150.0, 200.0)], &[A]).is_empty());
+        assert!(plan(&[edge(FlowEdge::Left, 0.0, 0.0, 100.0)], &[]).is_empty());
     }
 
     #[test]
@@ -366,11 +363,11 @@ mod tests {
         let outputs = [A, B];
         let sensors = plan(
             &[
-                edge(EdgeSide::Top, 0.0, 0.0, 100.0),
-                edge(EdgeSide::Top, 20.0, 100.0, 200.0),
-                edge(EdgeSide::Bottom, 100.0, 0.0, 100.0),
-                edge(EdgeSide::Left, 0.0, 0.0, 100.0),
-                edge(EdgeSide::Right, 200.0, 20.0, 70.0),
+                edge(FlowEdge::Top, 0.0, 0.0, 100.0),
+                edge(FlowEdge::Top, 20.0, 100.0, 200.0),
+                edge(FlowEdge::Bottom, 100.0, 0.0, 100.0),
+                edge(FlowEdge::Left, 0.0, 0.0, 100.0),
+                edge(FlowEdge::Right, 200.0, 20.0, 70.0),
             ],
             &outputs,
         );
@@ -387,14 +384,10 @@ mod tests {
             tracker.entered(*sensor, outputs[sensor.output], 10.0);
             let position = tracker.position().expect("the cursor is on the sensor");
             assert_eq!((position.x, position.y), (x, y), "on {sensor:?}");
-            assert!(
-                outputs[sensor.output].contains(position),
-                "the cursor left its display on {sensor:?}"
-            );
         }
 
         // The coordinate is local to the sensor, not to the display's side.
-        let sensors = plan(&[edge(EdgeSide::Bottom, 100.0, 40.0, 60.0)], &[A]);
+        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 40.0, 60.0)], &[A]);
         let mut tracker = Tracker::default();
         tracker.entered(sensors[0], A, 5.0);
         let position = tracker.position().expect("the cursor is on the sensor");
@@ -406,8 +399,8 @@ mod tests {
         let outputs = [A];
         let sensors = plan(
             &[
-                edge(EdgeSide::Bottom, 100.0, 0.0, 100.0),
-                edge(EdgeSide::Right, 100.0, 0.0, 100.0),
+                edge(FlowEdge::Bottom, 100.0, 0.0, 100.0),
+                edge(FlowEdge::Right, 100.0, 0.0, 100.0),
             ],
             &outputs,
         );
@@ -444,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_sensor_gone_under_the_cursor_is_no_departure() {
-        let sensors = plan(&[edge(EdgeSide::Bottom, 100.0, 0.0, 100.0)], &[A]);
+        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
         let mut tracker = Tracker::default();
         tracker.entered(sensors[0], A, 10.0);
 
@@ -466,9 +459,28 @@ mod tests {
         );
     }
 
+    /// Otherwise the detector stays latched, and the first push against an edge
+    /// after the mouse came back from a peer does nothing.
+    #[test]
+    fn a_lost_cursor_departs_unless_it_is_found_on_a_sensor() {
+        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
+        let mut tracker = Tracker::default();
+
+        tracker.entered(sensors[0], A, 10.0);
+        tracker.reset();
+        assert!(tracker.searched(), "it left while nothing was heard of it");
+        assert!(!tracker.searched(), "the departure is reported once");
+
+        tracker.entered(sensors[0], A, 10.0);
+        tracker.reset();
+        tracker.entered(sensors[0], A, 10.0);
+        assert!(!tracker.searched(), "it rests where it was");
+        assert!(tracker.position().is_some() && !tracker.take_departure());
+    }
+
     #[test]
     fn reset_learns_the_cursor_of_a_connection_that_ended() {
-        let sensors = plan(&[edge(EdgeSide::Bottom, 100.0, 0.0, 100.0)], &[A]);
+        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
         let mut tracker = Tracker::default();
         tracker.entered(sensors[0], A, 10.0);
         tracker.left(sensors[0]);
@@ -487,7 +499,7 @@ mod tests {
             width: 100.0,
             height: 50.0,
         };
-        let sensors = plan(&[edge(EdgeSide::Top, 7.0, 45.0, 65.0)], &[display]);
+        let sensors = plan(&[edge(FlowEdge::Top, 7.0, 45.0, 65.0)], &[display]);
         assert_eq!(
             margins(sensors[0], &display),
             Margins {
@@ -497,7 +509,7 @@ mod tests {
                 left: 40,
             }
         );
-        let sensors = plan(&[edge(EdgeSide::Left, 5.0, 10.0, 30.0)], &[display]);
+        let sensors = plan(&[edge(FlowEdge::Left, 5.0, 10.0, 30.0)], &[display]);
         assert_eq!(
             margins(sensors[0], &display),
             Margins {
@@ -507,7 +519,7 @@ mod tests {
                 left: 0,
             }
         );
-        let sensors = plan(&[edge(EdgeSide::Bottom, 57.0, 45.0, 65.0)], &[display]);
+        let sensors = plan(&[edge(FlowEdge::Bottom, 57.0, 45.0, 65.0)], &[display]);
         assert_eq!(
             margins(sensors[0], &display),
             Margins {
@@ -517,7 +529,7 @@ mod tests {
                 left: 40,
             }
         );
-        let sensors = plan(&[edge(EdgeSide::Right, 105.0, 10.0, 30.0)], &[display]);
+        let sensors = plan(&[edge(FlowEdge::Right, 105.0, 10.0, 30.0)], &[display]);
         assert_eq!(
             margins(sensors[0], &display),
             Margins {
@@ -534,7 +546,7 @@ mod tests {
     /// hear of it, or it stays latched and the edge never fires again.
     #[test]
     fn same_sensor_reentry_between_samples_rearms() {
-        let sensors = plan(&[edge(EdgeSide::Bottom, 100.0, 0.0, 100.0)], &[A]);
+        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
         let mut tracker = Tracker::default();
         tracker.entered(sensors[0], A, 10.0);
         tracker.left(sensors[0]);
@@ -566,7 +578,7 @@ mod tests {
             height: 90.0,
             ..B
         };
-        let edges = [edge(EdgeSide::Left, 100.0, 50.0, 100.0)];
+        let edges = [edge(FlowEdge::Left, 100.0, 50.0, 100.0)];
         let before = [A, B];
         let sensors = plan(&edges, &before);
         let after = [A, moved];

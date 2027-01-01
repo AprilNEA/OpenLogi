@@ -1,4 +1,5 @@
 use gpui::{Hsla, rgb};
+
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
 
@@ -51,7 +52,6 @@ fn notified(shown: Rgb) -> PickerReport {
     PickerReport::Notified { shown: Some(shown) }
 }
 
-/// The device selected as `key`.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "an `Owner` is what `PickerEdit::next` takes; `None` is no selection"
@@ -60,7 +60,6 @@ fn device(key: &str) -> Owner {
     Some(key.to_string())
 }
 
-/// A color typed on the page of the device selected as `key`.
 fn typed_on(key: &str) -> PickerEdit {
     PickerEdit::Typed { owner: device(key) }
 }
@@ -138,7 +137,7 @@ fn a_typed_color_is_written_once_when_its_field_is_left() {
 }
 
 /// A deep link can select another device before the typed-on page stops
-/// drawing; the color typed for one device never lands on another.
+/// drawing.
 #[test]
 fn a_color_typed_for_another_device_is_dropped() {
     let b = device("b");
@@ -205,6 +204,7 @@ mod picker {
     use gpui_kit::component::slider::{SliderEvent, SliderState};
     use openlogi_core::color::Rgb;
     use openlogi_core::config::{Config, UiScale};
+    use openlogi_core::device::UnitId;
     use openlogi_core::device::{Capabilities, DeviceKind};
     use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -216,7 +216,6 @@ mod picker {
 
     const CUSTOM: Rgb = Rgb::new(0x00, 0xff, 0xaa);
 
-    /// A lighting keyboard as the selected device, and its panel.
     fn panel(
         cx: &mut TestAppContext,
     ) -> (
@@ -233,7 +232,6 @@ mod picker {
         (panel, receiver, cx)
     }
 
-    /// A page that shows the panel until it is navigated away from.
     struct Page {
         panel: Entity<LightingPanel>,
         shown: bool,
@@ -247,16 +245,14 @@ mod picker {
         }
     }
 
-    /// A lighting keyboard as the selected device, without a window yet.
     fn install_keyboard(cx: &mut TestAppContext) -> UnboundedReceiver<Command> {
-        install_keyboards(cx, &[[1, 2, 3, 4]])
+        install_keyboards(cx, &[[1, 2, 3, 4].into()])
     }
 
-    /// One lighting keyboard per unit ID, the first selected, without a
-    /// window yet.
+    /// The first is selected.
     fn install_keyboards(
         cx: &mut TestAppContext,
-        unit_ids: &[[u8; 4]],
+        unit_ids: &[UnitId],
     ) -> UnboundedReceiver<Command> {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
@@ -277,7 +273,7 @@ mod picker {
             let client = swr_core::SwrClient::builder().build(runtime.clone());
             let state = cx.new(|_| {
                 let mut state = AppState::new(Sources {
-                    config: Config::ephemeral(),
+                    config: Config::default(),
                     inventories: &inventories,
                     standalone: &[],
                     resolver: &AssetResolver::new(),
@@ -313,7 +309,6 @@ mod picker {
             .count()
     }
 
-    /// Click the custom-color control where a user would.
     fn click_custom_control(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let control = cx
@@ -419,7 +414,7 @@ mod picker {
         );
     }
 
-    /// Type `hex` (without its `#`) into the open picker's hex field.
+    /// `hex` is without its `#`.
     fn type_hex(picker: &Entity<ColorPickerState>, hex: &str, cx: &mut VisualTestContext) {
         let field = cx.read(|cx| picker.read(cx).hex_input().clone());
         cx.update(|window, cx| field.update(cx, |input, cx| input.focus(window, cx)));
@@ -429,12 +424,8 @@ mod picker {
         cx.run_until_parked();
     }
 
-    /// Drag the open picker's lightness slider through `steps`, as its
-    /// thumb reports them, without letting go.
-    ///
-    /// The popover's sliders carry no debug selector in gpui-kit, so this
-    /// sends the reports a drag makes from the slider itself, the way the
-    /// force-sensing panel's tests do.
+    /// Without letting go. The popover's sliders carry no debug selector in
+    /// gpui-kit, so this sends the reports a drag makes from the slider itself.
     fn drag_lightness(
         picker: &Entity<ColorPickerState>,
         steps: &[f32],
@@ -497,8 +488,6 @@ mod picker {
         assert_eq!(lighting_writes(&mut receiver), 0, "closing writes no more");
     }
 
-    /// Type a color without Enter, dismiss the picker with `dismiss`, and
-    /// check the typed color was written once.
     fn dismissing_writes_the_typed_color(
         cx: &mut TestAppContext,
         dismiss: impl FnOnce(&mut VisualTestContext),
@@ -541,8 +530,8 @@ mod picker {
         });
     }
 
-    /// A keyboard with no saved lighting shows the default, white; picking
-    /// white is still the first explicit choice, so it is saved and sent.
+    /// A keyboard with no saved lighting shows the default, white; picking white is
+    /// still the first explicit choice.
     #[gpui::test]
     fn the_first_pick_is_written_even_when_it_matches_the_default(cx: &mut TestAppContext) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -559,9 +548,8 @@ mod picker {
         assert_eq!(lighting_writes(&mut receiver), 1);
     }
 
-    /// Leaving the page (⌥←, the back button, another tab or device) stops
-    /// drawing the panel without closing the picker; the typed color must
-    /// not be lost with it.
+    /// Leaving the page (⌥←, the back button, another tab or device) stops drawing
+    /// the panel without closing the picker.
     #[gpui::test]
     fn a_typed_hex_color_is_written_when_the_page_is_left(cx: &mut TestAppContext) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -593,9 +581,7 @@ mod picker {
         assert_eq!(lighting_writes(&mut receiver), 1);
     }
 
-    /// Clicking into the picker's sliders after typing leaves the hex field
-    /// too; the typed color is written once, and a drag from there is its
-    /// own write.
+    /// Clicking into the picker's sliders after typing leaves the hex field too.
     #[gpui::test]
     fn a_typed_color_is_written_once_when_the_field_loses_focus(cx: &mut TestAppContext) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
@@ -616,7 +602,6 @@ mod picker {
         assert_eq!(lighting_writes(&mut receiver), 0, "closing writes no more");
     }
 
-    /// Select the device at `index`, as a deep link or the gallery does.
     fn select(index: usize, cx: &mut VisualTestContext) -> String {
         cx.update(|_, cx| {
             AppState::apply(cx, |state| state.select_device(index));
@@ -627,14 +612,13 @@ mod picker {
         })
     }
 
-    /// Type a color on keyboard A's page, then select keyboard B before the
-    /// page draws again, and let `finish` end the edit; B must stay as it was.
+    /// Keyboard B is selected before the page draws again.
     fn typed_color_device_switch(
         cx: &mut TestAppContext,
         finish: impl FnOnce(&Entity<Page>, &mut VisualTestContext),
     ) {
         let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
-        let mut receiver = install_keyboards(cx, &[[1, 2, 3, 4], [5, 6, 7, 8]]);
+        let mut receiver = install_keyboards(cx, &[[1, 2, 3, 4].into(), [5, 6, 7, 8].into()]);
         let (page, cx) = cx.add_window_view(|window, cx| Page {
             panel: cx.new(|cx| LightingPanel::new(window, cx)),
             shown: true,

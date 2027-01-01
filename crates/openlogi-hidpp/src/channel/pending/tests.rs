@@ -4,21 +4,32 @@
 use std::time::Duration;
 
 use super::*;
+use crate::protocol::DeviceIndex;
 
-const KEY: CorrelationKey = (0x01, 0x0a, 0x21);
+const KEY: CorrelationKey = CorrelationKey {
+    device: DeviceIndex::new(0x01),
+    feature: 0x0a,
+    function: 0x21,
+};
 
-/// A request under [`KEY`]; `question` tells same-header requests apart.
+/// `question` tells same-header requests apart.
 fn ask(question: u8) -> HidppMessage {
-    HidppMessage::Short([KEY.0, KEY.1, KEY.2, question, 0, 0])
+    HidppMessage::Short([KEY.device.get(), KEY.feature, KEY.function, question, 0, 0])
 }
 
-/// A reply under [`KEY`].
 fn reply(answer: u8) -> HidppMessage {
-    HidppMessage::Short([KEY.0, KEY.1, KEY.2, answer, 0xee, 0xee])
+    HidppMessage::Short([
+        KEY.device.get(),
+        KEY.feature,
+        KEY.function,
+        answer,
+        0xee,
+        0xee,
+    ])
 }
 
-/// A request whose predicate accepts every report under its header, as the
-/// protocol layers' predicates do.
+/// The predicate accepts every report under its header, as the protocol
+/// layers' predicates do.
 fn registration(
     id: u64,
     request: HidppMessage,
@@ -48,8 +59,6 @@ fn accepting(
     (registration, receiver)
 }
 
-/// Registers a request that must find its key free or adoptable, and
-/// returns where its reply arrives.
 fn register_awaiting(
     queue: &mut PendingQueue,
     id: u64,
@@ -65,7 +74,6 @@ fn register_awaiting(
     receiver
 }
 
-/// [`register_awaiting`] for a request whose reply the test does not read.
 fn register(
     queue: &mut PendingQueue,
     id: u64,
@@ -76,7 +84,6 @@ fn register(
     drop(register_awaiting(queue, id, request, abandoned, now));
 }
 
-/// The verdict for a request that must be refused.
 fn refusal(
     queue: &mut PendingQueue,
     request: HidppMessage,
@@ -129,8 +136,6 @@ fn woken(parked: &mut oneshot::Receiver<()>) -> bool {
     matches!(parked.try_recv(), Ok(Some(())))
 }
 
-/// [`KEY`] stale owing two replies, abandoned at `now`: a request abandoned
-/// once, then an adopting re-ask of it abandoned too.
 fn stale_owing_two(queue: &mut PendingQueue, now: Instant) {
     register(queue, 1, ask(0), AbandonedReply::Quarantine, now);
     queue.abandon(1, now);
@@ -139,8 +144,6 @@ fn stale_owing_two(queue: &mut PendingQueue, now: Instant) {
     assert_eq!(seen(queue), stale(2, now + STALE_REPLY_GRACE));
 }
 
-/// Free → in flight. While it is, the key refuses every other request, an
-/// adopting re-ask of the very same bytes included.
 #[test]
 fn a_free_key_goes_in_flight_and_refuses_the_next_request() {
     let now = Instant::now();
@@ -166,8 +169,6 @@ fn a_free_key_goes_in_flight_and_refuses_the_next_request() {
     );
 }
 
-/// In flight → free: the reply goes to the request, and parked requests are
-/// woken to take the key.
 #[test]
 fn an_answered_key_is_free_again() {
     let now = Instant::now();
@@ -182,8 +183,8 @@ fn an_answered_key_is_free_again() {
     assert!(woken(&mut parked));
 }
 
-/// In flight → stale: an abandoned request's reply is owed for the grace from
-/// when it was abandoned, not from when it registered.
+/// The grace runs from when the request was abandoned, not from when it
+/// registered.
 #[test]
 fn an_abandoned_key_owes_its_reply_for_the_grace() {
     let registered = Instant::now();
@@ -198,7 +199,6 @@ fn an_abandoned_key_owes_its_reply_for_the_grace() {
     );
     let mut parked = parked(&mut queue);
 
-    // An ID that is not in flight changes nothing.
     queue.abandon(2, abandoned);
     assert!(!woken(&mut parked));
 
@@ -213,9 +213,6 @@ fn an_abandoned_key_owes_its_reply_for_the_grace() {
     );
 }
 
-/// Stale → in flight: an identical re-ask that asks to adopts every reply the
-/// key still owes. A re-ask that does not ask to, or asks something else,
-/// waits out the key.
 #[test]
 fn an_adopting_identical_re_ask_takes_over_a_stale_key() {
     let now = Instant::now();
@@ -243,8 +240,6 @@ fn an_adopting_identical_re_ask_takes_over_a_stale_key() {
     );
 }
 
-/// In flight → stale: a request that adopted owed replies is answered by the
-/// first of them, and the key stays stale, from the answer, for the rest.
 #[test]
 fn an_answer_with_adopted_replies_still_owed_leaves_the_key_stale() {
     let abandoned = Instant::now();
@@ -265,8 +260,6 @@ fn an_answer_with_adopted_replies_still_owed_leaves_the_key_stale() {
     assert_eq!(seen(&queue), stale(2, answered + STALE_REPLY_GRACE));
 }
 
-/// Stale → stale: discarding one of several owed replies keeps the key
-/// stale, with its grace unchanged, and frees nothing to wake for.
 #[test]
 fn a_discarded_reply_with_more_owed_keeps_the_key_stale() {
     let abandoned = Instant::now();
@@ -283,8 +276,6 @@ fn a_discarded_reply_with_more_owed_keeps_the_key_stale() {
     assert!(!woken(&mut parked));
 }
 
-/// Stale → free: discarding the last owed reply frees the key at once, well
-/// inside the grace, and wakes the requests parked on it.
 #[test]
 fn the_last_owed_reply_frees_the_key() {
     let now = Instant::now();
@@ -301,8 +292,6 @@ fn the_last_owed_reply_frees_the_key() {
     register(&mut queue, 2, ask(1), AbandonedReply::Quarantine, now);
 }
 
-/// Stale → free: a reply that never comes holds the key until its grace
-/// expires — refused an instant before, registered at it, and not adopted.
 #[test]
 fn a_stale_key_frees_when_its_grace_runs_out() {
     let abandoned = Instant::now();
@@ -328,19 +317,21 @@ fn a_stale_key_frees_when_its_grace_runs_out() {
     );
 }
 
-/// A reply goes to the oldest in-flight request that accepts it, even past
-/// stale keys held longer that accept it too; with none in flight, it is
-/// discarded against the key that went stale first, which keeps its place
-/// while it is still owed.
 #[test]
 fn replies_match_in_flight_requests_before_stale_keys_oldest_first() {
     let now = Instant::now();
-    let header = |key: CorrelationKey| HidppMessage::Short([key.0, key.1, key.2, 0, 0, 0]);
+    let header = |key: CorrelationKey| {
+        HidppMessage::Short([key.device.get(), key.feature, key.function, 0, 0, 0])
+    };
     let take = |queue: &mut PendingQueue, id, key, abandoned| {
         let (registration, _) = accepting(id, header(key), abandoned, |_| true);
         assert!(queue.try_register(registration, now).is_ok());
     };
-    let (a, b, c, d) = ((1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4));
+    let [a, b, c, d] = [1, 2, 3, 4].map(|value| CorrelationKey {
+        device: DeviceIndex::new(value),
+        feature: value,
+        function: value,
+    });
     let mut queue = PendingQueue::default();
     take(&mut queue, 1, a, AbandonedReply::Quarantine);
     take(&mut queue, 2, b, AbandonedReply::Quarantine);
@@ -375,7 +366,6 @@ fn replies_match_in_flight_requests_before_stale_keys_oldest_first() {
     assert!(held(&queue).is_empty());
 }
 
-/// One event the exhaustive walk below can apply to [`KEY`].
 #[derive(Clone, Copy, Debug)]
 enum Event {
     Ask(AbandonedReply, u8),
@@ -393,11 +383,9 @@ const EVENTS: [Event; 6] = [
     Event::GraceRunsOut,
 ];
 
-/// A key is held at most once, whatever order requests, abandonments,
-/// replies and the clock arrive in: every sequence of six events, which
-/// reaches every state and every transition above, leaves at most one entry
-/// for the key after each step. [`PendingQueue::hold`]'s `debug_assert`
-/// guards the same invariant on every path the channel tests drive.
+/// Walking every sequence of six events reaches every state and every
+/// transition above. [`PendingQueue::hold`]'s `debug_assert` guards the same
+/// invariant on every path the channel tests drive.
 #[test]
 fn a_key_is_held_at_most_once_whatever_the_order_of_events() {
     const DEPTH: u32 = 6;

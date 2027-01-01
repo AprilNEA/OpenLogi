@@ -8,11 +8,13 @@
 //! and legacy or voltage battery features have no broadcast API.
 
 use std::collections::{BTreeMap, HashSet};
+
 use std::future::pending;
 use std::time::{Instant, SystemTime};
 
 use futures_lite::StreamExt as _;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::hid::BacklightLevel;
 use openlogi_hid::inventory::events::{BacklightUpdate, HidppEventSource, LockKeyUpdate};
 use openlogi_hid::{ChannelRegistry, DeviceIoGate};
 use openlogi_ipc::LockKeyChange;
@@ -30,55 +32,59 @@ use crate::hardware::HardwareContext;
 mod replay_tests;
 mod schedule;
 
-/// Consecutive *initial* enumerate failures before the watcher declares
-/// enumeration [`InventoryEvent::Unavailable`]. Only counts before the first
-/// success: a mid-session failure keeps the last good snapshot instead (see
-/// the error arm below), and a later success upgrades `Unavailable` back to a
-/// live inventory.
+/// Only *initial* failures count: a mid-session failure keeps the last good
+/// snapshot instead.
 const INITIAL_FAILURE_LIMIT: u8 = 3;
 
-/// Number of successful raw-HID snapshots an omitted node may miss before it
-/// is treated as a real detach. OS enumeration can briefly omit a registered
-/// interface during unplug/replug and hotplug bursts, so a successful empty
-/// snapshot is not immediately destructive for standalone lights.
+/// OS enumeration can briefly omit a registered interface during unplug/replug
+/// and hotplug bursts, so a successful empty snapshot is not immediately
+/// destructive for standalone lights.
 const RAW_NODE_MISS_GRACE: u8 = 2;
+
+/// One authoritative enumeration result, including its access-health signal.
+#[derive(Clone, Debug)]
+pub struct InventorySnapshot {
+    /// HID++ receiver/direct inventory.
+    pub inventories: Vec<DeviceInventory>,
+    /// Recognized standalone raw-HID devices.
+    pub standalone: Vec<StandaloneDevice>,
+    /// The observable signature of a missing or stale Input Monitoring grant.
+    pub hid_open_failures: bool,
+}
+
+/// Whether a delivered snapshot may consume a bounded settings retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryRefreshKind {
+    /// An ordinary lifecycle observation cannot exhaust settings retries.
+    Observed,
+    /// A delayed confirmation, including recovery after enumeration failures.
+    SettingsConfirmation,
+}
 
 /// What the watcher tells the agent.
 #[derive(Debug)]
 pub enum InventoryEvent {
-    /// A completed enumeration — empty means "checked, no devices".
+    /// Empty means "checked, no devices".
     Snapshot {
-        /// HID++ receiver/direct inventory.
-        inventories: Vec<DeviceInventory>,
-        /// Recognized standalone raw-HID devices.
-        standalone: Vec<StandaloneDevice>,
-        /// Whether this pass failed to open at least one HID++ node — on
-        /// macOS the observable signature of a missing or stale Input
-        /// Monitoring grant (the open denial itself is silent).
-        hid_open_failures: bool,
-        /// This pass satisfies a requested volatile-settings confirmation,
-        /// including low-frequency recovery after enumeration failures. The
-        /// orchestrator may consume one bounded settings retry.
-        confirms_volatile_settings: bool,
+        /// The device set and access health from the same scan.
+        snapshot: InventorySnapshot,
+        /// The purpose of this delivered snapshot.
+        refresh: InventoryRefreshKind,
     },
-    /// Enumeration has never succeeded and won't be treated as "still
-    /// starting" any longer; without this the GUI would show its scanning
-    /// state forever on a broken HID backend.
+    /// Enumeration has never succeeded; without this the GUI would show its
+    /// scanning state forever on a broken HID backend.
     Unavailable,
-    /// A native resume notification or wall/monotonic clock gap says the
-    /// system slept and woke. Devices may have power-cycled while their
-    /// set/route/online state looks unchanged across the gap, so the agent
-    /// re-applies volatile settings on the next snapshot (#189).
+    /// Devices may have power-cycled while their set/route/online state looks
+    /// unchanged across the sleep, so the agent re-applies volatile settings on
+    /// the next snapshot (#189).
     SystemWake,
     /// A keyboard firmware event carrying the latest backlight level.
     BacklightChanged {
-        device_index: u8,
-        current_level: u8,
+        current_level: BacklightLevel,
         levels: u8,
         visible: bool,
     },
-    /// A keyboard's `LockKeyState` feature (`0x4220`) reported a lock key
-    /// turning on or off.
+    /// From the keyboard's `LockKeyState` feature (`0x4220`).
     LockKeyChanged(LockKeyChange),
     /// A device reconnected without any reconciliation observing it offline:
     /// its `WirelessDeviceStatus` feature (`0x1d4b`) broadcast a reconnection
@@ -92,15 +98,11 @@ pub enum InventoryEvent {
     DeviceWake,
 }
 
-/// The watcher's cross-pass memory, factored out of the I/O loop so the
-/// result → event decision is unit-testable without spawning the thread or
-/// touching real HID.
+/// Factored out of the I/O loop so the result → event decision is unit-testable
+/// without spawning the thread or touching real HID.
 #[derive(Default)]
 struct WatchState {
-    /// Set once any enumeration has completed. After that, a failed pass keeps
-    /// the last good snapshot forever instead of ever reporting `Unavailable`.
     succeeded: bool,
-    /// Consecutive failures, counted only before the first success.
     initial_failures: u8,
     raw_nodes: RawNodeLedger,
 }
@@ -116,9 +118,6 @@ struct RawNodeEntry {
 }
 
 impl RawNodeLedger {
-    /// Reconcile one successful raw enumeration with the last good per-node
-    /// records. Omitted nodes stay offline for a bounded grace; a node seen
-    /// again is replaced by its fresh descriptor and its miss count resets.
     fn reconcile(&mut self, live: Vec<StandaloneDevice>) -> Vec<StandaloneDevice> {
         let live_keys: HashSet<String> = live.iter().map(raw_node_key).collect();
         for device in live {
@@ -150,9 +149,9 @@ impl RawNodeLedger {
             .collect()
     }
 
-    /// Return the last completed raw-HID snapshot without counting a miss.
-    /// Used when standalone enumeration itself fails: absence was not
-    /// observed, so advancing detach grace would manufacture a disconnect.
+    /// Does not count a miss: when standalone enumeration itself fails, absence
+    /// was not observed, so advancing detach grace would manufacture a
+    /// disconnect.
     fn snapshot(&self) -> Vec<StandaloneDevice> {
         self.entries
             .values()
@@ -178,15 +177,14 @@ fn raw_node_key(device: &StandaloneDevice) -> String {
 }
 
 impl WatchState {
-    /// Combine a successful HID++ enumeration with the independently fallible
-    /// raw-HID pass. A raw backend failure must not suppress fresh mouse and
-    /// keyboard inventory, nor count every remembered light as detached.
+    /// A raw backend failure must not suppress fresh mouse and keyboard
+    /// inventory, nor count every remembered light as detached.
     fn classify_parts(
         &mut self,
         inventories: Vec<DeviceInventory>,
         standalone: Result<Vec<StandaloneDevice>, openlogi_hid::InventoryError>,
         hid_open_failures: bool,
-        confirms_volatile_settings: bool,
+        refresh: InventoryRefreshKind,
     ) -> InventoryEvent {
         self.succeeded = true;
         let standalone = match standalone {
@@ -200,44 +198,34 @@ impl WatchState {
             }
         };
         InventoryEvent::Snapshot {
-            inventories,
-            standalone,
-            hid_open_failures,
-            confirms_volatile_settings,
+            snapshot: InventorySnapshot {
+                inventories,
+                standalone,
+                hid_open_failures,
+            },
+            refresh,
         }
     }
 
-    /// Decide what (if anything) a reconciliation pass emits.
-    ///
-    /// - `Ok(snapshot)` — a completed enumeration (an empty one included: that's
-    ///   a genuine disconnect) — is forwarded so the agent's device set tracks
-    ///   reality. A transient per-node probe miss never reaches here as an empty
-    ///   `Ok`: `openlogi_hid`'s `NodeLedger` replays the node's last inventory
-    ///   (#218/#222).
-    /// - `Err(..)` means enumeration itself failed (OS-level HID enumerate
-    ///   error): emit nothing, so the agent keeps its last good device set and
-    ///   live bindings instead of wiping them. Before the *first*
-    ///   success there is no good set to keep, so persistent initial failure is
-    ///   reported once as [`InventoryEvent::Unavailable`]; the loop keeps
-    ///   retrying and a later success recovers.
-    fn classify(
+    /// An OS-level HID enumerate error emits nothing, so the
+    /// agent keeps its last good device set and live bindings instead of wiping
+    /// them. Before the *first* success there is no good set to keep, so
+    /// persistent initial failure is reported once as
+    /// [`InventoryEvent::Unavailable`]; the loop keeps retrying and a later
+    /// success recovers.
+    fn enumeration_failed(
         &mut self,
-        result: Result<(Vec<DeviceInventory>, Vec<StandaloneDevice>), openlogi_hid::InventoryError>,
+        error: &openlogi_hid::InventoryError,
     ) -> Option<InventoryEvent> {
-        match result {
-            Ok((inventories, standalone)) => {
-                Some(self.classify_parts(inventories, Ok(standalone), false, false))
-            }
-            Err(e) => {
-                warn!(error = ?e, "enumerate failed during reconciliation — keeping last snapshot");
-                if self.succeeded {
-                    return None;
-                }
-                self.initial_failures = self.initial_failures.saturating_add(1);
-                (self.initial_failures == INITIAL_FAILURE_LIMIT)
-                    .then_some(InventoryEvent::Unavailable)
-            }
+        warn!(
+            ?error,
+            "enumerate failed during reconciliation — keeping last snapshot"
+        );
+        if self.succeeded {
+            return None;
         }
+        self.initial_failures = self.initial_failures.saturating_add(1);
+        (self.initial_failures == INITIAL_FAILURE_LIMIT).then_some(InventoryEvent::Unavailable)
     }
 }
 
@@ -252,7 +240,6 @@ pub struct InventoryRefresh {
 }
 
 impl InventoryRefresh {
-    /// Observe a normal one-slot confirmation request without a worker thread.
     #[cfg(test)]
     pub(crate) fn test_settings_confirmation() -> (Self, impl Future<Output = ()> + Send) {
         let (sender, mut requests) = mpsc::channel(1);
@@ -265,13 +252,12 @@ impl InventoryRefresh {
         })
     }
 
-    /// Request the next delayed confirmation pass for volatile settings.
     /// Repeated requests coalesce into the bounded one-slot channel.
     pub fn request_settings_confirmation(&self) {
         let _ = self.sender.try_send(RefreshRequest::SettingsConfirmation);
     }
 
-    /// Rescan after the agent changed a receiver's pairing table. A receiver
+    /// For after the agent changed a receiver's pairing table. A receiver
     /// announces a new pairing with a connection notification, which already
     /// triggers a scan, but removing one sends none the watcher listens to.
     pub fn request_receiver_rescan(&self) {
@@ -283,8 +269,7 @@ impl InventoryRefresh {
 pub struct InventoryWatcher {
     /// Completed snapshots and watcher-health events.
     pub events: mpsc::UnboundedReceiver<InventoryEvent>,
-    /// Requests driven by state known only after the orchestrator applies a
-    /// snapshot.
+    /// For state known only after the orchestrator applies a snapshot.
     pub refresh: InventoryRefresh,
 }
 
@@ -293,24 +278,12 @@ enum RefreshRequest {
     SettingsConfirmation,
 }
 
-/// Spawn a watcher without publishing channels into a registry.
-#[must_use]
-pub fn spawn() -> InventoryWatcher {
-    spawn_inner(None, HardwareContext::production())
-}
-
-/// Spawn the persistent watcher from `hardware`, publish its already-open
-/// HID++ channels into `registry`, and stop active reconciliation while its
-/// device-I/O gate is closed.
+/// Stops active reconciliation while the hardware's device-I/O gate is closed.
 #[must_use]
 pub fn spawn_with_hardware(
     hardware: HardwareContext,
     registry: ChannelRegistry,
 ) -> InventoryWatcher {
-    spawn_inner(Some(registry), hardware)
-}
-
-fn spawn_inner(registry: Option<ChannelRegistry>, hardware: HardwareContext) -> InventoryWatcher {
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let worker_tx = event_tx.clone();
     let (refresh_tx, refresh_rx) = mpsc::channel(1);
@@ -341,7 +314,7 @@ async fn run_watcher(
     events: mpsc::UnboundedSender<InventoryEvent>,
     refresh_requests: mpsc::Receiver<RefreshRequest>,
     rescans: mpsc::Receiver<()>,
-    registry: Option<ChannelRegistry>,
+    registry: ChannelRegistry,
     hardware: HardwareContext,
 ) {
     // The listener is attached to each inventory-owned channel before its
@@ -350,10 +323,10 @@ async fn run_watcher(
     let (event_notifier, mut hid_events) = openlogi_hid::inventory::events::event_channel();
     let backlight_events = hid_events.backlights();
     let lock_key_events = hid_events.take_lock_keys();
-    let mut enumerator = hardware.enumerator().with_event_notifier(event_notifier);
-    if let Some(registry) = registry {
-        enumerator = enumerator.with_registry(registry);
-    }
+    let enumerator = hardware
+        .enumerator()
+        .with_event_notifier(event_notifier)
+        .with_registry(registry);
     let hotplug = match hardware.watch_hotplug() {
         Ok(stream) => Some(stream),
         Err(error) => {
@@ -392,7 +365,6 @@ async fn run_watcher(
     }
 }
 
-/// Forward each lock-key change in the order the keyboards reported them.
 async fn forward_lock_keys(
     lock_keys: Option<mpsc::Receiver<LockKeyUpdate>>,
     events: mpsc::UnboundedSender<InventoryEvent>,
@@ -416,7 +388,7 @@ async fn forward_lock_keys(
             return;
         }
         debug!(
-            device_index = update.device_index,
+            device_index = update.device_index.get(),
             key = ?update.key,
             engaged = update.engaged,
             "lock key event forwarded"
@@ -438,7 +410,6 @@ async fn forward_backlights(
         }
         if events
             .send(InventoryEvent::BacklightChanged {
-                device_index: update.device_index,
                 current_level: update.current_level,
                 levels: update.levels,
                 visible: update.visible,
@@ -448,8 +419,8 @@ async fn forward_backlights(
             return;
         }
         debug!(
-            device_index = update.device_index,
-            current_level = update.current_level,
+            device_index = update.device_index.get(),
+            current_level = %update.current_level,
             "backlight event forwarded"
         );
     }
@@ -565,7 +536,7 @@ impl InventoryWorker {
                     inventories,
                     standalone,
                     open_failures,
-                    self.schedule.confirms_settings(trigger),
+                    self.schedule.refresh_kind(trigger),
                 );
                 let needs_repair = self.enumerator.retry_needed_last_tick()
                     || standalone_failed
@@ -577,7 +548,11 @@ impl InventoryWorker {
                     replaced,
                 )
             }
-            Err(error) => (self.state.classify(Err(error)), ScanOutcome::Failed, false),
+            Err(error) => (
+                self.state.enumeration_failed(&error),
+                ScanOutcome::Failed,
+                false,
+            ),
         };
         if !self.device_io.allows_io() {
             debug!(
@@ -632,6 +607,11 @@ impl InventoryWorker {
                 },
                 Some(source) = self.hid_events.recv() => {
                     break ReconcileTrigger::HidEvent(source);
+                }
+                () = self.enumerator.failed_wake_reported() => {
+                    // Replay the original reconnect intent with the same
+                    // settle delay and bounded settings confirmation.
+                    break ReconcileTrigger::HidEvent(HidppEventSource::WirelessDeviceStatus);
                 }
                 () = self.enumerator.dead_channel_reported() => {
                     break ReconcileTrigger::DeadChannel;
@@ -706,13 +686,11 @@ impl InventoryWorker {
 mod tests {
     use std::assert_matches;
 
-    use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice};
+    use openlogi_core::device::{DeviceKind, RawDeviceAddress, StandaloneDevice, UnitId};
     use openlogi_hid::{BackendError, InventoryError};
 
-    use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, WatchState};
+    use super::{INITIAL_FAILURE_LIMIT, InventoryEvent, InventoryRefreshKind, WatchState};
 
-    /// A transport-level enumerate failure — what the watcher's `Err` arm now
-    /// sees (a partial per-node read is replayed by the hid ledger as `Ok`).
     fn enumerate_failed() -> InventoryError {
         InventoryError::Hid(BackendError::Disconnected)
     }
@@ -720,11 +698,10 @@ mod tests {
     #[test]
     fn completed_enumeration_is_forwarded_even_when_empty() {
         let mut state = WatchState::default();
-        // A genuine "checked, nothing there" still propagates as a disconnect —
-        // the resilience must not swallow a real empty.
+        // The resilience must not swallow a real empty.
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { inventories, standalone, .. }) if inventories.is_empty() && standalone.is_empty()
+            state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { snapshot, .. } if snapshot.inventories.is_empty() && snapshot.standalone.is_empty()
         );
         assert!(state.succeeded);
     }
@@ -734,26 +711,31 @@ mod tests {
         let mut state = WatchState::default();
         // A good tick first, so there is a last-known-good set to preserve.
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { .. })
+            state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { .. }
         );
-        // Then transient enumerate failures emit nothing — the agent keeps the
-        // last snapshot instead of flapping to "No devices" (#218).
-        assert!(state.classify(Err(enumerate_failed())).is_none());
-        assert!(state.classify(Err(enumerate_failed())).is_none());
+        // The agent keeps the last snapshot instead of flapping to "No devices"
+        // (#218).
+        assert!(state.enumeration_failed(&enumerate_failed()).is_none());
+        assert!(state.enumeration_failed(&enumerate_failed()).is_none());
     }
 
     #[test]
     fn standalone_failure_keeps_raw_nodes_without_suppressing_the_snapshot() {
         let mut state = WatchState::default();
-        let _ = state.classify(Ok((vec![], vec![raw_light("serial:glow-1")])));
+        let _ = state.classify_parts(
+            vec![],
+            Ok(vec![raw_light("serial:glow-1")]),
+            false,
+            InventoryRefreshKind::Observed,
+        );
 
         assert_matches!(
-            state.classify_parts(vec![], Err(enumerate_failed()), false, false),
-            InventoryEvent::Snapshot { inventories, standalone, .. }
-                if inventories.is_empty()
-                    && standalone.len() == 1
-                    && standalone[0].online
+            state.classify_parts(vec![], Err(enumerate_failed()), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { snapshot, .. }
+                if snapshot.inventories.is_empty()
+                    && snapshot.standalone.len() == 1
+                    && snapshot.standalone[0].online
         );
     }
 
@@ -763,18 +745,16 @@ mod tests {
         // No snapshot has ever landed, so repeated failure must eventually stop
         // looking like "still scanning".
         for _ in 0..INITIAL_FAILURE_LIMIT - 1 {
-            assert!(state.classify(Err(enumerate_failed())).is_none());
+            assert!(state.enumeration_failed(&enumerate_failed()).is_none());
         }
         assert_matches!(
-            state.classify(Err(enumerate_failed())),
+            state.enumeration_failed(&enumerate_failed()),
             Some(InventoryEvent::Unavailable)
         );
-        // Reported once, not on every later failure.
-        assert!(state.classify(Err(enumerate_failed())).is_none());
-        // …and a later success recovers with a live snapshot.
+        assert!(state.enumeration_failed(&enumerate_failed()).is_none());
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { .. })
+            state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { .. }
         );
     }
 
@@ -790,7 +770,7 @@ mod tests {
             display_name: "Litra Glow".into(),
             manufacturer: Some("Logi".into()),
             serial_number: None,
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Light,
             online: true,
             capabilities: None,
@@ -804,28 +784,33 @@ mod tests {
     fn raw_node_omission_is_graced_and_recovers() {
         let mut state = WatchState::default();
         assert_matches!(
-            state.classify(Ok((vec![], vec![raw_light("id:node")]))) ,
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && standalone[0].online
+            state.classify_parts(vec![], Ok(vec![raw_light("id:node")]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { snapshot, .. } if snapshot.standalone.len() == 1 && snapshot.standalone[0].online
         );
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && !standalone[0].online
+            state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { snapshot, .. } if snapshot.standalone.len() == 1 && !snapshot.standalone[0].online
         );
         assert_matches!(
-            state.classify(Ok((vec![], vec![raw_light("id:node")]))) ,
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.len() == 1 && standalone[0].online
+            state.classify_parts(vec![], Ok(vec![raw_light("id:node")]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { snapshot, .. } if snapshot.standalone.len() == 1 && snapshot.standalone[0].online
         );
     }
 
     #[test]
     fn raw_node_is_removed_after_grace_is_exhausted() {
         let mut state = WatchState::default();
-        let _ = state.classify(Ok((vec![], vec![raw_light("id:node")])));
-        let _ = state.classify(Ok((vec![], vec![])));
-        let _ = state.classify(Ok((vec![], vec![])));
+        let _ = state.classify_parts(
+            vec![],
+            Ok(vec![raw_light("id:node")]),
+            false,
+            InventoryRefreshKind::Observed,
+        );
+        let _ = state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed);
+        let _ = state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed);
         assert_matches!(
-            state.classify(Ok((vec![], vec![]))),
-            Some(InventoryEvent::Snapshot { standalone, .. }) if standalone.is_empty()
+            state.classify_parts(vec![], Ok(vec![]), false, InventoryRefreshKind::Observed),
+            InventoryEvent::Snapshot { snapshot, .. } if snapshot.standalone.is_empty()
         );
     }
 
@@ -833,8 +818,8 @@ mod tests {
         use std::time::Duration;
 
         use openlogi_core::device::LockKey;
-        use openlogi_hid::device_io_channel;
         use openlogi_hid::inventory::events::LockKeyUpdate;
+        use openlogi_hid::{DeviceIndex, device_io_channel};
         use openlogi_ipc::LockKeyChange;
         use tokio::sync::mpsc;
 
@@ -844,7 +829,7 @@ mod tests {
 
         fn update(key: LockKey, engaged: bool) -> LockKeyUpdate {
             LockKeyUpdate {
-                device_index: 1,
+                device_index: DeviceIndex::new(1),
                 key,
                 engaged,
             }
@@ -857,9 +842,9 @@ mod tests {
             }
         }
 
-        /// Wait until the forwarder took every queued update. It checks the
-        /// device-I/O gate in the same poll that takes an update, and this
-        /// runtime runs one task at a time, so the update is settled too.
+        /// The forwarder checks the device-I/O gate in the same poll that takes
+        /// an update, and this runtime runs one task at a time, so a taken
+        /// update is settled too.
         async fn drained(updates: &mpsc::Sender<LockKeyUpdate>) {
             while updates.capacity() < QUEUE {
                 tokio::task::yield_now().await;
@@ -885,7 +870,6 @@ mod tests {
                 expected(LockKey::NumLock, false)
             );
 
-            // A key pressed while the host sleeps is not announced on wake.
             assert!(signal.suspend());
             updates.try_send(update(LockKey::ScrollLock, true)).unwrap();
             drained(&updates).await;
@@ -898,7 +882,6 @@ mod tests {
                 expected(LockKey::CapsLock, false)
             );
 
-            // The keyboards' queue closing ends the forwarding.
             drop(updates);
             tokio::time::timeout(Duration::from_secs(1), forwarding)
                 .await

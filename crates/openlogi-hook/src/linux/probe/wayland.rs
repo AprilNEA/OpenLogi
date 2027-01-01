@@ -1,30 +1,26 @@
-//! Flow's pointer and display queries on a Wayland session whose compositor
-//! offers the wlroots layer shell and xdg-output (niri, Sway, Hyprland, river,
-//! …).
+//! A Wayland client sees the cursor only over its own surfaces. On a compositor
+//! with the wlroots layer shell and xdg-output (KDE Plasma, sway, Hyprland, niri,
+//! river, …) this backend keeps a sensor on every armed edge: a transparent strip
+//! that tells where the cursor is while it is on one, and when it left them all.
 //!
-//! Wayland has no cursor position a client can read: it sees the pointer only
-//! over surfaces it owns. The probe keeps a transparent strip, a sensor, on
-//! every armed display edge, reports the cursor while it is on one
-//! and nothing elsewhere, and reports leaving them all through
-//! [`Probe::take_departure`]. No client places the cursor there, so
-//! [`Probe::warp`] always refuses, and the held modifier keys cannot be read.
-//! A sensor is an input surface, which seeing the cursor there needs: clicks
-//! and scrolling on its pixels reach no window while the edge is armed.
+//! - A sensor has to take input to see the cursor, so clicks and scrolling on its
+//!   pixels reach no window while the edge is armed.
+//! - No client can place the cursor or read the held keys.
 //!
-//! One thread owns the connection, and every query first drains what the
-//! compositor has sent, without waiting. The Flow pointer thread asks right
-//! after mouse motion, by which time the compositor has delivered the pointer
-//! arriving on or leaving a sensor. The display layout comes from xdg-output,
-//! in the compositor's logical coordinates: the space of [`DisplayBounds`].
+//! Reading the cursor takes in what the compositor has sent, without waiting for
+//! more. Flow's pointer thread reads after mouse motion, once the compositor has
+//! told that the cursor arrived on a sensor or left it.
 
 mod sensors;
 
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use openlogi_core::config::FlowEdge;
 use tracing::{debug, warn};
-use wayland_client::backend::{ObjectId, WaylandError};
+use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
@@ -34,8 +30,10 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
-use wayland_client::protocol::wl_surface::{self, WlSurface};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+};
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{self, ZwlrLayerShellV1};
@@ -43,29 +41,26 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, ZwlrLayerSurfaceV1,
 };
 
-use crate::linux::wayland::roundtrip;
+use crate::linux::wayland::{read_events, roundtrip};
 use crate::{
-    DesktopPoint, DisplayBounds, EdgeSide, ExposedEdge, KeyModifiers, PointerState, WarpError,
+    DesktopPoint, DisplayBounds, EdgeSegment, PointerProbe, PointerState, Sighting, WarpError,
 };
 
 use sensors::{Margins, Sensor, Tracker};
 
-/// How long the compositor gets to answer each of the probe's round trips.
+/// For each round trip.
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long a probe whose connection timed out waits before it connects again.
+/// Before a lost connection is opened again.
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 
-/// The layer-shell namespace of the sensors, as compositors' layer listings
-/// show them.
+/// What compositors show for the sensors in their layer listings.
 const NAMESPACE: &str = "openlogi-flow-edge";
 
-/// Bytes of one ARGB pixel of a sensor.
 const BYTES_PER_PIXEL: i32 = 4;
 
-/// One active display and what xdg-output has reported of it so far.
 struct Output {
-    /// Registry name of the display's `wl_output` global.
+    /// Its name in the registry.
     global: u32,
     wl: WlOutput,
     xdg: ZxdgOutputV1,
@@ -74,8 +69,8 @@ struct Output {
 }
 
 impl Output {
-    /// The display's bounds once xdg-output has reported both. A disabled
-    /// display reports a size of zero and has none.
+    /// `None` until xdg-output has reported both, and for a disabled display,
+    /// whose size is zero.
     fn bounds(&self) -> Option<DisplayBounds> {
         let (x, y) = self.position?;
         let (width, height) = self.size?;
@@ -88,30 +83,24 @@ impl Output {
     }
 }
 
-/// The shared memory behind a mapped sensor: a file of zero bytes, so that the
-/// sensor is fully transparent.
+/// The pixels of a sensor: a file of zero bytes, which are fully transparent.
 struct Mapped {
     _fd: OwnedFd,
     pool: WlShmPool,
     buffer: WlBuffer,
 }
 
-/// The protocol objects of one sensor. They all carry the sensor's index in
-/// [`State::sensors`] as their data.
 struct Surface {
     sensor: Sensor,
     wl: WlSurface,
     layer: ZwlrLayerSurfaceV1,
-    /// `None` until the compositor has configured the sensor.
+    /// `None` until the compositor has sized it.
     mapped: Option<Mapped>,
 }
 
-/// Dispatch state: the bound globals, the displays, the sensors and the
-/// cursor's whereabouts among them.
-///
-/// The globals and the layout are bound by `connect` before any sensor is
-/// built. `broken` is set by `break_off` alone, and once it is set a query
-/// reads `retry_at` alone, then returns.
+/// `connect` binds the globals before any sensor is built, so they are `None` only
+/// until then. Only `break_off` sets `retry_at`, and while it is set every call
+/// reads nothing else.
 #[derive(Default)]
 struct State {
     globals: Vec<(u32, String, u32)>,
@@ -122,24 +111,19 @@ struct State {
     seat: Option<WlSeat>,
     pointer: Option<WlPointer>,
     outputs: Vec<Output>,
-    armed: Vec<ExposedEdge>,
-    /// The displays the sensors were planned for, in the order the sensors'
-    /// `output` indices refer to.
+    armed: Vec<EdgeSegment>,
+    /// What the sensors were planned for. Their `output` is an index into it.
     layout: Vec<(WlOutput, DisplayBounds)>,
-    /// The displays the sensors were planned for.
-    planned: Vec<DisplayBounds>,
     sensors: Vec<Surface>,
     cursor: Tracker,
     sync_done: bool,
-    broken: bool,
-    /// Set when the compositor closed a sensor; the next query rebuilds them.
+    /// The compositor closed a sensor, so the next call builds them all again.
     stale: bool,
-    /// Set with `broken`: when the probe next tries to connect again.
+    /// The connection is lost until then.
     retry_at: Option<Instant>,
 }
 
 impl State {
-    /// Bind a `wl_output` global and ask xdg-output for its logical geometry.
     fn add_output(
         &mut self,
         registry: &WlRegistry,
@@ -147,7 +131,7 @@ impl State {
         version: u32,
         qh: &QueueHandle<Self>,
     ) {
-        // Initialization binds the other globals first and the displays after.
+        // `connect` binds the displays that exist by then once it has the manager.
         let Some(manager) = self.outputs_manager.clone() else {
             return;
         };
@@ -166,7 +150,6 @@ impl State {
         });
     }
 
-    /// Forget a display whose `wl_output` global went away.
     fn remove_output(&mut self, global: u32) {
         if let Some(index) = self
             .outputs
@@ -179,7 +162,6 @@ impl State {
         }
     }
 
-    /// The displays xdg-output has laid out, in `outputs` order.
     fn laid_out(&self) -> Vec<(WlOutput, DisplayBounds)> {
         self.outputs
             .iter()
@@ -187,16 +169,16 @@ impl State {
             .collect()
     }
 
-    /// Bring the sensors in line with the armed edges and the layout. Returns
-    /// whether it built any.
+    /// Returns whether it replaced the sensors.
     fn replan(&mut self, layout: Vec<(WlOutput, DisplayBounds)>, qh: &QueueHandle<Self>) -> bool {
         let rebuild = self.stale;
         self.stale = false;
         let displays: Vec<DisplayBounds> = layout.iter().map(|(_, bounds)| *bounds).collect();
+        let planned: Vec<DisplayBounds> = self.layout.iter().map(|(_, bounds)| *bounds).collect();
         let plan = sensors::plan(&self.armed, &displays);
         if !rebuild
             && sensors::covers(
-                &self.planned,
+                &planned,
                 self.sensors.iter().map(|surface| surface.sensor),
                 &displays,
                 &plan,
@@ -205,7 +187,6 @@ impl State {
             return false;
         }
         self.layout = layout;
-        self.planned = displays;
         for surface in self.sensors.drain(..) {
             self.cursor.forgot(surface.sensor);
             surface.layer.destroy();
@@ -221,26 +202,24 @@ impl State {
         true
     }
 
-    /// The compositor closed a sensor. The next query rebuilds the sensors;
-    /// meanwhile the closed one must not answer for the cursor.
-    fn closed(&mut self, index: usize) {
-        self.stale = true;
-        if let Some(surface) = self.sensors.get(index) {
+    /// A closed sensor must not answer for the cursor until it is built again.
+    fn closed(&mut self, layer: &ZwlrLayerSurfaceV1) {
+        if let Some(surface) = self.sensors.iter().find(|surface| surface.layer == *layer) {
+            self.stale = true;
             self.cursor.forgot(surface.sensor);
         }
     }
 
-    /// Note the edges to keep sensors on. `true` while the compositor answers,
-    /// so they can be planned now; `false` while it does not, in which case
-    /// connecting again plans whatever was asked for last.
-    fn arm(&mut self, edges: &[ExposedEdge]) -> bool {
+    /// Returns whether the sensors can be planned now. While the connection is
+    /// lost they cannot, and connecting again plans what was asked for last.
+    fn arm(&mut self, edges: &[EdgeSegment]) -> bool {
         self.armed = edges.to_vec();
-        !self.broken
+        self.retry_at.is_none()
     }
 
     fn create_sensor(&mut self, sensor: Sensor, qh: &QueueHandle<Self>) {
-        // Bound by `connect` and planned from this very layout: every arm
-        // is `Some`.
+        // All are `Some`: `connect` bound the globals, and the sensor was planned
+        // from this layout.
         let (Some((output, display)), Some(compositor), Some(shell)) = (
             self.layout.get(sensor.output),
             self.compositor.clone(),
@@ -248,25 +227,22 @@ impl State {
         ) else {
             return;
         };
-        let index = self.sensors.len();
-        let surface = compositor.create_surface(qh, index);
+        let surface = compositor.create_surface(qh, ());
         let layer = shell.get_layer_surface(
             &surface,
             Some(output),
             zwlr_layer_shell_v1::Layer::Overlay,
             NAMESPACE.into(),
             qh,
-            index,
+            (),
         );
-        // One pixel across, stretched along the display's side between the
-        // margins. On the bottom and right sides two: the second lies one
-        // pixel past the side, where a compositor parks a cursor pushed
-        // against the side of a display at a fractional scale.
+        // Zero stretches the strip along the side. Across it is one pixel, and two
+        // where it also reaches past the display (see `sensors::margins`).
         let (anchor, across, along) = match sensor.side {
-            EdgeSide::Top => (Anchor::Top | Anchor::Left | Anchor::Right, 1, 0),
-            EdgeSide::Bottom => (Anchor::Bottom | Anchor::Left | Anchor::Right, 2, 0),
-            EdgeSide::Left => (Anchor::Left | Anchor::Top | Anchor::Bottom, 0, 1),
-            EdgeSide::Right => (Anchor::Right | Anchor::Top | Anchor::Bottom, 0, 2),
+            FlowEdge::Top => (Anchor::Top | Anchor::Left | Anchor::Right, 1, 0),
+            FlowEdge::Bottom => (Anchor::Bottom | Anchor::Left | Anchor::Right, 2, 0),
+            FlowEdge::Left => (Anchor::Left | Anchor::Top | Anchor::Bottom, 0, 1),
+            FlowEdge::Right => (Anchor::Right | Anchor::Top | Anchor::Bottom, 0, 2),
         };
         let Margins {
             top,
@@ -288,30 +264,25 @@ impl State {
         });
     }
 
-    /// Map the sensor once the compositor has sized it.
     fn configure(
         &mut self,
-        index: usize,
+        layer: &ZwlrLayerSurfaceV1,
         serial: u32,
         width: u32,
         height: u32,
         qh: &QueueHandle<Self>,
     ) {
-        let mapped = if self
-            .sensors
-            .get(index)
-            .is_some_and(|surface| surface.mapped.is_none())
-        {
-            self.shm
-                .as_ref()
-                .and_then(|shm| map_sensor(shm, width, height, qh))
-        } else {
-            None
-        };
-        let Some(surface) = self.sensors.get_mut(index) else {
+        let (Some(surface), Some(shm)) = (
+            self.sensors
+                .iter_mut()
+                .find(|surface| surface.layer == *layer),
+            &self.shm,
+        ) else {
             return;
         };
-        if let Some(mapped) = mapped {
+        if surface.mapped.is_none()
+            && let Some(mapped) = map_sensor(shm, width, height, qh)
+        {
             surface.wl.attach(Some(&mapped.buffer), 0, 0);
             surface.mapped = Some(mapped);
         }
@@ -319,12 +290,13 @@ impl State {
         surface.wl.commit();
     }
 
-    /// The sensor behind a surface, if it is one.
+    /// `None` for a sensor built before the last plan: the compositor can still
+    /// tell of it after it was destroyed.
     fn sensor_of(&self, surface: &WlSurface) -> Option<Sensor> {
-        surface
-            .data::<usize>()
-            .and_then(|index| self.sensors.get(*index))
-            .map(|surface| surface.sensor)
+        self.sensors
+            .iter()
+            .find(|candidate| candidate.wl == *surface)
+            .map(|candidate| candidate.sensor)
     }
 }
 
@@ -409,10 +381,17 @@ impl Dispatch<WlSeat, ()> for State {
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(capabilities),
         } = event
-            && capabilities.contains(wl_seat::Capability::Pointer)
-            && state.pointer.is_none()
         {
-            state.pointer = Some(seat.get_pointer(qh, ()));
+            // The seat loses its pointer with its last mouse, as when Flow hands
+            // that one to a peer. The old object stays silent after that.
+            if !capabilities.contains(wl_seat::Capability::Pointer) {
+                if let Some(pointer) = state.pointer.take() {
+                    pointer.release();
+                }
+                state.cursor.reset();
+            } else if state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(qh, ()));
+            }
         }
     }
 }
@@ -461,12 +440,12 @@ impl Dispatch<WlPointer, ()> for State {
     }
 }
 
-impl Dispatch<ZwlrLayerSurfaceV1, usize> for State {
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &ZwlrLayerSurfaceV1,
+        layer: &ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
-        index: &usize,
+        (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -475,8 +454,8 @@ impl Dispatch<ZwlrLayerSurfaceV1, usize> for State {
                 serial,
                 width,
                 height,
-            } => state.configure(*index, serial, width, height, qh),
-            zwlr_layer_surface_v1::Event::Closed => state.closed(*index),
+            } => state.configure(layer, serial, width, height, qh),
+            zwlr_layer_surface_v1::Event::Closed => state.closed(layer),
             _ => {}
         }
     }
@@ -486,32 +465,19 @@ delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore WlBuffer);
-impl Dispatch<WlSurface, usize> for State {
-    fn event(
-        _: &mut Self,
-        _: &WlSurface,
-        _: wl_surface::Event,
-        _: &usize,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
-}
+delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ignore WlOutput);
 delegate_noop!(State: ZxdgOutputManagerV1);
 delegate_noop!(State: ZwlrLayerShellV1);
 
-/// The cursor's coordinate along the edge of `sensor`, from its surface-local
-/// coordinates.
 fn along(sensor: Sensor, x: f64, y: f64) -> f64 {
     match sensor.side {
-        EdgeSide::Top | EdgeSide::Bottom => x,
-        EdgeSide::Left | EdgeSide::Right => y,
+        FlowEdge::Top | FlowEdge::Bottom => x,
+        FlowEdge::Left | FlowEdge::Right => y,
     }
 }
 
-/// Bind the global of type `I` at the newest version both sides speak. `None`
-/// when the compositor does not offer it.
+/// `None` when the compositor does not offer the interface.
 fn bind<I, D>(
     registry: &WlRegistry,
     globals: &[(u32, String, u32)],
@@ -533,7 +499,6 @@ where
     Some(registry.bind::<I, _, D>(name, version.min(interface.version).max(1), qh, ()))
 }
 
-/// An anonymous file of `size` zero bytes, for the pixels of a sensor.
 fn zeroed_file(size: i32) -> std::io::Result<OwnedFd> {
     // SAFETY: `memfd_create` reads the NUL-terminated name it is given and
     // returns a new descriptor or -1. It keeps no pointer.
@@ -550,7 +515,6 @@ fn zeroed_file(size: i32) -> std::io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// The transparent pixels for a sensor of the size the compositor configured.
 fn map_sensor(shm: &WlShm, width: u32, height: u32, qh: &QueueHandle<State>) -> Option<Mapped> {
     let width = i32::try_from(width).ok()?;
     let height = i32::try_from(height).ok()?;
@@ -568,24 +532,23 @@ fn map_sensor(shm: &WlShm, width: u32, height: u32, qh: &QueueHandle<State>) -> 
     })
 }
 
-/// The Wayland probe: one connection, owned by the probe thread.
-pub(crate) struct Probe {
+pub(super) struct Probe {
+    wake: Arc<dyn Fn() + Send + Sync>,
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
 }
 
 impl Probe {
-    /// Bind the session's Wayland connection. `None` when there is none, when
-    /// it does not answer, or when the compositor offers no layer shell,
-    /// xdg-output or pointer.
-    #[must_use]
-    pub(crate) fn connect() -> Option<Self> {
+    /// `None` when the compositor does not answer, or lacks the layer shell or
+    /// xdg-output, as GNOME does.
+    pub(super) fn connect(wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
         let conn = Connection::connect_to_env()
             .map_err(|error| debug!(%error, "Flow pointer probe cannot reach Wayland"))
             .ok()?;
         let queue = conn.new_event_queue();
         let mut probe = Self {
+            wake,
             conn,
             queue,
             state: State::default(),
@@ -617,70 +580,18 @@ impl Probe {
             debug!("Flow pointer probe: the compositor stopped answering");
             return None;
         }
-        if probe.state.pointer.is_none() {
-            debug!("Flow pointer probe: the seat has no pointer");
-            return None;
-        }
         Some(probe)
     }
 
-    /// Where the cursor is while it is on a sensor, and nothing elsewhere.
-    pub(crate) fn state(&mut self) -> Option<PointerState> {
-        self.drain();
-        Some(PointerState {
-            position: self.state.cursor.position()?,
-            modifiers: KeyModifiers::default(),
-        })
-    }
-
-    /// The bounds of the displays xdg-output has laid out.
-    pub(crate) fn displays(&mut self) -> Vec<DisplayBounds> {
-        self.drain();
-        if self.state.broken {
-            return Vec::new();
-        }
-        let laid_out = self.state.laid_out();
-        let bounds: Vec<DisplayBounds> = laid_out.iter().map(|(_, bounds)| *bounds).collect();
-        if bounds
-            .iter()
-            .ne(self.state.layout.iter().map(|(_, bounds)| bounds))
-        {
-            self.replan(laid_out);
-        }
-        bounds
-    }
-
-    /// Keep a sensor on every one of these edges. Asked for while the
-    /// compositor is not answering, they are kept for when it answers again.
-    pub(crate) fn set_armed_edges(&mut self, edges: &[ExposedEdge]) {
-        self.drain();
-        if self.state.arm(edges) {
-            self.replan(self.state.laid_out());
-        }
-    }
-
-    /// Take the notice that the cursor left every sensor since the last call.
-    pub(crate) fn take_departure(&mut self) -> bool {
-        self.drain();
-        self.state.cursor.take_departure()
-    }
-
-    /// A Wayland client cannot place the cursor.
-    #[expect(clippy::unused_self, reason = "every probe answers the same queries")]
-    pub(crate) fn warp(&mut self, _: DesktopPoint) -> Result<(), WarpError> {
-        Err(WarpError::Immovable)
-    }
-
-    /// Apply `layout` to the sensors, and give the compositor time to size
-    /// the sensors built.
     fn replan(&mut self, layout: Vec<(WlOutput, DisplayBounds)>) {
         let qh = self.queue.handle();
-        if self.state.replan(layout, &qh) && !self.state.sensors.is_empty() && !self.sync() {
-            self.break_off("the compositor stopped answering");
+        if self.state.replan(layout, &qh) {
+            self.sync_or_break_off();
         }
     }
 
-    /// Wait for the compositor to answer everything sent so far.
+    /// Also sends what its events asked for: a sensor shows only once its pixels
+    /// are sent, and the next query may be the one for a cursor already there.
     fn sync(&mut self) -> bool {
         self.state.sync_done = false;
         roundtrip(
@@ -689,69 +600,68 @@ impl Probe {
             &mut self.state,
             Instant::now() + INIT_TIMEOUT,
             |state| state.sync_done,
-        )
+        ) && self.queue.flush().is_ok()
     }
 
-    /// Handle what the compositor has sent, without waiting for more.
+    fn sync_or_break_off(&mut self) -> bool {
+        let answered = self.sync();
+        if !answered {
+            self.break_off("the compositor stopped answering");
+        }
+        answered
+    }
+
+    /// A display plugged in since the last call is bound in the first round trip
+    /// and tells where it is in the second.
+    fn sync_displays(&mut self) -> bool {
+        self.sync_or_break_off()
+            && (self
+                .state
+                .outputs
+                .iter()
+                .all(|output| output.size.is_some())
+                || self.sync_or_break_off())
+    }
+
+    /// Takes in what the compositor has sent, without waiting for more, and sends
+    /// what that asks for.
+    fn receive(&mut self) -> Result<(), DispatchError> {
+        self.queue.dispatch_pending(&mut self.state)?;
+        if let Some(guard) = self.queue.prepare_read() {
+            read_events(guard)?;
+            self.queue.dispatch_pending(&mut self.state)?;
+        }
+        Ok(self.queue.flush()?)
+    }
+
     fn drain(&mut self) {
-        if self.state.broken {
-            if self.state.retry_at.is_some_and(|at| at <= Instant::now()) {
+        if let Some(retry_at) = self.state.retry_at {
+            if retry_at <= Instant::now() {
                 self.connect_again();
             }
             return;
         }
-        if let Err(error) = self.queue.flush() {
+        if let Err(error) = self.receive() {
             self.break_off(error);
-            return;
-        }
-        if let Err(error) = self.queue.dispatch_pending(&mut self.state) {
-            self.break_off(error);
-            return;
-        }
-        if let Some(guard) = self.queue.prepare_read() {
-            match guard.read() {
-                // The socket is non-blocking: nothing to read is no failure.
-                // The next query looks again.
-                Err(error) => {
-                    let nothing_to_read = matches!(
-                        &error,
-                        WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock
-                    );
-                    if !nothing_to_read {
-                        self.break_off(error);
-                    }
-                }
-                Ok(_) => {
-                    if let Err(error) = self.queue.dispatch_pending(&mut self.state) {
-                        self.break_off(error);
-                    }
-                }
-            }
-        }
-        if self.state.stale && !self.state.broken {
+        } else if self.state.stale {
             self.replan(self.state.laid_out());
         }
     }
 
-    /// Give up on the connection until the next `RETRY_DELAY` has passed.
     fn break_off(&mut self, error: impl std::fmt::Display) {
-        if !self.state.broken {
-            warn!(
-                %error,
-                "Flow lost its Wayland connection; edge handoff is off until it answers again"
-            );
-        }
-        self.state.broken = true;
+        warn!(
+            %error,
+            "Flow lost its Wayland connection; edge handoff is off until it answers again"
+        );
         self.state.cursor.reset();
         self.state.retry_at = Some(Instant::now() + RETRY_DELAY);
     }
 
-    /// Connect again after the compositor stopped answering. The armed edges
-    /// survive, and the first query rebuilds their sensors. Until the
-    /// compositor answers, the next query waits another `RETRY_DELAY`.
+    /// The armed edges outlive the connection, and the next call builds their
+    /// sensors on the new one.
     fn connect_again(&mut self) {
         let armed = mem::take(&mut self.state.armed);
-        if let Some(mut probe) = Self::connect() {
+        if let Some(mut probe) = Self::connect(Arc::clone(&self.wake)) {
             probe.state.armed = armed;
             probe.state.stale = true;
             *self = probe;
@@ -762,24 +672,73 @@ impl Probe {
     }
 }
 
+impl PointerProbe for Probe {
+    fn displays(&mut self) -> Vec<DisplayBounds> {
+        self.drain();
+        if self.state.retry_at.is_none() && self.sync_displays() {
+            self.replan(self.state.laid_out());
+        }
+        if self.state.retry_at.is_some() {
+            return Vec::new();
+        }
+        self.state
+            .layout
+            .iter()
+            .map(|(_, bounds)| *bounds)
+            .collect()
+    }
+
+    fn arm(&mut self, edges: &[EdgeSegment]) {
+        self.drain();
+        if self.state.arm(edges) {
+            self.replan(self.state.laid_out());
+        }
+    }
+
+    fn observe(&mut self) -> Option<Sighting> {
+        self.drain();
+        if self.state.retry_at.is_some() {
+            return None;
+        }
+        // A new sensor or mouse makes the compositor tell which sensor the cursor
+        // is on, so after its next answer a cursor still lost is on none.
+        if self.state.cursor.is_lost() && self.state.pointer.is_some() {
+            if !self.sync_or_break_off() {
+                return None;
+            }
+            if self.state.cursor.searched() {
+                return Some(Sighting::OffEdges);
+            }
+        }
+        if self.state.cursor.take_departure() {
+            if self.state.cursor.sensor().is_some() {
+                // It is back already, which is the next thing to tell.
+                (self.wake)();
+            }
+            return Some(Sighting::OffEdges);
+        }
+        Some(Sighting::At(PointerState {
+            position: self.state.cursor.position()?,
+            modifiers: None,
+        }))
+    }
+
+    fn warp(&mut self, _: DesktopPoint) -> Result<(), WarpError> {
+        Err(WarpError::Unsupported)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use openlogi_core::config::FlowEdge;
+
     use super::State;
-    use crate::{EdgeSide, ExposedEdge};
+    use crate::EdgeSegment;
 
-    const LEFT: ExposedEdge = ExposedEdge {
-        side: EdgeSide::Left,
-        coordinate: 0.0,
-        start: 0.0,
-        end: 100.0,
-    };
-
-    const BOTTOM: ExposedEdge = ExposedEdge {
-        side: EdgeSide::Bottom,
-        coordinate: 100.0,
-        start: 0.0,
-        end: 100.0,
-    };
+    const LEFT: EdgeSegment = EdgeSegment::new(FlowEdge::Left, 0.0, 0.0, 100.0);
+    const BOTTOM: EdgeSegment = EdgeSegment::new(FlowEdge::Bottom, 100.0, 0.0, 100.0);
 
     /// A peer that pairs while the compositor is not answering gets its edge:
     /// the request replaces the older one instead of being dropped.
@@ -788,7 +747,7 @@ mod tests {
         let mut state = State::default();
         assert!(state.arm(&[LEFT]), "the compositor answers");
 
-        state.broken = true;
+        state.retry_at = Some(Instant::now());
         assert!(!state.arm(&[BOTTOM]), "nothing can be planned now");
         assert_eq!(
             state.armed,

@@ -7,6 +7,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use openlogi_core::app::ProcessId;
 use x11rb::connection::Connection as _;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
@@ -29,7 +30,6 @@ struct Atoms {
 }
 
 impl Atoms {
-    /// Pipeline all five EWMH atom lookups in a single X11 round trip.
     fn intern(conn: &RustConnection) -> Option<Self> {
         let client_list_stacking = conn.intern_atom(false, b"_NET_CLIENT_LIST_STACKING").ok()?;
         let window_type_desktop = conn
@@ -63,7 +63,6 @@ impl X11Session {
     }
 }
 
-/// Persistent X11 connection reused across pointer-context and focus queries.
 static SESSION: Mutex<Option<X11Session>> = Mutex::new(None);
 
 /// Distinguish a broken X11 transport (needs reconnect) from a missing
@@ -104,7 +103,7 @@ fn reply_or_connection_error<T>(result: Result<T, ReplyError>) -> Result<Option<
 
 fn target_from_pid(window: Window, pid_values: Option<Vec<u32>>) -> Option<PointerTarget> {
     let pid = *pid_values?.first()?;
-    let process_id = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    let process_id = ProcessId::new(pid)?;
     Some(PointerTarget::Window {
         process_id,
         window_id: u64::from(window),
@@ -115,11 +114,10 @@ pub(crate) fn pointer_context() -> Option<PointerContext> {
     with_session(|session| context_on_session(&session.conn, session.root, session.atoms))?
 }
 
-/// Resolve the topmost client window in `clients` (ordered bottom-to-top, as
-/// `_NET_CLIENT_LIST_STACKING` returns) whose ancestor directly under `root` is
-/// `pointer_child`. Uses wavefront-pipelined `query_tree` batches so reparented
-/// windows resolve in O(frame depth) X11 round trips instead of O(windows × depth),
-/// while never accepting a lower match before higher clients finish walking.
+/// `clients` is ordered bottom-to-top, as `_NET_CLIENT_LIST_STACKING` returns.
+/// Uses wavefront-pipelined `query_tree` batches so reparented windows resolve
+/// in O(frame depth) X11 round trips instead of O(windows × depth), while never
+/// accepting a lower match before higher clients finish walking.
 fn find_client_under_root_child(
     conn: &RustConnection,
     root: Window,
@@ -196,7 +194,6 @@ fn context_on_session(
     root: Window,
     atoms: Atoms,
 ) -> Result<Option<PointerContext>, QueryError> {
-    // Pipeline `query_pointer` and `_NET_CLIENT_LIST_STACKING` into one RTT.
     let pointer_cookie = conn
         .query_pointer(root)
         .map_err(|_| QueryError::Connection)?;
@@ -237,7 +234,6 @@ fn context_on_session(
         return Ok(None);
     };
 
-    // Pipeline `_NET_WM_WINDOW_TYPE` and `_NET_WM_PID` for the matched client.
     let types_cookie = conn
         .get_property(
             false,
@@ -270,7 +266,7 @@ fn context_on_session(
         return Ok(None);
     };
     Ok(Some(PointerContext {
-        app: Some(ForegroundApp::unnamed(app_id)),
+        app: Some(ForegroundApp::unnamed(app_id.into())),
         target,
     }))
 }
@@ -463,7 +459,7 @@ mod tests {
             .check()
             .unwrap();
         let expected = PointerTarget::Window {
-            process_id: 731,
+            process_id: openlogi_core::app::ProcessId::new(731).unwrap(),
             window_id: u64::from(client),
         };
         // Pointer is on the frame titlebar, outside the client content.
@@ -534,7 +530,7 @@ mod tests {
         assert_eq!(
             focused_target(conn, root),
             Some(PointerTarget::Window {
-                process_id: 731,
+                process_id: ProcessId::new(731).unwrap(),
                 window_id: u64::from(other)
             })
         );

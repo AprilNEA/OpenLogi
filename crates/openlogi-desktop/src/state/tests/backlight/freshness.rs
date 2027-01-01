@@ -1,11 +1,9 @@
-//! Revisions delivered by the agent after another client changes the keyboard.
-
 use super::*;
 
 fn dark() -> BacklightState {
     BacklightState {
         enabled: false,
-        current_level: 0,
+        current_level: 0.into(),
         ..lit()
     }
 }
@@ -147,7 +145,7 @@ fn revision_during_local_writes_reconciles_after_the_last_reply(cx: &mut gpui::T
 fn another_keyboard_revision_does_not_refresh_the_selected_keyboard(cx: &mut gpui::TestAppContext) {
     let (state, mut receiver) = keyboard_state(true);
     installed_and_read(cx, &mut receiver, state, lit());
-    let mut other = direct_inventory([1, 2, 3, 4]);
+    let mut other = direct_inventory([1, 2, 3, 4].into());
     other.receiver.product_id = 0xb369;
     snapshot(cx, vec![keyboard_inventory(true), other.clone()]);
     let _ = drain(&mut receiver);

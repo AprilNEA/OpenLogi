@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hidpp::channel::RawHidChannel;
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::{HidCassette, ReportSupport, RequestMatch, format_hex};
 use tokio::sync::mpsc;
 
@@ -247,7 +248,8 @@ impl ReplayCompletion {
             && self.unconsumed_required.is_empty()
     }
 
-    /// Fail with the remaining required request keys when replay is incomplete.
+    /// Fail with the first slot-state error or unmatched request, else with the
+    /// remaining required request keys.
     pub fn require_complete(&self) -> Result<(), ReplayError> {
         if let Some(error) = self.slot_state_errors.first() {
             return Err(error.clone());
@@ -295,9 +297,7 @@ impl ReplayChannelHandle {
         }
     }
 
-    /// Hold the next matching response on this channel lifetime. This uses
-    /// the same response barrier as [`super::ReplayBackend`], including on
-    /// dynamic scripted channels that have no cassette topology.
+    /// Hold the next matching response on this channel lifetime.
     #[must_use]
     pub fn hold_next_response(
         &self,
@@ -307,9 +307,8 @@ impl ReplayChannelHandle {
         self.response_gates.hold(request_match, request)
     }
 
-    /// Hold the completion of the next matching raw write after the transport
-    /// accepts its report. This models a native write that keeps running after
-    /// a caller drops its Rust future.
+    /// Models a native write that keeps running after a caller drops its Rust
+    /// future.
     #[must_use]
     pub fn hold_next_write_completion(
         &self,
@@ -359,7 +358,6 @@ impl ReplayChannelHandle {
     }
 }
 
-/// Shared cassette state and transport metadata for one channel lifetime.
 pub(super) struct ReplayChannelParts {
     pub(super) vendor_id: u16,
     pub(super) product_id: u16,
@@ -391,8 +389,7 @@ impl ReplayRawHidChannel {
     /// Build one connected raw channel over `cassette`.
     pub fn new(
         cassette: HidCassette,
-        vendor_id: u16,
-        product_id: u16,
+        usb: UsbId,
     ) -> Result<(Self, ReplayChannelHandle), ReplayError> {
         let report_support = cassette.report_support;
         let cassette = CassetteState::new(cassette)?;
@@ -401,8 +398,8 @@ impl ReplayRawHidChannel {
         let response_gates = Arc::new(ResponseGates::default());
         let write_completion_gates = Arc::new(WriteCompletionGates::default());
         let channel = Self::from_parts(ReplayChannelParts {
-            vendor_id,
-            product_id,
+            vendor_id: usb.vendor,
+            product_id: usb.product,
             report_support,
             cassette: Arc::clone(&cassette),
             written: Arc::clone(&written),
@@ -475,7 +472,7 @@ impl ReplayRawHidChannel {
     }
 
     /// Present a scripted receiver's product id to HID++ receiver detection.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn presenting_as(mut self, product_id: u16) -> Self {
         self.product_id = product_id;
         self
@@ -571,11 +568,12 @@ impl RawHidChannel for ReplayRawHidChannel {
         self.connected.load(Ordering::SeqCst)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((
-            self.report_support.supports_short_reports(),
-            self.report_support.supports_long_reports(),
-        ))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(match self.report_support {
+            ReportSupport::ShortAndLong => HidppReportSupport::ShortAndLong,
+            ReportSupport::LongOnly => HidppReportSupport::Long,
+        })
     }
 
     async fn get_report_descriptor(

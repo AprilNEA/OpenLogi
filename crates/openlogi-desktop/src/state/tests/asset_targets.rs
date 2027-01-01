@@ -1,21 +1,19 @@
-//! Which devices the asset sync targets.
-
 use super::*;
+use openlogi_core::device::UnitId;
 
 #[test]
 fn known_offline_device_is_an_asset_sync_target() {
     let model = DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [0xb034, 0, 0],
         extended_model_id: 2,
     };
-    let mut config = Config::ephemeral();
-    config.set_device_identity(
-        "2b034",
-        DeviceIdentity {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("2b034"), |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "MX Anywhere 3S".to_string(),
             kind: DeviceKind::Mouse,
             capabilities: Capabilities::presumed_from_kind(DeviceKind::Mouse),
@@ -24,8 +22,8 @@ fn known_offline_device_is_an_asset_sync_target() {
             codename: Some("MX Anywhere 3S".to_string()),
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
 

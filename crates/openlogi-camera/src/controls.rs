@@ -1,5 +1,4 @@
-//! Platform-independent control vocabulary shared by every UVC backend
-//! (IOKit on macOS, DirectShow on Windows, stubs elsewhere).
+use std::str::FromStr;
 
 use thiserror::Error;
 
@@ -24,7 +23,7 @@ pub enum CameraControl {
 }
 
 impl CameraControl {
-    /// Every control, in the order the UI lists them (lens first, then image).
+    /// In the order the UI lists them (lens first, then image).
     pub const ALL: [Self; 15] = [
         Self::Zoom,
         Self::Pan,
@@ -43,7 +42,7 @@ impl CameraControl {
         Self::Tint,
     ];
 
-    /// Stable snake_case identifier used for config persistence and the CLI.
+    /// Stable identifier used for config persistence and the CLI.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -76,12 +75,10 @@ impl CameraControl {
         }
     }
 
-    /// Whether a batch that applies `autos` hands this control over to its
-    /// auto mode, so the batch must not write the control's manual value.
-    ///
-    /// The camera rejects a manual write to a control its auto mode owns. A
-    /// batch that switches the auto on *and* carries the gated value — a reset
-    /// to defaults, or a profile that engages every auto mode — would fail on
+    /// When `true`, the batch that applies `autos` must not write this control's
+    /// manual value: the camera rejects a manual write to a control its auto mode
+    /// owns. A batch that switches the auto on *and* carries the gated value — a
+    /// reset to defaults, or a profile that engages every auto mode — would fail on
     /// that value, and the caller would discard the whole batch. The toggle
     /// expresses the intent; the manual value is redundant. Switching the auto
     /// *off* is exactly when the value must be written, so that stays writable.
@@ -89,6 +86,17 @@ impl CameraControl {
     pub fn handed_to_auto(self, autos: &[(AutoToggle, bool)]) -> bool {
         self.auto_toggle()
             .is_some_and(|gate| autos.contains(&(gate, true)))
+    }
+}
+
+impl FromStr for CameraControl {
+    type Err = ControlError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|control| control.name().eq_ignore_ascii_case(name))
+            .ok_or(ControlError::Unsupported)
     }
 }
 
@@ -105,7 +113,7 @@ impl AutoToggle {
     /// Every toggle, matching [`CameraControl::auto_toggle`] pairs.
     pub const ALL: [Self; 3] = [Self::Focus, Self::Exposure, Self::WhiteBalance];
 
-    /// Stable snake_case identifier used for config persistence and the CLI.
+    /// Stable identifier used for config persistence and the CLI.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -116,6 +124,17 @@ impl AutoToggle {
     }
 }
 
+impl FromStr for AutoToggle {
+    type Err = ControlError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|toggle| toggle.name().eq_ignore_ascii_case(name))
+            .ok_or(ControlError::Unsupported)
+    }
+}
+
 /// One auto toggle's live and default state, read from the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutoState {
@@ -123,8 +142,7 @@ pub struct AutoState {
     pub default: bool,
 }
 
-/// Everything the controls UI needs, read in a single device-open: each
-/// supported control's range and each supported auto toggle's state.
+/// Read in a single device-open.
 #[derive(Debug, Clone, Default)]
 pub struct CameraState {
     pub controls: Vec<(CameraControl, ControlRange)>,
@@ -134,8 +152,8 @@ pub struct CameraState {
 /// The device's reported range and current value for a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlRange {
-    pub min: i32,
-    pub max: i32,
+    min: i32,
+    max: i32,
     pub default: i32,
     pub current: i32,
     /// Bit `n` is set when discrete value `n` is supported. `None` means every
@@ -144,6 +162,37 @@ pub struct ControlRange {
 }
 
 impl ControlRange {
+    /// Sort the driver's bounds without changing its default, current value,
+    /// or supported discrete values.
+    #[must_use]
+    pub fn new(
+        bounds: std::ops::RangeInclusive<i32>,
+        default: i32,
+        current: i32,
+        value_mask: Option<u32>,
+    ) -> Self {
+        let (first, last) = bounds.into_inner();
+        Self {
+            min: first.min(last),
+            max: first.max(last),
+            default,
+            current,
+            value_mask,
+        }
+    }
+
+    /// The lower bound, including when the driver reported reversed bounds.
+    #[must_use]
+    pub const fn min(self) -> i32 {
+        self.min
+    }
+
+    /// The upper bound, including when the driver reported reversed bounds.
+    #[must_use]
+    pub const fn max(self) -> i32 {
+        self.max
+    }
+
     /// Whether the device reports `value` as supported.
     #[must_use]
     pub fn supports(self, value: i32) -> bool {
@@ -159,19 +208,61 @@ impl ControlRange {
     }
 }
 
+/// Why a UVC control operation failed.
+#[derive(Debug, Clone, Error)]
+pub enum ControlError {
+    /// Also when the camera exposes no controllable unit.
+    #[error("no matching UVC device")]
+    NotFound,
+    /// The camera's unique id didn't resolve to a USB location and more than one
+    /// Logitech camera is attached, so a write could hit the wrong device. Fails
+    /// closed instead of guessing.
+    #[error("camera could not be uniquely identified")]
+    Ambiguous,
+    /// Also when the platform has no UVC control backend at all.
+    #[error("camera does not support that control")]
+    Unsupported,
+    /// A platform API call failed (open, bind, or the control transfer).
+    #[error("platform error: {0}")]
+    Io(String),
+}
+
+/// Attempt every planned write, retaining the first failure.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+pub(crate) fn run_batch(
+    writes: impl IntoIterator<Item = Result<(), ControlError>>,
+) -> Option<ControlError> {
+    let mut first_error = None;
+    for result in writes {
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AutoToggle, CameraControl, ControlRange};
 
     #[test]
+    fn a_batch_attempts_every_write_and_reports_the_first_failure() {
+        let mut attempted = Vec::new();
+        let error = super::run_batch((0..3).map(|index| {
+            attempted.push(index);
+            match index {
+                0 => Err(super::ControlError::Unsupported),
+                1 => Ok(()),
+                _ => Err(super::ControlError::NotFound),
+            }
+        }));
+        assert_eq!(attempted, [0, 1, 2]);
+        assert!(matches!(error, Some(super::ControlError::Unsupported)));
+    }
+
+    #[test]
     fn discrete_range_rejects_missing_values() {
-        let range = ControlRange {
-            min: 0,
-            max: 3,
-            default: 1,
-            current: 1,
-            value_mask: Some((1 << 1) | (1 << 3)),
-        };
+        let range = ControlRange::new(0..=3, 1, 1, Some((1 << 1) | (1 << 3)));
 
         assert!(range.supports(1));
         assert!(!range.supports(2));
@@ -179,19 +270,30 @@ mod tests {
     }
 
     #[test]
+    fn reversed_driver_bounds_accept_the_same_values() {
+        for (first, last) in [(21, -7), (-7, 21)] {
+            let range = ControlRange::new(first..=last, 4, 9, None);
+            assert_eq!((range.min(), range.max()), (-7, 21));
+            assert_eq!((range.default, range.current), (4, 9));
+            for value in [-7, 3, 21] {
+                assert!(range.supports(value), "{value} is within the driver bounds");
+            }
+            for value in [-8, 22] {
+                assert!(!range.supports(value));
+            }
+        }
+    }
+
+    #[test]
     fn a_control_handed_to_auto_is_skipped() {
         let autos = [(AutoToggle::Exposure, true)];
-        // Exposure is gated by the toggle being switched on...
         assert!(CameraControl::Exposure.handed_to_auto(&autos));
-        // ...while ungated controls, and controls gated by a *different*
-        // toggle, still apply.
         assert!(!CameraControl::Zoom.handed_to_auto(&autos));
         assert!(!CameraControl::Focus.handed_to_auto(&autos));
     }
 
     #[test]
     fn a_control_taken_off_auto_still_applies() {
-        // Switching auto *off* is exactly when the manual value must be written.
         let autos = [(AutoToggle::Focus, false)];
         assert!(!CameraControl::Focus.handed_to_auto(&autos));
     }
@@ -215,24 +317,4 @@ mod tests {
             assert_eq!(control.handed_to_auto(&autos), gated, "{control:?}");
         }
     }
-}
-
-/// Why a UVC control operation failed.
-#[derive(Debug, Clone, Error)]
-pub enum ControlError {
-    /// No matching camera device (or it exposes no controllable unit).
-    #[error("no matching UVC device")]
-    NotFound,
-    /// The selected camera can't be uniquely identified: its unique id didn't
-    /// resolve to a USB location and more than one Logitech camera is attached,
-    /// so a write could hit the wrong device. Fails closed instead of guessing.
-    #[error("camera could not be uniquely identified")]
-    Ambiguous,
-    /// The camera rejected or didn't support the control — or the platform
-    /// has no UVC control backend at all.
-    #[error("camera does not support that control")]
-    Unsupported,
-    /// A platform API call failed (open, bind, or the control transfer).
-    #[error("platform error: {0}")]
-    Io(String),
 }

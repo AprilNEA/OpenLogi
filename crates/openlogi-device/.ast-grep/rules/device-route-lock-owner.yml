@@ -1,0 +1,13 @@
+id: device-route-lock-owner
+language: rust
+severity: error
+message: Use openlogi_device::RouteLocks for per-route mutex registries; channel/route.rs owns lock lookup and recovery.
+files:
+  - crates/openlogi-device/src/**/*.rs
+  - crates/openlogi-hid/src/**/*.rs
+ignores:
+  - crates/openlogi-device/src/channel/route.rs
+rule:
+  all:
+    - kind: generic_type
+    - regex: '^HashMap<(String|DeviceRoute), (Arc<.*Mutex<\(\)>>|RouteLock)>$'

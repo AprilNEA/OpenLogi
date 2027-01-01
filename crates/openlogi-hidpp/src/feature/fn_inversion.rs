@@ -55,13 +55,12 @@ pub struct FnInversionInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x40a3, version = 0)]
 pub struct FnInversionMultiHostFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl FnInversionMultiHostFeature {
-    /// Whether an unsolicited `message` on this feature's index announces a
-    /// Fn-inversion change, such as the user toggling Fn lock with Fn+Esc.
+    /// Announces a Fn-inversion change, such as the user toggling Fn lock with
+    /// Fn+Esc.
     ///
     /// Reverse-engineered, not from the spec: Logi Options+ 2.8
     /// (`Feature40A3FnInversion::onFeatureReport`) decodes every unsolicited
@@ -74,8 +73,6 @@ impl FnInversionMultiHostFeature {
         matches!(message, v20::Message::Long(..))
     }
 
-    /// Retrieves global Fn inversion for `host`.
-    ///
     /// The four-field reply does not fit a short report, so a short reply is
     /// refused rather than zero-filled into a capability byte of 0.
     pub async fn get_global_fn_inversion(
@@ -89,8 +86,6 @@ impl FnInversionMultiHostFeature {
         FnInversionInfo::from_payload(payload)
     }
 
-    /// Sets global Fn inversion for `host`.
-    ///
     /// The setting is stored by the device for the selected host slot. Like
     /// [`Self::get_global_fn_inversion`], a short reply is refused.
     pub async fn set_global_fn_inversion(
@@ -156,13 +151,12 @@ impl GlobalFnInversion {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x40a2, version = 0)]
 pub struct FnInversionWithDefaultStateFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl FnInversionWithDefaultStateFeature {
-    /// Whether an unsolicited report with `function_id` announces a
-    /// Fn-inversion change, such as the user toggling Fn lock with Fn+Esc.
+    /// Announces a Fn-inversion change, such as the user toggling Fn lock with
+    /// Fn+Esc.
     ///
     /// Reverse-engineered, not from the spec: Logi Options+ 2.8
     /// (`Feature40A2FnInversion::onUnexpectedResponse`) turns an unsolicited
@@ -204,13 +198,10 @@ impl FnInversionWithDefaultStateFeature {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x40a0, version = 0)]
 pub struct FnInversionFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl FnInversionFeature {
-    /// Retrieves the global Fn inversion state.
-    ///
     /// Only the low nibble of byte 0 is the state; Options+ masks off the
     /// rest the same way. A low nibble other than 0 or 1 is refused, where
     /// Options+ would read it as off.
@@ -219,8 +210,6 @@ impl FnInversionFeature {
         legacy_fn_inversion_state(payload[0])
     }
 
-    /// Sets the global Fn inversion state.
-    ///
     /// The reply carries no state, so a caller that needs to know what the
     /// keyboard stored reads it back with [`Self::get_global_fn_inversion`].
     pub async fn set_global_fn_inversion(
@@ -232,7 +221,6 @@ impl FnInversionFeature {
     }
 }
 
-/// The `0x40a0` state in the low nibble of `byte`.
 fn legacy_fn_inversion_state(byte: u8) -> Result<FnInversionState, Hidpp20Error> {
     FnInversionState::try_from(byte & 0x0f).map_err(|_| Hidpp20Error::UnsupportedResponse)
 }
@@ -243,7 +231,13 @@ mod tests {
         FnInversionInfo, FnInversionState, GlobalFnInversion, legacy_fn_inversion_state,
         set_multi_host_fn_inversion_args,
     };
-    use crate::{feature::hosts_info::HostIndex, protocol::v20::Hidpp20Error};
+    use crate::{
+        feature::hosts_info::HostIndex,
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Hidpp20Error},
+        },
+    };
 
     #[test]
     fn legacy_state_is_the_low_nibble_of_byte_zero() {
@@ -251,10 +245,8 @@ mod tests {
 
         assert_matches!(legacy_fn_inversion_state(0x00), Ok(FnInversionState::Off));
         assert_matches!(legacy_fn_inversion_state(0x01), Ok(FnInversionState::On));
-        // The high nibble is not the state; Options+ masks it off too.
         assert_matches!(legacy_fn_inversion_state(0xf0), Ok(FnInversionState::Off));
         assert_matches!(legacy_fn_inversion_state(0x31), Ok(FnInversionState::On));
-        // An undefined state is an error, not "off".
         for byte in [0x02, 0x0f, 0xf2] {
             assert_matches!(
                 legacy_fn_inversion_state(byte),
@@ -306,12 +298,11 @@ mod tests {
         use crate::protocol::v20::{Message, MessageHeader};
 
         let header = |function| MessageHeader {
-            device_index: 1,
-            feature_index: 9,
+            device_index: DeviceIndex::new(1),
+            feature_index: FeatureIndex::new(9),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(0),
         };
-        // Options+ does not look at the function id, so neither do we.
         for function in [0, 1, 2, 0x0f] {
             assert!(
                 FnInversionMultiHostFeature::is_state_broadcast(&Message::Long(
@@ -321,7 +312,6 @@ mod tests {
                 "function {function}"
             );
         }
-        // Too short for the four fields Options+ requires.
         assert!(!FnInversionMultiHostFeature::is_state_broadcast(
             &Message::Short(header(0), [1, 1, 0])
         ));
@@ -340,8 +330,6 @@ mod tests {
         }
     }
 
-    /// What a call gets when the device answers function `function` with
-    /// `reply`.
     fn call_with<T, F>(
         function: u8,
         call: impl FnOnce(super::FnInversionMultiHostFeature) -> F,
@@ -350,28 +338,7 @@ mod tests {
     where
         F: Future<Output = Result<T, crate::protocol::v20::Hidpp20Error>>,
     {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::MessageHeader;
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let mut pending =
-                Box::pin(call(super::FnInversionMultiHostFeature::new(channel, 3, 9)));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 9,
-                function_id: U4::from_lo(function),
-                software_id: U4::from_lo(1),
-            };
-            handle.send_incoming(reply(header).into()).await;
-            pending.await
-        })
+        crate::channel::mock::feature_call(9, function, call, reply).0
     }
 
     #[test]
@@ -434,12 +401,16 @@ mod tests {
 
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = FnInversionWithDefaultStateFeature::new(channel, 3, 9);
+            let feature = FnInversionWithDefaultStateFeature::new(
+                channel,
+                DeviceIndex::new(3),
+                FeatureIndex::new(9),
+            );
             let mut pending = Box::pin(feature.get_global_fn_inversion());
             assert!(futures::poll!(pending.as_mut()).is_pending());
             let header = MessageHeader {
-                device_index: 3,
-                feature_index: 9,
+                device_index: DeviceIndex::new(3),
+                feature_index: FeatureIndex::new(9),
                 function_id: U4::from_lo(0),
                 software_id: U4::from_lo(1),
             };

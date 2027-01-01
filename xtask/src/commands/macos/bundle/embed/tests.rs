@@ -60,8 +60,8 @@ fn shipped_helper_plists_declare_their_production_identity() {
     }
 }
 
-/// Every helper must declare the shared icon, or it shows up blank in the
-/// System Settings panes where users grant it permissions.
+/// A helper without the shared icon shows up blank in the System Settings panes
+/// where users grant it permissions.
 #[test]
 fn shipped_helper_plists_declare_the_shared_icon() {
     let root = repo_root().unwrap();
@@ -94,10 +94,8 @@ fn agent_service_labels_are_frozen() {
     );
 }
 
-/// The embedded service plist is what launchd starts the agent from: its
-/// `BundleProgram` must name the channel's real helper layout, and its
-/// `KeepAlive` must respawn crashes without resurrecting a deliberate Quit
-/// (`SuccessfulExit: false`).
+/// launchd starts the agent from this plist: its `KeepAlive` must respawn
+/// crashes without resurrecting a deliberate Quit (`SuccessfulExit: false`).
 #[test]
 fn agent_launch_plist_targets_the_channel_helper_and_keeps_alive() {
     for (channel, helper_dir) in [
@@ -132,8 +130,7 @@ fn agent_launch_plist_targets_the_channel_helper_and_keeps_alive() {
     }
 }
 
-/// `write_agent_launch_plist` must refuse a bundle whose helper is absent —
-/// a registration pointing at nothing is a login item that silently never
+/// A registration pointing at nothing is a login item that silently never
 /// starts.
 #[test]
 fn agent_launch_plist_refuses_a_bundle_without_the_helper() {

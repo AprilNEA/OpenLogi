@@ -1,5 +1,8 @@
 use super::*;
-use crate::nibble::U4;
+use crate::{
+    nibble::U4,
+    protocol::{DeviceIndex, v20::FeatureIndex},
+};
 
 #[test]
 fn parses_cid_info_flags_and_metadata() {
@@ -117,10 +120,42 @@ fn decodes_events() {
     );
 }
 
+/// Every `getCidReporting` shares one header, so the CID in the payload is the
+/// only thing that ties a reply to the control it describes.
+#[test]
+fn cid_reporting_refuses_a_reply_for_another_control() {
+    use std::sync::Arc;
+
+    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
+    use crate::feature::CreatableFeature as _;
+    use crate::protocol::v20::{Message, MessageHeader};
+
+    futures::executor::block_on(async {
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let feature =
+            ReprogControlsFeature::new(channel, DeviceIndex::new(2), FeatureIndex::new(7));
+        let header = MessageHeader {
+            device_index: DeviceIndex::new(2),
+            feature_index: FeatureIndex::new(7),
+            function_id: U4::from_lo(2),
+            software_id: U4::from_lo(1),
+        };
+        let mut diverted = [0; 16];
+        diverted[..3].copy_from_slice(&[0x00, 0xc3, 0b1]);
+
+        handle.queue_response(Message::Long(header, diverted).into());
+        let own = feature.get_cid_reporting(ControlId(0x00c3)).await;
+        assert!(own.expect("the reply names this control").diverted);
+
+        handle.queue_response(Message::Long(header, diverted).into());
+        let other = feature.get_cid_reporting(ControlId(0x0053)).await;
+        std::assert_matches!(other, Err(Hidpp20Error::UnsupportedResponse));
+    });
+}
+
 /// Another client's `setCidReporting` reaches this channel only as a response
-/// that matches none of its requests. The event stream publishes it as a
-/// reporting change. This channel's own response is never published, matched
-/// or late, and no other unmatched response is either.
+/// that matches none of its requests.
 #[test]
 fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
     use std::sync::Arc;
@@ -130,8 +165,8 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
     use crate::protocol::v20::{Message, MessageHeader};
 
     let header = |function, software| MessageHeader {
-        device_index: 2,
-        feature_index: 7,
+        device_index: DeviceIndex::new(2),
+        feature_index: FeatureIndex::new(7),
         function_id: U4::from_lo(function),
         software_id: U4::from_lo(software),
     };
@@ -146,10 +181,13 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
         let (raw, handle) = MockRawHidChannel::new();
         // The default policy: every request of this channel carries id 1.
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = ReprogControlsFeature::new(Arc::clone(&channel), 2, 7);
+        let feature = ReprogControlsFeature::new(
+            Arc::clone(&channel),
+            DeviceIndex::new(2),
+            FeatureIndex::new(7),
+        );
         let events = feature.listen();
 
-        // This channel's own write: the matched echo answers the caller only.
         handle.queue_response(Message::Long(header(3, 1), divert).into());
         let echo = feature
             .set_cid_reporting(
@@ -161,7 +199,7 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
             )
             .await
             .unwrap();
-        assert_eq!(echo.diverted, Some(true));
+        assert_eq!(echo.change.diverted, Some(true));
 
         // Unmatched, but not another client's change: a late response with
         // this channel's id, another client's read, and a short report that
@@ -175,7 +213,6 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
         handle
             .send_incoming(Message::Short(header(3, 9), [cid_hi, cid_lo, 0b10]).into())
             .await;
-        // Another client's `setCidReporting` response.
         handle
             .send_incoming(Message::Long(header(3, 9), undivert).into())
             .await;
@@ -188,13 +225,15 @@ fn event_stream_publishes_only_another_clients_set_cid_reporting_response() {
             events.recv().await.unwrap(),
             ReprogControlsEvent::ReportingChangedElsewhere(CidReportingChangeEcho {
                 cid: ControlId(0x00c3),
-                diverted: Some(false),
-                persistently_diverted: None,
-                force_raw_xy: None,
-                raw_xy: None,
-                remap: None,
-                analytics_key_events: None,
-                raw_wheel: None,
+                change: CidReportingChange {
+                    diverted: Some(false),
+                    persistently_diverted: None,
+                    force_raw_xy: None,
+                    raw_xy: None,
+                    remap: None,
+                    analytics_key_events: None,
+                    raw_wheel: None,
+                },
             })
         );
         assert_eq!(

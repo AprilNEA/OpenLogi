@@ -5,10 +5,8 @@
 //! OpenLogi processes talking to one device at the same time, the agent and a
 //! CLI or GUI run, take each other's replies. Two things therefore need
 //! arbitration across processes, not just across the channels of one: HID++
-//! software ids, leased per channel by the HID transport, and receiver
-//! register access, serialised per node by [`lock_receiver_registers`]
-//! because HID++ 1.0 register replies carry no software id at all. Both are
-//! exclusive OS file locks in one directory. The OS releases a lock with its
+//! software ids, and receiver register access, because HID++ 1.0 register
+//! replies carry no software id at all. The OS releases a lock with its
 //! holder, so a crashed process cannot strand one.
 
 use std::{
@@ -22,11 +20,8 @@ use tracing::debug;
 
 use crate::backend::NodeId;
 
-/// How often [`lock_within`] re-tries a held lock.
 const POLL_PERIOD: Duration = Duration::from_millis(20);
 
-/// Directory of the lock files.
-///
 /// The temp directory rather than a profile directory on purpose: a
 /// dev-profile agent and a release CLI open the same HID node, so they must
 /// meet at one path. It is per user on macOS and Windows and per host on
@@ -44,8 +39,6 @@ pub struct HostLock {
     _file: File,
 }
 
-/// Try to take the exclusive lock `name` without waiting.
-///
 /// `Ok(None)` when another holder has it — another process, or another taker
 /// in this one: the lock belongs to the open file description, so two takers
 /// in one process exclude each other as well. `Err` when the lock directory
@@ -72,14 +65,10 @@ pub fn try_lock(name: &str) -> io::Result<Option<HostLock>> {
     }
 }
 
-/// Take the exclusive lock `name`, re-trying for at most `budget`.
-///
 /// `Ok(None)` when the lock stayed held past the budget: the holder is still
 /// at whatever the lock guards, and the caller must not join it — defer or
 /// fail, never proceed unlocked. Bounded on purpose all the same, so a holder
-/// that is itself stuck cannot hang the caller. `Err` when the lock directory
-/// is unusable, which is the one case where there is nothing to wait for:
-/// callers fall back to whatever they did before locks existed.
+/// that is itself stuck cannot hang the caller. `Err` as for [`try_lock`].
 pub async fn lock_within(name: &str, budget: Duration) -> io::Result<Option<HostLock>> {
     let deadline = Instant::now() + budget;
     loop {
@@ -98,9 +87,6 @@ pub async fn lock_within(name: &str, budget: Duration) -> io::Result<Option<Host
     }
 }
 
-/// How long a caller waits for another OpenLogi process to finish a
-/// receiver's register phase before giving up on it this time.
-///
 /// A phase is a probe's register reads — on a Unifying receiver held through
 /// its slot walk, since a codename read comes after it — or a route open's
 /// unique-id read. The longest healthy phase is a Unifying probe: two 1.5 s
@@ -112,25 +98,28 @@ pub async fn lock_within(name: &str, budget: Duration) -> io::Result<Option<Host
 /// unlocked either way.
 pub const RECEIVER_REGISTER_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Holds a receiver's register phase for this process — or nothing, when the
-/// host cannot arbitrate the phase at all. Dropping it releases the phase.
+/// Holds no lock when the host cannot arbitrate the phase at all.
 #[derive(Debug)]
 pub struct ReceiverRegisterPhase {
-    _lock: Option<HostLock>,
+    lock: Option<HostLock>,
 }
 
 impl ReceiverRegisterPhase {
-    /// A phase for a test that drives a scripted receiver: no other process
-    /// talks to it, so there is nothing to arbitrate.
+    /// An optional fast read can use device-addressed I/O instead when the
+    /// lock directory was unavailable and the phase is only best-effort.
+    pub(crate) const fn coordinated(&self) -> bool {
+        self.lock.is_some()
+    }
+
+    /// No other process talks to a scripted receiver, so there is nothing to
+    /// arbitrate.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn uncontended() -> Self {
-        Self { _lock: None }
+        Self { lock: None }
     }
 }
 
-/// Serialise a receiver's register phase across OpenLogi processes.
-///
 /// HID++ 1.0 register replies carry no software id, and an error reply
 /// carries no sub-register either, so a second process talking to the same
 /// receiver's registers at the same time takes this one's replies — most
@@ -153,7 +142,7 @@ pub async fn lock_receiver_registers(
     timeout: Duration,
 ) -> Option<ReceiverRegisterPhase> {
     match lock_within(&node_lock_name(node), timeout).await {
-        Ok(Some(lock)) => Some(ReceiverRegisterPhase { _lock: Some(lock) }),
+        Ok(Some(lock)) => Some(ReceiverRegisterPhase { lock: Some(lock) }),
         Ok(None) => {
             debug!(
                 node = %node,
@@ -161,12 +150,12 @@ pub async fn lock_receiver_registers(
             );
             None
         }
-        Err(_) => Some(ReceiverRegisterPhase { _lock: None }),
+        Err(_) => Some(ReceiverRegisterPhase { lock: None }),
     }
 }
 
-/// The lock name for one HID node: a stable hash of its backend identity, so
-/// every process that enumerates the node arrives at the same file.
+/// A stable hash, so every process that enumerates the node arrives at the same
+/// file.
 #[must_use]
 pub fn node_lock_name(node: &NodeId) -> String {
     // FNV-1a: short, dependency-free, and stable across builds — which

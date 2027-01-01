@@ -75,8 +75,9 @@ written explicitly and read back:
 
 `macos bundle` defaults to `--channel dev`, so a local build can never claim the
 installed app's grants, and signs the result with `OPENLOGI_LOCAL_CODESIGN_IDENTITY`
-or the first Apple Development identity it finds (`OPENLOGI_LOCAL_CODESIGN=0`
-leaves it unsigned). `macos package` always builds the production channel and
+or the Apple Development identity remembered by both development bundle paths.
+On the first build, the selector sorts the available identities and chooses the first.
+`OPENLOGI_LOCAL_CODESIGN=0` leaves it unsigned. `macos package` always builds the production channel and
 signs with `OPENLOGI_SIGN_IDENTITY` / `--sign-identity`; `macos dmg` refuses to
 package anything but a production bundle once it is given a signing identity, so
 a dev build cannot reach users. That check is what releases 0.6.24–0.6.26 lacked
@@ -110,14 +111,13 @@ either is renewed:
    new certificate and private key, exported as PKCS#12),
    `APPLE_CERTIFICATE_PASSWORD`, and `APPLE_SIGNING_IDENTITY` if the identity
    name changed.
-4. Before the next release, run a signed build on a branch
-   (`gh workflow run build.yml --ref <branch> -f sign=true`) and check that its
-   macOS jobs pass.
+4. Before the next release, dispatch Build with `sign=true` on an approved ref that the protected `release` environment permits. Check that the macOS jobs pass. An unsigned branch build does not validate the release certificate or provisioning profile.
 
 `macos bundle` asks `cargo-bundle` for the base `.app` only, then embeds and signs
 the helpers. Use `macos package` when you need the final DMG. The package command
 also accepts `--target aarch64-apple-darwin` or `--target x86_64-apple-darwin` so
 CI can cross-compile either distribution architecture.
+`macos package` always packages the app it builds; only `macos dmg --app <path>` accepts an existing app bundle.
 
 ### Sparkle
 

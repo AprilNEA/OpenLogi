@@ -7,13 +7,12 @@ use super::{Action, GROUPS, Job};
 use crate::commands::ci::Host;
 use crate::support::fs::repo_root;
 
-/// `ci.yml`, or `None` when this tree carries no CI metadata at all.
-///
-/// The Nix package builds from a source derivation that deliberately excludes
-/// documentation and CI metadata — editing a workflow must not rebuild the
-/// application — and it runs `cargo test` inside that sandbox. The condition is
-/// the whole `.github` directory rather than the workflow file: a tree that has
-/// the directory but lost `ci.yml` is drift, and still fails below.
+/// `None` when this tree carries no CI metadata at all: the Nix package builds
+/// from a source derivation that deliberately excludes documentation and CI
+/// metadata — editing a workflow must not rebuild the application — and it runs
+/// `cargo test` inside that sandbox. The condition is the whole `.github`
+/// directory rather than the workflow file: a tree that has the directory but
+/// lost `ci.yml` is drift, and still fails below.
 fn workflow() -> Option<String> {
     let github = repo_root().expect("repo root").join(".github");
     if !github.is_dir() {
@@ -23,10 +22,9 @@ fn workflow() -> Option<String> {
     Some(fs_err::read_to_string(path).expect("ci.yml is readable"))
 }
 
-/// The workflow with its line continuations joined back up and every run of
-/// whitespace collapsed, so a command it wraps for readability is one line
-/// again — under either line ending, since a Windows checkout hands this test
-/// the file with CRLF.
+/// A command the workflow wraps for readability has to be one line again —
+/// under either line ending, since a Windows checkout hands this test the file
+/// with CRLF.
 fn workflow_commands(workflow: &str) -> String {
     workflow
         .lines()
@@ -54,14 +52,15 @@ fn wrapped_commands_join_under_either_line_ending() {
 /// A copy nothing checks is a copy that drifts.
 ///
 /// Only the jobs whose plan does not depend on the host are compared. The
-/// other seven pick their invocation — or whether they can run at all — from
+/// other eight pick their invocation — or whether they can run at all — from
 /// what the machine has: `typos` needs typos-cli and `ast-grep` its binary (CI
-/// runs both through actions), `shell` needs shellcheck and shfmt, `msrv` a
-/// toolchain, `cargo-deny` either the binary or nix, `clippy (windows)` a cross
-/// std, `wasm` the wasm32 std. Each is documented as a proxy
-/// for its CI job rather than a copy of it, and `wasm` gets
-/// [`wasm_checks_the_crates_ci_checks`] instead, which compares the crate list
-/// rather than a plan.
+/// runs both through actions), `shell` needs prek, shellcheck and shfmt, `msrv`
+/// a toolchain, `cargo-deny` either the binary or nix, `clippy (windows)` a
+/// cross std, `wasm` the wasm32 std, `lean proofs` elan and bubblewrap. Each is
+/// documented as a proxy for its CI job rather than a copy of it. `wasm` gets
+/// [`wasm_checks_the_crates_ci_checks`] and `lean proofs`
+/// [`lean_runs_the_checks_ci_runs`] instead, which compare what they run rather
+/// than a plan.
 #[test]
 fn ci_yml_runs_what_this_runner_runs() {
     let Some(workflow) = workflow() else {
@@ -114,13 +113,25 @@ fn wasm_checks_the_crates_ci_checks() {
     }
 }
 
-/// The job id and `name:` of the aggregate at the end of `ci.yml`: the one
-/// status check the master ruleset requires. It runs no command, so it has no
-/// [`Job`] and nothing to reproduce; what must not drift is its `needs`.
+/// Without Lean the job skips itself, so its plan cannot be compared either.
+#[test]
+fn lean_runs_the_checks_ci_runs() {
+    let Some(workflow) = workflow() else {
+        return;
+    };
+    let commands = workflow_commands(&workflow);
+    for args in super::steps::LAKE_CHECKS {
+        let command = format!("run: lake {}", args.join(" "));
+        assert!(commands.contains(&command), "ci.yml has no `{command}`");
+    }
+}
+
+/// The one status check the master ruleset requires. It runs no command, so it
+/// has no [`Job`] and nothing to reproduce; what must not drift is its `needs`.
 const AGGREGATE_JOB: (&str, &str) = ("ci-results", "CI results");
 
-/// The other direction: a job added to `ci.yml` that this runner cannot even
-/// name is a job nobody can reproduce locally.
+/// A job added to `ci.yml` that this runner cannot even name is a job nobody
+/// can reproduce locally.
 #[test]
 fn every_ci_yml_job_name_resolves() {
     let Some(workflow) = workflow() else {
@@ -282,6 +293,8 @@ fn jobs_name_the_hosts_ci_gives_them() {
     assert_eq!(hosts(Job::Msrv), vec![Host::Linux, Host::Macos]);
     // Natively on Windows, everywhere else as the cross-lint proxy.
     assert_eq!(hosts(Job::ClippyWindows), Host::ANY.to_vec());
+    // `lake check` runs in a bubblewrap sandbox, which only Linux has.
+    assert_eq!(hosts(Job::Lean), vec![Host::Linux]);
     // macOS only: nothing cross-lints the macOS cfg.
     assert_eq!(hosts(Job::ClippyMacos), vec![Host::Macos]);
 }

@@ -1,0 +1,8 @@
+id: windows-resources-owner
+language: rust
+severity: error
+message: crates/windows_resources.rs owns executable resource generation; call resources::embed from the build script.
+files:
+  - crates/**/build.rs
+rule:
+  pattern: embed_resource::compile($$$ARGS)

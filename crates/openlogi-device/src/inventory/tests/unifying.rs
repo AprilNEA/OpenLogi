@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use hidpp::channel::SEND_RESPONSE_TIMEOUT;
+use hidpp::protocol::DeviceIndex;
 use hidpp::receiver::unifying::DeviceConnection;
 use openlogi_core::device::{BatteryLevel, BatteryStatus};
 
@@ -16,7 +17,7 @@ use crate::channel::scripted::register_error;
 fn offline_mx_master_2s_arrival() -> DeviceConnection {
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x62, 0x69, 0x40],
@@ -57,12 +58,11 @@ async fn offline_slot_is_named_by_the_receiver_without_probing_the_device() {
     let (device, _) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
-    .await
-    .expect("an offline slot still surfaces from its re-broadcast");
+    .await;
 
     assert!(!device.online);
     assert_eq!(device.wpid, Some(0x4069));
@@ -94,12 +94,11 @@ async fn offline_slot_name_read_is_bounded_when_the_receiver_drops_the_reply() {
     let (device, _) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
-    .await
-    .expect("an offline slot surfaces without its name");
+    .await;
 
     assert!(!device.online);
     assert_eq!(device.codename, None);
@@ -115,7 +114,7 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     // A Performance MX (wpid 0x101a, HID++ 1.0) re-broadcast online in slot 1.
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x22, 0x1a, 0x10],
@@ -150,12 +149,11 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     let (device, outcome) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
-    .await
-    .expect("an online slot surfaces");
+    .await;
 
     assert_eq!(device.codename.as_deref(), Some("Performance MX"));
     assert_eq!(device.kind, DeviceKind::Mouse);
@@ -179,6 +177,71 @@ async fn hidpp10_slot_is_named_by_the_receiver_and_reports_its_battery() {
     );
 }
 
+/// A Unifying slot can be paired again with another device over the same
+/// receiver channel, and its cache key would not change. A due refresh there
+/// must ask what the device is, or the new device would carry the old one's
+/// identity until [`REWALK_INTERVAL`] passed.
+#[tokio::test]
+async fn a_due_refresh_of_a_unifying_slot_identifies_its_device_again() {
+    let message = Message::Short(
+        MessageHeader {
+            device_index: DeviceIndex::new(1),
+            sub_id: 0x41,
+        },
+        [0x04, 0x22, 0x1a, 0x10],
+    );
+    let Some(UnifyingEvent::DeviceConnection(event)) = decode_notification(&message) else {
+        panic!("expected a device-connection event");
+    };
+    // Only a probe asks for register 0x0d; a battery read of this device asks
+    // for 0x07.
+    let (raw, handle) = ScriptedRawHidChannel::with_responder(|request| {
+        match (request[1], request[2], request[3]) {
+            (0x01, 0x00, _) => Some(register_error(request, 0x01)),
+            (0x01, 0x81, 0x0d) => Some(register_error(request, 0x02)),
+            (0x01, 0x81, 0x07) => Some(vec![0x10, 0x01, 0x81, 0x07, 0x07, 0x00, 0x00]),
+            (0xff, 0x83, 0xb5) => {
+                let mut response = vec![0x11, 0xff, 0x83, 0xb5, 0x40, 14];
+                response.extend_from_slice(b"Performance MX");
+                Some(response)
+            }
+            _ => panic!("unexpected request: {request:02x?}"),
+        }
+    });
+    let channel = scripted_channel(raw).await;
+    let registers = host_lock::ReceiverRegisterPhase::uncontended();
+    let identified = || {
+        handle
+            .written_reports()
+            .iter()
+            .filter(|report| report[1..4] == [0x01, 0x81, 0x0d])
+            .count()
+    };
+
+    let mut cache = HashMap::new();
+    let mut now = Instant::now();
+    for refresh in 0..2 {
+        let pass = PassContext {
+            cache: &cache,
+            now,
+            subscriptions: None,
+            timeouts: &ProbeTimeouts::DEFAULT,
+        };
+        let (_, outcome) =
+            probe_unifying_slot(&channel, &event, &"SERIAL".into(), &registers, pass).await;
+        assert_eq!(
+            identified(),
+            refresh + 1,
+            "every due probe asks what the device is"
+        );
+        let CacheOutcome::Fresh(key, entry) = outcome else {
+            panic!("a completed probe is memoized");
+        };
+        cache.insert(key, entry);
+        now += REFRESH_INTERVAL + Duration::from_nanos(1);
+    }
+}
+
 #[tokio::test]
 async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
     // #2202: an M570 (wpid 0x1028, HID++ 1.0) surfaced as Unknown. With no
@@ -187,7 +250,7 @@ async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
     // the encryption bit, not a wire capture.
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x28, 0x28, 0x10],
@@ -221,12 +284,11 @@ async fn hidpp10_trackball_slot_takes_its_kind_from_the_arrival() {
     let (device, _) = probe_unifying_slot(
         &channel,
         &event,
-        "SERIAL",
+        &"SERIAL".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
-    .await
-    .expect("an online slot surfaces");
+    .await;
 
     assert_eq!(device.codename.as_deref(), Some("M570"));
     assert_eq!(device.kind, DeviceKind::Trackball);
@@ -265,8 +327,8 @@ const K470_FEATURES: [(u16, u8); 19] = [
 /// slot walking at the same time.
 const K470_REQUEST: Duration = Duration::from_millis(150);
 
-/// A K470 answering its first-sight walk. The battery replies are the ones
-/// #2444's reporter read from it; the four controls' ids are not a capture.
+/// The battery replies are the ones #2444's reporter read from a K470; the four
+/// controls' ids are not a capture.
 fn k470(request: &[u8]) -> Vec<u8> {
     const NAME: &[u8] = b"Wireless Keyboard";
     let mut response = vec![0; 20];
@@ -322,7 +384,7 @@ async fn a_slow_keyboards_first_sight_walk_fits_the_unifying_slot_budget() {
     // same budget. `0x21` is the keyboard nibble plus the encryption bit.
     let message = Message::Short(
         MessageHeader {
-            device_index: 1,
+            device_index: DeviceIndex::new(1),
             sub_id: 0x41,
         },
         [0x04, 0x21, 0x75, 0x40],
@@ -345,12 +407,11 @@ async fn a_slow_keyboards_first_sight_walk_fits_the_unifying_slot_budget() {
     let (device, outcome) = probe_unifying_slot(
         &channel,
         &event,
-        "pid:c534",
+        &"pid:c534".into(),
         &host_lock::ReceiverRegisterPhase::uncontended(),
         pass,
     )
-    .await
-    .expect("an online slot surfaces");
+    .await;
 
     assert_eq!(device.codename.as_deref(), Some("Wireless Keyboard"));
     assert_eq!(device.kind, DeviceKind::Keyboard);
@@ -375,7 +436,7 @@ async fn a_slow_keyboards_first_sight_walk_fits_the_unifying_slot_budget() {
 #[test]
 fn unifying_arrival_liveness_survives_missing_feature_data() {
     let device = assemble_unifying_device(
-        1,
+        DeviceIndex::new(1),
         None,
         0x40b8,
         DeviceKind::Mouse,

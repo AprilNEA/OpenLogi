@@ -15,8 +15,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use atomic_write_file::AtomicWriteFile;
 use backon::{BlockingRetryable, ExponentialBuilder};
+use openlogi_core::fs::write_atomic;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
@@ -33,20 +33,18 @@ const USER_AGENT: &str = concat!(
     " (+https://github.com/AprilNEA/OpenLogi)"
 );
 
-/// Bound on DNS + TCP + TLS connect. Deliberately does *not* cap body-read
-/// time, so a slow-but-progressing download of a large asset isn't killed.
+/// Deliberately does *not* cap body-read time, so a slow-but-progressing
+/// download of a large asset isn't killed.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Retries after the initial attempt for a single GET (3 tries total).
+/// After the initial attempt: 3 tries total.
 const MAX_RETRIES: usize = 2;
 
-/// Backoff before the first retry; doubles each attempt (200ms, 400ms,
-/// plus jitter). Keeps a transient blip from needing an app restart
-/// without a fleet of clients hammering the host in lockstep.
+/// Doubles each attempt (200ms, 400ms, plus jitter). Keeps a transient blip
+/// from needing an app restart without a fleet of clients hammering the host in
+/// lockstep.
 const RETRY_MIN_DELAY: Duration = Duration::from_millis(200);
 
-/// Blocking client for one asset host.
-///
 /// Holds a reused [`ureq::Agent`], so the dozens-to-hundreds of small file
 /// pulls a sync makes against the same host share one keep-alive connection
 /// instead of paying a fresh TCP + TLS handshake each time.
@@ -123,13 +121,7 @@ impl AssetClient {
             .into()
     }
 
-    /// GET `<base>/index.json` and parse it.
-    pub fn fetch_index(&self) -> Result<Index, AssetError> {
-        Ok(self.fetch_index_raw()?.1)
-    }
-
-    /// GET `<base>/index.json`, returning both the raw bytes (so callers can
-    /// persist them verbatim) and the parsed struct.
+    /// Returns the raw bytes too, so callers can persist them verbatim.
     pub fn fetch_index_raw(&self) -> Result<(Vec<u8>, Index), AssetError> {
         let url = self.index_url();
         debug!(%url, "fetching index.json");
@@ -142,15 +134,7 @@ impl AssetClient {
         Ok((body, parsed))
     }
 
-    /// Fetch `<base>/index.json`, write it into `dir`, and return the parsed index.
-    pub fn fetch_index_to_dir(&self, dir: &Path) -> Result<Index, AssetError> {
-        let (raw, index) = self.fetch_index_raw()?;
-        write_replace(&dir.join(INDEX_NAME), &raw)?;
-        Ok(index)
-    }
-
-    /// GET a per-depot file, e.g.
-    /// `fetch_file("v1/devices/mx_master_4/", "front_core.png")`.
+    /// `asset_path` is a depot path such as `"v1/devices/mx_master_4/"`.
     fn fetch_file(&self, asset_path: &str, name: &str) -> Result<Vec<u8>, AssetError> {
         let url = self.asset_url(asset_path, name)?;
         debug!(%url, "fetching file");
@@ -187,13 +171,9 @@ impl AssetClient {
         }
     }
 
-    /// Fetch `file` into `dir` unless a file already there matches its
-    /// `sha256`. The download is verified against the expected hash *in
-    /// memory, before it is written*, so only correct bytes ever reach the
-    /// cache directory and a mismatch leaves any existing file untouched. The
-    /// cache-skip primitive shared by the CLI bundle sync and the GUI
-    /// runtime sync — callers branch on [`FetchOutcome`] to do their own
-    /// progress reporting.
+    /// The download is verified against the expected hash *in memory, before it is
+    /// written*, so only correct bytes ever reach the cache directory and a
+    /// mismatch leaves any existing file untouched.
     pub fn fetch_entry_if_stale(
         &self,
         asset_path: &str,
@@ -219,16 +199,13 @@ impl AssetClient {
         Ok(FetchOutcome::Fetched { bytes: bytes.len() })
     }
 
-    /// GET `url` on the shared agent and read the whole body into memory,
-    /// retrying transient failures (timeouts, dropped connections, 5xx) with
-    /// exponential backoff. Permanent failures (4xx, malformed request) fail
-    /// fast. `read_to_vec` caps the body at ureq's default 10 MB — ample for
-    /// the registry JSON and the device PNGs, and a safety net against a
-    /// runaway response.
+    /// `read_to_vec` caps the body at ureq's default 10 MB — ample for the
+    /// registry JSON and the device PNGs, and a safety net against a runaway
+    /// response.
     ///
-    /// The backoff sleeps block the calling thread, which is fine: every
-    /// caller runs on the sync's dedicated background thread, never the
-    /// async runtime. `backon` defaults to `std::thread::sleep` here.
+    /// The backoff sleeps block the calling thread, which is fine: the desktop
+    /// syncs on a background-executor thread, and the CLI has nothing else to
+    /// run.
     pub(crate) fn get_bytes(&self, url: &str) -> Result<Vec<u8>, AssetError> {
         let policy = ExponentialBuilder::default()
             .with_min_delay(RETRY_MIN_DELAY)
@@ -248,18 +225,15 @@ impl AssetClient {
             })
     }
 
-    /// One GET + full body read, surfacing the typed [`ureq::Error`] so the
-    /// retry loop in [`get_bytes`](Self::get_bytes) can tell transient
+    /// Surfaces the typed [`ureq::Error`] so the retry loop can tell transient
     /// failures from permanent ones.
     fn try_get_bytes(&self, url: &str) -> std::result::Result<Vec<u8>, ureq::Error> {
         self.agent.get(url).call()?.body_mut().read_to_vec()
     }
 }
 
-/// Whether a failed fetch is worth retrying. Transport-level hiccups
-/// (timeouts, dropped/refused connections, DNS blips) and 5xx — plus the two
-/// "back off and retry" 4xx codes — are transient; a 4xx like 404 or a
-/// malformed-request error won't change on a retry.
+/// The two "back off and retry" 4xx codes are transient too; any other 4xx or
+/// a malformed-request error won't change on a retry.
 fn is_retryable(error: &ureq::Error) -> bool {
     use ureq::Error;
     match error {
@@ -273,7 +247,6 @@ fn is_retryable(error: &ureq::Error) -> bool {
     }
 }
 
-/// Load and parse a JSON document from disk.
 pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, AssetError> {
     let bytes = read_bytes(path)?;
     serde_json::from_slice(&bytes).map_err(|source| AssetError::ParseJson {
@@ -291,8 +264,6 @@ pub fn read_bytes(path: &Path) -> Result<Vec<u8>, AssetError> {
     })
 }
 
-/// Join one untrusted registry component onto a trusted directory.
-///
 /// Remote asset metadata is expected to carry depot and file *names*, not
 /// paths. Rejecting separators, absolute prefixes, and `.`/`..` keeps every
 /// sync write inside the cache or bundle directory chosen by the caller.
@@ -317,21 +288,14 @@ pub fn safe_component_path(
     }
 }
 
-/// Write `bytes` beside `dst` and atomically rename into place.
-///
-/// The temporary file is created in the destination directory and committed via
-/// rename, so a concurrent reader sees the old file or the new one, never a
-/// half-written one. A planted symlink at `dst` is replaced, not followed.
+/// Committed via rename, so a concurrent reader sees the old file or the new
+/// one, never a half-written one. A planted symlink at `dst` is replaced, not
+/// followed.
 pub(crate) fn write_replace(dst: &Path, bytes: &[u8]) -> Result<(), AssetError> {
-    use std::io::Write as _;
-
-    let fail = |source| AssetError::WriteFile {
+    write_atomic(dst, bytes, None).map_err(|source| AssetError::WriteFile {
         path: dst.to_owned(),
         source,
-    };
-    let mut file = AtomicWriteFile::open(dst).map_err(fail)?;
-    file.write_all(bytes).map_err(fail)?;
-    file.commit().map_err(fail)
+    })
 }
 
 /// Hex SHA-256 of an in-memory blob.
@@ -352,9 +316,8 @@ pub fn sha256_of_file(path: &Path) -> Result<String, AssetError> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Returns true when `path` exists and its SHA-256 matches `expected_sha`
-/// (case-insensitive). Any error opening or reading silently returns
-/// `false` — callers re-fetch instead of erroring out.
+/// Any error opening or reading silently returns `false` — callers re-fetch
+/// instead of erroring out.
 #[must_use]
 pub fn cached_matches(path: &Path, expected_sha: &str) -> bool {
     sha256_of_file(path).is_ok_and(|actual| actual.eq_ignore_ascii_case(expected_sha))
@@ -402,8 +365,6 @@ mod tests {
 
         write_replace(&dst, b"payload").expect("write through planted link");
 
-        // The link target must be untouched, and the link itself must now be
-        // a regular file holding the payload.
         assert_eq!(std::fs::read(&victim).expect("victim intact"), b"untouched");
         let meta = std::fs::symlink_metadata(&dst).expect("stat dst");
         assert!(meta.file_type().is_file());
@@ -442,8 +403,6 @@ mod tests {
 
     #[test]
     fn retries_transient_failures_not_permanent_ones() {
-        // Transient: server errors, the two "back off" 4xx codes, and
-        // transport-level failures all warrant a retry.
         assert!(is_retryable(&Error::StatusCode(500)));
         assert!(is_retryable(&Error::StatusCode(503)));
         assert!(is_retryable(&Error::StatusCode(408)));
@@ -454,7 +413,6 @@ mod tests {
             std::io::ErrorKind::ConnectionReset.into()
         )));
 
-        // Permanent: a missing file or bad request won't change on retry.
         assert!(!is_retryable(&Error::StatusCode(404)));
         assert!(!is_retryable(&Error::StatusCode(400)));
         assert!(!is_retryable(&Error::StatusCode(403)));

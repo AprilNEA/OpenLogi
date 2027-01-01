@@ -1,6 +1,5 @@
-//! Diagnostics settings page (macOS): flags other apps intercepting the mouse
-//! event stream — a common pointer-lag cause — and, in debug builds, dumps the
-//! full event-tap list plus a live event monitor.
+//! Other apps intercepting the mouse event stream are a common pointer-lag
+//! cause.
 
 use crate::ui::theme::Typography as _;
 #[cfg(not(debug_assertions))]
@@ -15,9 +14,6 @@ use super::{
 #[cfg(debug_assertions)]
 use super::{IntoElement, Palette};
 
-/// The Diagnostics page: the curated input-conflict check, plus (debug) the raw
-/// tap list and the live event monitor polled by
-/// [`SettingsView`](super::SettingsView)'s task.
 pub(super) fn diagnostics_page() -> SettingPage {
     SettingPage::new(tr!("diagnostics.diagnostics"))
         .icon(IconName::Info)
@@ -28,9 +24,7 @@ pub(super) fn diagnostics_page() -> SettingPage {
                     tr!("diagnostics.input_interception"),
                     SettingField::render(move |_, _, cx| input_conflict_field(cx)),
                 )
-                .description(tr!(
-                    "diagnostics.input_interception_description"
-                ))
+                .description(tr!("diagnostics.input_interception_description"))
                 // Vertical: the status + tap list are wide, multi-line content,
                 // not a compact right-side control — stacking them full-width
                 // below the title lets the lines wrap instead of overflowing.
@@ -39,14 +33,10 @@ pub(super) fn diagnostics_page() -> SettingPage {
         )
 }
 
-/// Live status: the curated known-conflict check over the current event taps
-/// (see [`current_taps`]), plus (debug) the full tap list. Re-rendered whenever
-/// the window repaints.
 fn input_conflict_field(cx: &mut App) -> gpui::Div {
     let pal = crate::ui::theme::palette(cx);
     let taps = current_taps(cx);
 
-    // Dedup the product names of input-gating taps owned by known conflicts.
     let mut conflicts: Vec<&'static str> = Vec::new();
     for tap in &taps {
         if tap.gates_input()
@@ -80,17 +70,15 @@ fn input_conflict_field(cx: &mut App) -> gpui::Div {
     col
 }
 
-/// The event taps the conflict check inspects. Debug builds read the snapshot
-/// [`SettingsView`](super::SettingsView)'s poll task refreshes every ~300ms, so
-/// this per-frame render never issues `CGGetEventTapList` syscalls; release
-/// builds (no such task) enumerate them live — the page renders only on
-/// interaction there, not on a 300ms monitor cadence.
+/// Debug builds read the snapshot [`SettingsView`](super::SettingsView)'s poll
+/// task refreshes every ~300ms, so this per-frame render never issues
+/// `CGGetEventTapList` syscalls; release builds (no such task) enumerate them
+/// live — the page renders only on interaction there, not on a 300ms monitor
+/// cadence.
 fn current_taps(cx: &App) -> Vec<openlogi_hook::EventTapInfo> {
     #[cfg(debug_assertions)]
     {
-        AppState::try_global(cx)
-            .map(|state| state.read(cx))
-            .map_or_else(Default::default, |s| s.event_taps().to_vec())
+        AppState::try_read(cx).map_or_else(Default::default, |s| s.event_taps().to_vec())
     }
     #[cfg(not(debug_assertions))]
     {
@@ -99,21 +87,16 @@ fn current_taps(cx: &App) -> Vec<openlogi_hook::EventTapInfo> {
     }
 }
 
-/// Debug-only live event monitor: the events the agent's hook has observed,
-/// newest first. Polled into [`AppState`] by
-/// [`SettingsView`](super::SettingsView)'s task.
 #[cfg(debug_assertions)]
 fn monitor_list(pal: Palette, cx: &mut App) -> impl IntoElement {
-    let lines: Vec<String> = AppState::try_global(cx)
-        .map(|state| state.read(cx))
-        .map_or_else(Vec::new, |s| {
-            s.monitor_events()
-                .iter()
-                .rev()
-                .take(20)
-                .map(format_monitor_event)
-                .collect()
-        });
+    let lines: Vec<String> = AppState::try_read(cx).map_or_else(Vec::new, |s| {
+        s.monitor_events()
+            .iter()
+            .rev()
+            .take(20)
+            .map(format_monitor_event)
+            .collect()
+    });
 
     let mut col = v_flex().w_full().mt_2().gap_1().child(
         div()
@@ -155,9 +138,9 @@ fn format_monitor_event(event: &openlogi_ipc::MonitorEvent) -> String {
     }
 }
 
-/// Debug-only raw dump of every event tap: owner, location, mode, enabled. Taps
-/// that gate the HID stream are highlighted, since those are the lag-relevant
-/// ones. English-only by design — a developer aid, not a shipped string.
+/// Taps that gate the HID stream are highlighted, since those are the
+/// lag-relevant ones. English-only by design — a developer aid, not a shipped
+/// string.
 #[cfg(debug_assertions)]
 fn debug_tap_list(taps: &[openlogi_hook::EventTapInfo], pal: Palette) -> impl IntoElement {
     let mut col = v_flex().w_full().mt_2().gap_1().child(

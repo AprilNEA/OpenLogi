@@ -1,19 +1,12 @@
-//! `openlogi diag hidpp` — call one HID++ 2.0 feature with raw parameters and
-//! print what it answers, to learn an undocumented feature's functions.
-//!
 //! Nothing here knows what a function does: a call can change the device as
 //! easily as read it. Start with the functions a feature's family uses for
 //! reads (function 0 is usually its capabilities).
 
-use std::io::Write as _;
-
 use anyhow::{Context, Result, bail};
 use clap::Args;
-use openlogi_core::single_instance::{self, Role};
 use openlogi_hid::{RAW_FEATURE_PARAMS, RawFeatureCall, RawFeatureReply};
-use openlogi_ipc::client::ConnectError;
 
-use crate::cmd::diag::select_device;
+use crate::cmd::diag::{prompt, select_device};
 
 #[derive(Debug, Args)]
 pub struct HidppArgs {
@@ -29,34 +22,19 @@ pub struct HidppArgs {
     /// One call: the function number (0–15), then up to sixteen hex
     /// parameter bytes (`"1 00 05"`); missing bytes are zero. Repeat for
     /// several calls in order. Without any, calls are asked for until `:q`.
-    #[arg(long = "call", value_name = "FN [HEX]")]
-    pub calls: Vec<String>,
+    #[arg(long = "call", value_name = "FN [HEX]", value_parser = parse_call)]
+    pub calls: Vec<RawFeatureCall>,
 }
 
 pub async fn run(args: HidppArgs) -> Result<()> {
-    // The agent holds the device's channel and may write to it at any time.
-    // It takes this lock before any HID I/O, so holding it to the end keeps
-    // one from starting while a prompt waits; the endpoint check catches an
-    // agent that is already up.
-    let _agent_lock = single_instance::acquire(Role::Agent).context(
-        "could not take the agent's instance lock; quit the OpenLogi agent, then run this again",
-    )?;
-    if !matches!(
-        crate::agent::connect().await,
-        Err(ConnectError::Endpoint(_))
-    ) {
-        bail!("the OpenLogi agent is running; quit it, then run this again");
-    }
+    // The agent holds the device's channel and may write to it at any time,
+    // including while a prompt waits.
+    let _agent_lock = crate::agent::exclude().await?;
     let (route, name) = select_device(args.device.as_deref(), &[args.feature]).await?;
     println!("device: {name} ({route})");
 
     if !args.calls.is_empty() {
-        let calls = args
-            .calls
-            .iter()
-            .map(|call| parse_call(call))
-            .collect::<Result<Vec<_>>>()?;
-        return call_and_print(&route, args.feature, &calls).await;
+        return call_and_print(&route, args.feature, &args.calls).await;
     }
     while let Some(line) = prompt("fn and params (`1 00 05`, :q to stop): ").await? {
         if line.trim() == ":q" {
@@ -86,14 +64,14 @@ async fn call_and_print(
             RawFeatureReply::Payload(payload) => hex(payload),
             RawFeatureReply::Error(error) => format!("error {error:?}"),
         };
-        print_answer(feature, answers.index, call, &answer);
+        print_answer(feature, answers.index.get(), call, &answer);
     }
     // The batch stopped at the call after the last answer.
     let Some(failure) = answers.failure else {
         return Ok(());
     };
     if let Some(call) = calls.get(answers.replies.len()) {
-        print_answer(feature, answers.index, call, "no answer");
+        print_answer(feature, answers.index.get(), call, "no answer");
     }
     Err(failure).with_context(|| format!("call feature {feature:#06x}"))
 }
@@ -106,8 +84,6 @@ fn print_answer(feature: u16, index: u8, call: &RawFeatureCall, answer: &str) {
     );
 }
 
-/// `params` without its trailing zero bytes, at least one byte, for a
-/// shorter echo of what was sent.
 fn trimmed(params: &[u8]) -> &[u8] {
     let len = params
         .iter()
@@ -150,21 +126,6 @@ fn hex(bytes: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// Print `question` and read one line off the async runtime; `None` at the
-/// end of input.
-async fn prompt(question: &str) -> Result<Option<String>> {
-    print!("{question}");
-    std::io::stdout().flush()?;
-    let line = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin()
-            .read_line(&mut line)
-            .map(|read| (read > 0).then_some(line))
-    })
-    .await??;
-    Ok(line)
 }
 
 #[cfg(test)]

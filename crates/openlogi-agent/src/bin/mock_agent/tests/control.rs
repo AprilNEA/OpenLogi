@@ -1,7 +1,7 @@
 //! The control console's commands, parsed as a developer types them and
 //! applied through the mock as a client would then see them.
 
-use openlogi_ipc::{AgentClient, FlowLinkState};
+use openlogi_ipc::{AgentClient, FlowEdgeOff, FlowLinkState};
 
 use super::super::control::{Command, Fault, parse};
 use super::super::flow::FlowCommand;
@@ -25,7 +25,6 @@ fn muted() -> AppSettings {
     }
 }
 
-/// The number, from 0, that the console gives the device `route` names.
 async fn position_of(agent: &MockAgent, route: &DeviceRoute) -> usize {
     agent
         .state
@@ -37,19 +36,9 @@ async fn position_of(agent: &MockAgent, route: &DeviceRoute) -> usize {
         .expect("the device is listed")
 }
 
-/// The paired device `route` names, as a client's snapshot shows it.
 async fn observed(agent: &MockAgent, route: &DeviceRoute) -> PairedDevice {
-    agent
-        .current()
-        .await
-        .snapshot
-        .inventory
-        .iter()
-        .find_map(|inventory| {
-            inventory.paired.iter().find(|device| {
-                DeviceRoute::for_slot(inventory, device.slot).as_ref() == Some(route)
-            })
-        })
+    route
+        .find_in(&agent.current().await.snapshot.inventory)
         .cloned()
         .expect("the snapshot has the device")
 }
@@ -160,7 +149,7 @@ fn indicator_and_session_commands_parse() {
         (
             "backlight 3 4",
             Some(Command::Backlight {
-                level: 3,
+                level: 3.into(),
                 levels: 4,
             }),
         ),
@@ -174,6 +163,16 @@ fn indicator_and_session_commands_parse() {
                 peer: "Work PC".to_owned(),
                 state: FlowLinkState::Degraded,
             })),
+        ),
+        (
+            "flow edge no-pointer",
+            Some(Command::Flow(FlowCommand::EdgeOff(Some(
+                FlowEdgeOff::NoPointer,
+            )))),
+        ),
+        (
+            "flow edge on",
+            Some(Command::Flow(FlowCommand::EdgeOff(None))),
         ),
         ("disconnect", Some(Command::Disconnect)),
     ];
@@ -210,6 +209,8 @@ fn malformed_commands_are_refused() {
         "flow Work PC unstable",
         "flow link unstable",
         "flow link Work PC maybe",
+        "flow edge",
+        "flow edge maybe",
         "disconnect all",
     ] {
         parse(line).expect_err(line);
@@ -510,7 +511,7 @@ async fn a_backlight_level_reaches_the_overlay() {
     agent
         .apply(
             Command::Backlight {
-                level: 2,
+                level: 2.into(),
                 levels: 4,
             },
             &AppSettings::default(),
@@ -522,7 +523,11 @@ async fn a_backlight_level_reaches_the_overlay() {
         .observe_backlight(tarpc::context::current(), 0)
         .await;
     assert_eq!(
-        (observed.current_level, observed.levels, observed.visible),
+        (
+            observed.current_level.into_inner(),
+            observed.levels,
+            observed.visible
+        ),
         (2, 4, true)
     );
 }
@@ -561,8 +566,6 @@ async fn advance_moves_test_time_and_refuses_demo_time() {
     assert!(error.contains("--fixture"), "{error}");
 }
 
-/// Open an in-memory client connection to `agent`, held as the socket loop
-/// holds one.
 fn connect(agent: &MockAgent) -> (AgentClient, tokio::task::JoinHandle<()>) {
     let (client_transport, server_transport) = tarpc::transport::channel::unbounded();
     let held = agent.clone();

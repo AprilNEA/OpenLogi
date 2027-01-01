@@ -1,55 +1,71 @@
-//! Keyboard RGB and standalone light settings, including colour parsing and its legacy form.
-
 use super::*;
+use crate::device::UnitId;
 
 #[test]
 fn lighting_roundtrips_per_device() {
     let mut cfg = Config::default();
-    cfg.set_lighting(
-        "g513",
-        Lighting {
+    cfg.edit_device(&ConfigKey::legacy_model("g513"), |device| {
+        device.lighting = Some(Lighting {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
-            brightness: 75,
-        },
-    );
+            brightness: crate::hid::Percent::clamped(75),
+        });
+    });
     let restored = write_and_read(&cfg);
     assert_eq!(
-        restored.lighting("g513"),
-        Some(Lighting {
+        restored
+            .device(&ConfigKey::legacy_model("g513"))
+            .lighting
+            .as_ref(),
+        Some(&Lighting {
             enabled: true,
             color: "00aabb".parse().expect("valid hex"),
-            brightness: 75,
+            brightness: crate::hid::Percent::clamped(75),
         })
     );
-    assert_eq!(restored.lighting("absent"), None);
+    assert_eq!(
+        restored
+            .device(&ConfigKey::legacy_model("absent"))
+            .lighting
+            .as_ref(),
+        None
+    );
 }
 
 #[test]
 fn standalone_light_settings_roundtrip_per_device() {
     let mut cfg = Config::default();
-    cfg.set_light(
-        "raw:046d:c900:ff43:0202:serial:glow",
-        LightSettings {
-            enabled: false,
-            auto_camera: false,
-            brightness_percent: 65,
-            temperature_kelvin: Some(4600),
-            color: None,
+    cfg.edit_device(
+        &ConfigKey::legacy_model("raw:046d:c900:ff43:0202:serial:glow"),
+        |device| {
+            device.light = Some(LightSettings {
+                enabled: false,
+                auto_camera: false,
+                brightness_percent: crate::hid::Percent::clamped(65),
+                temperature_kelvin: Some(4600),
+                color: None,
+            });
         },
     );
     let restored = write_and_read(&cfg);
     assert_eq!(
-        restored.light("raw:046d:c900:ff43:0202:serial:glow"),
+        restored
+            .device(&ConfigKey::legacy_model(
+                "raw:046d:c900:ff43:0202:serial:glow"
+            ))
+            .light,
         Some(LightSettings {
             enabled: false,
             auto_camera: false,
-            brightness_percent: 65,
+            brightness_percent: crate::hid::Percent::clamped(65),
             temperature_kelvin: Some(4600),
             color: None,
         })
     );
-    assert_eq!(restored.light("absent"), None);
+    assert_eq!(
+        restored.device(&ConfigKey::legacy_model("absent")).light,
+        None
+    );
 }
 
 #[test]
@@ -67,23 +83,47 @@ fn standalone_light_brightness_outside_percentage_range_is_rejected() {
 }
 
 #[test]
+fn loading_a_config_rejects_brightness_above_one_hundred() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    for (section, field) in [("light", "brightness_percent"), ("lighting", "brightness")] {
+        fs::write(
+            &path,
+            format!("schema_version = 3\n[devices.keyboard.{section}]\n{field} = 101\n"),
+        )
+        .expect("write config");
+        let error = Config::load_from_path(&path).expect_err("101 was never a valid brightness");
+        assert!(
+            error
+                .to_string()
+                .contains("brightness must be between 0 and 100, got 101")
+        );
+    }
+}
+
+#[test]
 fn standalone_light_camera_automation_roundtrips() {
     let mut cfg = Config::default();
-    cfg.set_light(
-        "raw:046d:c900:ff43:0202:serial:glow",
-        LightSettings {
-            enabled: true,
-            auto_camera: true,
-            brightness_percent: 80,
-            temperature_kelvin: Some(5000),
-            color: None,
+    cfg.edit_device(
+        &ConfigKey::legacy_model("raw:046d:c900:ff43:0202:serial:glow"),
+        |device| {
+            device.light = Some(LightSettings {
+                enabled: true,
+                auto_camera: true,
+                brightness_percent: crate::hid::Percent::clamped(80),
+                temperature_kelvin: Some(5000),
+                color: None,
+            });
         },
     );
 
     let restored = write_and_read(&cfg);
     assert_eq!(
         restored
-            .light("raw:046d:c900:ff43:0202:serial:glow")
+            .device(&ConfigKey::legacy_model(
+                "raw:046d:c900:ff43:0202:serial:glow"
+            ))
+            .light
             .map(|light| light.auto_camera),
         Some(true)
     );
@@ -122,7 +162,10 @@ fn hash_prefixed_lighting_color_migrates_to_canonical_hex() {
 
     let cfg = Config::load_from_path(&path).expect("load hash-prefixed color");
     assert_eq!(
-        cfg.lighting("g513").map(|lighting| lighting.color),
+        cfg.device(&ConfigKey::legacy_model("g513"))
+            .lighting
+            .as_ref()
+            .map(|lighting| lighting.color),
         Some(crate::color::Rgb::new(0xff, 0x00, 0x00))
     );
 
@@ -132,10 +175,9 @@ fn hash_prefixed_lighting_color_migrates_to_canonical_hex() {
     assert!(!saved.contains("color = \"#"));
 }
 
-/// A light that takes a command outside the settings app keeps it in the
-/// settings saved for it. A light with none stays without: the agent writes
-/// nothing to it when it reconnects, so saving defaults alongside the one
-/// command would change the controls the user left alone.
+/// A light with no saved settings stays without: the agent writes nothing to it
+/// when it reconnects, so saving defaults alongside the one command would
+/// change the controls the user left alone.
 #[test]
 fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
     use crate::device_order::{DeviceIdentity as Identity, DeviceStableId};
@@ -150,27 +192,36 @@ fn a_light_command_is_saved_only_in_settings_the_light_already_has() {
         usage_id: 0x0202,
         identity: "serial:glow".to_owned(),
     };
-    let stable =
-        DeviceStableId::from_parts(Some(&route), DIRECT_DEVICE_INDEX, Some("glow"), [0; 4]);
-    let identity = Identity::from_parts(Some("glow"), [0; 4]);
+    let stable = DeviceStableId::from_parts(
+        Some(&route),
+        DIRECT_DEVICE_INDEX,
+        Some("glow"),
+        UnitId::UNKNOWN,
+    );
+    let identity = Identity::from_parts(Some("glow"), UnitId::UNKNOWN);
     let key = Config::default()
         .resolve_device_key(&stable, Some(&identity))
         .expect("a serial names the light");
     let dim = |path: &std::path::Path| {
         let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).expect("load");
-        edit.set(DeviceSetting::Light(LightCommand::BrightnessPercent(40)))
-            .expect("a light command is never refused");
+        edit.set(DeviceSetting::Light(LightCommand::BrightnessPercent(
+            crate::hid::Percent::clamped(40),
+        )))
+        .expect("a light command is never refused");
         edit.commit().expect("save");
         Config::load_from_path(path)
             .expect("reload")
-            .light(key.as_str())
+            .device(key.as_ref())
+            .light
     };
 
     Config::default().save_to_path(&path).expect("save");
     assert_eq!(dim(&path), None);
 
     let mut config = Config::default();
-    config.set_light(key.as_str(), LightSettings::new(false, 80, Some(4000)));
+    config.edit_device(key.as_ref(), |device| {
+        device.light = Some(LightSettings::new(false, 80, Some(4000)));
+    });
     config.save_to_path(&path).expect("save");
     assert_eq!(dim(&path), Some(LightSettings::new(false, 40, Some(4000))));
 }

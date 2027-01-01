@@ -1,6 +1,9 @@
 //! Registry of HID++ channels owned by the persistent inventory enumerator.
 
-use std::collections::HashSet;
+mod confirmed_link;
+
+use confirmed_link::ConfirmedLink;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
@@ -8,12 +11,15 @@ use crate::backend::NodeId;
 use hidpp::channel::HidppChannel;
 use tokio::sync::{Notify, watch};
 
-use crate::{DeviceRoute, SharedChannel};
+use crate::{DeviceIndex, DeviceRoute, SharedChannel};
+use openlogi_core::device::{DeviceInventory, UnitId};
+use std::time::{Duration, Instant};
 
 struct Publication<Node, Channel> {
     node: Node,
     sequence: u64,
     routes: Vec<DeviceRoute>,
+    offline: Vec<DeviceRoute>,
     channel: Channel,
 }
 
@@ -36,6 +42,7 @@ impl<Node: Eq, Channel> NodeRegistry<Node, Channel> {
         &mut self,
         node: Node,
         routes: impl IntoIterator<Item = DeviceRoute>,
+        offline: Vec<DeviceRoute>,
         channel: Channel,
         same_channel: fn(&Channel, &Channel) -> bool,
     ) -> bool {
@@ -52,10 +59,14 @@ impl<Node: Eq, Channel> NodeRegistry<Node, Channel> {
                 && routes
                     .iter()
                     .all(|route| publication.routes.contains(route));
-            if same_routes && same_channel(&publication.channel, &channel) {
+            if same_routes
+                && publication.offline == offline
+                && same_channel(&publication.channel, &channel)
+            {
                 return false;
             }
             publication.routes = routes;
+            publication.offline = offline;
             publication.channel = channel;
             return true;
         }
@@ -66,6 +77,7 @@ impl<Node: Eq, Channel> NodeRegistry<Node, Channel> {
             node,
             sequence,
             routes,
+            offline,
             channel,
         });
         true
@@ -79,11 +91,18 @@ impl<Node: Eq, Channel> NodeRegistry<Node, Channel> {
     }
 
     fn lookup(&self, route: &DeviceRoute) -> Option<&Channel> {
+        self.lookup_matching(|p| p.routes.contains(route))
+            .map(|p| &p.channel)
+    }
+
+    fn lookup_matching(
+        &self,
+        accepts: impl Fn(&Publication<Node, Channel>) -> bool,
+    ) -> Option<&Publication<Node, Channel>> {
         self.publications
             .iter()
-            .filter(|publication| publication.routes.contains(route))
+            .filter(|p| accepts(p))
             .min_by_key(|publication| publication.sequence)
-            .map(|publication| &publication.channel)
     }
 
     fn any_current(&self, mut predicate: impl FnMut(&DeviceRoute, &Channel) -> bool) -> bool {
@@ -166,11 +185,21 @@ impl<Node: Eq, Channel> Registry<Node, Channel> {
         routes: impl IntoIterator<Item = DeviceRoute>,
         channel: Channel,
     ) {
+        self.publish(node, routes, Vec::new(), channel);
+    }
+
+    fn publish(
+        &self,
+        node: Node,
+        routes: impl IntoIterator<Item = DeviceRoute>,
+        offline: Vec<DeviceRoute>,
+        channel: Channel,
+    ) {
         let changed = self
             .state
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace_node(node, routes, channel, self.same_channel);
+            .replace_node(node, routes, offline, channel, self.same_channel);
         if changed {
             self.notify_change();
         }
@@ -215,27 +244,104 @@ impl<Node: Eq, Channel> Registry<Node, Channel> {
     }
 }
 
-/// Channels already opened and owned by the persistent inventory enumerator.
-///
-/// Publications are keyed by OS HID node internally and selected by exact
-/// [`DeviceRoute`]. When identical direct devices publish the same route, the
-/// oldest live node wins until it is removed.
+/// When identical direct devices publish the same route, the oldest live node
+/// wins until it is removed.
 #[derive(Clone)]
 pub struct ChannelRegistry {
     inner: Registry<NodeId, Arc<HidppChannel>>,
     dead: Arc<DeadChannelReports>,
+    failed_wake: Arc<Notify>,
+    key_owners: Arc<Mutex<HashMap<DeviceRoute, KeyOwnership>>>,
+    links: Arc<Mutex<Vec<ConfirmedLink>>>,
+    link_changed: watch::Sender<()>,
 }
+
+type KeyOwnership = Arc<tokio::sync::Mutex<()>>;
 
 impl Default for ChannelRegistry {
     fn default() -> Self {
         Self {
             inner: Registry::new(Arc::ptr_eq),
             dead: Arc::default(),
+            failed_wake: Arc::default(),
+            key_owners: Arc::default(),
+            links: Arc::default(),
+            link_changed: watch::channel(()).0,
         }
     }
 }
 
-/// Direct channels capture found dead while inventory still publishes them.
+/// Never queue behind a complete receiver enumeration. A register reply has
+/// no software ID, so the task that submitted it keeps the host-wide phase
+/// until the read settles, even if the handoff has already used radio proof.
+async fn pairing_confirms(
+    receiver: &hidpp::receiver::bolt::Receiver,
+    node: &NodeId,
+    slot: DeviceIndex,
+    wpid: u16,
+    unit: UnitId,
+) -> bool {
+    let Some(phase) =
+        crate::host_lock::lock_receiver_registers(node, Duration::from_millis(25)).await
+    else {
+        return false;
+    };
+    if !phase.coordinated() {
+        return false;
+    }
+    let receiver = receiver.clone();
+    let read = tokio::spawn(async move {
+        let _phase = phase;
+        receiver
+            .get_device_pairing_information(slot)
+            .await
+            .is_ok_and(|p| p.online && p.wpid == wpid && p.unit_id == unit.into_inner())
+    });
+    matches!(
+        tokio::time::timeout(Duration::from_millis(80), read).await,
+        Ok(Ok(true))
+    )
+}
+
+/// A pairing event can request an immediate read. Without one, allow the radio
+/// to settle and keep the first speculative request short.
+async fn probe_bolt_unit(
+    shared: &SharedChannel,
+    gate: &crate::DeviceIoGate,
+    announced: &Notify,
+) -> Option<UnitId> {
+    use crate::{HidppFeatureErrorKind, HidppOperation, WriteError};
+
+    let normal_budget = Duration::from_millis(1500);
+    let mut budget = tokio::select! {
+        () = announced.notified() => normal_budget,
+        () = tokio::time::sleep(Duration::from_millis(400)) => Duration::from_millis(350),
+    };
+    while gate.allows_io() {
+        let read = crate::get_unit_id_on(shared, HidppOperation::ChangeHost);
+        match tokio::time::timeout(budget, read).await {
+            Ok(Ok(unit)) => return unit,
+            Err(_)
+            | Ok(Err(
+                WriteError::DeviceUnreachable { .. }
+                | WriteError::RequestTimedOut { .. }
+                | WriteError::HidppFeature {
+                    kind: HidppFeatureErrorKind::Busy,
+                    ..
+                },
+            )) => {}
+            Ok(Err(_)) => return None,
+        }
+        // Leave enough time for a later request to clear an abandoned header.
+        budget = normal_budget;
+        tokio::select! {
+            () = announced.notified() => {}
+            () = tokio::time::sleep(Duration::from_millis(150)) => {}
+        }
+    }
+    None
+}
+
 /// Held weakly so a report never keeps a retired connection from draining.
 #[derive(Default)]
 struct DeadChannelReports {
@@ -243,8 +349,6 @@ struct DeadChannelReports {
     reported: Notify,
 }
 
-/// The connections reported through [`ChannelRegistry::report_dead`] since
-/// inventory last took them.
 pub(crate) struct DeadChannels(Vec<Weak<HidppChannel>>);
 
 impl DeadChannels {
@@ -252,8 +356,8 @@ impl DeadChannels {
         self.0.is_empty()
     }
 
-    /// Whether `channel` is one of the reported connections. A weak reference
-    /// keeps its allocation, so a new channel can never alias a reported one.
+    /// A weak reference keeps its allocation, so a new channel can never alias
+    /// a reported one.
     pub(crate) fn contains(&self, channel: &Arc<HidppChannel>) -> bool {
         self.0
             .iter()
@@ -262,8 +366,8 @@ impl DeadChannels {
 }
 
 impl ChannelRegistry {
-    /// Replace every route published by `node`, preserving that node's original
-    /// collision priority when it was already present.
+    /// Preserves the node's original collision priority when it was already
+    /// present.
     pub(crate) fn replace_node(
         &self,
         node: NodeId,
@@ -273,18 +377,185 @@ impl ChannelRegistry {
         self.inner.replace_node(node, routes, channel);
     }
 
-    /// Remove every route and channel reference owned by `node`.
+    /// Offline slots can be probed for identity but never supply a writable
+    /// channel to clients.
+    pub(crate) fn publish(
+        &self,
+        node: NodeId,
+        online: Vec<DeviceRoute>,
+        offline: Vec<DeviceRoute>,
+        channel: Arc<HidppChannel>,
+    ) {
+        self.inner.publish(node, online, offline, channel);
+    }
+
+    /// Subscribe before the sender writes. A Bolt link-up is a cue to read
+    /// the physical unit on the slot; a link-down withdraws only the matching
+    /// previously known pairing. Dropping the future removes its listener.
+    #[must_use]
+    pub fn watch_bolt_link(
+        &self,
+        route: &DeviceRoute,
+        expected: UnitId,
+        online: bool,
+        gate: crate::DeviceIoGate,
+    ) -> Option<impl Future<Output = bool> + Send + 'static> {
+        use hidpp::receiver::bolt::{Event, Receiver};
+        let DeviceRoute::Bolt { slot, .. } = route else {
+            return None;
+        };
+        if !expected.is_known() {
+            return None;
+        }
+        let slot = DeviceIndex::new(*slot);
+        let (node, channel) = self.paired_transport(route)?;
+        let receiver = Receiver::new(Arc::clone(&channel)).ok()?;
+        let events = receiver.listen();
+        let registry = self.clone();
+        let shared = SharedChannel::new(channel, route.clone());
+        Some(async move {
+            let announced = Notify::new();
+            let event_proof = async {
+                while let Ok(event) = events.recv().await {
+                    if !gate.allows_io() {
+                        break;
+                    }
+                    if let Event::DeviceConnection(c) = event
+                        && c.index == slot
+                        && c.online == online
+                    {
+                        if !online
+                            || pairing_confirms(&receiver, &node, slot, c.wpid, expected).await
+                        {
+                            return true;
+                        }
+                        announced.notify_one();
+                    }
+                }
+                false
+            };
+            tokio::pin!(event_proof);
+            let confirmed = tokio::select! {
+                biased;
+                verified = &mut event_proof => verified,
+                unit = probe_bolt_unit(&shared, &gate, &announced), if online => match unit {
+                    Some(unit) => unit == expected,
+                    None if gate.allows_io() => event_proof.await,
+                    None => false,
+                },
+            };
+            confirmed && gate.allows_io() && registry.record_link(&shared, expected, online)
+        })
+    }
+
+    fn record_link(&self, shared: &SharedChannel, unit: UnitId, online: bool) -> bool {
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let route = shared.route();
+        let Some(publication) = state
+            .publications
+            .iter_mut()
+            .filter(|p| p.routes.contains(route) || p.offline.contains(route))
+            .min_by_key(|p| p.sequence)
+            .filter(|p| Arc::ptr_eq(&p.channel, shared.channel()))
+        else {
+            return false;
+        };
+        let (add, remove) = if online {
+            (&mut publication.routes, &mut publication.offline)
+        } else {
+            (&mut publication.offline, &mut publication.routes)
+        };
+        remove.retain(|r| r != route);
+        if !add.contains(route) {
+            add.push(route.clone());
+        }
+        drop(state);
+        links.retain(|link| link.channel.strong_count() != 0 && link.route != *route);
+        links.push(ConfirmedLink::new(
+            route.clone(),
+            Arc::downgrade(shared.channel()),
+            unit,
+            online,
+        ));
+        self.inner.notify_change();
+        self.link_changed.send_modify(|()| {});
+        true
+    }
+
+    /// Wakes the orchestrator to apply the new physical presence independently
+    /// of the full enumeration which may still be walking features.
+    #[must_use]
+    pub fn subscribe_links(&self) -> watch::Receiver<()> {
+        self.link_changed.subscribe()
+    }
+
+    /// Consumes each confirmed return exactly once. A return orders settings
+    /// replay even when intervening snapshots never showed this device offline.
+    pub fn reconcile_links(
+        &self,
+        inventories: &mut [DeviceInventory],
+    ) -> Vec<(DeviceRoute, UnitId)> {
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut returned = Vec::new();
+        links.retain_mut(|link| {
+            if let Some((_, channel)) = self.paired_transport(&link.route)
+                && Weak::ptr_eq(&link.channel, &Arc::downgrade(&channel))
+            {
+                return link.reconcile(inventories, &mut returned);
+            }
+            true
+        });
+        returned
+    }
+
+    /// A live observation made during the scan wins over its older pairing
+    /// snapshot.
+    pub(crate) fn publish_scan(
+        &self,
+        node: NodeId,
+        inventory: &mut DeviceInventory,
+        channel: Arc<HidppChannel>,
+        started: Instant,
+        healthy: bool,
+    ) {
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        links.retain_mut(|link| {
+            if link.channel.strong_count() == 0 {
+                return false;
+            }
+            if !Weak::ptr_eq(&link.channel, &Arc::downgrade(&channel)) {
+                return true;
+            }
+            link.observe_scan(inventory, started, healthy)
+        });
+        let inventories = std::slice::from_ref(inventory);
+        self.publish(
+            node,
+            crate::inventory::routes_for_inventories(inventories, true),
+            crate::inventory::routes_for_inventories(inventories, false),
+            channel,
+        );
+    }
+
+    fn paired_transport(&self, route: &DeviceRoute) -> Option<(NodeId, Arc<HidppChannel>)> {
+        let state = self.inner.state.read().ok()?;
+        let p = state.lookup_matching(|p| p.routes.contains(route) || p.offline.contains(route))?;
+        Some((p.node.clone(), Arc::clone(&p.channel)))
+    }
+
     pub(crate) fn remove_node(&self, node: &NodeId) {
         self.inner.remove_node(node);
     }
 
-    /// Remove publications for nodes absent from the current OS enumeration.
     pub(crate) fn retain_nodes(&self, nodes: &HashSet<NodeId>) {
         self.inner.retain_nodes(nodes);
     }
 
-    /// Subscribe to semantic publication changes.
-    ///
     /// The receiver coalesces changes and carries no route data: after it
     /// changes, read this registry again with [`Self::lookup`] or
     /// [`Self::is_current`]. Re-publishing the same node, route set, and channel
@@ -302,8 +573,7 @@ impl ChannelRegistry {
             .map(|channel| SharedChannel::new(channel, route.clone()))
     }
 
-    /// Whether `shared` is still the winning publication for its exact route
-    /// and points to the same underlying connection.
+    /// Whether `shared` is still the winning publication for its exact route.
     #[must_use]
     pub fn is_current(&self, shared: &SharedChannel) -> bool {
         self.inner.any_current(|route, channel| {
@@ -311,10 +581,48 @@ impl ChannelRegistry {
         })
     }
 
-    /// Tell inventory that capture stopped hearing from the device behind
-    /// `shared` while inventory still publishes it.
-    ///
-    /// Inventory otherwise replaces a channel only after two probes in a row
+    /// Subscribe before checking so a withdrawal cannot race the first wait.
+    pub(crate) async fn wait_until_withdrawn(&self, shared: &SharedChannel) {
+        let mut changes = self.subscribe();
+        while self.is_current(shared) {
+            if changes.changed().await.is_err() {
+                // The borrowed registry retains the sender.
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    /// For a wake write that failed while the device was still published: asks
+    /// for another settings pass without evicting a receiver shared by other
+    /// slots.
+    pub fn report_failed_wake(&self) {
+        self.failed_wake.notify_one();
+    }
+
+    /// Failures coalesce until the inventory worker takes the request.
+    pub(crate) async fn failed_wake_reported(&self) {
+        self.failed_wake.notified().await;
+    }
+
+    /// A keyboard session diverts the bound keys. A gesture session on the
+    /// same keyboard releases leaked diversions while it arms, and cannot tell
+    /// a bound key from a leak. The agent asks for that release only while the
+    /// keyboard binds no key, but the first binding can arrive in the middle
+    /// of it. The keyboard session therefore holds this lock from before it
+    /// arms until it has handed its keys back, and waits for it. The gesture
+    /// session holds it while it arms with a release, and must only try to
+    /// take it: a keyboard session keeps it for as long as a key is bound.
+    pub(crate) fn key_ownership(&self, route: &DeviceRoute) -> KeyOwnership {
+        Arc::clone(
+            self.key_owners
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(route.clone())
+                .or_default(),
+        )
+    }
+
+    /// Inventory replaces a channel on its own only after two probes in a row
     /// fail, and a silent channel can hold each probe for its whole timeout,
     /// so every re-armed capture would reuse the dead channel meanwhile
     /// (#2020). The next inventory pass retires a reported channel without
@@ -338,13 +646,11 @@ impl ChannelRegistry {
         true
     }
 
-    /// Resolves once [`Self::report_dead`] has accepted a report, including
-    /// one accepted before this was awaited.
+    /// Also resolves for a report accepted before this was awaited.
     pub async fn dead_channel_reported(&self) {
         self.dead.reported.notified().await;
     }
 
-    /// Take the reported channels for inventory to retire.
     pub(crate) fn take_dead_reports(&self) -> DeadChannels {
         DeadChannels(std::mem::take(
             &mut *self
@@ -355,8 +661,6 @@ impl ChannelRegistry {
         ))
     }
 
-    /// How inventory publishes the connection `shared` was taken from now.
-    ///
     /// This is the one place that tells an offline receiver slot from a
     /// retired transport. Sessions map the verdict to their own stop reason
     /// instead of recombining route lookups and transport checks.
@@ -377,14 +681,11 @@ impl ChannelRegistry {
     }
 }
 
-/// How inventory publishes a channel a session took earlier; the verdict of
-/// [`ChannelRegistry::publication`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublicationState {
-    /// The channel still wins its exact route on the same connection.
     Current,
-    /// Inventory withdrew the receiver slot's route but still publishes the
-    /// USB transport, so the slot may return on the same connection.
+    /// The USB transport is still published, so the slot may return on the
+    /// same connection.
     SlotOffline,
     /// Inventory removed or replaced the connection, or another publication
     /// now wins the route. Do not write through it again.

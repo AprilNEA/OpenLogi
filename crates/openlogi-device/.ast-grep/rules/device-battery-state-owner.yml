@@ -14,6 +14,17 @@ ignores:
 rule:
   any:
     - all:
+        - kind: field_declaration
+        - has:
+            field: name
+            regex: ^unlinked$
+        - inside:
+            kind: struct_item
+            has:
+              field: name
+              regex: ^ProbedFeatures$
+            stopBy: end
+    - all:
         - kind: match_arm
         - regex: '^BatteryRead::Unavailable\s*=>'
     - all:

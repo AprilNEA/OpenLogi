@@ -1,12 +1,11 @@
-//! Browser navigation through the Accessibility tree: find Safari's back and forward buttons and press them, instead of posting the shortcut.
-
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString, Type as _};
+use openlogi_core::app::ProcessId;
 
 use super::ax::{attr_string, children, copy_attr};
 
-/// The AX attribute names needed by [`find_button`], bundled so its argument
-/// list does not grow with the tree depth it searches.
+/// Bundled so [`find_button`]'s argument list does not grow with the tree depth
+/// it searches.
 struct AxAttrs {
     role: CFRetained<CFString>,
     identifier: CFRetained<CFString>,
@@ -40,18 +39,15 @@ fn find_button(
     children(el).find_map(|child| find_button(&child, target_ids, attrs, depth - 1))
 }
 
-/// Press Safari's Back (`forward=false`) or Forward (`forward=true`)
-/// navigation button when Safari is frontmost via the Accessibility API.
-///
 /// Stable `AXIdentifier`s avoid localized descriptions and positional guesses.
 /// All AppKit/AX work runs on the action worker, never in the event tap.
-///
-/// Returns `true` when an AX button was found and pressed (result `kAXErrorSuccess`),
-/// or `false` when the captured Safari process is stale or navigation fails.
 #[expect(unsafe_code, reason = "typed AX creation and action calls require FFI")]
-pub(in crate::inject) fn ax_browser_navigate(forward: bool, pid: i32) -> bool {
+pub(in crate::inject) fn ax_browser_navigate(forward: bool, pid: ProcessId) -> bool {
     use objc2::rc::autoreleasepool;
 
+    let Ok(pid) = i32::try_from(pid.get()) else {
+        return false;
+    };
     let attr_focused_window = CFString::from_static_str("AXFocusedWindow");
     let attrs = AxAttrs {
         role: CFString::from_static_str("AXRole"),

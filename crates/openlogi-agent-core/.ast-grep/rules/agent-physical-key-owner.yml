@@ -1,0 +1,20 @@
+# Owner: orchestrator::AgentDevice::physical_key — the key the agent knows a
+# physical device by, including the fallbacks for one that reports no identity.
+id: agent-physical-key-owner
+language: rust
+severity: error
+message: Take the key from orchestrator::AgentDevice::physical_key(); do not combine canonical_device_key with a fallback here.
+note: |
+  Capture and Flow each spelled out the same identity, route and config-key
+  fallback, and would name one mouse by two keys once either copy changed. See
+  "Single source of truth" in AGENTS.md.
+files:
+  - crates/openlogi-agent-core/src/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/orchestrator.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: canonical_device_key($$$ARGS)
+    - pattern: $PATH::canonical_device_key($$$ARGS)

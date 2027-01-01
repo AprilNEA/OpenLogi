@@ -25,8 +25,6 @@ fn short_msg(marker: u8) -> HidppMessage {
     HidppMessage::Short([0xff, marker, 0x10, marker, marker, marker])
 }
 
-/// A request with [`short_msg`]'s header for `marker` but its own payload —
-/// a different question that the wire answers under the same header.
 fn same_header_msg(marker: u8, payload: u8) -> HidppMessage {
     HidppMessage::Short([0xff, marker, 0x10, payload, payload, payload])
 }

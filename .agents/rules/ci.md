@@ -1,11 +1,11 @@
 ---
 paths:
   - ".github/workflows/**"
+  - ".github/actions/**"
   - "xtask/src/commands/ci.rs"
   - "xtask/src/commands/ci/**"
   - ".cargo/deny.toml"
   - ".config/typos.toml"
-  - ".editorconfig"
   - "rust-toolchain.toml"
   - "prek.toml"
   - "**/.ast-grep/**"
@@ -82,7 +82,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
   --document-private-items --exclude openlogi-ui --exclude openlogi-desktop \
-  --exclude openlogi-overlay --exclude openlogi-agent
+  --exclude openlogi-overlay
 # or: devenv tasks run openlogi:check
 # every CI job this host can reproduce: cargo xtask ci
 ```
@@ -150,31 +150,33 @@ warning that host clippy `-D warnings` does not surface still fails CI.
 | `typos` | `typos --config .config/typos.toml .` | any (needs `typos`; included in the devenv shell) |
 | `ast-grep` | `ast-grep scan`, then `ast-grep scan .github` | any (needs `ast-grep`; included in the devenv shell). The single-source-of-truth guards stored with their owners and registered in root `sgconfig.yml` |
 | `publish closure` | `cargo xtask release check-publish` | any |
-| `shell` | `git ls-files -z \| xargs -0 shfmt -f` piped into `xargs shellcheck` and `xargs shfmt -d` | any (needs `shellcheck` + `shfmt`; both are in the devenv shell) |
+| `shell` | `prek run --all-files shellcheck shfmt`, then `sh packaging/linux/tests/install-smoke.sh` | Unix (needs `prek`, `shellcheck`, `shfmt`, and `dash`; all but dash are in the devenv shell). `prek.toml` owns the file set and shfmt's options. shfmt rewrites a misformatted script and then fails the job |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings` | **Linux** is the CI job. Host clippy on macOS/Windows compiles a different `cfg` |
 | `MSRV (cargo check, <os>)` | `RUSTUP_TOOLCHAIN=<rust-version> cargo check --workspace --all-targets` | macOS and Linux. `<rust-version>` is `rust-version` in the root `Cargo.toml` |
-| `rustdoc (non-GUI crates)` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay --exclude openlogi-agent` | any |
+| `rustdoc (non-GUI crates)` | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay` | any |
 | `tests (linux)` | `cargo test --workspace --exclude openlogi-desktop` | Linux |
 | `tests (macos, <arch>)` | `cargo test --workspace --all-targets`; the x86_64 leg adds `--target x86_64-apple-darwin` | macOS. CI runs both legs on Apple Silicon, x86_64 under Rosetta 2, so an Apple Silicon Mac can run either; `cargo xtask ci` runs only the host arch |
 | `tests (windows)` | `cargo test --workspace --exclude openlogi-desktop` | **Windows** only — the one place the `cfg(windows)` tests execute; nothing reproduces it elsewhere |
 | `cargo-deny` | `cargo deny --config .cargo/deny.toml --all-features --manifest-path crates/openlogi/Cargo.toml check` | any (needs `cargo-deny`; `nix run nixpkgs#cargo-deny -- …` also works) |
 | `clippy (windows)` | `cargo clippy --workspace --all-targets -- -D warnings` | **Windows**. Elsewhere: `devenv tasks run openlogi:check-windows` (ring-free subset, not the full workspace) |
 | `clippy (macos)` | `cargo clippy --workspace --all-targets -- -D warnings` | **macOS** only. CI runs it on Apple Silicon; it is the one job that lints the macOS `cfg` (`tests (macos)` compiles it, without clippy), and no other host can reproduce it |
-| `wasm (portable crates)` | `cargo check -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
+| `wasm (portable crates)` | `cargo check -p openlogi-device-registry -p openlogi-hidpp -p openlogi-device --target wasm32-unknown-unknown` then `cargo check -p openlogi-core --no-default-features --target wasm32-unknown-unknown` | any (needs the `wasm32-unknown-unknown` std; devenv installs it) |
+| `lean proofs` | `cargo xtask ci lean`, which runs `lake exe cache get`, `lake exe mk_all --check`, `lake build --wfail`, `lake lint`, and `lake check` in `proofs/`. CI runs it only when a file other than Markdown changes in `proofs/`. It checks the Lean models, so it does not notice a change to the Rust code that a model describes | Linux (needs [elan](https://github.com/leanprover/elan), `bubblewrap`, and about 9 GB of memory; about 13 minutes) |
 | `CI results` | none — the aggregate every other job feeds, and the one status check the master ruleset requires. Passes when every job succeeded or was skipped by the path filter; fails on any failure or cancellation. `ci_results_needs_every_job` fails when a job is missing from its `needs` | n/a |
 
 CI always sets `CARGO_TERM_COLOR=always`, `CARGO_INCREMENTAL=0`, and
 `RUSTFLAGS=-D warnings`. Compilation jobs also set `RUSTC_WRAPPER=sccache`;
 `cargo-deny` clears it because metadata probes rustc without compiling and the
-job deliberately skips sccache setup. The Linux `clippy`, `MSRV`, `rustdoc`, and
-`tests (linux)` jobs keep Cargo's registry, git sources, and `target/` on a
-per-job Namespace cache volume that only a push to master commits; each empties
-`target/` once it passes `CACHED_TARGET_LIMIT_MB`, because Cargo never prunes it.
-In the other jobs `rust-cache` stores only Cargo registry/git inputs
-(`cache-targets: false`). sccache owns compiler outputs everywhere. PRs read the
-default branch's sccache objects but do not write their isolated merge-ref cache.
+job deliberately skips sccache setup. The Linux and macOS `clippy`, `MSRV`, and
+`tests` jobs and Linux `rustdoc` keep Cargo's registry, git sources, and
+`target/` on a per-job Namespace cache volume that only a push to master commits;
+`.github/actions/cargo-volume` sets it up and empties `target/` once it passes a size
+limit, because Cargo never prunes it. In the other jobs `rust-cache` stores only Cargo registry/git inputs
+(`cache-targets: false`). sccache owns compiler outputs in every `ci.yml` compilation
+job. PRs read the default branch's sccache objects but do not write their isolated
+merge-ref cache.
 
-The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. Source, fixture, test-resource, dependency, toolchain, and CI changes run those jobs; pure Markdown and unrelated design assets skip them. The workflow still reports each skipped job, so required checks do not remain pending. PRs use the full PR diff; pushes use the full pushed range. Local test commands always run, regardless of changed paths.
+The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. Source, fixture, test-resource, dependency, toolchain, and CI changes run those jobs; pure Markdown and unrelated design assets skip them. A second filter selects `lean proofs` when `proofs/` changes. The workflow still reports each skipped job, so required checks do not remain pending. PRs use the full PR diff; pushes use the full pushed range. Local test commands always run, regardless of changed paths.
 
 ### ast-grep rules
 
@@ -201,7 +203,7 @@ Host clippy on macOS is not CI's `clippy` job. For linux cfg outside camera:
 ```sh
 cargo clippy --target aarch64-unknown-linux-musl \
   -p openlogi-hook -p openlogi-inject -p openlogi-hid -p openlogi-hidpp \
-  -p openlogi-core -p openlogi-agent -p openlogi-agent-core -p openlogi-ipc \
+  -p openlogi-core -p openlogi-ipc -p openlogi-clipboard \
   -p openlogi-permissions --all-targets -- -D warnings
 ```
 
@@ -219,7 +221,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 | anything Rust | the local-gate tier above; the pre-push hook always runs full-workspace Clippy and non-GUI rustdoc; `ast-grep` (the prek hook runs it over the staged files at commit) |
 | `**/.ast-grep/**`, `sgconfig.yml` | Follow [ast-grep rules](#ast-grep-rules): full scan plus prohibited-copy, owner, and path checks |
 | crate publish flags, workspace path dependencies, `release-plz.toml` | `publish-closure` |
-| any `*.sh`, any file with a shell shebang, `.editorconfig` | `shell` (the prek hooks run the same two tools at commit) |
+| any `*.sh`, any file with a shell shebang, the `shellcheck` or `shfmt` hook in `prek.toml` | `shell` (it runs the same two prek hooks as a commit, over every script) |
 | `#[cfg(target_os = …)]`, hook/inject/hid/camera platform files | `clippy-windows` proxy + the linux-musl recipe; say so if you cannot |
 | `crates/openlogi-hidpp/**`, `crates/openlogi-device/**`, `crates/openlogi-core/**`, or any dependency they gain | `wasm` — those crates must keep building with no OS under them |
 | `Cargo.lock` / `.cargo/deny.toml` / new deps | `cargo-deny` |
@@ -229,6 +231,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 | `crates/openlogi-ui/locales/**` | `cargo test -p openlogi-ui locale`; also `cargo test -p openlogi-desktop i18n` when binary wiring or desktop resolution changed |
 | `devenv.nix` / `.envrc` / `devenv.lock` | devenv CI: `(cd packaging && nix fmt -- --check ../devenv.nix)` and `devenv --no-tui shell -- true` |
 | `flake.nix` / `packaging/flake.*` / `packaging/linux/**` | Nix CI: `(cd packaging && nix fmt -- --check flake.nix linux/package.nix linux/nixos-module.nix ../flake.nix ../devenv.nix)`, `nix flake check ./packaging --all-systems --no-build --show-trace`, and, for the deprecated root alias, `nix flake check --all-systems --no-build --no-write-lock-file` |
+| `proofs/**`, or Rust code that a `Model.lean` or a proof header names as its source | `lean`; for the Rust code, first update the model |
 | `xtask/src/commands/lint/**` | `cargo test -p xtask lint::` and `cargo xtask lint sweep-allows`; the PR runs Stale allows on all three hosts |
 | `xtask/**` / `packaging/**` | unsigned `cargo xtask` package for that platform; the Build workflow is not part of `cargo xtask ci` |
 
@@ -243,6 +246,10 @@ Not part of `ci.yml`, not in the default run:
 - **devenv CI** (path-filtered): format `devenv.nix` and `devenv --no-tui shell -- true`.
 - **Build**: unsigned installers on every PR. Run the matching `cargo xtask`
   package command only when the diff touches packaging.
+  An unsigned build keeps Cargo's state on a Namespace cache volume per leg. Only an
+  unstamped dispatch on master writes those volumes, so dispatch Build there to
+  refresh them. A signed build must never read one: any PR can edit its `runs-on`
+  label and commit any volume.
 - **Build / Linux Flatpak**: gated behind the `needs: build` label like the rest
   of that matrix, so a PR touching `packaging/linux/flatpak/**` gets no feedback
   until someone labels it. Reproduce locally with

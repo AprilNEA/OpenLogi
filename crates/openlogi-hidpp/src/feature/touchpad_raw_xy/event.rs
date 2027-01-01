@@ -2,8 +2,6 @@
 
 use crate::feature::DecodeEvent;
 
-/// One touch point from a [`DualXyData`] frame.
-///
 /// `x`/`y` are 14-bit device coordinates. The `z` and `area` bytes are
 /// mode-dependent: in the default layout they are the Z distance and touch area,
 /// but the active report flags (see
@@ -30,8 +28,6 @@ pub struct TouchPoint {
     pub area: u8,
 }
 
-/// A frame of raw touch data, carrying up to two touch points.
-///
 /// Frames describing more than two fingers are split across several events with
 /// the same `timestamp`; the last sets `end_of_frame`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,19 +54,16 @@ pub struct DualXyData {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum TouchpadRawEvent {
-    /// A new frame of raw touch data (up to two touch points).
-    ///
     /// Only reported while raw reporting is enabled (see
     /// [`set_raw_report_state`](super::TouchpadRawXyFeature::set_raw_report_state)).
     DualXy(DualXyData),
 }
 
-/// Extracts a 14-bit coordinate from a high byte (low 6 bits) and a low byte.
 fn coord14(high: u8, low: u8) -> u16 {
     (u16::from(high & 0x3f) << 8) | u16::from(low)
 }
 
-/// Decodes the `0x6100` event payload by its sub-id (default report layout).
+/// Decodes the default report layout.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<TouchpadRawEvent> {
     match sub_id {
         0 => Some(TouchpadRawEvent::DualXy(DualXyData {

@@ -1,6 +1,8 @@
 //! Scripted HID regressions for the real shared writer and policy lifecycle.
 
 use super::*;
+use openlogi_core::device::UnitId;
+
 use crate::orchestrator::SharedHandles;
 use crate::receiver_access::ExclusiveAccessReason;
 use openlogi_core::hid::{DisableKeysMask, HidppOperation, WriteError};
@@ -25,9 +27,8 @@ impl Keyboard {
         Self::publish_on(shared, route).await
     }
 
-    /// A keyboard at `route` that supports Caps Lock, Insert and a key this
-    /// version does not know (`0xa1`), and starts with Caps Lock and that
-    /// unknown key disabled (`0x81`).
+    /// Supports Caps Lock, Insert and a key this version does not know (`0xa1`),
+    /// and starts with Caps Lock and that unknown key disabled (`0x81`).
     pub(super) async fn publish_on(shared: &SharedHandles, route: DeviceRoute) -> Self {
         let disabled = Arc::new(AtomicU8::new(0x81));
         let device_disabled = Arc::clone(&disabled);
@@ -84,7 +85,8 @@ impl Keyboard {
 
     fn configure(&self, shared: &SharedHandles) {
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .sync_policy(&self.route, Some(DisableKeysMask::CAPS_LOCK));
     }
 
@@ -126,19 +128,28 @@ async fn finish(worker: Option<std::thread::JoinHandle<()>>) {
         .expect("join task");
 }
 
-/// Start after the boot ladder has drained with `config` already published to
-/// the Disable Keys policy owner.
+/// Starts after the boot ladder has drained.
 async fn keyboard_after_boot(config: Config) -> (Orchestrator, Keyboard, DeviceInventory) {
     let mut orchestrator = orchestrator(config);
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xb35b;
     inventory.paired[0].kind = DeviceKind::Keyboard;
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-        orchestrator.refresh_inventory_for_settings_confirmation(
-            std::slice::from_ref(&inventory),
-            &[],
-            false,
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
         );
     }
     assert!(!orchestrator.needs_reapply_confirmation());
@@ -153,30 +164,41 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     use std::time::Duration;
 
     let mut orchestrator = orchestrator(Config::default());
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xb35b;
     inventory.paired[0].kind = DeviceKind::Keyboard;
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let shared = orchestrator.shared();
     let route = orchestrator.devices[0].route.clone().expect("direct route");
     drop(
         shared
-            .disabled_keys_order
+            .write_orders
+            .disabled_keys
             .begin(&route, Some(DisableKeysMask::EMPTY)),
     );
-    orchestrator.refresh_inventory_for_settings_confirmation(
-        std::slice::from_ref(&inventory),
-        &[],
-        false,
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
     );
     let old_id = stable_id(&orchestrator.devices[0]);
     let spent_budget = VOLATILE_REAPPLY_CONFIRM_RETRIES - 1;
     assert_eq!(
-        orchestrator.disabled_keys_recovery.get(&old_id),
+        orchestrator.reapply.disabled_keys_recovery.get(&old_id),
         Some(&spent_budget)
     );
     assert_eq!(
-        orchestrator.reapply_followup.get(&old_id),
+        orchestrator.reapply.followup.get(&old_id),
         Some(&spent_budget)
     );
 
@@ -192,12 +214,19 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
         .as_mut()
         .expect("model")
         .serial_number = Some("keyboard".into());
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let next_id = stable_id(&orchestrator.devices[0]);
     assert_ne!(old_id, next_id);
     let expected = BTreeMap::from([(next_id, spent_budget)]);
-    assert_eq!(orchestrator.disabled_keys_recovery, expected);
-    assert_eq!(orchestrator.reapply_followup, expected);
+    assert_eq!(orchestrator.reapply.disabled_keys_recovery, expected);
+    assert_eq!(orchestrator.reapply.followup, expected);
     keyboard.assert_writes(&[]);
     drop(lease);
     let state = tokio::time::timeout(Duration::from_secs(2), manual)
@@ -208,12 +237,13 @@ async fn direct_identity_enrichment_preserves_pending_write_and_recovery() {
     keyboard.assert_writes(&[0x80]);
 }
 
-/// Start after the boot ladder has drained, then install real policy via reload.
 async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     let (mut orchestrator, keyboard, inventory) = keyboard_after_boot(Config::default()).await;
     let shared = orchestrator.shared();
     let mut config = Config::default();
-    config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
+    config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
     orchestrator.reload_config(config);
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -222,7 +252,8 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     .await
     .expect("reload applies saved policy");
     let (_, ticket) = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .policy(&keyboard.route)
         .expect("saved policy");
     assert!(ticket.turn().await.is_some());
@@ -231,12 +262,98 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
 }
 
 #[tokio::test]
+async fn reconnect_before_save_reapplies_the_accepted_disable_keys_choice() {
+    for wake in [false, true] {
+        for save_before_reconnect in [false, true] {
+            let (mut orchestrator, keyboard, mut inventory) = settled_keyboard().await;
+            let shared = orchestrator.shared();
+            let mut configured = orchestrator.config.clone();
+            configured.adopt_route(
+                &openlogi_core::device_order::PhysicalDeviceKey::parse("unit:01020304").unwrap(),
+                "direct:046d:b35b",
+                None,
+            );
+            orchestrator.reload_config(configured);
+            shared
+                .set_disable_keys(&keyboard.route, DisableKeysMask::EMPTY)
+                .await
+                .expect("accepted but not yet saved");
+            let mut saved = orchestrator.config.clone();
+            saved.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+                device.disabled_keys = Some(BTreeSet::new());
+            });
+            if save_before_reconnect {
+                orchestrator.reload_config(saved.clone());
+            }
+            for _ in 0..2 {
+                keyboard.disabled.store(0x81, Ordering::SeqCst);
+                if wake {
+                    orchestrator.reapply_after_system_resume();
+                } else {
+                    inventory.paired[0].online = false;
+                    orchestrator.refresh_inventory(
+                        InventorySnapshot {
+                            inventories: vec![inventory.clone()],
+                            standalone: Vec::new(),
+                            hid_open_failures: false,
+                        },
+                        InventoryRefreshKind::Observed,
+                    );
+                    inventory.paired[0].online = true;
+                }
+                orchestrator.refresh_inventory(
+                    InventorySnapshot {
+                        inventories: vec![inventory.clone()],
+                        standalone: Vec::new(),
+                        hid_open_failures: false,
+                    },
+                    InventoryRefreshKind::Observed,
+                );
+                for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
+                    orchestrator.refresh_inventory(
+                        InventorySnapshot {
+                            inventories: vec![inventory.clone()],
+                            standalone: Vec::new(),
+                            hid_open_failures: false,
+                        },
+                        InventoryRefreshKind::SettingsConfirmation,
+                    );
+                }
+                shared
+                    .write_orders
+                    .disabled_keys
+                    .reserve(&keyboard.route)
+                    .wait()
+                    .await;
+                assert!(!orchestrator.needs_reapply_confirmation());
+                assert_eq!(
+                    keyboard.disabled.load(Ordering::SeqCst),
+                    0x80,
+                    "wake={wake}, saved before reconnect={save_before_reconnect}"
+                );
+            }
+            orchestrator.reload_config(saved);
+            let state = shared.read_disable_keys(&keyboard.route).await.unwrap();
+            assert_eq!(
+                state.disabled.bits(),
+                0x80,
+                "save preserves the accepted choice"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn failed_disable_keys_recovery_does_not_replay_fn_lock_policy() {
     use std::time::Duration;
 
     let mut config = Config::default();
-    config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
-    config.set_fn_lock("unit:01020304", true);
+    config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
+    config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+        device.fn_lock = Some(true);
+    });
     let (mut orchestrator, keyboard, inventory) = keyboard_after_boot(config).await;
     let shared = orchestrator.shared();
     let (refresh, requested) =
@@ -252,13 +369,23 @@ async fn failed_disable_keys_recovery_does_not_replay_fn_lock_policy() {
         .await
         .expect("failed request schedules production confirmation");
 
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert!(orchestrator.needs_reapply_confirmation());
     keyboard.clear_requested_features();
-    orchestrator.refresh_inventory_for_settings_confirmation(
-        std::slice::from_ref(&inventory),
-        &[],
-        false,
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
     );
     tokio::time::timeout(Duration::from_secs(2), keyboard.write_notice.notified())
         .await
@@ -273,6 +400,11 @@ async fn failed_successor_automatically_restores_policy_after_boot_retries_drain
     for unsaved_confirmed in [false, true] {
         for cancelled in [false, true] {
             let (mut orchestrator, keyboard, inventory) = settled_keyboard().await;
+            let snapshot = InventorySnapshot {
+                inventories: vec![inventory],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            };
             let shared = orchestrator.shared();
             let (refresh, requested) =
                 crate::watchers::inventory::InventoryRefresh::test_settings_confirmation();
@@ -315,11 +447,8 @@ async fn failed_successor_automatically_restores_policy_after_boot_retries_drain
                 .expect("abandoned RPC must schedule production inventory confirmation");
             // A confirmation while the successor owns priority must not retire
             // the eventual recovery of the accepted value.
-            orchestrator.refresh_inventory_for_settings_confirmation(
-                std::slice::from_ref(&inventory),
-                &[],
-                false,
-            );
+            orchestrator
+                .refresh_inventory(snapshot.clone(), InventoryRefreshKind::SettingsConfirmation);
             let (refresh, requested) =
                 crate::watchers::inventory::InventoryRefresh::test_settings_confirmation();
             shared.publish_inventory_refresh(refresh);
@@ -334,33 +463,29 @@ async fn failed_successor_automatically_restores_policy_after_boot_retries_drain
             tokio::time::timeout(Duration::from_secs(2), requested)
                 .await
                 .expect("successor release must request confirmation again");
-            orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+            orchestrator.refresh_inventory(snapshot.clone(), InventoryRefreshKind::Observed);
             assert!(
                 orchestrator.needs_reapply_confirmation(),
                 "failed manual request must arm recovery after boot retries drained"
             );
-            orchestrator.refresh_inventory_for_settings_confirmation(
-                std::slice::from_ref(&inventory),
-                &[],
-                false,
-            );
+            orchestrator
+                .refresh_inventory(snapshot.clone(), InventoryRefreshKind::SettingsConfirmation);
             tokio::time::timeout(Duration::from_secs(2), keyboard.write_notice.notified())
                 .await
                 .expect("production confirmation restores accepted policy");
             let expected = if unsaved_confirmed { 0x80 } else { 0x81 };
             assert_eq!(keyboard.disabled.load(Ordering::SeqCst), expected);
             for _ in 1..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-                orchestrator.refresh_inventory_for_settings_confirmation(
-                    std::slice::from_ref(&inventory),
-                    &[],
-                    false,
+                orchestrator.refresh_inventory(
+                    snapshot.clone(),
+                    InventoryRefreshKind::SettingsConfirmation,
                 );
                 tokio::time::timeout(Duration::from_secs(2), keyboard.write_notice.notified())
                     .await
                     .expect("bounded confirming reapply");
             }
             assert!(!orchestrator.needs_reapply_confirmation());
-            orchestrator.refresh_inventory(&[inventory], &[], false);
+            orchestrator.refresh_inventory(snapshot, InventoryRefreshKind::Observed);
             assert!(
                 !orchestrator.needs_reapply_confirmation(),
                 "settled recovery does not rearm itself"
@@ -398,7 +523,14 @@ async fn successful_successor_retires_abandoned_request_recovery() {
         WriteError::WriteSuperseded { .. }
     ));
     successor.await.expect("new accepted choice");
-    orchestrator.refresh_inventory_for_settings_confirmation(&[inventory], &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
+    );
     assert!(
         !orchestrator.needs_reapply_confirmation(),
         "success closes the recovery request"
@@ -440,12 +572,22 @@ async fn recovery_moves_the_published_settings_revision() {
     let revision = |orchestrator: &Orchestrator| {
         orchestrator.observable.snapshot().inventory[0].paired[0].settings_revision
     };
-    orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let before = revision(&orchestrator);
-    orchestrator.refresh_inventory_for_settings_confirmation(
-        std::slice::from_ref(&inventory),
-        &[],
-        false,
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: (std::slice::from_ref(&inventory)).to_vec(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::SettingsConfirmation,
     );
     assert!(
         revision(&orchestrator) > before,
@@ -489,12 +631,21 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
             .unwrap();
         match retirement {
             "replacement" => {
-                inventory.paired[0].model_info.as_mut().unwrap().unit_id = [5, 6, 7, 8];
-                orchestrator.refresh_inventory(std::slice::from_ref(&inventory), &[], false);
+                inventory.paired[0].model_info.as_mut().unwrap().unit_id = [5, 6, 7, 8].into();
+                orchestrator.refresh_inventory(
+                    InventorySnapshot {
+                        inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                        standalone: Vec::new(),
+                        hid_open_failures: false,
+                    },
+                    InventoryRefreshKind::Observed,
+                );
             }
             "opt-out" => {
                 let mut config = orchestrator.config.clone();
-                config.set_device_enabled("unit:01020304", false);
+                config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+                    device.enabled = false;
+                });
                 orchestrator.reload_config(config);
             }
             _ => orchestrator.reload_config(Config::default()),
@@ -503,10 +654,13 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
         assert!(first.await.expect_err("cancelled").is_cancelled());
         readback.release();
         for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-            orchestrator.refresh_inventory_for_settings_confirmation(
-                std::slice::from_ref(&inventory),
-                &[],
-                false,
+            orchestrator.refresh_inventory(
+                InventorySnapshot {
+                    inventories: (std::slice::from_ref(&inventory)).to_vec(),
+                    standalone: Vec::new(),
+                    hid_open_failures: false,
+                },
+                InventoryRefreshKind::SettingsConfirmation,
             );
         }
         assert!(!orchestrator.needs_reapply_confirmation());
@@ -514,9 +668,8 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
     }
 }
 
-/// A manual write bound to one keyboard writes nothing to another one that
-/// answers on its route, such as a keyboard paired into the same receiver
-/// slot, and reaches the keyboard it names.
+/// Another keyboard may answer on the route, such as one paired into the same
+/// receiver slot.
 #[tokio::test]
 async fn a_manual_write_for_another_keyboard_writes_nothing() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -524,7 +677,7 @@ async fn a_manual_write_for_another_keyboard_writes_nothing() {
         let keyboard = Keyboard::publish(&shared).await;
 
         let error = shared
-            .reaching([0x87, 0x65, 0x43, 0x21])
+            .reaching([0x87, 0x65, 0x43, 0x21].into())
             .set_disable_keys(&keyboard.route, DisableKeysMask::EMPTY)
             .await
             .expect_err("another keyboard answers on the route");
@@ -543,9 +696,7 @@ async fn a_manual_write_for_another_keyboard_writes_nothing() {
 }
 
 /// Confirming which keyboard a bound write reaches is device I/O inside the
-/// requester's deadline: a keyboard that does not answer the identity read
-/// costs the requester no more than the write budget, and the write gives
-/// the receiver back with the requester, writing nothing.
+/// requester's deadline.
 #[tokio::test]
 async fn identity_preflight_counts_against_disable_keys_deadline() {
     use std::time::Duration;
@@ -569,7 +720,6 @@ async fn identity_preflight_counts_against_disable_keys_deadline() {
     .await
     .expect("the identity read reached the keyboard");
 
-    // The requester's deadline already runs while the keyboard is silent.
     tokio::time::pause();
     assert!(futures_lite::future::poll_once(&mut write).await.is_none());
     tokio::time::advance(crate::hardware::WRITE_TIMEOUT + Duration::from_millis(1)).await;
@@ -611,7 +761,7 @@ async fn an_old_confirmation_cannot_replace_a_completed_manual_choice() {
     // newer authority for the old saved value in that intervening window.
     finish(shared.reapply_disabled_keys(&keyboard.route)).await;
     assert_eq!(keyboard.disabled.load(Ordering::SeqCst), 0x80);
-    keyboard.assert_writes(&[0x80]);
+    keyboard.assert_writes(&[0x80, 0x80]);
 }
 
 #[tokio::test]
@@ -742,7 +892,11 @@ async fn a_superseded_completion_does_not_strand_policy_when_its_successor_fails
         finish(shared.reapply_disabled_keys(&keyboard.route)).await;
         let expected = if successor == Some(0x00) { 0x80 } else { 0x81 };
         assert_eq!(keyboard.disabled.load(Ordering::SeqCst), expected);
-        keyboard.assert_writes(&[0x80, expected]);
+        if successor == Some(0x00) {
+            keyboard.assert_writes(&[0x80, 0x80, 0x80]);
+        } else {
+            keyboard.assert_writes(&[0x80, 0x81]);
+        }
     }
 }
 
@@ -791,7 +945,9 @@ async fn queued_reapply_resolves_the_current_channel_after_receiver_access() {
 async fn offline_reload_invalidates_queued_policy_without_replacement() {
     for opt_out in [false, true] {
         let mut config = Config::default();
-        config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
+        config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+            device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+        });
         config
             .devices
             .get_mut("unit:01020304")
@@ -801,13 +957,20 @@ async fn offline_reload_invalidates_queued_policy_without_replacement() {
         let mut orchestrator = orchestrator(config.clone());
         let shared = orchestrator.shared();
         let keyboard = Keyboard::publish(&shared).await;
-        let mut inventory = direct_inventory(None, [0; 4]);
+        let mut inventory = direct_inventory(None, UnitId::UNKNOWN);
         inventory.receiver.product_id = 0xb35b;
         inventory.paired[0].kind = DeviceKind::Keyboard;
         inventory.paired[0].online = false;
-        orchestrator.refresh_inventory(&[inventory], &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![inventory],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let key = orchestrator.devices[0].config_key.clone();
-        assert_eq!(key, "unit:01020304");
+        assert_eq!(key, ConfigKey::legacy_model("unit:01020304"));
         let lease = shared
             .receiver_access
             .acquire_exclusive(ExclusiveAccessReason::Pairing)
@@ -816,7 +979,7 @@ async fn offline_reload_invalidates_queued_policy_without_replacement() {
         if opt_out {
             config.devices.get_mut(&key).expect("config").enabled = false;
         } else {
-            config.clear_disabled_keys(&key);
+            config.devices.get_mut(&key).expect("config").disabled_keys = None;
         }
         orchestrator.reload_config(config);
         drop(lease);
@@ -832,10 +995,17 @@ async fn retiring_an_unmanaged_route_or_opting_out_invalidates_a_queued_manual_w
         let mut orchestrator = orchestrator(Config::default());
         let shared = orchestrator.shared();
         let keyboard = Keyboard::publish(&shared).await;
-        let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+        let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
         inventory.receiver.product_id = 0xb35b;
         inventory.paired[0].kind = DeviceKind::Keyboard;
-        orchestrator.refresh_inventory(&[inventory], &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![inventory],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
         let key = orchestrator.devices[0].config_key.clone();
         let lease = shared
             .receiver_access
@@ -846,10 +1016,17 @@ async fn retiring_an_unmanaged_route_or_opting_out_invalidates_a_queued_manual_w
         assert!(futures_lite::future::poll_once(&mut manual).await.is_none());
         if opt_out {
             let mut config = Config::default();
-            config.set_device_enabled(&key, false);
+            config.edit_device(&key, |device| device.enabled = false);
             orchestrator.reload_config(config);
         } else {
-            orchestrator.refresh_inventory(&[], &[], false);
+            orchestrator.refresh_inventory(
+                InventorySnapshot {
+                    inventories: Vec::new(),
+                    standalone: Vec::new(),
+                    hid_open_failures: false,
+                },
+                InventoryRefreshKind::Observed,
+            );
         }
         drop(lease);
         assert_eq!(
@@ -909,10 +1086,17 @@ async fn replacing_the_physical_keyboard_at_the_same_route_retires_old_requests(
     let mut orchestrator = orchestrator(Config::default());
     let shared = orchestrator.shared();
     let keyboard = Keyboard::publish(&shared).await;
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xb35b;
     inventory.paired[0].kind = DeviceKind::Keyboard;
-    orchestrator.refresh_inventory(&[inventory.clone()], &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     let lease = shared
         .receiver_access
         .acquire_exclusive(ExclusiveAccessReason::Pairing)
@@ -924,8 +1108,15 @@ async fn replacing_the_physical_keyboard_at_the_same_route_retires_old_requests(
         .model_info
         .as_mut()
         .expect("model")
-        .unit_id = [5, 6, 7, 8];
-    orchestrator.refresh_inventory(&[inventory], &[], false);
+        .unit_id = [5, 6, 7, 8].into();
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     drop(lease);
     assert_eq!(
         manual.await.expect_err("old keyboard left"),
@@ -943,26 +1134,46 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
 
     let mut config = Config::default();
     let legacy = "receiver:aa00:slot:1";
-    config.set_disabled_keys(legacy, BTreeSet::from([DisableKey::CapsLock]));
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    config.edit_device(&ConfigKey::legacy_model(legacy), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
     inventory.paired[0].slot = 1;
     inventory.paired[0].kind = DeviceKind::Keyboard;
     let route = DeviceRoute::for_slot(&inventory, 1).expect("receiver route");
     let mut orchestrator = orchestrator(config.clone());
-    orchestrator.refresh_inventory(&[inventory.clone()], &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     for _ in 0..VOLATILE_REAPPLY_CONFIRM_RETRIES {
-        orchestrator.refresh_inventory_for_settings_confirmation(&[inventory.clone()], &[], false);
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![inventory.clone()],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::SettingsConfirmation,
+        );
     }
     assert!(!orchestrator.needs_reapply_confirmation());
-    assert_eq!(orchestrator.devices[0].config_key, legacy);
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::legacy_model(legacy)
+    );
     let shared = orchestrator.shared();
     let keyboard = Keyboard::publish_on(&shared, route.clone()).await;
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
     assert!(config.adopt_route(&canonical, legacy, None));
     let (_, before_adoption) = shared
-        .disabled_keys_order
+        .write_orders
+        .disabled_keys
         .policy(&route)
         .expect("old policy");
     orchestrator.reload_config(config.clone());
@@ -970,9 +1181,15 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
         before_adoption.is_current(),
         "unchanged adoption is not a new intent"
     );
-    config.set_disabled_keys(canonical.as_str(), BTreeSet::new());
+    config.edit_device(canonical.as_ref(), |device| {
+        device.disabled_keys = Some(BTreeSet::new());
+    });
     orchestrator.reload_config(config.clone());
-    let (policy, ticket) = shared.disabled_keys_order.policy(&route).expect("policy");
+    let (policy, ticket) = shared
+        .write_orders
+        .disabled_keys
+        .policy(&route)
+        .expect("policy");
     assert_eq!(policy, Some(DisableKeysMask::EMPTY));
     tokio::time::timeout(Duration::from_secs(2), async {
         keyboard.write_notice.notified().await;
@@ -990,7 +1207,7 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
         .await;
     let mut manual = std::pin::pin!(shared.set_disable_keys(&route, DisableKeysMask::CAPS_LOCK));
     assert!(futures_lite::future::poll_once(&mut manual).await.is_none());
-    config.set_device_enabled(canonical.as_str(), false);
+    config.edit_device(canonical.as_ref(), |device| device.enabled = false);
     orchestrator.reload_config(config);
     drop(lease);
     assert_eq!(

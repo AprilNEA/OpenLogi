@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::Parser;
+use strum::VariantArray as _;
 use xshell::{Shell, cmd};
 
 use crate::support::fs::{absolutize, ensure_command, ensure_file, repo_root};
@@ -22,12 +23,18 @@ pub(crate) struct Args {
 /// package's file name.
 const PACKAGE_NAME: &str = "openlogi";
 
-/// The binaries `packaging/linux/nfpm.yaml` installs into `/usr/bin`.
-///
-/// One list drives both the build and the existence check below. They used to
-/// be written out separately and drifted: the build stopped one short of the
-/// package, so `openlogi-overlay` only ever reached a `.deb` when a cached
-/// `target/release` happened to still hold one from an earlier run.
+#[derive(Clone, Copy, strum::Display, strum::AsRefStr, strum::VariantArray)]
+#[strum(serialize_all = "lowercase")]
+enum Packager {
+    Deb,
+    Rpm,
+    #[strum(serialize = "archlinux")]
+    Arch,
+}
+
+/// One list drives both the build and the existence check below. A binary the
+/// build skipped could otherwise pass the check on a copy an earlier run left
+/// in `target/release`.
 const PACKAGED_BINS: [&str; 4] = [
     openlogi_core::brand::CLI_EXECUTABLE,
     openlogi_core::brand::GUI_EXECUTABLE,
@@ -70,13 +77,14 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     // makes the file it wrote the only one there, whatever an earlier run left
     // in `output`, and keeps a half-rewritten package out of `output`.
     let staging = tempfile::tempdir_in(&output)?;
-    for packager in ["deb", "rpm", "archlinux"] {
+    for &packager in Packager::VARIANTS {
         println!("==> nfpm {packager} ({pkg_arch})");
-        let staged = staging.path().join(packager);
+        let staged = staging.path().join(packager.as_ref());
         fs_err::create_dir(&staged)?;
+        let packager_name = packager.as_ref();
         cmd!(
             sh,
-            "nfpm package --packager {packager} --config {config} --target {staged}"
+            "nfpm package --packager {packager_name} --config {config} --target {staged}"
         )
         .env("VERSION", nfpm_version(packager, version))
         .env("PKG_ARCH", pkg_arch)
@@ -91,30 +99,28 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             );
         };
         match packager {
-            "deb" => {
+            Packager::Deb => {
                 println!("==> recompress {} (xz)", package.display());
                 payload::recompress_deb(package)?;
             }
-            "archlinux" => {
+            Packager::Arch => {
                 println!("==> recompress {} (zstd, long window)", package.display());
                 payload::recompress_arch(package)?;
             }
-            _ => {}
+            Packager::Rpm => {}
         }
         let name = package
             .file_name()
             .context("nfpm wrote a package without a file name")?;
         fs_err::rename(package, output.join(name))?;
     }
-    check_arch_pkgver(&sh, &output, &nfpm_version("archlinux", version))?;
+    check_arch_pkgver(&sh, &output, &nfpm_version(Packager::Arch, version))?;
 
     println!();
     println!("Linux packages written to {}", output.display());
     Ok(())
 }
 
-/// The version to hand nfpm for `packager`.
-///
 /// nfpm splits a semver pre-release off the version. Debian and RPM keep it
 /// (`0.8.18~beta.1`), and so does the Arch file name, but nfpm 2.46.3 writes
 /// it into the Arch `.PKGINFO` only when the package has an epoch. Without
@@ -122,15 +128,13 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 /// final release. Arch spells a pre-release without the hyphen
 /// (`0.8.18beta.1`), which is not semver, so nfpm keeps it whole. pacman
 /// sorts it before `0.8.18`, and the file name stays the same.
-fn nfpm_version(packager: &str, version: &str) -> String {
+fn nfpm_version(packager: Packager, version: &str) -> String {
     match (packager, version.split_once('-')) {
-        ("archlinux", Some((release, pre))) => format!("{release}{}", pre.replace('-', "_")),
+        (Packager::Arch, Some((release, pre))) => format!("{release}{}", pre.replace('-', "_")),
         _ => version.to_owned(),
     }
 }
 
-/// Fail unless the Arch package in `output` declares `version`.
-///
 /// pacman compares `pkgver` in `.PKGINFO`, not the file name, and nfpm has
 /// written the two differently (see [`nfpm_version`]).
 fn check_arch_pkgver(sh: &Shell, output: &Path, version: &str) -> Result<()> {
@@ -165,7 +169,6 @@ fn check_arch_pkgver(sh: &Shell, output: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
-/// The `pkgver` line of a `.PKGINFO`.
 fn pkgver(pkginfo: &str) -> Option<&str> {
     pkginfo
         .lines()

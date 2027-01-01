@@ -1,4 +1,4 @@
-//! Default bindings for a fresh device / gesture map.
+use std::collections::BTreeMap;
 
 use super::action::Action;
 use super::button::ButtonId;
@@ -12,15 +12,11 @@ use super::value::Binding;
 /// function differs per model, so a caller that can see one asks
 /// [`default_binding_on`] with the device's layout.
 ///
-/// `GestureButton` matches what Logi Options+ ships for MX-line devices:
-/// gesture button → Mission Control, captured per-direction (see
-/// [`default_gesture_binding`]).
-///
-/// `GestureButton`'s entry here is vestigial: in the merged [`Binding`] model
-/// the gesture button defaults to [`Binding::Gesture`] (see
-/// [`default_binding_for`]), so this single-action value is never the source of
-/// truth for it. It is retained only so the per-button-`Action` callers (the
-/// hook map, scroll defaults, labels) stay total.
+/// `GestureButton` matches what Logi Options+ ships for MX-line devices, but
+/// its entry here is vestigial: in the merged [`Binding`] model the gesture
+/// button defaults to [`Binding::Gesture`] (see [`default_binding_for`]), so
+/// this single-action value is never the source of truth for it. It is retained
+/// only so the per-button-`Action` callers stay total.
 ///
 /// [`ButtonId::Thumbwheel`] — the wheel's capacitive tap — is deliberately
 /// inert. The mouse model surfaces the wheel as one paired rotation control,
@@ -71,13 +67,11 @@ pub fn default_binding(button: ButtonId) -> Action {
         // bindings are resolved, so the same physical direction reaches the
         // same default on every model. The wheel watcher renders these actions
         // as smooth, sensitivity-scaled scrolling rather than the discrete
-        // per-press burst a button would get (see `watchers::gesture`).
+        // per-press burst a button would get.
         ButtonId::ThumbwheelScrollUp => Action::HorizontalScrollLeft,
         ButtonId::ThumbwheelScrollDown => Action::HorizontalScrollRight,
         ButtonId::GestureButton => Action::MissionControl,
         ButtonId::HapticPanel => Action::ShowActionsRing,
-        // A G-series button's stock function differs per model, so the
-        // model's `GamingLayout` names it (see [`default_binding_on`]).
         #[expect(
             clippy::match_same_arms,
             reason = "the layout owns a G button's default; unrelated to the keyboard arm"
@@ -97,10 +91,8 @@ pub fn default_binding(button: ButtonId) -> Action {
     }
 }
 
-/// The default action of `button` on a device with `layout`: the model's
-/// stock function for a G-series button whose function differs per model
-/// (see [`GamingLayout::stock_action`]), [`default_binding`] for every other
-/// button. `layout` is `None` for a device without a dumped layout.
+/// The default action of `button` on a device with `layout`, which is `None`
+/// for a device without a dumped layout.
 #[must_use]
 pub fn default_binding_on(layout: Option<&GamingLayout>, button: ButtonId) -> Action {
     layout
@@ -108,9 +100,8 @@ pub fn default_binding_on(layout: Option<&GamingLayout>, button: ButtonId) -> Ac
         .unwrap_or_else(|| default_binding(button))
 }
 
-/// Per-direction defaults for the gesture button. These are captured live over
-/// HID++ `0x1b04` (raw-XY diversion) and dispatched like any other binding; the
-/// defaults give the picker something sensible to show on first run.
+/// Per-direction defaults that give the picker something sensible to show on
+/// first run.
 #[must_use]
 pub fn default_gesture_binding(direction: GestureDirection) -> Action {
     match direction {
@@ -122,28 +113,24 @@ pub fn default_gesture_binding(direction: GestureDirection) -> Action {
     }
 }
 
-/// The canonical default [`Binding`] for a fresh button in the merged model.
+pub(crate) fn default_gesture_map() -> BTreeMap<GestureDirection, Action> {
+    GestureDirection::ALL
+        .into_iter()
+        .map(|direction| (direction, default_gesture_binding(direction)))
+        .collect()
+}
+
+/// [`ButtonId::GestureButton`] defaults to [`Binding::Gesture`] so the GUI mode
+/// toggle and the runtime agree it starts in gesture mode.
 ///
-/// [`ButtonId::GestureButton`] defaults to [`Binding::Gesture`] populated from
-/// [`default_gesture_binding`] — preserving the existing per-direction swipe
-/// behavior — so the GUI mode toggle and the runtime agree it starts in gesture
-/// mode. Every other button defaults to [`Binding::Single`] of its
-/// [`default_binding`].
-///
-/// This is the seed when a button is first promoted to a gesture binding (see
-/// [`Config::set_gesture_direction`](crate::config::Config::set_gesture_direction)),
-/// so a freshly-customized gesture button always carries a full default
-/// direction map — including a [`GestureDirection::Click`] — rather than a sparse
-/// map whose click would project to a no-op [`Action::None`].
+/// This is the seed when a button is first promoted to a gesture binding, so a
+/// freshly-customized gesture button always carries a full default direction
+/// map — including a [`GestureDirection::Click`] — rather than a sparse map
+/// whose click would project to a no-op [`Action::None`].
 #[must_use]
 pub fn default_binding_for(button: ButtonId) -> Binding {
     match button {
-        ButtonId::GestureButton => Binding::Gesture(
-            GestureDirection::ALL
-                .into_iter()
-                .map(|d| (d, default_gesture_binding(d)))
-                .collect(),
-        ),
+        ButtonId::GestureButton => Binding::Gesture(default_gesture_map()),
         other => Binding::Single(default_binding(other)),
     }
 }

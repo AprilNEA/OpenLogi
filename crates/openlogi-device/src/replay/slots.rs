@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use hidpp::channel::HidppMessage;
+use hidpp::protocol::DeviceIndex;
 use hidpp::protocol::v10::{self, MessageType};
-use hidpp::receiver::{RECEIVER_DEVICE_INDEX, bolt, unifying};
+use hidpp::receiver::{bolt, unifying};
 
 use super::{ReceiverLinkState, ReceiverSlot, ReceiverSlotState, ReplayError};
 
@@ -44,7 +45,7 @@ impl ReceiverSlots {
         Ok(())
     }
 
-    /// Check only explicit declarations. Unspecified slots carry no liveness claim.
+    /// Unspecified slots carry no liveness claim.
     pub(super) fn validate(
         &self,
         request: Option<&[u8]>,
@@ -67,7 +68,7 @@ impl ReceiverSlots {
             // liveness bit. An exact cassette can also deliver an arrival in
             // response to a receiver trigger; it is still slot evidence.
             return self.require(
-                connection.index,
+                connection.index.get(),
                 Some(link_state(connection.online)),
                 report,
             );
@@ -79,7 +80,7 @@ impl ReceiverSlots {
         }
         self.require(report[1], Some(ReceiverLinkState::Online), report)?;
 
-        if report[1] != RECEIVER_DEVICE_INDEX {
+        if report[1] != DeviceIndex::RECEIVER.get() {
             return Ok(());
         }
         if report[2] == u8::from(MessageType::GetLongRegister)

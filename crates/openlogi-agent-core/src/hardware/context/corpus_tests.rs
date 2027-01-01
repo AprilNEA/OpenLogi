@@ -1,5 +1,3 @@
-//! Recorded setting reads through the agent's lifecycle gate and exact-route registry.
-
 use super::*;
 use crate::{observable::ObservableState, orchestrator::Orchestrator};
 use openlogi_fixture::{ProfileSetting, fs::repository_corpus};
@@ -23,7 +21,7 @@ async fn contributed_corpus_reads_obey_agent_channel_and_suspend_boundaries() {
             let (signal, gate) = device_io_channel();
             let hardware = HardwareContext::injected(backend.clone(), gate);
             let orchestrator = Orchestrator::with_hardware(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 Arc::new(ObservableState::new("corpus-test".into())),
                 hardware,
             );

@@ -1,5 +1,3 @@
-//! Menu shortcuts pressed as the frontmost app's menu item.
-//!
 //! Since macOS 12, AppKit remaps a menu shortcut the current keyboard layout
 //! cannot reach: Finder's Back, ⌘[, is ⌘{ on Latin American, ⌘Ñ on Spanish,
 //! ⌘Ö on German, and ⌘^ on French (#1479). Neither the shortcut's character
@@ -20,9 +18,10 @@ use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSW
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_foundation::NSString;
-use openlogi_core::binding::KeyCombo;
+use openlogi_core::binding::{KeyCombo, Modifiers};
 
 use super::ax::{attr_bool, attr_i64, attr_string, children, copy_attr};
+use super::keyboard::cg_flags;
 use super::main_thread::on_main;
 
 /// Menu bar → menu bar item → menu → item → submenu → item.
@@ -36,45 +35,29 @@ const AX_CONTROL: i64 = 1 << 2;
 const AX_NO_COMMAND: i64 = 1 << 3;
 
 thread_local! {
-    /// The probe items, by the chord each carries. Only the main thread
-    /// touches AppKit's menus.
+    /// Only the main thread touches AppKit's menus.
     static PROBES: RefCell<Vec<(KeyCombo, Retained<NSMenuItem>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// A menu item's shortcut: its key's character, lowercased because a menu
-/// shows letters in capitals whether or not Shift is part of the shortcut,
-/// and its modifiers.
+/// `key` is lowercased because a menu shows letters in capitals whether or not
+/// Shift is part of the shortcut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MenuShortcut {
     pub(super) key: String,
     pub(super) modifiers: Modifiers,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per modifier key, as each representation spells them"
-)]
-pub(super) struct Modifiers {
-    pub(super) command: bool,
-    pub(super) shift: bool,
-    pub(super) option: bool,
-    pub(super) control: bool,
-}
-
 impl MenuShortcut {
-    /// `combo` as a menu would show it without remapping; `None` for a key
-    /// that types no character.
+    /// As a menu would show `combo` without remapping.
     pub(super) fn written(combo: &KeyCombo) -> Option<Self> {
+        let mut modifiers = combo.modifiers();
+        if modifiers.contains(Modifiers::SUPER) {
+            modifiers.remove(Modifiers::SUPER);
+            modifiers.insert(Modifiers::COMMAND);
+        }
         Some(Self {
             key: combo.key().ascii_char()?.to_string(),
-            modifiers: Modifiers {
-                // Super is Command on macOS.
-                command: combo.has_command() || combo.has_super(),
-                shift: combo.has_shift(),
-                option: combo.has_option(),
-                control: combo.has_control(),
-            },
+            modifiers,
         })
     }
 
@@ -82,51 +65,44 @@ impl MenuShortcut {
         let flags = item.keyEquivalentModifierMask();
         Self {
             key: item.keyEquivalent().to_string().to_lowercase(),
-            modifiers: Modifiers {
-                command: flags.contains(NSEventModifierFlags::Command),
-                shift: flags.contains(NSEventModifierFlags::Shift),
-                option: flags.contains(NSEventModifierFlags::Option),
-                control: flags.contains(NSEventModifierFlags::Control),
-            },
+            modifiers: [
+                Modifiers::COMMAND,
+                Modifiers::SHIFT,
+                Modifiers::OPTION,
+                Modifiers::CONTROL,
+            ]
+            .into_iter()
+            .filter(|&modifier| flags.contains(event_flags(modifier)))
+            .collect(),
         }
     }
 
-    /// The shortcut an Accessibility menu item reports, from its
-    /// `AXMenuItemCmdChar` and `AXMenuItemCmdModifiers`.
+    /// Takes an item's `AXMenuItemCmdChar` and `AXMenuItemCmdModifiers`.
     fn of_ax(key: &str, ax_modifiers: i64) -> Self {
+        let mut modifiers = Modifiers::empty();
+        modifiers.set(Modifiers::COMMAND, ax_modifiers & AX_NO_COMMAND == 0);
+        modifiers.set(Modifiers::SHIFT, ax_modifiers & AX_SHIFT != 0);
+        modifiers.set(Modifiers::OPTION, ax_modifiers & AX_OPTION != 0);
+        modifiers.set(Modifiers::CONTROL, ax_modifiers & AX_CONTROL != 0);
         Self {
             key: key.to_lowercase(),
-            modifiers: Modifiers {
-                command: ax_modifiers & AX_NO_COMMAND == 0,
-                shift: ax_modifiers & AX_SHIFT != 0,
-                option: ax_modifiers & AX_OPTION != 0,
-                control: ax_modifiers & AX_CONTROL != 0,
-            },
+            modifiers,
         }
     }
 }
 
-impl Modifiers {
-    fn event_flags(self) -> NSEventModifierFlags {
-        let mut flags = NSEventModifierFlags::empty();
-        for (held, flag) in [
-            (self.command, NSEventModifierFlags::Command),
-            (self.shift, NSEventModifierFlags::Shift),
-            (self.option, NSEventModifierFlags::Option),
-            (self.control, NSEventModifierFlags::Control),
-        ] {
-            if held {
-                flags |= flag;
-            }
-        }
-        flags
-    }
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "cg_flags returns only device-independent modifier bits 17 through 20"
+)]
+fn event_flags(modifiers: Modifiers) -> NSEventModifierFlags {
+    // AppKit and Core Graphics share these device-independent modifier bits.
+    NSEventModifierFlags::from_bits_retain(cg_flags(modifiers).bits() as usize)
 }
 
-/// Put a hidden probe for each of `combos` in the main menu, where AppKit
-/// keeps its remapped form current as the layout changes. AppKit remaps an
-/// item only once the run loop has turned with it in the main menu, so this
-/// runs before the loop starts rather than on the first press.
+/// AppKit keeps a main-menu item's remapped form current as the layout changes.
+/// It remaps an item only once the run loop has turned with it in the main
+/// menu, so this runs before the loop starts rather than on the first press.
 pub(super) fn prepare(mtm: MainThreadMarker, combos: impl IntoIterator<Item = KeyCombo>) {
     let app = NSApplication::sharedApplication(mtm);
     let main = app.mainMenu().unwrap_or_else(|| {
@@ -142,7 +118,7 @@ pub(super) fn prepare(mtm: MainThreadMarker, combos: impl IntoIterator<Item = Ke
             };
             let item = NSMenuItem::new(mtm);
             item.setKeyEquivalent(&NSString::from_str(&shortcut.key));
-            item.setKeyEquivalentModifierMask(shortcut.modifiers.event_flags());
+            item.setKeyEquivalentModifierMask(event_flags(shortcut.modifiers));
             probes.addItem(&item);
             installed.push((combo, item));
         }
@@ -153,8 +129,8 @@ pub(super) fn prepare(mtm: MainThreadMarker, combos: impl IntoIterator<Item = Ke
     main.addItem(&holder);
 }
 
-/// How AppKit shows `combo` under the current layout, from its probe; `None`
-/// without one (outside the agent) or when the main thread does not answer.
+/// `None` without a probe (outside the agent) or when the main thread does not
+/// answer.
 pub(super) fn localized(combo: &KeyCombo) -> Option<MenuShortcut> {
     let combo = combo.clone();
     on_main("menu shortcut", move |_| {
@@ -168,7 +144,6 @@ pub(super) fn localized(combo: &KeyCombo) -> Option<MenuShortcut> {
     .flatten()
 }
 
-/// How pressing a shortcut's menu item went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MenuPress {
     Pressed,
@@ -180,8 +155,6 @@ pub(super) enum MenuPress {
     TargetChanged,
 }
 
-/// Press the frontmost app's enabled menu item that shows `combo` as
-/// `localized` or, for an app that opted out of remapping, as written.
 pub(super) fn press_menu_item(combo: &KeyCombo, localized: Option<&MenuShortcut>) -> MenuPress {
     let written = MenuShortcut::written(combo);
     let mut wanted: Vec<&MenuShortcut> = localized.into_iter().collect();
@@ -224,7 +197,7 @@ pub(super) fn press_menu_item(combo: &KeyCombo, localized: Option<&MenuShortcut>
     })
 }
 
-/// The attribute names [`find_item`] reads, built once per search.
+/// Built once per search.
 struct MenuAttrs {
     role: CFRetained<CFString>,
     enabled: CFRetained<CFString>,
@@ -285,10 +258,7 @@ mod tests {
     fn a_menu_shows_letters_in_capitals_without_meaning_shift() {
         let remapped = MenuShortcut {
             key: "ñ".into(),
-            modifiers: Modifiers {
-                command: true,
-                ..Modifiers::default()
-            },
+            modifiers: Modifiers::COMMAND,
         };
         assert_eq!(MenuShortcut::of_ax("Ñ", 0), remapped);
         assert_ne!(MenuShortcut::of_ax("Ñ", AX_SHIFT), remapped);
@@ -297,6 +267,7 @@ mod tests {
     #[test]
     fn accessibility_modifier_bits_imply_command_unless_told_otherwise() {
         assert_eq!(MenuShortcut::of_ax("[", 0), written("Cmd+["));
+        assert_eq!(written("Super+["), written("Cmd+["));
         assert_eq!(
             MenuShortcut::of_ax("z", AX_SHIFT | AX_OPTION),
             written("Cmd+Shift+Alt+Z")

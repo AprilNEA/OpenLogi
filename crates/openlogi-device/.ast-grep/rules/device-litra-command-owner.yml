@@ -1,0 +1,20 @@
+id: device-litra-command-owner
+language: rust
+severity: error
+message: NativeCommand::resolve in write/litra.rs owns Litra value validation for both transports.
+files:
+  - crates/openlogi-device/src/write/litra.rs
+  - crates/openlogi-device/src/write/litra/**/*.rs
+rule:
+  all:
+    - kind: struct_expression
+    - regex: '^WriteError::InvalidLightValue\s*\{'
+    - not:
+        inside:
+          pattern: impl NativeCommand { $$$ }
+          stopBy: end
+    - not:
+        inside:
+          kind: mod_item
+          regex: '^mod tests\b'
+          stopBy: end

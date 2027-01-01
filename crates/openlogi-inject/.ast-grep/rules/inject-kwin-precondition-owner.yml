@@ -1,0 +1,14 @@
+id: inject-kwin-precondition-owner
+language: rust
+severity: error
+message: Check the desktop at the native action dispatch boundary or in kwin_switch_desktop, not again inside KWin-only helpers.
+files:
+  - crates/openlogi-inject/src/inject/linux.rs
+rule:
+  pattern: is_kde()
+  inside:
+    kind: function_item
+    has:
+      field: name
+      regex: ^kwin_(bus|invoke_shortcut|toggle_show_desktop)$
+    stopBy: end

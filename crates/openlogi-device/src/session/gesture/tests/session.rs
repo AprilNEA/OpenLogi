@@ -2,50 +2,94 @@
 
 use super::*;
 use crate::channel::registry::PublicationState;
-use crate::channel::scripted::feature_error;
+use crate::channel::scripted::{
+    ScriptedControl, feature_error, reporting_writes as control_writes,
+    scripted_mouse as control_mouse,
+};
 use hidpp::channel::HidppChannel;
+use hidpp::feature::CreatableFeature as _;
+use hidpp::protocol::v20::FeatureIndex;
 use openlogi_core::hid::ProfileIndex;
 use std::sync::Mutex;
+
+#[tokio::test]
+async fn capture_roles_keep_the_firmware_write_order() {
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+        [0x0052, 0x0056, 0x00c4, 0x0053, 0x00c3]
+            .map(|cid| ScriptedControl {
+                cid,
+                task_id: 0,
+                flags: 0x0920,
+                reporting: 0,
+            })
+            .to_vec(),
+        None,
+    ));
+    let channel = scripted_channel(raw).await;
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
+    let spec = CaptureSpec {
+        controls: vec![
+            captured(0x0052, ButtonId::MiddleClick, CaptureRole::WheelHold),
+            captured(0x0056, ButtonId::Forward, CaptureRole::Press),
+            captured(0x0053, ButtonId::Back, CaptureRole::Gesture),
+            captured(0x00c3, ButtonId::GestureButton, CaptureRole::Source),
+        ],
+        ..CaptureSpec::default()
+    };
+    let mut armed = ArmedControls::default();
+    arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
+        .await
+        .unwrap();
+    assert_eq!(
+        control_writes(&handle),
+        [
+            (0x00c3, 0x33),
+            (0x0053, 0x33),
+            (0x00c4, 0x23),
+            (0x0056, 0x23),
+            (0x0052, 0x23)
+        ]
+    );
+}
 
 #[tokio::test]
 async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
     for cid in [0x00d0u16, 0x00c3, 0x00d7] {
         for flags in [0x0120u16, 0x0020, 0x0100, 0] {
             for gestures in [false, true] {
-                let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-                    let mut response = vec![0; 20];
-                    response[..4].copy_from_slice(&request[..4]);
-                    response[0] = 0x11;
-                    match (request[2], request[3] >> 4) {
-                        (0, 1) => response[4] = 4,
-                        (0, 0) => response[4] = 2,
-                        (2, 0) => response[4] = 1,
-                        (2, 1) => {
-                            response[4..6].copy_from_slice(&cid.to_be_bytes());
-                            let [low, high] = flags.to_le_bytes();
-                            response[8] = low;
-                            response[12] = high;
-                        }
-                        (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-                        (2, 3) => return Some(request.to_vec()),
-                        _ => panic!("unexpected capture request: {request:02x?}"),
-                    }
-                    Some(response)
-                });
+                let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+                    vec![ScriptedControl {
+                        cid,
+                        task_id: 0,
+                        flags,
+                        reporting: 0,
+                    }],
+                    None,
+                ));
                 let channel = scripted_channel(raw).await;
-                let device = Device::new(channel.clone(), 0xff).await.unwrap();
+                let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+                    .await
+                    .unwrap();
                 let sources: Vec<_> = GESTURE_SOURCE_BUTTONS
                     .into_iter()
                     .filter(|(_, button)| *button == ButtonId::GestureButton)
                     .collect();
                 let spec = if gestures {
                     CaptureSpec {
-                        divert_gesture_sources: sources.iter().map(|&(cid, _)| cid).collect(),
+                        controls: sources
+                            .iter()
+                            .map(|&(cid, button)| captured(cid, button, CaptureRole::Source))
+                            .collect(),
                         ..CaptureSpec::default()
                     }
                 } else {
                     CaptureSpec {
-                        divert_buttons: sources,
+                        controls: sources
+                            .into_iter()
+                            .map(|(cid, button)| captured(cid, button, CaptureRole::Press))
+                            .collect(),
                         ..CaptureSpec::default()
                     }
                 };
@@ -53,38 +97,29 @@ async fn alternate_gesture_control_arming_respects_mode_and_capabilities() {
                 arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
                     .await
                     .unwrap();
-                // Gesture mode diverts with raw XY where the control offers
-                // it, and plainly (click only) where it does not.
                 let expected = cid != 0x00d7 && flags & 0x0020 != 0;
                 let raw_xy = gestures && flags & 0x0100 != 0;
-                let writes: Vec<_> = handle
-                    .written_reports()
-                    .into_iter()
-                    .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-                    .map(|report| report[4..7].to_vec())
-                    .collect();
-                let [hi, lo] = cid.to_be_bytes();
                 assert_eq!(
-                    writes,
+                    control_writes(&handle),
                     if expected {
-                        vec![vec![hi, lo, if raw_xy { 0x33 } else { 0x23 }]]
+                        vec![(cid, if raw_xy { 0x33 } else { 0x23 })]
                     } else {
                         vec![]
                     },
                     "CID {cid:04x}, flags {flags:04x}, gestures {gestures}"
                 );
                 assert_eq!(
-                    armed.gesture_cids,
-                    if expected && gestures {
-                        vec![cid]
-                    } else {
-                        vec![]
-                    }
-                );
-                assert_eq!(
-                    armed.button_cids,
-                    if expected && !gestures {
-                        vec![(cid, ButtonId::GestureButton)]
+                    armed.controls,
+                    if expected {
+                        vec![captured(
+                            cid,
+                            ButtonId::GestureButton,
+                            if gestures {
+                                CaptureRole::Source
+                            } else {
+                                CaptureRole::Press
+                            },
+                        )]
                     } else {
                         vec![]
                     }
@@ -103,30 +138,22 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
             (false, true, vec![0x23]),
             (false, false, vec![0x23]),
         ] {
-            let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-                let mut response = vec![0; 20];
-                response[..4].copy_from_slice(&request[..4]);
-                response[0] = 0x11;
-                match (request[2], request[3] >> 4) {
-                    (0, 1) => response[4] = 4,
-                    (0, 0) => response[4] = 2,
-                    (2, 0) => response[4] = 1,
-                    (2, 1) => {
-                        response[4..6].copy_from_slice(&cid.to_be_bytes());
-                        response[8] = 0x20;
-                        response[12] = u8::from(raw_xy);
-                    }
-                    (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-                    (2, 3) => return Some(request.to_vec()),
-                    _ => panic!("unexpected capture request: {request:02x?}"),
-                }
-                Some(response)
-            });
+            let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+                vec![ScriptedControl {
+                    cid,
+                    task_id: 0,
+                    flags: 0x20 | (u16::from(raw_xy) << 8),
+                    reporting: 0,
+                }],
+                None,
+            ));
             let channel = scripted_channel(raw).await;
-            let device = Device::new(channel.clone(), 0xff).await.unwrap();
+            let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+                .await
+                .unwrap();
             let spec = CaptureSpec {
-                divert_gesture_buttons: if gestures {
-                    vec![(cid, ButtonId::DpiToggle)]
+                controls: if gestures {
+                    vec![captured(cid, ButtonId::DpiToggle, CaptureRole::Gesture)]
                 } else {
                     vec![]
                 },
@@ -136,35 +163,40 @@ async fn dpi_gesture_arming_never_overwrites_raw_xy_with_plain_diversion() {
             arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
                 .await
                 .unwrap();
-            let writes: Vec<_> = handle
-                .written_reports()
+            let writes: Vec<_> = control_writes(&handle)
                 .into_iter()
-                .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-                .map(|report| report[6])
+                .map(|(written_cid, flags)| {
+                    assert_eq!(written_cid, cid);
+                    flags
+                })
                 .collect();
             assert_eq!(
                 writes, expected_flags,
                 "CID {cid:04x}, gestures {gestures}, raw XY {raw_xy}"
             );
             assert_eq!(
-                armed.gesture_button_cids,
-                if gestures && raw_xy {
-                    vec![(cid, ButtonId::DpiToggle)]
+                armed.controls,
+                if !gestures || raw_xy {
+                    vec![captured(
+                        cid,
+                        ButtonId::DpiToggle,
+                        if gestures {
+                            CaptureRole::Gesture
+                        } else {
+                            CaptureRole::Dpi
+                        },
+                    )]
                 } else {
                     vec![]
                 }
             );
-            assert_eq!(armed.dpi_cids, if gestures { vec![] } else { vec![cid] });
         }
     }
 }
 
 /// The M720 Triathlon's thumb button reports
 /// [`reprog_controls::MULTIPLATFORM_GESTURE_BUTTON_CID`] rather than the MX
-/// gesture CID, so arming must find it in the device's own control table:
-/// raw-XY diversion in gesture mode, plain diversion for a single binding, and
-/// plain diversion as a click-only gesture source when a gesture was asked of
-/// a control without raw XY.
+/// gesture CID, so arming must find it in the device's own control table.
 #[tokio::test]
 async fn m720_gesture_button_arms_from_its_reported_control_table() {
     let cid = reprog_controls::MULTIPLATFORM_GESTURE_BUTTON_CID;
@@ -174,37 +206,28 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
         (false, true, vec![0x23]),
         (false, false, vec![0x23]),
     ] {
-        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-            let mut response = vec![0; 20];
-            response[..4].copy_from_slice(&request[..4]);
-            response[0] = 0x11;
-            match (request[2], request[3] >> 4) {
-                (0, 1) => response[4] = 4,
-                (0, 0) => response[4] = 2,
-                (2, 0) => response[4] = 1,
-                (2, 1) => {
-                    response[4..6].copy_from_slice(&cid.to_be_bytes());
-                    // The M720's `getCidInfo` task for this control.
-                    response[6..8].copy_from_slice(&0x00adu16.to_be_bytes());
-                    response[8] = 0x20;
-                    response[12] = u8::from(raw_xy);
-                }
-                (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-                (2, 3) => return Some(request.to_vec()),
-                _ => panic!("unexpected capture request: {request:02x?}"),
-            }
-            Some(response)
-        });
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+            vec![ScriptedControl {
+                cid,
+                // The M720's `getCidInfo` task for this control.
+                task_id: 0x00ad,
+                flags: 0x20 | (u16::from(raw_xy) << 8),
+                reporting: 0,
+            }],
+            None,
+        ));
         let channel = scripted_channel(raw).await;
-        let device = Device::new(channel.clone(), 0xff).await.unwrap();
+        let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+            .await
+            .unwrap();
         let spec = if gestures {
             CaptureSpec {
-                divert_gesture_sources: vec![cid],
+                controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)],
                 ..CaptureSpec::default()
             }
         } else {
             CaptureSpec {
-                divert_buttons: vec![(cid, ButtonId::GestureButton)],
+                controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Press)],
                 ..CaptureSpec::default()
             }
         };
@@ -212,13 +235,11 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
         arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
             .await
             .unwrap();
-        let writes: Vec<_> = handle
-            .written_reports()
+        let writes: Vec<_> = control_writes(&handle)
             .into_iter()
-            .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-            .map(|report| {
-                assert_eq!(u16::from_be_bytes([report[4], report[5]]), cid);
-                report[6]
+            .map(|(written_cid, flags)| {
+                assert_eq!(written_cid, cid);
+                flags
             })
             .collect();
         assert_eq!(
@@ -226,16 +247,16 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
             "gestures {gestures}, raw XY {raw_xy}"
         );
         assert_eq!(
-            armed.gesture_cids,
-            if gestures { vec![cid] } else { vec![] }
-        );
-        assert_eq!(
-            armed.button_cids,
-            if gestures {
-                vec![]
-            } else {
-                vec![(cid, ButtonId::GestureButton)]
-            }
+            armed.controls,
+            vec![captured(
+                cid,
+                ButtonId::GestureButton,
+                if gestures {
+                    CaptureRole::Source
+                } else {
+                    CaptureRole::Press
+                }
+            )]
         );
     }
 }
@@ -243,66 +264,49 @@ async fn m720_gesture_button_arms_from_its_reported_control_table() {
 /// The first-generation MX Master's gesture button is divertable but reports
 /// no raw XY (`mse, reprogrammable, divertable`). Left native in gesture
 /// mode, its firmware ran its own action in place of the configured click
-/// (#1311, #2167). Arming diverts it plainly as a gesture source, so a press
-/// and release reach the map's `Click`, with the button edges around it.
+/// (#1311, #2167).
 #[tokio::test]
 async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     let cid = reprog_controls::GESTURE_BUTTON_CID;
-    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
-        let mut response = vec![0; 20];
-        response[..4].copy_from_slice(&request[..4]);
-        response[0] = 0x11;
-        match (request[2], request[3] >> 4) {
-            (0, 1) => response[4] = 4,
-            (0, 0) => response[4] = 2,
-            (2, 0) => response[4] = 1,
-            (2, 1) => {
-                response[4..6].copy_from_slice(&cid.to_be_bytes());
-                // mse | reprogrammable | divertable; no raw-XY bit.
-                response[8] = 0x31;
-                response[12] = 0;
-            }
-            (2, 2) => response[4..6].copy_from_slice(&cid.to_be_bytes()),
-            (2, 3) => return Some(request.to_vec()),
-            _ => panic!("unexpected capture request: {request:02x?}"),
-        }
-        Some(response)
-    });
+    let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+        vec![ScriptedControl {
+            cid,
+            task_id: 0,
+            // mse | reprogrammable | divertable; no raw-XY bit.
+            flags: 0x31,
+            reporting: 0,
+        }],
+        None,
+    ));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
-        divert_gesture_sources: vec![cid],
+        controls: vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &spec, &mut armed)
         .await
         .unwrap();
-    let writes: Vec<_> = handle
-        .written_reports()
-        .into_iter()
-        .filter(|report| report[2] == 2 && report[3] >> 4 == 3)
-        .map(|report| report[4..7].to_vec())
-        .collect();
-    let [hi, lo] = cid.to_be_bytes();
-    assert_eq!(writes, vec![vec![hi, lo, 0x23]], "plain divert, raw XY off");
-    assert_eq!(armed.gesture_cids, vec![cid]);
-    assert!(armed.button_cids.is_empty());
+    assert_eq!(
+        control_writes(&handle),
+        vec![(cid, 0x23)],
+        "plain divert, raw XY off"
+    );
+    assert_eq!(
+        armed.controls,
+        vec![captured(cid, ButtonId::GestureButton, CaptureRole::Source)]
+    );
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut acc = CaptureAccum::default();
     for event in [
-        RawControlEvent::DivertedButtons([cid, 0, 0, 0]),
-        RawControlEvent::DivertedButtons([0; 4]),
+        RawControlEvent::DivertedButtons([cid, 0, 0, 0].map(reprog_controls::ControlId)),
+        RawControlEvent::DivertedButtons([reprog_controls::ControlId(0); 4]),
     ] {
-        handle_reprog(
-            &mut acc,
-            event,
-            &armed.gesture_cids,
-            &armed.dpi_cids,
-            &armed.button_cids,
-            &tx,
-        );
+        acc.on_event(event, &armed.controls, &tx);
     }
     assert_eq!(
         rx.try_recv(),
@@ -322,41 +326,38 @@ async fn a_gesture_source_without_raw_xy_still_delivers_its_click() {
     assert!(rx.try_recv().is_err(), "one press is one click");
 }
 
-/// The buttons a session reports as diverted are the ones arming wrote, not
-/// the ones the plan asked for: a Forward the device cannot divert still
-/// reaches the OS, so the OS hook must keep handling it (#2158).
+/// A Forward the device cannot divert still reaches the OS, so the OS hook must
+/// keep handling it (#2158).
 #[tokio::test]
 async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
     const BACK_CID: u16 = 0x0053;
     const FORWARD_CID: u16 = 0x0056;
-    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(|request| {
-        let mut response = vec![0; 20];
-        response[..4].copy_from_slice(&request[..4]);
-        response[0] = 0x11;
-        match (request[2], request[3] >> 4) {
-            (0, 1) => response[4] = 4,
-            // Every feature sits at index 2, and `0x1b04` lists two controls.
-            (0 | 2, 0) => response[4] = 2,
-            (2, 1) => {
-                // Index 0 is a divertable Back, index 1 a Forward that is not.
-                let (cid, flags) = if request[4] == 0 {
-                    (BACK_CID, 0x20)
-                } else {
-                    (FORWARD_CID, 0x00)
-                };
-                response[4..6].copy_from_slice(&cid.to_be_bytes());
-                response[8] = flags;
-            }
-            (2, 2) => response[4..6].copy_from_slice(&request[4..6]),
-            (2, 3) => return Some(request.to_vec()),
-            _ => panic!("unexpected capture request: {request:02x?}"),
-        }
-        Some(response)
-    });
+    let (raw, _handle) = ScriptedRawHidChannel::with_dynamic_responder(control_mouse(
+        vec![
+            ScriptedControl {
+                cid: BACK_CID,
+                task_id: 0,
+                flags: 0x20,
+                reporting: 0,
+            },
+            ScriptedControl {
+                cid: FORWARD_CID,
+                task_id: 0,
+                flags: 0,
+                reporting: 0,
+            },
+        ],
+        None,
+    ));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK_CID, ButtonId::Back), (FORWARD_CID, ButtonId::Forward)],
+        controls: vec![
+            captured(BACK_CID, ButtonId::Back, CaptureRole::Press),
+            captured(FORWARD_CID, ButtonId::Forward, CaptureRole::Press),
+        ],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
@@ -372,12 +373,20 @@ async fn diverted_buttons_are_what_arming_wrote_not_what_was_requested() {
 #[test]
 fn diverted_buttons_cover_every_button_diversion_once() {
     let mut armed = ArmedControls::default();
-    armed.button_cids.push((0x0053, ButtonId::Back));
-    armed.wheel_button_cids.push((0x0056, ButtonId::Forward));
+    armed
+        .controls
+        .push(captured(0x0053, ButtonId::Back, CaptureRole::Press));
+    armed
+        .controls
+        .push(captured(0x0056, ButtonId::Forward, CaptureRole::WheelHold));
     // A second Back CID on the same mouse is still one button.
-    armed.gesture_button_cids.push((0x00ba, ButtonId::Back));
+    armed
+        .controls
+        .push(captured(0x00ba, ButtonId::Back, CaptureRole::Gesture));
     // DPI/ModeShift plain diversion is not a button the OS ever sees.
-    armed.dpi_cids.push(0x00c4);
+    armed
+        .controls
+        .push(captured(0x00c4, ButtonId::DpiToggle, CaptureRole::Dpi));
     assert_eq!(
         armed.diverted_buttons(),
         std::collections::BTreeSet::from([ButtonId::Back, ButtonId::Forward])
@@ -398,18 +407,20 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
     registry.replace_node(node.clone(), [route.clone()], retired_channel);
     let pending = PendingCaptureRestore::new(
         &retired,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                FeatureIndex::new(0x22),
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     )
     .expect("one diverted control should require restoration");
 
@@ -483,18 +494,20 @@ fn diverted_gesture(
     let retired = SharedChannel::new(std::sync::Arc::clone(channel), route.clone());
     PendingCaptureRestore::new(
         &retired,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                FeatureIndex::new(0x22),
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     )
     .expect("one diverted control should require restoration")
 }
@@ -502,11 +515,11 @@ fn diverted_gesture(
 #[tokio::test]
 async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
     let bolt = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let other_bolt = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let direct = DeviceRoute::Direct {
@@ -559,11 +572,11 @@ async fn pending_restore_follows_receiver_and_direct_transport_handoffs() {
 #[tokio::test]
 async fn pending_restore_remembers_a_successor_route_that_appears_later() {
     let retired_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (retired_raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -599,11 +612,11 @@ async fn pending_restore_remembers_a_successor_route_that_appears_later() {
 #[tokio::test]
 async fn pending_handoff_can_follow_the_mouse_back_to_its_original_route() {
     let retired_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let absent_successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (retired_raw, retired_handle) =
@@ -637,15 +650,15 @@ async fn pending_handoff_can_follow_the_mouse_back_to_its_original_route() {
 #[tokio::test]
 async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
     let origin = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 4,
     };
     let stale = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let latest = DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     };
     let (origin_raw, origin_handle) = ScriptedRawHidChannel::with_responder(|_| None);
@@ -679,6 +692,11 @@ async fn pending_handoff_replaces_a_stale_route_with_the_latest_publication() {
 
 #[tokio::test]
 async fn restore_retries_when_inventory_changes_during_an_awaited_write() {
+    replace_mid_restore(true).await;
+    replace_mid_restore(false).await;
+}
+
+async fn replace_mid_restore(replies: bool) {
     let route = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb35b,
@@ -690,18 +708,20 @@ async fn restore_retries_when_inventory_changes_during_an_awaited_write() {
     let retired = SharedChannel::new(retired_channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &retired,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                FeatureIndex::new(0x22),
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     )
     .expect("one diverted control should require restoration");
 
@@ -719,12 +739,15 @@ async fn restore_retries_when_inventory_changes_during_an_awaited_write() {
                 [replacement_route.clone()],
                 replacement_winner.clone(),
             );
-            Some(request.to_vec())
+            replies.then(|| request.to_vec())
         });
     let superseded = scripted_channel(superseded_raw).await;
     registry.replace_node(node, [route], superseded);
 
-    let pending = match pending.retry(&registry).await {
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), pending.retry(&registry))
+        .await
+        .expect("a withdrawn route must not hold up its replacement");
+    let pending = match outcome {
         CaptureSessionOutcome::RestorePending(pending) => pending,
         CaptureSessionOutcome::Restored => {
             panic!("a write to a publication replaced during await is not final")
@@ -756,18 +779,20 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
     let shared = SharedChannel::new(channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                FeatureIndex::new(0x22),
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     );
 
     let failure = rollback_start(
@@ -811,18 +836,20 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
     let shared = SharedChannel::new(channel.clone(), route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        ReprogRestore::new(
-            0x22,
-            vec![ArmedReporting::pointer(
-                reprog_controls::GESTURE_BUTTON_CID,
-                reporting(false, None),
-                PointerDivert::RawXy,
-            )],
-        ),
-        None,
-        None,
-        None,
-        None,
+        crate::session::capture_restore::CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                FeatureIndex::new(0x22),
+                vec![ArmedReporting::pointer(
+                    reprog_controls::ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                    reporting(false, None),
+                    PointerDivert::RawXy,
+                )],
+            ),
+            thumb: None,
+            main_wheel: None,
+            host: None,
+            g_keys: None,
+        },
     );
     registry.replace_node(node.clone(), [sibling.clone()], channel.clone());
     let before = handle.written_reports().len();
@@ -930,11 +957,9 @@ async fn channel_change_takes_teardown_precedence_over_ready_shutdown() {
     ));
 }
 
-/// A mouse with only `0x2150` (index 3) whose `getThumbwheelStatus` reports
-/// `status`; `setThumbwheelReporting` writes are echoed.
-/// A liveness restart reports its channel before it stops. Inventory retires
-/// a reported channel on its next pass, so the restore waits for the
-/// replacement instead of timing out against the silent channel (#2020).
+/// Inventory retires a reported channel on its next pass, so the restore waits
+/// for the replacement instead of timing out against the silent channel
+/// (#2020).
 #[tokio::test]
 async fn a_dead_channel_stop_reports_the_channel_and_restores_on_the_replacement() {
     let route = DeviceRoute::Direct {
@@ -976,12 +1001,11 @@ async fn a_dead_channel_stop_reports_the_channel_and_restores_on_the_replacement
     assert_eq!(replacement_handle.written_reports().len(), 1);
 }
 
-/// A receiver's channel carries every paired slot, so its report is ignored
-/// and the stop restores through the receiver as any other stop does.
+/// A receiver's channel carries every paired slot, so its report is ignored.
 #[tokio::test]
 async fn a_dead_receiver_slot_stop_restores_through_the_receiver() {
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();
@@ -1008,8 +1032,6 @@ pub(super) fn thumbwheel_device(
     ScriptedRawHidChannel::with_dynamic_responder(thumbwheel_responder(status, true))
 }
 
-/// [`thumbwheel_device`]'s responder. Without `answers_info`, the wheel
-/// refuses `getThumbwheelInfo` with `InvalidArgument`.
 fn thumbwheel_responder(
     status: [u8; 2],
     answers_info: bool,
@@ -1021,7 +1043,9 @@ fn thumbwheel_responder(
         match (request[2], request[3] >> 4) {
             (0, 1) => response[4] = 4,
             (0, 0) => {
-                if u16::from_be_bytes([request[4], request[5]]) == crate::thumbwheel::FEATURE_ID {
+                if u16::from_be_bytes([request[4], request[5]])
+                    == hidpp::feature::thumbwheel::ThumbwheelFeature::ID
+                {
                     response[4] = 3;
                 }
             }
@@ -1036,7 +1060,6 @@ fn thumbwheel_responder(
     }
 }
 
-/// Every `setThumbwheelReporting` payload `handle` saw, in order.
 fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<[u8; 2]> {
     handle
         .written_reports()
@@ -1053,8 +1076,33 @@ fn thumbwheel_spec() -> CaptureSpec {
     }
 }
 
-/// Arm the thumb wheel, then hand it back through the capture restore path,
-/// returning every `setThumbwheelReporting` payload in order.
+#[tokio::test]
+async fn a_failed_thumbwheel_wake_write_ends_capture() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let responder = thumbwheel_responder([0, 0], true);
+        let diverted = AtomicBool::new(false);
+        let (raw, handle) = ScriptedRawHidChannel::with_dynamic_responder(move |request| {
+            if request[2] == 3 && request[3] >> 4 == 2 && diverted.swap(true, Ordering::SeqCst) {
+                return Some(feature_error(request, 0x02));
+            }
+            responder(request)
+        });
+        let channel = scripted_channel(raw).await;
+        let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+            .await
+            .unwrap();
+        let mut armed = ArmedControls::default();
+        arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
+            .await
+            .unwrap();
+        std::assert_matches!(armed.rearm(std::future::pending()).await, Err(_));
+        assert_eq!(reporting_writes(&handle).len(), 2);
+    })
+    .await
+    .expect("timed out checking capture after a refused thumb wheel wake write");
+}
+
 async fn arm_then_restore_thumbwheel(status: [u8; 2]) -> Vec<[u8; 2]> {
     let route = DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -1069,7 +1117,9 @@ async fn arm_then_restore_thumbwheel(status: [u8; 2]) -> Vec<[u8; 2]> {
         channel.clone(),
     );
     let shared = SharedChannel::new(channel.clone(), route);
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -1096,6 +1146,11 @@ async fn thumbwheel_restore_keeps_the_native_inversion_found_before_capture() {
         arm_then_restore_thumbwheel([0x00, 0x00]).await,
         vec![[0x01, 0x00], [0x00, 0x00]]
     );
+    assert_eq!(
+        arm_then_restore_thumbwheel([0x02, 0x01]).await,
+        vec![[0x01, 0x00], [0x00, 0x00]],
+        "an unreadable mode restores native reporting with the default sign"
+    );
 }
 
 #[tokio::test]
@@ -1112,15 +1167,16 @@ async fn thumbwheel_found_diverted_is_handed_back_diverted() {
     );
 }
 
-/// Without `getThumbwheelInfo` the wheel's diverted reports have no known
-/// sign or scale, so a wheel that refuses the info read stays native: arming
-/// goes on without it, owes it nothing, and never writes its reporting.
+/// Without `getThumbwheelInfo` the wheel's diverted reports have no known sign
+/// or scale.
 #[tokio::test]
 async fn a_thumbwheel_refusing_its_info_read_is_left_native() {
     let (raw, handle) =
         ScriptedRawHidChannel::with_dynamic_responder(thumbwheel_responder([0x00, 0x00], false));
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -1129,13 +1185,11 @@ async fn a_thumbwheel_refusing_its_info_read_is_left_native() {
     assert_eq!(reporting_writes(&handle), Vec::<[u8; 2]>::new());
 }
 
-/// Whether `report` is a `getThumbwheelInfo` request.
 fn is_thumbwheel_info_read(report: &[u8]) -> bool {
     report[2] == 3 && report[3] >> 4 == 0
 }
 
-/// A transport failure on the info read fails arming before any divert, so
-/// the session retries instead of diverting the wheel blind.
+/// The session retries instead of diverting the wheel blind.
 #[tokio::test]
 async fn a_transport_failure_reading_thumbwheel_info_fails_arming_before_any_divert() {
     let (raw, handle) = ScriptedRawHidChannel::with_failing_writes(
@@ -1143,7 +1197,9 @@ async fn a_transport_failure_reading_thumbwheel_info_fails_arming_before_any_div
         is_thumbwheel_info_read,
     );
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &thumbwheel_spec(), &mut armed)
         .await
@@ -1152,8 +1208,8 @@ async fn a_transport_failure_reading_thumbwheel_info_fails_arming_before_any_div
     assert_eq!(reporting_writes(&handle), Vec::<[u8; 2]>::new());
 }
 
-/// A wake that mutes the captured buttons but cannot start the spy leaves
-/// them dead, so the session has to end and restore the mouse.
+/// A wake that mutes the captured buttons but cannot start the spy leaves them
+/// dead.
 #[tokio::test]
 async fn host_rearm_reports_a_spy_that_did_not_start() {
     const ONBOARD: u8 = 9;
@@ -1188,7 +1244,9 @@ async fn host_rearm_reports_a_spy_that_did_not_start() {
         }
     });
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         onboard: Some(OnboardTarget::Host(HostMode {
             slots: vec![(ButtonId::G9, SlotRoute::Captured)],
@@ -1201,13 +1259,16 @@ async fn host_rearm_reports_a_spy_that_did_not_start() {
         .await
         .unwrap();
 
-    assert!(armed.rearm().await);
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     spy_fails.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(!armed.rearm().await);
+    std::assert_matches!(armed.rearm(std::future::pending()).await, Err(_));
 }
 
-/// A session that puts the mouse in host mode says so, so the agent writes
-/// the saved DPI that leaving onboard mode may have replaced.
+/// The agent then writes the saved DPI that leaving onboard mode may have
+/// replaced.
 #[tokio::test]
 async fn a_host_mode_session_reports_entering_host_mode() {
     const ONBOARD: u8 = 9;
@@ -1275,8 +1336,7 @@ async fn a_host_mode_session_reports_entering_host_mode() {
     assert!(matches!(outcome, Ok(CaptureSessionOutcome::Restored)));
 }
 
-/// One request a host-mode transition sends, as `(feature index, function,
-/// first payload bytes)`.
+/// `(feature index, function, first payload bytes)`.
 type SeenRequest = (u8, u8, Vec<u8>);
 
 const ONBOARD: u8 = 9;
@@ -1288,7 +1348,6 @@ const SET_MAPPING_SEEN: (u8, u8) = (SPY, 4);
 const SET_MODE_SEEN: (u8, u8) = (ONBOARD, 1);
 const SET_PROFILE_SEEN: (u8, u8) = (ONBOARD, 3);
 
-/// What a scripted mouse answers with a HID++ 2.0 error.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     None,
@@ -1298,9 +1357,8 @@ enum Fault {
     GetMode,
 }
 
-/// A mouse with `0x8100` at 9 and `0x8110` at 10. Like the G502 X, it keeps
-/// its mapping across mode changes and refuses a mapping write outside host
-/// mode. `seen` records mapping reads and writes to either feature.
+/// Like the G502 X, it keeps its mapping across mode changes and refuses a
+/// mapping write outside host mode.
 struct ScriptedMouse {
     mode: u8,
     mapping: Vec<u8>,
@@ -1403,7 +1461,9 @@ fn profile_spec() -> CaptureSpec {
 }
 
 async fn arm(channel: &Arc<HidppChannel>, spec: &CaptureSpec) -> ArmedControls {
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, channel, 0xff, spec, &mut armed)
         .await
@@ -1420,8 +1480,6 @@ const FOUND: [u8; 5] = [1, 2, 3, 0, 0];
 /// the tests where `FOUND` could be mistaken for one.
 const SPARSE: [u8; 5] = [1, 0, 3, 0, 5];
 
-/// The way in reads the mouse's mapping while it is onboard. The way out
-/// writes that mapping back, while still in host mode, then the mode.
 #[tokio::test]
 async fn leaving_host_mode_writes_back_the_mapping_it_found() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
@@ -1436,7 +1494,7 @@ async fn leaving_host_mode_writes_back_the_mapping_it_found() {
     );
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
     let mut mouse = mouse.lock().unwrap();
     assert_eq!(
@@ -1449,9 +1507,9 @@ async fn leaving_host_mode_writes_back_the_mapping_it_found() {
     assert_eq!(mouse.mapping, FOUND);
 }
 
-/// A mouse already in host mode holds our leftovers or another program's
-/// table, which is not its mapping: nothing is read and nothing is invented.
-/// The restore still completes, or it would stay owed forever.
+/// A mouse already in host mode holds our leftovers or another program's table,
+/// which is not its mapping. The restore still completes, or it would stay owed
+/// forever.
 #[tokio::test]
 async fn arming_from_host_mode_reads_no_mapping_and_exit_writes_none() {
     let (channel, mouse) = scripted_mouse(MODE_HOST, &[1, 0, 0, 0, 5], Fault::None).await;
@@ -1466,7 +1524,7 @@ async fn arming_from_host_mode_reads_no_mapping_and_exit_writes_none() {
     );
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
@@ -1474,15 +1532,17 @@ async fn arming_from_host_mode_reads_no_mapping_and_exit_writes_none() {
     );
 }
 
-/// A wake that left host mode on finds this session's own table, so the
-/// baseline taken on the way in stands.
+/// A wake that left host mode on finds this session's own table.
 #[tokio::test]
 async fn rearm_in_host_mode_keeps_the_original_baseline() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
     let armed = arm(&channel, &three_slot_host_spec()).await;
     mouse.lock().unwrap().take_seen();
 
-    assert!(armed.rearm().await);
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
     assert!(
         mouse
             .lock()
@@ -1493,7 +1553,7 @@ async fn rearm_in_host_mode_keeps_the_original_baseline() {
     );
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
@@ -1509,10 +1569,13 @@ async fn rearm_after_a_power_cycle_takes_the_fresh_mapping() {
         mouse.mapping = vec![1, 2, 0, 0, 7];
     }
 
-    assert!(armed.rearm().await);
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, [1, 2, 0, 0, 7]);
 }
 
@@ -1525,10 +1588,13 @@ async fn rearm_finding_our_own_table_onboard_keeps_the_original_baseline() {
     let armed = arm(&channel, &three_slot_host_spec()).await;
     mouse.lock().unwrap().mode = MODE_ONBOARD;
 
-    assert!(armed.rearm().await);
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
@@ -1541,7 +1607,7 @@ async fn first_arm_finding_our_own_table_onboard_holds_no_baseline() {
     mouse.lock().unwrap().take_seen();
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
@@ -1549,7 +1615,6 @@ async fn first_arm_finding_our_own_table_onboard_holds_no_baseline() {
     );
 }
 
-/// A power-cycled mouse whose table cannot be read keeps the last one known.
 #[tokio::test]
 async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1561,16 +1626,17 @@ async fn a_failed_reread_after_a_power_cycle_keeps_the_held_baseline() {
         mouse.fault = Fault::GetMapping;
     }
 
-    assert!(armed.rearm().await);
+    armed
+        .rearm(std::future::pending())
+        .await
+        .expect("rearm succeeds");
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
-/// A mouse leaving a host session for a profile: the mapping, then the mode,
-/// then the profile, which finds it onboard. The order of the two sessions
-/// themselves belongs to the agent's manager.
+/// The order of the two sessions themselves belongs to the agent's manager.
 #[tokio::test]
 async fn a_profile_after_a_restored_host_session_finds_the_mouse_onboard() {
     let (channel, mouse) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1578,7 +1644,7 @@ async fn a_profile_after_a_restored_host_session_finds_the_mouse_onboard() {
     mouse.lock().unwrap().take_seen();
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     arm(&channel, &profile_spec()).await;
 
     assert_eq!(
@@ -1602,7 +1668,7 @@ async fn a_failed_baseline_read_still_arms() {
         mouse.lock().unwrap().take_seen();
 
         let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-        assert!(restore.restore_on(&channel, 0xff).await);
+        assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
 
         assert_eq!(
             mouse.lock().unwrap().take_seen(),
@@ -1616,7 +1682,9 @@ async fn a_failed_baseline_read_still_arms() {
 #[tokio::test]
 async fn a_failed_host_mapping_write_keeps_the_baseline_for_rollback() {
     let (channel, _) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::SetMapping).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, &three_slot_host_spec(), &mut armed)
         .await
@@ -1624,13 +1692,12 @@ async fn a_failed_host_mapping_write_keeps_the_baseline_for_rollback() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (reachable, mouse) = scripted_mouse(MODE_HOST, &[0; 5], Fault::None).await;
-    assert!(restore.restore_on(&reachable, 0xff).await);
+    assert!(restore.restore_on(&reachable, DeviceIndex::DIRECT).await);
     assert_eq!(mouse.lock().unwrap().mapping, SPARSE);
 }
 
-/// A mapping write that fails must not strand the mouse in host mode, and the
-/// failure is reported. The retry finds the mouse onboard and writes nothing,
-/// so that mapping stays stale until a power cycle.
+/// The retry finds the mouse onboard and writes nothing, so that mapping stays
+/// stale until a power cycle.
 #[tokio::test]
 async fn a_failed_mapping_restore_still_leaves_host_mode() {
     let (channel, _) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1638,7 +1705,7 @@ async fn a_failed_mapping_restore_still_leaves_host_mode() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (failing, mouse) = scripted_mouse(MODE_HOST, &[0; 5], Fault::SetMapping).await;
-    assert!(!restore.restore_on(&failing, 0xff).await);
+    assert!(!restore.restore_on(&failing, DeviceIndex::DIRECT).await);
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
         [
@@ -1647,13 +1714,12 @@ async fn a_failed_mapping_restore_still_leaves_host_mode() {
         ]
     );
 
-    assert!(restore.restore_on(&failing, 0xff).await);
+    assert!(restore.restore_on(&failing, DeviceIndex::DIRECT).await);
     assert!(mouse.lock().unwrap().take_seen().is_empty());
 }
 
 /// A session's own restore finishes before its successor arms, so a profile
-/// target that finds host mode has no mapping to put back. It leaves host mode
-/// and selects the profile.
+/// target that finds host mode has no mapping to put back.
 #[tokio::test]
 async fn a_profile_target_finding_host_mode_writes_no_mapping() {
     let (channel, mouse) = scripted_mouse(MODE_HOST, &[1, 0, 0], Fault::None).await;
@@ -1677,13 +1743,11 @@ async fn restoring_an_onboard_mouse_writes_no_mapping_and_succeeds() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (onboard, mouse) = scripted_mouse(MODE_ONBOARD, &FOUND, Fault::None).await;
-    assert!(restore.restore_on(&onboard, 0xff).await);
+    assert!(restore.restore_on(&onboard, DeviceIndex::DIRECT).await);
     assert!(mouse.lock().unwrap().take_seen().is_empty());
 }
 
-/// A mode read that fails says nothing about the mode, so the restore must
-/// still try the mapping and the mode writes, in that order, rather than stay
-/// owed.
+/// A mode read that fails says nothing about the mode.
 #[tokio::test]
 async fn a_failed_mode_read_still_restores_the_mapping_and_the_mode() {
     let (channel, _) = scripted_mouse(MODE_ONBOARD, &SPARSE, Fault::None).await;
@@ -1691,7 +1755,7 @@ async fn a_failed_mode_read_still_restores_the_mapping_and_the_mode() {
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
 
     let (unreadable, mouse) = scripted_mouse(MODE_HOST, &[0; 5], Fault::GetMode).await;
-    assert!(restore.restore_on(&unreadable, 0xff).await);
+    assert!(restore.restore_on(&unreadable, DeviceIndex::DIRECT).await);
 
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
@@ -1717,7 +1781,7 @@ async fn zero_slots_write_no_mapping() {
     mouse.lock().unwrap().take_seen();
 
     let restore = armed.onboard.as_ref().unwrap().restore().unwrap();
-    assert!(restore.restore_on(&channel, 0xff).await);
+    assert!(restore.restore_on(&channel, DeviceIndex::DIRECT).await);
     assert_eq!(
         mouse.lock().unwrap().take_seen(),
         [(SET_MODE_SEEN, vec![MODE_ONBOARD, 0, 0])]
@@ -1725,7 +1789,7 @@ async fn zero_slots_write_no_mapping() {
 }
 
 /// A mouse whose layout nobody has dumped still enters host mode, so the host
-/// can set its DPI. Nothing is captured, so the spy is never touched.
+/// can set its DPI.
 #[tokio::test]
 async fn host_mode_without_a_layout_skips_the_spy() {
     const ONBOARD: u8 = 9;

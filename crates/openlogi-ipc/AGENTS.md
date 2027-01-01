@@ -21,11 +21,14 @@ tarpc encodes the **method order**, so the wire format is positional:
   and update together, so the check only has to tell released builds apart. Read the
   released value with
   `git show "$(git describe --tags --abbrev=0 --match 'v*' origin/master)":crates/openlogi-ipc/src/ipc.rs | grep 'pub const PROTOCOL_VERSION'`:
-  - master still at the released value: increment it, add a `/// vN:` history line,
-    and update the pinned-version assertion.
+  - master still at the released value: increment it, replace the `/// vN:` note with
+    one for the new version, and update the pinned-version assertion.
   - master already above it: the change joins that unreleased version. Extend its
-    `/// vN:` line and leave the constant and the pin alone. When a rebase brings in
-    an unreleased bump, drop yours and fold its note into that line.
+    `/// vN:` note and leave the constant and the pin alone. When a rebase brings in
+    an unreleased bump, drop yours and fold its note into that one.
+
+  The doc comment describes the current version only. Git history has the notes of
+  earlier versions; do not add them back.
 
   Two dev builds of one unreleased version can then disagree on the wire without a
   version error; rebuild both.

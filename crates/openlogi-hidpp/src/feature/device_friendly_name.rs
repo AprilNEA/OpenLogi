@@ -16,7 +16,6 @@ const NAME_CHUNK_LEN: usize = 15;
 #[derive(Clone, Feature)]
 #[creatable(id = 0x0007, version = 0)]
 pub struct DeviceFriendlyNameFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -32,61 +31,27 @@ impl DeviceFriendlyNameFeature {
         })
     }
 
-    /// Retrieves a chunk of characters of the friendly name of the device,
-    /// starting at a specific index (inclusive).
-    ///
-    /// This function will always retrieve 15 bytes, filling up the rest with
-    /// zeroes if the chunk is shorter than that.
-    ///
-    /// Use this function in conjunction with [`Self::get_friendly_name_length`]
-    /// to retrieve the whole friendly name of the device.\
-    /// A convenience wrapper implementing this functionality is provided as
-    /// [`Self::get_whole_friendly_name`].
+    /// Always retrieves 15 bytes, filled up with zeroes if the chunk is shorter.
     pub async fn get_friendly_name(&self, index: u8) -> Result<[u8; 15], Hidpp20Error> {
         self.read_name_chunk(1, index).await
     }
 
-    /// Retrieves the whole friendly name of the device by first calling
-    /// [`Self::get_friendly_name_length`] once and then repeatedly calling
-    /// [`Self::get_friendly_name`] until all characters were received.
-    ///
     /// The chunks are joined before decoding: a multi-byte UTF-8 character
     /// can straddle two of them.
     pub async fn get_whole_friendly_name(&self) -> Result<String, Hidpp20Error> {
         let count = self.get_friendly_name_length().await?.name_length;
-        let mut bytes = Vec::with_capacity(count as usize);
-
-        while bytes.len() < count as usize {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "bytes.len() < count as usize and count is a u8, so the length always fits in u8"
-            )]
-            let index = bytes.len() as u8;
-            let part = self.get_friendly_name(index).await?;
-            bytes.extend_from_slice(&part);
-        }
-
-        decode_chunked_name(bytes)
+        self.read_whole_name(1, count).await
     }
 
-    /// Retrieves a chunk of characters of the default friendly name of the
-    /// device, starting at a specific index (inclusive).
-    ///
-    /// This function will always retrieve 15 bytes, filling up the rest with
-    /// zeroes if the chunk is shorter than that.
-    ///
-    /// Use this function in conjunction with [`Self::get_friendly_name_length`]
-    /// to retrieve the whole default friendly name of the device.\
-    /// A convenience wrapper implementing this functionality is provided as
-    /// [`Self::get_whole_default_friendly_name`].
+    /// Always retrieves 15 bytes, filled up with zeroes if the chunk is shorter.
     pub async fn get_default_friendly_name(&self, index: u8) -> Result<[u8; 15], Hidpp20Error> {
         self.read_name_chunk(2, index).await
     }
 
-    /// Reads one 15-byte name chunk at `index` with `function` (1: friendly
-    /// name, 2: default name). Byte 0 of the reply echoes the char index; a
-    /// mismatch is logged and the chunk is still returned, as Options+ does,
-    /// since a firmware that echoes wrongly would otherwise lose its name.
+    /// `function` 1 is the friendly name, 2 the default name. Byte 0 of the
+    /// reply echoes the char index; a mismatch is logged and the chunk is still
+    /// returned, as Options+ does, since a firmware that echoes wrongly would
+    /// otherwise lose its name.
     async fn read_name_chunk(&self, function: u8, index: u8) -> Result<[u8; 15], Hidpp20Error> {
         let payload = self
             .endpoint
@@ -105,32 +70,24 @@ impl DeviceFriendlyNameFeature {
         Ok(chunk)
     }
 
-    /// Retrieves the whole default friendly name of the device by first calling
-    /// [`Self::get_friendly_name_length`] once and then repeatedly calling
-    /// [`Self::get_default_friendly_name`] until all characters were received.
-    ///
     /// The chunks are joined before decoding, as in
     /// [`Self::get_whole_friendly_name`].
     pub async fn get_whole_default_friendly_name(&self) -> Result<String, Hidpp20Error> {
         let count = self.get_friendly_name_length().await?.default_name_length;
-        let mut bytes = Vec::with_capacity(count as usize);
+        self.read_whole_name(2, count).await
+    }
 
-        while bytes.len() < count as usize {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "bytes.len() < count as usize and count is a u8, so the length always fits in u8"
-            )]
-            let index = bytes.len() as u8;
-            let part = self.get_default_friendly_name(index).await?;
+    async fn read_whole_name(&self, function: u8, count: u8) -> Result<String, Hidpp20Error> {
+        let mut bytes = Vec::with_capacity(usize::from(count));
+        while bytes.len() < usize::from(count) {
+            let part = self
+                .read_name_chunk(function, byte_count(bytes.len())?)
+                .await?;
             bytes.extend_from_slice(&part);
         }
-
         decode_chunked_name(bytes)
     }
 
-    /// Sets a chunk of the friendly device name, starting at a specific index
-    /// (inclusive).
-    ///
     /// If the index and chunk combination would exceed the
     /// [`DeviceFriendlyNameLength::name_max_length`], the name is automatically
     /// truncated by the device.
@@ -138,9 +95,6 @@ impl DeviceFriendlyNameFeature {
     /// Returns the char index the device echoes back. It is not the name's
     /// length: Logi Options+ compares it with the index it sent to check where
     /// the chunk landed.
-    ///
-    /// A convenience wrapper setting the whole friendly device name at once is
-    /// provided as [`Self::set_whole_device_name`].
     pub async fn set_friendly_name(&self, index: u8, chunk: [u8; 15]) -> Result<u8, Hidpp20Error> {
         let mut data = [0u8; 16];
         data[0] = index;
@@ -151,15 +105,11 @@ impl DeviceFriendlyNameFeature {
         Ok(payload[0])
     }
 
-    /// Sets the whole friendly device name, truncating the value to a maximum
-    /// of [`DeviceFriendlyNameLength::name_max_length`] bytes, cut back to a
-    /// UTF-8 character boundary so the stored name still decodes.
+    /// Truncated to [`DeviceFriendlyNameLength::name_max_length`] bytes, cut
+    /// back to a UTF-8 character boundary so the stored name still decodes.
     ///
-    /// This method calls [`Self::get_friendly_name_length`] first to retrieve
-    /// the maximum length and then calls [`Self::set_friendly_name`] once per
-    /// 15-byte chunk, at char indices 0, 15, 30, and so on. A chunk the device
-    /// echoes at another index is logged, as Logi Options+ does, and the write
-    /// carries on. An empty name writes nothing; use
+    /// A chunk the device echoes at another index is logged, as Logi Options+
+    /// does, and the write carries on. An empty name writes nothing; use
     /// [`Self::reset_friendly_name`] to restore the default.
     ///
     /// Returns the number of name bytes written.
@@ -184,24 +134,19 @@ impl DeviceFriendlyNameFeature {
         byte_count(bytes.len())
     }
 
-    /// Resets the friendly device name to the default one.
-    ///
-    /// Returns the total length of the name after resetting it,
+    /// Returns the total length of the name after resetting it.
     pub async fn reset_friendly_name(&self) -> Result<u8, Hidpp20Error> {
         Ok(self.endpoint.call(4, [0; 3]).await?.extend_payload()[0])
     }
 }
 
-/// Converts a byte offset or count within a name to the feature's `u8`.
-///
 /// Names are cut to `name_max_length`, itself a `u8`, so this only fails if
 /// that invariant breaks.
 fn byte_count(value: usize) -> Result<u8, Hidpp20Error> {
     u8::try_from(value).map_err(|_| Hidpp20Error::Feature(ErrorType::InvalidArgument))
 }
 
-/// Represents the length data as returned by
-/// [`DeviceFriendlyNameFeature::get_friendly_name_length`].
+/// Length data from [`DeviceFriendlyNameFeature::get_friendly_name_length`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -225,7 +170,10 @@ mod tests {
         channel::mock::{MockRawHidChannel, MockRawHidHandle, channel_with_reader},
         feature::CreatableFeature,
         nibble::U4,
-        protocol::v20::{Message, MessageHeader},
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Message, MessageHeader},
+        },
     };
 
     const DEVICE_INDEX: u8 = 2;
@@ -233,8 +181,8 @@ mod tests {
 
     fn reply(function: u8, head: &[u8]) -> Message {
         let header = MessageHeader {
-            device_index: DEVICE_INDEX,
-            feature_index: FEATURE_INDEX,
+            device_index: DeviceIndex::new(DEVICE_INDEX),
+            feature_index: FeatureIndex::new(FEATURE_INDEX),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(1),
         };
@@ -243,12 +191,15 @@ mod tests {
         Message::Long(header, payload)
     }
 
-    /// Queues the length reply and one echo per chunk, then writes `name`.
     fn write_name(name: &str, max_len: u8, echoes: &[u8]) -> (u8, MockRawHidHandle) {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceFriendlyNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceFriendlyNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(0, &[4, max_len, 4]).into());
             for &echo in echoes {
                 handle.queue_response(reply(3, &[echo]).into());
@@ -261,7 +212,6 @@ mod tests {
         })
     }
 
-    /// The `(char index, name bytes)` of every setFriendlyName request.
     /// Reports are `[id, device, feature, function|swid, payload...]`.
     fn chunks_sent(handle: &MockRawHidHandle) -> Vec<(u8, Vec<u8>)> {
         handle
@@ -318,12 +268,15 @@ mod tests {
         assert_eq!(written, 25);
     }
 
-    /// Answers one name-chunk read with `reply` and returns the chunk.
     fn read_chunk(function: u8, index: u8, reply_head: &[u8]) -> [u8; NAME_CHUNK_LEN] {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceFriendlyNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceFriendlyNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(function, reply_head).into());
             let chunk = if function == 1 {
                 feature.get_friendly_name(index).await
@@ -350,13 +303,15 @@ mod tests {
         assert_eq!(read_chunk(2, 0, &head), padded(b"MX Keys").as_slice());
     }
 
-    /// Reads a whole name with `function` (1: friendly, 2: default) after a
-    /// length reply of `len`, answering each chunk read with `chunks` in turn.
     fn read_whole(function: u8, len: u8, chunks: &[&[u8]]) -> String {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DeviceFriendlyNameFeature::new(channel, DEVICE_INDEX, FEATURE_INDEX);
+            let feature = DeviceFriendlyNameFeature::new(
+                channel,
+                DeviceIndex::new(DEVICE_INDEX),
+                FeatureIndex::new(FEATURE_INDEX),
+            );
             handle.queue_response(reply(0, &[len, 32, len]).into());
             for chunk in chunks {
                 handle.queue_response(reply(function, chunk).into());
