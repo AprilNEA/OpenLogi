@@ -157,7 +157,6 @@ fn main_view(path: PathBuf, side: Option<&SideView>, front: Option<&PathBuf>) ->
 
 fn resolve_side_view(
     dir: &Path,
-    depot: &str,
     entry: &DeviceEntry,
     depot: &str,
     manifest: Option<&DepotManifest>,
