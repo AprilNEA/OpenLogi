@@ -307,6 +307,13 @@ enum ManagerPhase {
     Restoring(RestoreGrace),
 }
 
+#[derive(Clone, Copy)]
+enum PhaseEvent {
+    StopRequested,
+    /// A session or restore may have ended.
+    SlotsChanged,
+}
+
 impl ManagerPhase {
     fn is_terminal(&self) -> bool {
         !matches!(self, Self::Running)
@@ -345,9 +352,12 @@ impl HostSwitchManagerState {
             .any(|slot| matches!(slot, HostSwitchSlot::Recovering(_)))
     }
 
-    fn advance_phase(&mut self, stop_requested: bool) {
-        if stop_requested && !self.phase.is_terminal() {
-            self.phase = ManagerPhase::StoppingSessions;
+    fn advance_phase(&mut self, event: PhaseEvent) {
+        match event {
+            PhaseEvent::StopRequested if !self.phase.is_terminal() => {
+                self.phase = ManagerPhase::StoppingSessions;
+            }
+            PhaseEvent::StopRequested | PhaseEvent::SlotsChanged => {}
         }
         if matches!(self.phase, ManagerPhase::StoppingSessions) && !self.has_running_sessions() {
             self.phase = ManagerPhase::Restoring(RestoreGrace::default());
@@ -356,12 +366,12 @@ impl HostSwitchManagerState {
 
     /// Once the grace is over, give up the restores still owed. One that a task
     /// is running may have a write the host accepted, so it stays.
-    fn limit_owed_restores(&mut self, device_io_allowed: bool) {
+    fn limit_owed_restores(&mut self, device_io: &DeviceIoGate) {
         let ManagerPhase::Restoring(grace) = &mut self.phase else {
             return;
         };
         let now = Instant::now();
-        grace.track(device_io_allowed, now);
+        grace.track(device_io, now);
         if !grace.is_over(now) {
             return;
         }
@@ -747,7 +757,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
     let mut switch_requests_open = true;
 
     loop {
-        state.advance_phase(false);
+        state.advance_phase(PhaseEvent::SlotsChanged);
         let terminal = state.phase.is_terminal();
         let requests = receiver_requests.borrow_and_update().clone();
         let published = std::sync::Arc::clone(&links.borrow_and_update());
@@ -761,7 +771,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
         if io_allowed || terminal {
             state.stop_sessions(&wanted, &requests, terminal, state.transition.is_some());
         }
-        state.limit_owed_restores(io_allowed);
+        state.limit_owed_restores(&device_io);
         if io_allowed {
             state.reconcile_recoveries(&published, &requests, &services, terminal);
             state.spawn_successors(&wanted, &services);
@@ -780,7 +790,7 @@ async fn manage(context: HostSwitchManagerContext) -> ManagerCompletion {
             biased;
 
             _ = &mut shutdown, if !terminal => {
-                state.advance_phase(true);
+                state.advance_phase(PhaseEvent::StopRequested);
             }
             Some(event) = event_rx.recv() => {
                 let published = links.borrow().clone();
@@ -1839,21 +1849,21 @@ mod tests {
             events,
         };
         let mut state = HostSwitchManagerState::new();
-        state.advance_phase(false);
+        state.advance_phase(PhaseEvent::SlotsChanged);
         assert!(matches!(state.phase, ManagerPhase::Running));
         state.spawn_successors(&[link(2)], &services);
         assert!(state.has_running_sessions());
 
-        state.advance_phase(true);
-        state.limit_owed_restores(true);
+        state.advance_phase(PhaseEvent::StopRequested);
+        state.limit_owed_restores(&services.device_io);
         assert!(
             matches!(state.phase, ManagerPhase::StoppingSessions),
             "the grace starts only once the last session has ended"
         );
 
         state.slots.clear();
-        state.advance_phase(false);
-        state.limit_owed_restores(true);
+        state.advance_phase(PhaseEvent::SlotsChanged);
+        state.limit_owed_restores(&services.device_io);
         let ManagerPhase::Restoring(grace) = &state.phase else {
             panic!("no session is left to stop");
         };
@@ -1865,8 +1875,8 @@ mod tests {
             !state.has_running_sessions(),
             "a stopping manager arms nothing"
         );
-        for stop_requested in [false, true] {
-            state.advance_phase(stop_requested);
+        for event in [PhaseEvent::SlotsChanged, PhaseEvent::StopRequested] {
+            state.advance_phase(event);
             let ManagerPhase::Restoring(grace) = &state.phase else {
                 panic!("the phase went back");
             };

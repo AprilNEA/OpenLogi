@@ -1038,9 +1038,12 @@ async fn blocked_restore_does_not_claim_device_timeout() {
     );
     let (_spec_tx, specs) = watch::channel(Arc::default());
     let requests = access.subscribe_requests();
-    let _held = access
-        .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing)
-        .await;
+    let _held = tokio::time::timeout(
+        OWED_RESTORE_GRACE,
+        access.acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+    )
+    .await
+    .expect("nothing else holds the receiver yet");
 
     let warnings = Arc::default();
     let _logs = tracing::subscriber::set_default(Warnings(Arc::clone(&warnings)));

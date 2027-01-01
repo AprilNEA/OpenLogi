@@ -794,7 +794,7 @@ impl CaptureManager for GestureManagerState {
         // process lifecycle bounds a terminal exit.
         while self.has_pending_restores() {
             let now = Instant::now();
-            grace.track(device_io.allows_io(), now);
+            grace.track(&device_io, now);
             if grace.is_over(now) {
                 capture_manager::abandon_waiting_restores(
                     self.slots

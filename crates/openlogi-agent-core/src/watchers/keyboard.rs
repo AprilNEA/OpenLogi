@@ -691,14 +691,14 @@ impl CaptureManager for KeyboardManagerState {
         let mut grace = RestoreGrace::default();
         while self.has_pending_restores() {
             if !device_io.allows_io() {
-                grace.track(false, tokio::time::Instant::now());
+                grace.track(&device_io, tokio::time::Instant::now());
                 if !device_io.wait_until_allowed().await {
                     // A closed suspended gate cannot prove firmware is native,
                     // and only the process lifecycle bounds a terminal exit.
                     std::future::pending::<()>().await;
                 }
             }
-            grace.track(true, tokio::time::Instant::now());
+            grace.track(&device_io, tokio::time::Instant::now());
             self.expedite_pending_restores();
             let requests = receiver_requests.borrow().clone();
             self.reconcile(&requests, &unpublished, channels).await;

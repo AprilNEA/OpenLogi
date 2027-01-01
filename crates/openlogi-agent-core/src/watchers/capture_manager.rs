@@ -63,8 +63,8 @@ pub(super) struct RestoreGrace {
 }
 
 impl RestoreGrace {
-    pub(super) fn track(&mut self, device_io_allowed: bool, now: Instant) {
-        if device_io_allowed {
+    pub(super) fn track(&mut self, device_io: &DeviceIoGate, now: Instant) {
+        if device_io.allows_io() {
             self.ends_at.get_or_insert(now + OWED_RESTORE_GRACE);
         } else {
             self.ends_at = None;
