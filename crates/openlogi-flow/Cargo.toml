@@ -18,6 +18,7 @@ num_enum.workspace = true
 quinn = { workspace = true }
 rcgen = { workspace = true }
 rustls = { workspace = true }
+sanitize-filename = "0.6.1"
 sha2 = { workspace = true }
 socket2 = "0.6"
 subtle = { workspace = true }

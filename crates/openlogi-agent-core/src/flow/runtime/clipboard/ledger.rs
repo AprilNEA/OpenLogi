@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use openlogi_flow::clipboard::{TextDigest, TextOffer};
+use openlogi_flow::clipboard::{ContentDigest, TextOffer};
 use openlogi_flow::sas::PublicKey;
 
 /// A peer's announce: its place in the order all of them arrived, and this
@@ -18,7 +18,7 @@ pub(super) struct Ticket {
 /// One text on this clipboard. The same text copied again is another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Copied {
-    digest: TextDigest,
+    digest: ContentDigest,
     change: u32,
 }
 
@@ -94,7 +94,7 @@ impl Ledger {
     pub(super) fn received(
         &mut self,
         peer: PublicKey,
-        digest: TextDigest,
+        digest: ContentDigest,
         changes: RangeInclusive<u32>,
     ) {
         let change = *changes.end();
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn text_taken_from_a_peer_is_not_sent_back() {
         let mut ledger = Ledger::default();
-        ledger.received(ONE, TextDigest::of("from the peer"), 5..=7);
+        ledger.received(ONE, ContentDigest::of("from the peer"), 5..=7);
 
         assert_eq!(offer(&mut ledger, ONE, "from the peer", 7), None);
         assert_eq!(offer(&mut ledger, ONE, "copied here", 8), Some(1));
@@ -244,7 +244,7 @@ mod tests {
         for (arrived_at, expected) in [(4, 4), (5, 7), (6, 7), (7, 7), (8, 8)] {
             let mut ledger = Ledger::default();
             let next = ledger.announced(ONE, 2, arrived_at).unwrap();
-            ledger.received(ONE, TextDigest::of("the text before"), 5..=7);
+            ledger.received(ONE, ContentDigest::of("the text before"), 5..=7);
             assert_eq!(ledger.unchanged_since(next), Some(expected));
         }
     }

@@ -22,7 +22,7 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use openlogi_clipboard::{ClipboardError, ClipboardText};
 use openlogi_flow::clipboard::{
-    Announced, AnnouncedText, MAX_TEXT_BYTES, Served, TextDigest, fetch_text, serve_fetch,
+    Announced, AnnouncedText, ContentDigest, MAX_TEXT_BYTES, Served, fetch_text, serve_fetch,
     text_sync_enabled,
 };
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
@@ -325,7 +325,7 @@ impl Shared {
                 return;
             }
         };
-        let digest = TextDigest::of(&text);
+        let digest = ContentDigest::of(&text);
         let text: Arc<str> = text.into();
         let replace = || async {
             let Some(before) = self.ledger().unchanged_since(ticket) else {

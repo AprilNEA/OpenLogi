@@ -868,23 +868,35 @@ impl IncomingRpc {
         Ok(())
     }
 
-    /// Sends `ClipboardData`, zero or more `Chunk`s, and one `ChunkEnd`. Returns
-    /// once the peer has received all of it.
-    pub async fn respond_bulk(
-        mut self,
-        head: Envelope,
-        chunks: impl IntoIterator<Item = Envelope>,
-        end: Envelope,
-    ) -> Result<(), TransportError> {
+    /// Starts a bulk response with its `ClipboardData` head.
+    pub async fn start_bulk(mut self, head: Envelope) -> Result<BulkWriter, TransportError> {
         if !is_bulk_request(self.request.kind) {
             return Err(TransportError::InvalidRequestKind(self.request.kind));
         }
         validate_sequence_frame(&head, FrameKind::ClipboardData)?;
         head.write_to(&mut self.send).await?;
-        for chunk in chunks {
-            validate_sequence_frame(&chunk, FrameKind::Chunk)?;
-            chunk.write_to(&mut self.send).await?;
-        }
+        Ok(BulkWriter { send: self.send })
+    }
+}
+
+/// The rest of a bulk response, sent as it is produced. Dropped before
+/// [`Self::finish`], it ends the stream without a `ChunkEnd`, which fails the
+/// peer's fetch.
+#[derive(Debug)]
+pub struct BulkWriter {
+    send: SendStream,
+}
+
+impl BulkWriter {
+    /// Sends one `Chunk`. Waits while the peer takes no more.
+    pub async fn chunk(&mut self, chunk: Envelope) -> Result<(), TransportError> {
+        validate_sequence_frame(&chunk, FrameKind::Chunk)?;
+        chunk.write_to(&mut self.send).await?;
+        Ok(())
+    }
+
+    /// Sends the `ChunkEnd`. Returns once the peer has received all of it.
+    pub async fn finish(mut self, end: Envelope) -> Result<(), TransportError> {
         validate_sequence_frame(&end, FrameKind::ChunkEnd)?;
         end.write_to(&mut self.send).await?;
         self.send.finish()?;

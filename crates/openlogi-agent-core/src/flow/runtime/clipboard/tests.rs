@@ -106,7 +106,7 @@ async fn assert_kept(clipboard: &FakeClipboard, sync: &ClipboardSync, link: &Lin
     sync.offer(&link.ours);
     assert_eq!(
         link.next_announce().await.digest(),
-        Some(TextDigest::of(copied))
+        Some(ContentDigest::of(copied))
     );
     assert_eq!(clipboard.writes(), 0);
 }
@@ -145,7 +145,7 @@ async fn the_peer_fetches_the_text_it_was_offered_once() {
     sync.offer(&link.ours);
     assert_eq!(
         link.next_announce().await.digest(),
-        Some(TextDigest::of("copied later"))
+        Some(ContentDigest::of("copied later"))
     );
 }
 
@@ -292,7 +292,7 @@ async fn a_copy_after_unlock_is_not_adopted_as_part_of_the_previous_write() {
     sync.offer(&link.ours);
     assert_eq!(
         link.next_announce().await.digest(),
-        Some(TextDigest::of("copied after unlock"))
+        Some(ContentDigest::of("copied after unlock"))
     );
     assert_eq!(
         clipboard.writes(),

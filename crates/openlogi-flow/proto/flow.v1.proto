@@ -527,7 +527,8 @@ message FileList {
 
 message FileEntry {
   // Relative path using '/' separators; no absolute paths, no "..". The
-  // receiver places files under its own download location.
+  // receiver places files under its own download location. A path that ends in
+  // '/' is a folder, listed before what is in it.
   string relative_path = 1;
   uint64 size_bytes = 2;
   // Unix milliseconds; 0 when unknown.
