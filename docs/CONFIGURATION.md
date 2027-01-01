@@ -538,7 +538,7 @@ tab. Their bindings live in the device's `bindings` like any other key:
   shortcut on it is always tapped. The device's `thumbwheel_sensitivity` (else the
   app-wide one) sets how many steps a turn makes.
 - A single-page keypad keeps its two paging keys native unless it has a live
-  key (below), whose value they adjust.
+  key (below) whose value they can adjust.
 
 The keypad's LCD keys have four more per-device settings:
 
@@ -627,10 +627,12 @@ The keypad's LCD keys have four more per-device settings:
   command, AppleScript or workflow has ended, and 0.3 seconds after any other
   action, which does not report its end. A change that shows up later still
   appears with the next regular read. Pressing the key runs
-  `on_press` and makes it active for `timeout_secs` (2–300, default 10):
-  meanwhile the two keys under the grid run `decrement` and `increment`
-  (the volume keys for a volume source) instead of turning the page. A second
-  press ends it. Volume is read on macOS and Linux only, so the app offers it
+  `on_press`. A key with a `decrement` or `increment` (a volume source has
+  both by default) also becomes active for `timeout_secs` (2–300, default 10)
+  and is framed: meanwhile the two keys under the grid run `decrement` and
+  `increment` instead of turning the page, and a second press ends it without
+  running `on_press`. A key with neither, such as a switch, never becomes
+  active and runs `on_press` on every press. Volume is read on macOS and Linux only, so the app offers it
   only there; a key set to it elsewhere shows `—`. Linux reads it with
   `wpctl` (WirePlumber) or, where that fails, `pactl` (PulseAudio's tool);
   without either the key shows `—`.

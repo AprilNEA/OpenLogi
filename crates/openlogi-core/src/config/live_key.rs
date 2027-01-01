@@ -2,11 +2,12 @@
 //! volume, a battery, the clock — refreshed on its own, and that can be
 //! pressed to act on it.
 //!
-//! A press makes the key active (it is drawn highlighted) and runs its
-//! [`LiveKey::on_press`] action; while it is active, the two keys under the
-//! keypad's grid run [`LiveKey::decrement`] and [`LiveKey::increment`]
-//! instead of turning the page. A second press, or [`LiveKey::timeout_secs`]
-//! without a touch, ends it.
+//! A press runs the key's [`LiveKey::on_press`] action. A key whose value the
+//! two keys under the keypad's grid can change ([`LiveKey::is_adjustable`])
+//! also becomes active (it is drawn highlighted): they then run
+//! [`LiveKey::decrement`] and [`LiveKey::increment`] instead of turning the
+//! page. A second press, or [`LiveKey::timeout_secs`] without a touch, ends
+//! it. Any other key, such as a switch, never becomes active.
 
 use std::time::Duration;
 
@@ -68,7 +69,7 @@ pub struct LiveKey {
     /// How often the value is read, in seconds (1 to 3600).
     #[serde(default = "default_refresh_secs")]
     pub refresh_secs: u16,
-    /// What a press that activates the key runs.
+    /// What a press runs, except one that ends an active key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_press: Option<Action>,
     /// What the left key under the grid runs while the key is active.
@@ -116,12 +117,19 @@ impl LiveKey {
         Duration::from_secs(u64::from(self.timeout_secs.clamp(2, 300)))
     }
 
-    /// What a press that activates the key runs: [`Self::on_press`], unless
+    /// What a press runs: [`Self::on_press`], unless
     /// it turns the keypad's page or activates a live key, which would come
     /// straight back to a live key.
     #[must_use]
     pub fn effective_on_press(&self) -> Option<Action> {
         self.on_press.clone().and_then(runnable)
+    }
+
+    /// Whether the keys under the grid can change the key's value, so a press
+    /// makes it active for them.
+    #[must_use]
+    pub fn is_adjustable(&self) -> bool {
+        self.effective_decrement().is_some() || self.effective_increment().is_some()
     }
 
     /// What the left key runs while active: the configured action, else the
@@ -170,6 +178,8 @@ mod tests {
         assert_eq!(key.effective_increment(), Some(Action::NextTrack));
         let clock = LiveKey::new(LiveSource::Clock);
         assert_eq!(clock.effective_increment(), None);
+        assert!(key.is_adjustable());
+        assert!(!clock.is_adjustable());
     }
 
     /// A live key never runs an action that leads back to a live key, so a

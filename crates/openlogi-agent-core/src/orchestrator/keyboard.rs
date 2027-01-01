@@ -169,12 +169,10 @@ impl Orchestrator {
         if self.live.expire(now) {
             self.publish_device_runtime();
         }
-        if let Paging::Adjust(action) = self.live.paging(
-            key,
-            turn == PageTurn::Next,
-            |slot| live_keys.get(slot).cloned(),
-            now,
-        ) {
+        if let Paging::Adjust(action) =
+            self.live
+                .paging(key, turn, |slot| live_keys.get(slot).cloned(), now)
+        {
             return action;
         }
         self.turn_page(key, turn);

@@ -19,6 +19,8 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
+use crate::runtime::PageTurn;
+
 /// How long a source command may run before its value is given up.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most output a source command's value is read from.
@@ -431,20 +433,24 @@ impl LiveKeys {
         self.active.take_if(|active| active.until <= now).is_some()
     }
 
-    /// A press of the live key `id` at `now`: activate it, or end it when it
-    /// is the active one. Answers the action to run (its `on_press`, on
-    /// activation only). A key whose time is up is no longer active, so its
-    /// press activates it again.
+    /// A press of the live key `id` at `now`. A key the paging keys can adjust
+    /// ([`LiveKey::is_adjustable`]) becomes active, or ends when it is the
+    /// active one; any other key never becomes active, so each press of a
+    /// switch switches. Answers the action to run: its `on_press`, except on
+    /// the press that ends it. A key whose time is up is no longer active, so
+    /// its press activates it again.
     pub fn press(&mut self, id: LiveKeyId, key: &LiveKey, now: Instant) -> Option<LiveAction> {
         self.expire(now);
-        if self.active.as_ref().is_some_and(|active| active.id == id) {
-            self.active = None;
-            return None;
+        let ended = self.active.take_if(|active| active.id == id).is_some();
+        if key.is_adjustable() {
+            if ended {
+                return None;
+            }
+            self.active = Some(Active {
+                id: id.clone(),
+                until: now + key.timeout(),
+            });
         }
-        self.active = Some(Active {
-            id: id.clone(),
-            until: now + key.timeout(),
-        });
         key.effective_on_press()
             .map(|action| LiveAction { key: id, action })
     }
@@ -455,7 +461,7 @@ impl LiveKeys {
     pub fn paging(
         &mut self,
         device: &ConfigKey,
-        increment: bool,
+        turn: PageTurn,
         key_of: impl Fn(&ButtonId) -> Option<LiveKey>,
         now: Instant,
     ) -> Paging {
@@ -463,15 +469,15 @@ impl LiveKeys {
         let Some(active) = self.active.as_mut().filter(|active| active.id.0 == *device) else {
             return Paging::TurnPage;
         };
-        let Some(key) = key_of(&active.id.1) else {
+        // A key edited while active may be gone or no longer adjustable.
+        let Some(key) = key_of(&active.id.1).filter(LiveKey::is_adjustable) else {
             self.active = None;
             return Paging::TurnPage;
         };
         active.until = now + key.timeout();
-        let action = if increment {
-            key.effective_increment()
-        } else {
-            key.effective_decrement()
+        let action = match turn {
+            PageTurn::Next => key.effective_increment(),
+            PageTurn::Previous => key.effective_decrement(),
         };
         Paging::Adjust(action.map(|action| LiveAction {
             key: active.id.clone(),
@@ -1071,7 +1077,12 @@ mod tests {
 
         let late = t + volume.timeout() + Duration::from_secs(1);
         assert_eq!(
-            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, late),
+            keys.paging(
+                &ConfigKey::legacy_model("pad"),
+                PageTurn::Next,
+                lookup,
+                late
+            ),
             Paging::TurnPage
         );
         assert!(!keys.is_active(&key), "the paging key did not renew it");
@@ -1218,6 +1229,39 @@ mod tests {
         assert_eq!(*id, waiting);
     }
 
+    /// A key whose value the paging keys cannot change, such as a switch, runs
+    /// its action on every press and never becomes active: it takes no paging
+    /// keys, gets no frame, and leaves another key's activation alone.
+    #[test]
+    fn a_switch_runs_on_every_press_and_never_becomes_active() {
+        let mut keys = LiveKeys::default();
+        let mut switch = LiveKey::new(LiveSource::Command("state".into()));
+        switch.on_press = Some(Action::MuteVolume);
+        let volume = LiveKey::new(LiveSource::Volume);
+        let (key, other) = (id(GridKey::Middle), id(GridKey::TopLeft));
+        let t = Instant::now();
+        keys.press(other.clone(), &volume, t);
+        for press in ["first", "second"] {
+            assert_eq!(
+                keys.press(key.clone(), &switch, t),
+                Some(LiveAction {
+                    key: key.clone(),
+                    action: Action::MuteVolume,
+                }),
+                "{press} press"
+            );
+            assert!(!keys.is_active(&key));
+            assert!(keys.is_active(&other));
+        }
+
+        // The active key was made a switch in the settings meanwhile.
+        assert_eq!(
+            keys.paging(&other.0, PageTurn::Next, |_| Some(switch.clone()), t),
+            Paging::TurnPage
+        );
+        assert!(!keys.is_active(&other));
+    }
+
     #[test]
     fn a_press_activates_paging_adjusts_and_time_or_a_second_press_ends() {
         let mut keys = LiveKeys::default();
@@ -1228,7 +1272,7 @@ mod tests {
         let lookup = |_: &ButtonId| Some(LiveKey::new(LiveSource::Volume));
 
         assert_eq!(
-            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
+            keys.paging(&ConfigKey::legacy_model("pad"), PageTurn::Next, lookup, t),
             Paging::TurnPage
         );
         let runs = |action| {
@@ -1248,18 +1292,23 @@ mod tests {
         );
         assert!(keys.is_active(&key));
         assert_eq!(
-            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
+            keys.paging(&ConfigKey::legacy_model("pad"), PageTurn::Next, lookup, t),
             Paging::Adjust(runs(Action::VolumeUp))
         );
         assert_eq!(
-            keys.paging(&ConfigKey::legacy_model("other"), false, lookup, t),
+            keys.paging(
+                &ConfigKey::legacy_model("other"),
+                PageTurn::Previous,
+                lookup,
+                t
+            ),
             Paging::TurnPage,
             "another device turns its page"
         );
         assert!(!keys.expire(t + Duration::from_secs(1)));
         assert!(keys.expire(t + volume.timeout() + Duration::from_secs(1)));
         assert_eq!(
-            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
+            keys.paging(&ConfigKey::legacy_model("pad"), PageTurn::Next, lookup, t),
             Paging::TurnPage
         );
 

@@ -2357,7 +2357,7 @@ fn a_keypad_with_only_a_live_key_is_captured() {
     config.edit_device(&ConfigKey::legacy_model("keypad"), |device| {
         device
             .live_keys
-            .insert(slot, LiveKey::new(LiveSource::Clock))
+            .insert(slot, LiveKey::new(LiveSource::Volume))
     });
     let mut orch = orchestrator(config);
     orch.devices = vec![wired_keypad("keypad", true)];

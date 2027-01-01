@@ -39,7 +39,7 @@ pub fn bindings_for(
 /// A keypad grid slot that shows a live value
 /// ([`DeviceConfig::live_keys`](crate::config::DeviceConfig::live_keys))
 /// runs [`Action::ActivateLiveKey`] whatever it stores, and the keypad's
-/// paging buttons are seeded so they can adjust an active live key.
+/// paging buttons are seeded when they can adjust one.
 #[must_use]
 pub fn button_bindings_for(
     config: &Config,
@@ -56,11 +56,11 @@ pub fn button_bindings_for(
         .copied()
         .map(|button| (button, Binding::Single(default_binding_on(layout, button))))
         .collect();
-    let live_slots: Vec<ButtonId> =
-        config_key.map_or_default(|key| config.device(key).live_key_slots().collect());
-    if config_key.is_some_and(|key| config.device(key).keypad_pages > KeypadPage::FIRST)
-        || !live_slots.is_empty()
-    {
+    let device = config_key.map(|key| config.device(key));
+    if device.as_ref().is_some_and(|device| {
+        device.keypad_pages > KeypadPage::FIRST
+            || device.live_grid_keys().any(|(_, key)| key.is_adjustable())
+    }) {
         bindings.extend(keypad_paging_defaults());
     }
     for (button, mut binding) in stored {
@@ -70,14 +70,14 @@ pub fn button_bindings_for(
         }
         bindings.insert(button, binding);
     }
-    for slot in live_slots {
+    for (slot, _) in device.iter().flat_map(|device| device.live_grid_keys()) {
         bindings.insert(slot, Binding::Single(Action::ActivateLiveKey(slot)));
     }
     bindings
 }
 
 /// Seeded only once a device has more than one page, or a live key whose
-/// value the paging buttons adjust while it is active — both per-device
+/// value the paging buttons can adjust — both per-device
 /// config facts, so no device kind or model stands in for them. Otherwise
 /// there is nothing to page through and the buttons stay native; seeding them
 /// for every device would make every keyboard look bound and start a capture
@@ -749,10 +749,10 @@ mod tests {
     }
 
     /// A live key's slot runs its activation whatever it stores, the paging
-    /// buttons are seeded so they can adjust it, and a `live_keys` entry
-    /// under a button that is not an LCD key is ignored.
+    /// buttons are seeded only for a live key they can adjust, and a
+    /// `live_keys` entry under a button that is not an LCD key is ignored.
     #[test]
-    fn a_live_key_runs_its_activation_and_seeds_the_paging_buttons() {
+    fn a_live_key_runs_its_activation_and_seeds_the_paging_buttons_to_adjust_it() {
         use crate::binding::{Cid, GridKey};
         use crate::config::{LiveKey, LiveSource};
         let keypad = ConfigKey::legacy_model("keypad");
@@ -765,9 +765,10 @@ mod tests {
             for button in [middle, ButtonId::Back] {
                 device
                     .live_keys
-                    .insert(button, LiveKey::new(LiveSource::Clock));
+                    .insert(button, LiveKey::new(LiveSource::Volume));
             }
         });
+        let [left, right] = Cid::PAGING;
 
         let bindings = button_bindings_for(&cfg, Some(&keypad), None, None);
 
@@ -779,7 +780,6 @@ mod tests {
             bindings[&ButtonId::Back],
             Binding::Single(Action::ActivateLiveKey(ButtonId::Back))
         );
-        let [left, right] = Cid::PAGING;
         assert_eq!(
             bindings[&ButtonId::Control(left)],
             Binding::Single(Action::PreviousKeypadPage)
@@ -788,6 +788,24 @@ mod tests {
             bindings[&ButtonId::Control(right)],
             Binding::Single(Action::NextKeypadPage)
         );
+
+        cfg.edit_device(&keypad, |device| {
+            device
+                .live_keys
+                .insert(middle, LiveKey::new(LiveSource::Clock));
+        });
+        let bindings = button_bindings_for(&cfg, Some(&keypad), None, None);
+        assert_eq!(
+            bindings[&middle],
+            Binding::Single(Action::ActivateLiveKey(middle))
+        );
+        for paging in Cid::PAGING {
+            assert_eq!(
+                bindings.get(&ButtonId::Control(paging)),
+                None,
+                "nothing to adjust: {paging:?} stays native"
+            );
+        }
     }
 
     /// Removing a page drops the key faces styled on it with its bindings,

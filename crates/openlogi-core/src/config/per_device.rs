@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::{
-    Config, ConfigKey, DeviceConfig, DeviceIdentity, MomentumScrolling, OnboardMemory,
+    Config, ConfigKey, DeviceConfig, DeviceIdentity, LiveKey, MomentumScrolling, OnboardMemory,
     ThumbwheelSensitivity,
 };
 use crate::binding::{
@@ -236,13 +236,14 @@ impl DeviceConfig {
             || self.live_keys.keys().any(on_page)
     }
 
-    /// The keypad grid slots that show a live value. A `live_keys` entry under
-    /// any other button is ignored: only an LCD key can show one.
-    pub fn live_key_slots(&self) -> impl Iterator<Item = ButtonId> + '_ {
+    /// The keypad grid slots that show a live value, each with its live key. A
+    /// `live_keys` entry under any other button is ignored: only an LCD key
+    /// can show one.
+    pub fn live_grid_keys(&self) -> impl Iterator<Item = (ButtonId, &LiveKey)> {
         self.live_keys
-            .keys()
-            .copied()
-            .filter(|button| button.grid_slot().is_some())
+            .iter()
+            .map(|(button, key)| (*button, key))
+            .filter(|(button, _)| button.grid_slot().is_some())
     }
 }
 
