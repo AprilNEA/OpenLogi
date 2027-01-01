@@ -124,7 +124,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ast-grep/action@cf62e780f0c88301228978d593a7784427a097a6 # v1.5.0
         with:
-          version: 0.45.1
+          version: 0.51.3
       # `ast-grep scan` skips hidden directories, so the guards over workflows
       # and release scripts run on `.github` by name.
       - name: Scan .github
