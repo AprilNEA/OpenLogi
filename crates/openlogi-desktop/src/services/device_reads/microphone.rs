@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use openlogi_core::hid::{DeviceRoute, HeadphoneVolume, MicBlend, MicGain, MicPattern};
 
-use super::{DeviceReads, DeviceSetting, Reads, Reply, publish, query_key};
+use super::{DeviceReads, DeviceSetting, Reads, Reply, publish};
 use crate::services::ipc::{
     Command, ReadHeadphoneVolume, ReadMicBlend, ReadMicGain, ReadMicMute, ReadMicPattern,
     SetHeadphoneVolume, SetMicBlend, SetMicGain, SetMicMute, SetMicPattern,
@@ -208,13 +208,13 @@ impl DeviceReads {
         };
         let Some(value) = value.map(Arc::new) else {
             read.load = choice.confirmed;
-            self.read_afresh::<T>(key);
+            self.refresh::<T>(key);
             return true;
         };
         read.load = Load::Ready(value.clone());
         publish(self.client.as_ref(), key, Some(value));
         if choice.reread {
-            self.read_afresh::<T>(key);
+            self.refresh::<T>(key);
         }
         true
     }
@@ -245,14 +245,7 @@ impl DeviceReads {
             }
             (Reread::Followed | Reread::Refreshed, Some(_)) => {}
             (Reread::Announced, Some(choice)) => choice.reread = true,
-            (Reread::Announced, None) => self.read_afresh::<T>(key),
-        }
-    }
-
-    /// Drops the answer to any read begun before.
-    fn read_afresh<T: MicSetting>(&self, key: &ConfigKey) {
-        if let Some(client) = &self.client {
-            client.invalidate(query_key::<T>(key));
+            (Reread::Announced, None) => self.refresh::<T>(key),
         }
     }
 }
