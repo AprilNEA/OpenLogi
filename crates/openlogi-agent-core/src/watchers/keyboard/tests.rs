@@ -891,3 +891,77 @@ async fn an_offline_keyboard_backs_off_until_it_comes_online() {
     );
     keyboard.actions.shutdown();
 }
+
+/// A keyboard that sleeps through an update answers only once it is used. The
+/// replacement serves no device until this watcher stops, so the watcher gives
+/// the restore up. Time in which the host is suspended does not count.
+#[tokio::test(start_paused = true)]
+async fn a_sleeping_keyboard_does_not_hold_up_the_replacement() {
+    use std::time::Duration;
+
+    use crate::watchers::capture_manager::OWED_RESTORE_GRACE;
+
+    const SUSPENDED: Duration = Duration::from_secs(60);
+    for suspended in [false, true] {
+        let access = ReceiverAccess::default();
+        let (signal, device_io) = openlogi_hid::device_io_channel();
+        let device_access = DeviceAccess {
+            receiver_access: access.clone(),
+            device_io,
+            ..crate::test_support::device_access()
+        };
+        let (ring, _ring_rx) = mpsc::unbounded_channel();
+        let mut actions = crate::runtime::ActionRuntime::new(
+            Arc::default(),
+            Arc::default(),
+            device_access.clone(),
+            ring,
+        )
+        .unwrap();
+        let (events, mut event_rx) = mpsc::unbounded_channel();
+        let channels = KeyboardSessionChannels {
+            access: device_access,
+            events,
+        };
+        let route = target().route;
+        let mut state = KeyboardManagerState::new(actions.dispatcher());
+        state.slots.insert(
+            route.clone(),
+            KeyboardSlot::recovering(
+                Some(PendingRestore {
+                    token: PendingCaptureRestore::detached(route),
+                    retry_at: tokio::time::Instant::now(),
+                }),
+                None,
+            ),
+        );
+        let (_spec_tx, specs) = watch::channel(Arc::default());
+        let requests = access.subscribe_requests();
+        if suspended {
+            assert!(signal.suspend());
+        }
+
+        let started = tokio::time::Instant::now();
+        let drain = state.drain_for_shutdown(&mut event_rx, &requests, &specs, &channels);
+        let resume = async {
+            if suspended {
+                tokio::time::sleep(SUSPENDED).await;
+                assert!(signal.resume());
+            }
+        };
+        tokio::time::timeout(SUSPENDED + 3 * OWED_RESTORE_GRACE, async {
+            tokio::join!(drain, resume)
+        })
+        .await
+        .expect("the watcher stops although the keyboard never answers");
+
+        let allowed_from = started + if suspended { SUSPENDED } else { Duration::ZERO };
+        let waited = allowed_from.elapsed();
+        assert!(
+            (OWED_RESTORE_GRACE..OWED_RESTORE_GRACE + 2 * RETRY_DELAY).contains(&waited),
+            "an awake keyboard has its chance first: {waited:?}"
+        );
+        assert!(!state.has_pending_restores());
+        actions.shutdown();
+    }
+}

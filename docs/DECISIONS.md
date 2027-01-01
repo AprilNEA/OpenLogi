@@ -4,6 +4,21 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2027-01: An update does not wait for a sleeping device
+
+An agent whose binary was replaced stops its watchers before it starts the new
+one. They waited without a limit until every diverted device had taken its
+restore. A device asleep on a Bolt receiver takes it only once someone uses it,
+and until then the old agent served no device at all.
+
+- **The watchers give up after 5 s in which the host allows device I/O.** A
+  restore that is being written is still waited for.
+- **Nothing is recorded for the next agent.** Arming already releases what an
+  earlier run left diverted (2026-11, `0x1b04` reporting is released at arm).
+- **The limit is in the watchers, not around them.** Their threads have ended
+  when the replacement starts, so a failed replacement cannot leave two owners
+  writing one device.
+
 ## 2026-12: The macOS injector posts its own events through one type
 
 Each helper that posted a key, click, or scroll used to create, tag, and post
