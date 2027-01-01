@@ -47,18 +47,32 @@ enum Holder {
     /// No peer claims the device, so the inventory decides.
     Unclaimed,
     /// A peer holds the device, whatever the inventory still lists.
-    Peer {
-        key: PublicKey,
-        /// Whether a `PeerState` without the device ends the hold. Until the
-        /// peer has listed the device, such a state may be older than the
-        /// hold: states, requests and results travel on separate streams.
-        confirmed: bool,
-    },
+    Peer { key: PublicKey, since: Hold },
     /// The peer that held the device let go of it. A device the inventory
     /// lists is then taken to be here, but peers are not told so: that would
     /// pass their own report back to them as news, and two hosts with late
     /// inventories could take the device from each other forever.
     LetGo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// An old peer supplied no causal revision and has not listed the device.
+    Unconfirmed,
+    /// Only a state newer than this evidence can end the hold.
+    Revision(u64),
+    /// Every state on the new connection is newer than the hold.
+    PreviousConnection,
+}
+
+impl Hold {
+    const fn released_by(self, revision: u64) -> bool {
+        match self {
+            Self::Unconfirmed => false,
+            Self::Revision(since) => revision > since,
+            Self::PreviousConnection => true,
+        }
+    }
 }
 
 impl LocalDevice {
@@ -179,13 +193,14 @@ impl LocalDevices {
             .collect()
     }
 
-    /// Returns whether a device came here or left.
+    /// Returns whether local presence or the state reported to peers changed.
     fn assign_holders(&mut self, mut holder: impl FnMut(&LocalDevice) -> Holder) -> bool {
         let mut changed = false;
         for device in &mut self.listed {
             let was_here = device.is_here();
+            let was_reported = device.is_reported();
             device.holder = holder(device);
-            changed |= device.is_here() != was_here;
+            changed |= device.is_here() != was_here || device.is_reported() != was_reported;
         }
         changed
     }

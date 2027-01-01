@@ -86,10 +86,10 @@ fn a_verified_mouse_places_before_the_inventory_scan_finishes() {
         ],
     );
     presence.local_arrived(&key(MOUSE));
-    let observation = ledger.observe(presence.devices(), now + ms(40));
+    let observation = ledger.observe(presence.devices(), now + ms(40), 5);
     assert!(observation.entry.is_some());
     assert!(observation.completed.is_none());
-    let later = ledger.observe(&devices(true, true), now + ms(1800));
+    let later = ledger.observe(&devices(true, true), now + ms(1800), 9);
     assert!(
         later.entry.is_none(),
         "a later inventory must not warp twice"
@@ -97,6 +97,8 @@ fn a_verified_mouse_places_before_the_inventory_scan_finishes() {
     let done = later.completed.unwrap();
     assert_eq!(outcome(&done), proto::HandoffOutcome::Arrived);
     assert_eq!(done.result.arrivals[0].elapsed_ms, 40);
+    assert_eq!(done.result.arrivals[0].state_revision, Some(5));
+    assert_eq!(done.result.arrivals[1].state_revision, Some(9));
 }
 
 #[test]
@@ -117,16 +119,16 @@ fn transfer_places_the_cursor_on_the_first_pointing_arrival_and_completes_on_the
     assert_eq!(u128::from(accept.arm_timeout_ms), ARM_TIMEOUT.as_millis());
     assert_eq!(ledger.deadline(), Some(t0 + ARM_TIMEOUT));
 
-    let first = ledger.observe(&devices(true, false), t0 + ms(100));
+    let first = ledger.observe(&devices(true, false), t0 + ms(100), 1);
     let entry = first.entry.expect("the mouse arrival places the cursor");
     assert_eq!(entry.side(), FlowEdge::Left);
     assert!(first.completed.is_none());
 
-    let again = ledger.observe(&devices(true, false), t0 + ms(200));
+    let again = ledger.observe(&devices(true, false), t0 + ms(200), 2);
     assert!(again.entry.is_none(), "the cursor is placed once");
 
     let done = ledger
-        .observe(&devices(true, true), t0 + ms(300))
+        .observe(&devices(true, true), t0 + ms(300), 3)
         .completed
         .expect("every device arrived");
     assert_eq!(done.peer, SENDER);
@@ -146,7 +148,7 @@ fn expiry_reports_partial_after_an_arrival_and_timeout_without_one() {
     let mut ledger = IncomingLedger::default();
     let t0 = Instant::now();
     arm(&mut ledger, 1, t0);
-    ledger.observe(&devices(true, false), t0 + ms(50));
+    ledger.observe(&devices(true, false), t0 + ms(50), 7);
     assert!(ledger.expire(t0 + ARM_TIMEOUT - ms(1)).is_none());
     let done = ledger.expire(t0 + ARM_TIMEOUT).expect("the window closed");
     assert_eq!(outcome(&done), proto::HandoffOutcome::Partial);
@@ -158,6 +160,19 @@ fn expiry_reports_partial_after_an_arrival_and_timeout_without_one() {
             .collect::<Vec<_>>(),
         [true, false]
     );
+    assert_eq!(done.result.arrivals[0].state_revision, Some(7));
+    assert_eq!(done.result.arrivals[1].state_revision, None);
+    let replay = ledger.arm(
+        SENDER,
+        &request(1, &[0x0a, 0x0b]),
+        &devices(false, false),
+        true,
+        t0,
+    );
+    let ArmDecision::Replay { result, .. } = replay else {
+        panic!("expected the partial result replay, got {replay:?}");
+    };
+    assert_eq!(result, done.result);
 
     arm(&mut ledger, 2, t0);
     let done = ledger.expire(t0 + ARM_TIMEOUT).expect("the window closed");
@@ -174,11 +189,11 @@ fn a_mouse_that_misses_the_window_still_places_the_cursor() {
     let done = ledger.expire(t0 + ARM_TIMEOUT).expect("the window closed");
     assert_eq!(outcome(&done), proto::HandoffOutcome::Timeout);
 
-    let late = ledger.observe(&devices(true, false), t0 + ms(9000));
+    let late = ledger.observe(&devices(true, false), t0 + ms(9000), 1);
     let entry = late.entry.expect("the late mouse places the cursor");
     assert_eq!(entry.side(), FlowEdge::Left);
     assert!(late.completed.is_none(), "the result was sent already");
-    let keyboard = ledger.observe(&devices(true, true), t0 + ms(9500));
+    let keyboard = ledger.observe(&devices(true, true), t0 + ms(9500), 2);
     assert!(keyboard.entry.is_none(), "the cursor is placed once");
     assert!(keyboard.completed.is_none());
     assert!(ledger.deadline().is_none(), "nothing is left to watch for");
@@ -228,7 +243,7 @@ fn a_mouse_that_nobody_waits_for_leaves_the_cursor_alone() {
         (overdue, t0 + LATE_ARRIVAL),
         (never_timed_out, t0 + LATE_ARRIVAL),
     ] {
-        let observed = ledger.observe(&mouse, now);
+        let observed = ledger.observe(&mouse, now, 1);
         assert!(observed.entry.is_none(), "{ledger:?}");
     }
 }
@@ -242,13 +257,13 @@ fn a_crossing_waits_for_the_mouse_but_not_for_the_keyboard() {
     assert!(!ledger.awaits_pointer());
     arm(&mut ledger, 1, t0);
     assert!(ledger.awaits_pointer());
-    ledger.observe(&devices(true, false), t0 + ms(100));
+    ledger.observe(&devices(true, false), t0 + ms(100), 1);
     assert!(!ledger.awaits_pointer());
     let done = ledger.leave().expect("the transfer ends with the crossing");
     assert_eq!(outcome(&done), proto::HandoffOutcome::Partial);
 
     arm(&mut ledger, 3, t0);
-    ledger.observe(&devices(false, true), t0 + ms(100));
+    ledger.observe(&devices(false, true), t0 + ms(100), 2);
     assert!(ledger.awaits_pointer(), "only the keyboard is here");
     assert!(ledger.leave().is_some());
 
@@ -323,10 +338,10 @@ fn cancel_disarms_only_before_any_arrival() {
     );
 
     arm(&mut ledger, 2, t0);
-    ledger.observe(&devices(true, false), t0 + ms(10));
+    ledger.observe(&devices(true, false), t0 + ms(10), 1);
     assert_eq!(ledger.cancel(SENDER, 2), CancelOutcome::Ignored);
     let done = ledger
-        .observe(&devices(true, true), t0 + ms(20))
+        .observe(&devices(true, true), t0 + ms(20), 2)
         .completed
         .expect("the transfer still completes");
     assert_eq!(outcome(&done), proto::HandoffOutcome::Arrived);
@@ -510,7 +525,7 @@ fn a_configured_device_the_inventory_does_not_list_yet_can_arrive() {
     assert!(matches!(decision, ArmDecision::Armed(_)), "{decision:?}");
 
     let arrived = LocalDevices::join(&config, &[record(MOUSE, DeviceKind::Mouse, 0x0a, true)]);
-    let observed = ledger.observe(&arrived, t0 + ms(80));
+    let observed = ledger.observe(&arrived, t0 + ms(80), 1);
     assert!(
         observed.entry.is_some(),
         "the arriving mouse places the cursor"

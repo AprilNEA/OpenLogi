@@ -371,6 +371,10 @@ message HandoffRequest {
   EntryPoint entry = 3;
   // Sender wall clock, unix milliseconds. Diagnostics only.
   uint64 sent_at_ms = 4;
+  // Sender's latest PeerState revision when the request is prepared. A state
+  // strictly newer than this evidence can end its device holds. Absent on old
+  // peers; zero is a valid revision, not an absence sentinel.
+  optional uint64 state_revision = 5;
 }
 
 // Where the cursor should materialize on the receiver.
@@ -443,6 +447,11 @@ message DeviceArrival {
   bool arrived = 2;
   // Milliseconds from Accept to this device's arrival evidence.
   uint32 elapsed_ms = 3;
+  // Receiver's latest PeerState revision when this arrival was observed,
+  // before publishing the arrival. Keep it on partial results and replays:
+  // each device may have left again before the result is sent.
+  // Absent on old peers, or when arrived is false.
+  optional uint64 state_revision = 4;
 }
 
 // Notification, either direction: disarm/abort a transfer after Accept.

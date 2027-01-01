@@ -392,6 +392,7 @@ impl Actor {
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
         let clipboard = self.clipboard.clone();
+        let state = self.state.subscribe();
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -405,6 +406,7 @@ impl Actor {
                         result: result_rx,
                         follows,
                         clipboard,
+                        state,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -445,6 +447,10 @@ impl Actor {
                     _ => AttemptOutcome::Finished,
                 });
             }
+            // A request can sample an already-empty state after its HID
+            // checks. Publish a strict successor even if no inventory changes,
+            // so that request cannot leave an equal-revision hold behind.
+            self.publish_state();
         }
         info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
     }
@@ -584,13 +590,17 @@ impl Actor {
                 if let Some(waiting) = waiting {
                     // Now, not when the sender reports back: it may still be
                     // writing, and the peer can let go in the meantime.
-                    let arrived: Vec<_> = result
-                        .arrivals
-                        .iter()
-                        .filter(|arrival| arrival.arrived)
-                        .filter_map(|arrival| arrival.device.as_option().cloned())
-                        .collect();
-                    if self.presence.peer_holds(peer, &arrived) {
+                    let mut changed = false;
+                    for arrival in result.arrivals.iter().filter(|arrival| arrival.arrived) {
+                        if let Some(identity) = arrival.device.as_option() {
+                            changed |= self.presence.peer_holds(
+                                peer,
+                                std::slice::from_ref(identity),
+                                arrival.state_revision,
+                            );
+                        }
+                    }
+                    if changed {
                         self.devices_changed();
                     }
                     // The sender may have given up already.
@@ -626,7 +636,9 @@ impl Actor {
     }
 
     fn devices_changed(&mut self) {
-        let observation = self.ledger.observe(self.presence.devices(), Instant::now());
+        let observation =
+            self.ledger
+                .observe(self.presence.devices(), Instant::now(), self.revision);
         if let Some(entry) = observation.entry {
             debug!("the first pointing device arrived; placing the cursor");
             self.pointer.place(entry);

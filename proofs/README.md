@@ -20,7 +20,7 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 | `ConfigSync` | Once the config file stays as it is, the agent and the desktop app both have its content, for any number of writers | Every save takes the file lock and triggers a reload that succeeds. An editor that bypasses both is not covered |
 | `HookPresses` | The action of a mouse button is held only while the hook tracks that press, so nothing stays held once every button is up | No button release is lost |
 | `HostSwitch` | A queued linked host switch waits only for work on its own devices, then starts or is dropped, and a late restore never revives a dropped one | The clock advances, and every running device write ends |
-| `FlowPresence` | Computers that tell each other which devices they hold stop doing so after finitely many messages, and then each one knows which devices are here | The inventories are right by then, and no hold is left that the peer never confirmed |
+| `FlowPresence` | Computers that tell each other which devices they hold stop doing so after finitely many messages, and then each one knows which devices are here | The inventories are right by then, and both computers send state revisions |
 | `FlowFollowUp` | Once nothing moves, the keyboard is with the mouse, unless the user moved it or its one try on this connection failed. At most two keyboard moves follow the last mouse event | Two computers, one mouse and one keyboard, and the plans know where the mouse is |
 | `ClipboardSync` | A text that comes through Flow never replaces something that the user copied after it was announced, the clipboard refuses the newest text for no other reason, and an older text never lands after a newer one | The check of the clipboard's counter, the write, and the next look at the counter are one step; anything else that raises the counter counts as a copy |
 | `PairingCode` | An attacker between two pairing computers gets the same code on both with a chance of at most 1.00001 in a million | Commitments hide and bind, and the hash spreads evenly over the nonces |
@@ -29,7 +29,7 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 
 `CursorEntry.sliver_touches_edge` shows that the last condition is needed: when two displays are 2 units out of line, a cursor can enter through the sliver between them and touch the edge around the corner.
 
-`FlowPresence.unconfirmed_hold_can_stay` shows the same for its last condition: a device that goes to the other computer and comes straight back can count as away until it, or the other computer, connects again. The sender still offers such a device in the next handoff (`OutgoingDevice::claimed`).
+`FlowPresence.legacy_hold_can_stay` shows the same for state revisions: with an older peer that sends none, a device that goes to the other computer and comes straight back can count as away until either one connects again. The sender still offers such a device in the next handoff (`OutgoingDevice::claimed`).
 
 The header of each file lists its full assumptions. Other theorems named `*_can_*` are counterexamples of this kind too, such as `ConfigSync.read_before_lock_can_strand_agent`.
 

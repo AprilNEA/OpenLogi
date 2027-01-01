@@ -623,7 +623,10 @@ device has no `self` slot, or two machines share one slot.
 Update OpenLogi on every computer that shares devices through Flow. A computer
 on 0.9.0 still connects, but it refuses a handoff while its own device list
 wrongly shows the device as connected, so updating only the other one does not
-help.
+help. Older versions also omit the state revisions used to recover from a
+handoff result overtaken by newer device reports. A mixed-version pair can
+still count a device that came straight back as away until the device or the
+computers reconnect.
 
 A keyboard that is asleep when you move the pointer to another computer cannot
 be switched. It wakes on the computer it was on, and Flow then sends it on while

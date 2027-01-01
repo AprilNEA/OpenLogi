@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 use futures_concurrency::future::Join as _;
 use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
+use openlogi_flow::session::TrustedInitialState;
 use openlogi_flow::transport::{FlowConnection, message_envelope};
 use openlogi_hid::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
@@ -90,6 +91,7 @@ pub(super) struct Negotiation<S> {
     pub(super) follows: Option<Validity>,
     /// Goes along when the pointer crosses with the devices.
     pub(super) clipboard: ClipboardSync,
+    pub(super) state: watch::Receiver<TrustedInitialState>,
     pub(super) stop: watch::Receiver<bool>,
     pub(super) device_io: DeviceIoGate,
 }
@@ -203,6 +205,7 @@ pub(super) async fn negotiate<S: Switch>(
         result,
         follows,
         clipboard,
+        state,
         mut stop,
         device_io,
     } = negotiation;
@@ -217,6 +220,7 @@ pub(super) async fn negotiate<S: Switch>(
             .map(|(identity, _)| identity.clone())
             .collect(),
         sent_at_ms: unix_millis(),
+        state_revision: Some(state.borrow().peer_state.revision),
         ..Default::default()
     };
     *request.entry.get_or_insert_default() = entry;

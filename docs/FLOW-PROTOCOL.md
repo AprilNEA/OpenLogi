@@ -224,9 +224,28 @@ The hold ends when that peer stops listing the device, when another peer holds
 it, or when the local inventory sees the device connect.
 
 States, requests and results travel on separate streams, so one can arrive after
-another that was sent later. A `PeerState` without the device therefore ends a
-hold only after that peer has listed the device, or on a connection newer than
-the hold. Before that, the state may be older than the hold.
+another that was sent later. `HandoffRequest.state_revision` carries the sender's
+latest `PeerState` revision after its asynchronous HID checks. The inventory
+can observe a departure between those checks and the revision snapshot. When
+the outgoing task finishes, the sender always publishes a strict successor,
+including on timeout or cancellation, so an equal-revision negative state
+cannot leave the request's hold behind indefinitely. Each arrived
+`DeviceArrival.state_revision` carries the receiver's revision when that device
+was first observed, before publishing its arrival. Partial results and replays
+retain each device's original revision, even if it has since left.
+
+A `PeerState` without the device ends a hold only when its revision is strictly
+newer than the hold's evidence, or on a connection newer than the hold. Starting
+a hold also checks the latest cached state, so a negative state that overtook
+the request or result releases it immediately. Positive states advance the
+hold's revision without lowering a newer request's boundary. These revisions
+belong to the same sender; hosts never compare clocks.
+
+The revision fields are optional protobuf additions. Old peers ignore them and
+omit them when sending. A hold without a revision keeps the conservative rule:
+the peer must first list the device, or reconnect, before a negative state can
+release it. Update both computers to recover from an overtaken arrival result;
+mixed versions can still leave a returned device counted as away.
 
 A sender still tries a device that its inventory lists but a peer holds, since
 the device can have come back unseen. The device goes along when it answers, and

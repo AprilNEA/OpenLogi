@@ -15,8 +15,10 @@
 //!
 //! States, requests and results travel on separate streams, so they can arrive
 //! in another order than they were sent, and no clocks are compared between
-//! computers. A state without the device therefore ends a hold only after the
-//! peer listed the device, or on a later connection. The first state of a
+//! computers. Requests and arrivals carry the peer's state revision at the
+//! observation: a newer state without the device ends the hold, even if it
+//! arrived first. Old peers omit that revision, so their hold ends only after
+//! they listed the device, or on a later connection. The first state of a
 //! connection does not say when the peer got its devices, so it starts none.
 //!
 //! The same evidence says where each device was last known to be, its [`Place`].
@@ -33,7 +35,7 @@ use openlogi_flow::identity::same_device;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
-use super::{Holder, InventoryDevice, LocalDevices};
+use super::{Hold, Holder, InventoryDevice, LocalDevices};
 use crate::flow::handoff::{LATE_ARRIVAL, TransferId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,9 +184,22 @@ impl Presence {
         let changed = self.devices.assign_holders(|device| {
             let started = || last.is_some_and(|last| !lists(&last.held, &device.identity));
             match (device.holder, lists(&state.held, &device.identity)) {
-                (Holder::Peer { key, .. }, true) if key == peer => confirmed(peer),
-                (_, true) if started() => confirmed(peer),
-                (holder, false) if holder == confirmed(peer) => Holder::LetGo,
+                (Holder::Peer { key, since }, true) if key == peer => Holder::Peer {
+                    key,
+                    since: Hold::Revision(match since {
+                        Hold::Revision(revision) => revision.max(state.revision),
+                        _ => state.revision,
+                    }),
+                },
+                (_, true) if started() => Holder::Peer {
+                    key: peer,
+                    since: Hold::Revision(state.revision),
+                },
+                (Holder::Peer { key, since }, false)
+                    if key == peer && since.released_by(state.revision) =>
+                {
+                    Holder::LetGo
+                }
                 (holder, _) => holder,
             }
         });
@@ -200,15 +215,25 @@ impl Presence {
         changed
     }
 
-    pub(crate) fn peer_holds(&mut self, peer: PublicKey, held: &[proto::DeviceIdentity]) -> bool {
+    pub(crate) fn peer_holds(
+        &mut self,
+        peer: PublicKey,
+        held: &[proto::DeviceIdentity],
+        state_revision: Option<u64>,
+    ) -> bool {
         self.note(held, Sighting::Seen(Place::Peer(peer)));
         let last = self.reports.get(&peer);
         self.devices.assign_holders(|device| {
             if lists(held, &device.identity) {
-                Holder::Peer {
-                    key: peer,
-                    confirmed: last.is_some_and(|last| lists(&last.held, &device.identity)),
-                }
+                let since = state_revision.map_or(Hold::Unconfirmed, Hold::Revision);
+                let since = match last {
+                    Some(last) if lists(&last.held, &device.identity) => {
+                        Hold::Revision(state_revision.unwrap_or(0).max(last.revision))
+                    }
+                    Some(last) if since.released_by(last.revision) => return Holder::LetGo,
+                    _ => since,
+                };
+                Holder::Peer { key: peer, since }
             } else {
                 device.holder
             }
@@ -224,7 +249,7 @@ impl Presence {
         let Some(transfer_id) = TransferId::new(request.transfer_id) else {
             return false;
         };
-        let changed = self.peer_holds(peer, &request.devices);
+        let changed = self.peer_holds(peer, &request.devices, request.state_revision);
         let coming = Sighting::Coming {
             from: peer,
             transfer_id,
@@ -258,16 +283,12 @@ impl Presence {
     pub(crate) fn connection_started(&mut self, peer: PublicKey) {
         self.reports.remove(&peer);
         self.devices.assign_holders(|device| match device.holder {
-            Holder::Peer { key, .. } if key == peer => confirmed(peer),
+            Holder::Peer { key, .. } if key == peer => Holder::Peer {
+                key,
+                since: Hold::PreviousConnection,
+            },
             holder => holder,
         });
-    }
-}
-
-const fn confirmed(key: PublicKey) -> Holder {
-    Holder::Peer {
-        key,
-        confirmed: true,
     }
 }
 

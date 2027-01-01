@@ -99,14 +99,19 @@ struct PendingIncoming {
 struct PendingDevice {
     key: PhysicalDeviceKey,
     identity: proto::DeviceIdentity,
-    arrived_after: Option<Duration>,
+    arrived: Option<(Duration, u64)>,
 }
 
 impl PendingIncoming {
-    fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Option<EntrySpot> {
+    fn observe(
+        &mut self,
+        devices: &LocalDevices,
+        now: Instant,
+        state_revision: u64,
+    ) -> Option<EntrySpot> {
         let mut entry = None;
         for expected in &mut self.devices {
-            if expected.arrived_after.is_some() {
+            if expected.arrived.is_some() {
                 continue;
             }
             let Some(arrived) = devices
@@ -115,7 +120,10 @@ impl PendingIncoming {
             else {
                 continue;
             };
-            expected.arrived_after = Some(now.saturating_duration_since(self.accepted_at));
+            expected.arrived = Some((
+                now.saturating_duration_since(self.accepted_at),
+                state_revision,
+            ));
             // The kind of a device armed before the inventory listed it is
             // known only now.
             if arrived.is_pointing() && !self.entry_placed {
@@ -131,15 +139,11 @@ impl PendingIncoming {
     }
 
     fn all_arrived(&self) -> bool {
-        self.devices
-            .iter()
-            .all(|device| device.arrived_after.is_some())
+        self.devices.iter().all(|device| device.arrived.is_some())
     }
 
     fn any_arrived(&self) -> bool {
-        self.devices
-            .iter()
-            .any(|device| device.arrived_after.is_some())
+        self.devices.iter().any(|device| device.arrived.is_some())
     }
 
     fn outcome_so_far(&self) -> proto::HandoffOutcome {
@@ -259,7 +263,7 @@ impl IncomingLedger {
             matched.push(PendingDevice {
                 key: key.clone(),
                 identity: identity.clone(),
-                arrived_after: None,
+                arrived: None,
             });
         }
 
@@ -295,14 +299,19 @@ impl IncomingLedger {
 
     /// A device counts only until it is given up, also when [`Self::expire`] was
     /// not called in time.
-    pub(crate) fn observe(&mut self, devices: &LocalDevices, now: Instant) -> Observation {
+    pub(crate) fn observe(
+        &mut self,
+        devices: &LocalDevices,
+        now: Instant,
+        state_revision: u64,
+    ) -> Observation {
         let transfer = match &mut self.watched {
             Watched::Armed(transfer) | Watched::Late(transfer) if now < transfer.given_up_at() => {
                 transfer
             }
             _ => return Observation::default(),
         };
-        let entry = transfer.observe(devices, now);
+        let entry = transfer.observe(devices, now, state_revision);
         if !transfer.all_arrived() {
             return Observation {
                 entry,
@@ -382,8 +391,9 @@ impl IncomingLedger {
                 .iter()
                 .map(|device| {
                     let mut arrival = proto::DeviceArrival {
-                        arrived: device.arrived_after.is_some(),
-                        elapsed_ms: device.arrived_after.map_or(0, millis),
+                        arrived: device.arrived.is_some(),
+                        elapsed_ms: device.arrived.map_or(0, |(after, _)| millis(after)),
+                        state_revision: device.arrived.map(|(_, revision)| revision),
                         ..Default::default()
                     };
                     *arrival.device.get_or_insert_default() = device.identity.clone();

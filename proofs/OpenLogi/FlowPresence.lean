@@ -9,34 +9,32 @@ public import Mathlib.Order.OrderIsoNat
 public import Mathlib.Order.Prod.Lex.Basic
 
 /-!
-# Flow presence: which computer holds a device
-
-The inventory of a computer notices late that a device left, and can miss it. The computers
-therefore tell each other which devices they hold. `Presence` joins both.
+# Flow presence: causal holds and finite report exchanges
 
 Rust sources, in `crates/openlogi-agent-core/src/flow/`:
 
-* `devices.rs`: `Holder`, `is_here`, `is_reported`, `assign_holders`.
-* `devices/presence.rs`: `inventory_changed`, `local_arrived`, `peer_reported`, `peer_holds`,
-  `connection_started`.
-* `runtime/actor.rs`: `devices_changed`, which publishes a `PeerState`. `runtime/link.rs` sends it.
+* `devices.rs`: `Holder`, `Hold`, `is_here`, `is_reported`, `assign_holders`.
+* `devices/presence.rs`: `peer_reported`, `peer_holds`, `connection_started`.
+* `handoff.rs`: the revision saved separately for each device's first arrival.
+* `runtime/sender.rs`: the revision attached to a request.
+* `runtime/actor.rs`: publishing on presence/report changes and when a sender task finishes.
 
-Results, for any number of computers and devices, and for states that arrive in any order:
+The two models separate the obligations:
 
-* `reports_stop`: the computers do not answer each other's states forever;
-* `isHere_iff`: once the states have arrived and the inventories are right, a computer takes a
-  device to be here exactly when the device is here, unless it still has an unconfirmed hold;
-* `unconfirmed_hold_can_stay`: that exception can happen. The device then counts as `claimed`, which
-  the sender allows for, until it connects again or the computers do.
+* `Causal.Network` interleaves source publications, requests, arrivals, task completion, and the
+  executable local presence operations. Its invariant is proved from reachability, without an
+  online-witness assumption. Every issued stamp is older than the current source revision or
+  belongs to an unfinished sender task. `Causal.Network.isHere_iff` proves recovery once inventories
+  are correct, sender tasks finish and the newest publications arrive. Both peers supply revisions.
+  `old_state_keeps_hold` proves that an older or equal state cannot release a hold.
+* `Report` erases the revisions and permits a negative state to release any hold of its sender.
+  This overapproximates both the revision rule and the legacy confirmation rule. `reports_stop`
+  proves termination even with that freedom, for arbitrary initial holders and queued states.
+  There are finitely many computers and configured devices. A state delivered out of order
+  discards all older revisions, and each state either arrives or the connection ends.
 
-What the model assumes about the Rust code:
-
-* A state that is sent on a connection arrives, unless the connection ends. The next connection
-  starts with the current state.
-* Every computer names the same devices in its configuration.
-
-`Place`, where a device was last known to be, is not in the model. In-flight sightings carry
-nonzero transfer IDs in Rust; neither those IDs nor cancellation of a sighting changes a holder.
+No clocks are compared. `Place`, where a device was last known to be, is outside these models.
+The causal theorem does not cover old peers: `legacy_hold_can_stay` retains their counterexample.
 -/
 
 @[expose] public section
@@ -45,10 +43,10 @@ namespace OpenLogi.FlowPresence
 
 variable {Host Device : Type*} [DecidableEq Host] [Fintype Device]
 
-/-- `Holder`. -/
+/-- `Holder`, with the causal evidence erased for the report-exchange abstraction. -/
 inductive Holder (Host : Type*)
   | unclaimed
-  | peer (key : Host) (confirmed : Bool)
+  | peer (key : Host)
   | letGo
   deriving DecidableEq
 
@@ -57,25 +55,595 @@ def Holder.isPeer : Holder Host → Bool
   | peer .. => true
   | _ => false
 
-/-- All computers, and what is on its way between them. A set of devices is a function to `Bool`. -/
-structure State (Host Device : Type*) where
-  /-- The computer that each device is connected to. -/
-  location : Device → Option Host
-  /-- `LocalDevice::online`: what each computer last saw. -/
-  online : Host → Device → Bool
-  /-- `LocalDevice::holder`. -/
-  holder : Host → Device → Holder Host
-  /-- `Presence::reports`: `last h p` is the newest state of `p` that `h` has. -/
-  last : Host → Host → Option (Device → Bool)
-  /-- `unsent p h`: `p` published a state that it has not sent to `h`. -/
-  unsent : Host → Host → Bool
-  /-- `states p h`: the states on their way from `p` to `h`, oldest first. -/
-  states : Host → Host → List (Device → Bool)
-  /-- `claims p h`: the requests and results on their way from `p` to `h`, each with the devices
-  that it says are at `p`. -/
-  claims : Host → Host → List (Device → Bool)
+/-- One device in one published state; `held` can be false even while the inventory lists it. -/
+structure Snapshot where
+  /-- The source inventory's observation. -/
+  online : Bool
+  /-- What the source tells its peers. -/
+  held : Bool
 
-/-- `f` with another value for one pair of computers. -/
+/-- A cached peer state can release evidence only when strictly newer and negative. `none` is
+the legacy unconfirmed case. -/
+def reconcile (revision : Option ℕ) (latest : ℕ) (listed : Bool) : Bool :=
+  revision.any fun since ↦ decide (since < latest) && !listed
+
+/-- A state sent before a request, including the request's own publication, cannot end its hold. -/
+theorem old_state_keeps_hold {since latest : ℕ} (h : latest ≤ since) (listed : Bool) :
+    reconcile (some since) latest listed = false := by
+  simp [reconcile, Nat.not_lt_of_ge h]
+
+/-- The state that overtook the arrival is sufficient even when the result arrives last. -/
+theorem overtaken_hold_is_released : reconcile (some 2) 3 false = true := rfl
+
+/-- Without the optional revision, repeated negative reports still cannot release a legacy hold. -/
+theorem legacy_hold_can_stay (latest : ℕ) : reconcile none latest false = false := rfl
+
+namespace Causal
+
+/-- The three Rust `Hold` cases, before the report proof erases their evidence. -/
+inductive Hold
+  | unconfirmed
+  | revision (since : ℕ)
+  | previousConnection
+  deriving DecidableEq
+
+/-- The executable holder used to compare individual transitions with Rust. -/
+inductive Holder (Host : Type*)
+  | unclaimed
+  | peer (key : Host) (since : Hold)
+  | letGo
+  deriving DecidableEq
+
+/-- Whether a negative state may release this hold. -/
+def Hold.releasedBy : Hold → ℕ → Bool
+  | .unconfirmed, _ => false
+  | .revision since, latest => reconcile (some since) latest false
+  | .previousConnection, _ => true
+
+/-- One device's local view, including cached reports from each peer. -/
+structure Presence (Host : Type*) where
+  /-- The local inventory bit. -/
+  online : Bool
+  /-- The current holder. -/
+  holder : Holder Host
+  /-- Cached source revision and reported bit. -/
+  last : Host → Option (ℕ × Bool)
+
+namespace Presence
+
+/-- Rust `is_here`. -/
+def isHere (s : Presence Host) : Bool :=
+  s.online && match s.holder with | .peer .. => false | _ => true
+
+/-- Rust `is_reported`. -/
+def held (s : Presence Host) : Bool := s.online && decide (s.holder = .unclaimed)
+
+/-- Rust `peer_reported`, including stale-state rejection and the first-state rule. -/
+def report (s : Presence Host) (p : Host) (revision : ℕ) (listed : Bool) : Presence Host :=
+  if (s.last p).any (fun last ↦ decide (revision ≤ last.1)) then s else
+  { s with
+    holder := if listed then
+      match s.holder with
+      | .peer key since =>
+        if key = p then .peer p (.revision (match since with
+          | .revision old => max old revision | _ => revision))
+        else if (s.last p).any (! ·.2) then .peer p (.revision revision) else s.holder
+      | _ => if (s.last p).any (! ·.2) then .peer p (.revision revision) else s.holder
+    else match s.holder with
+      | .peer key since => if key = p ∧ since.releasedBy revision then .letGo else s.holder
+      | _ => s.holder
+    last := Function.update s.last p (some (revision, listed)) }
+
+/-- Rust `peer_holds`: reconcile a request or arrival against the cached state immediately. -/
+def claim (s : Presence Host) (p : Host) (revision : Option ℕ) : Presence Host :=
+  let since := revision.map Hold.revision |>.getD .unconfirmed
+  { s with holder := match s.last p with
+    | some (latest, true) => .peer p (.revision (max (revision.getD 0) latest))
+    | some (latest, false) => if since.releasedBy latest then .letGo else .peer p since
+    | none => .peer p since }
+
+/-- Rust `inventory_changed` for a device present in the new inventory. -/
+def inventory (s : Presence Host) (online fresh : Bool) : Presence Host :=
+  { s with online, holder := if fresh || (online && !s.online) then .unclaimed else s.holder }
+
+/-- Rust `local_arrived`, based on a verified radio link. -/
+def arrive (s : Presence Host) : Presence Host :=
+  { s with online := true, holder := .unclaimed }
+
+/-- Rust `connection_started`: clear the cached state and allow the next negative state. -/
+def connect (s : Presence Host) (p : Host) : Presence Host :=
+  { s with
+    holder := match s.holder with
+      | .peer key _ => if key = p then .peer p .previousConnection else s.holder
+      | _ => s.holder
+    last := Function.update s.last p none }
+
+end Presence
+
+/-- The reported failure sequence with a revision-bearing result. The local inventory never
+sees a departure; the positive state is overtaken and the result arrives after the negative one. -/
+theorem returned_device_is_here :
+    let start : Presence Unit := ⟨true, .unclaimed, fun _ ↦ none⟩
+    let connected := start.report () 1 false
+    let overtaken := connected.report () 3 false
+    let result := overtaken.claim () (some 2)
+    result.isHere = true ∧ result.held = false := by decide
+
+end Causal
+
+namespace Causal
+
+/-- A source's publications and issued evidence. `issued` retains stamps for delayed results and
+replays; `active` is the request whose bounded sender task has not finished. -/
+structure Source where
+  /-- The latest source revision. -/
+  revision : ℕ
+  /-- Publications at revisions up to `revision`; later entries are not observable. -/
+  history : ℕ → Snapshot
+  /-- Revision fields that requests or arrivals may carry. -/
+  issued : List ℕ
+  /-- A request awaiting the sender's final publication. -/
+  active : Option ℕ
+
+namespace Source
+
+/-- Publish a fresh revision, even if its payload did not change. -/
+def publish (s : Source) (snapshot : Snapshot) : Source :=
+  { s with
+    revision := s.revision + 1
+    history := Function.update s.history (s.revision + 1) snapshot }
+
+/-- Sample after the HID reads. The source inventory need not still list the device. -/
+def request (s : Source) : Source :=
+  { s with issued := s.revision :: s.issued, active := some s.revision }
+
+/-- Each first arrival saves its stamp before the actor publishes the observed devices. -/
+def arrival (s : Source) (snapshot : Snapshot) : Source :=
+  { s with issued := s.revision :: s.issued }.publish snapshot
+
+/-- `Actor::sent` publishes after the request's snapshot, including timeout and cancel paths. -/
+def finish (s : Source) (snapshot : Snapshot) : Source :=
+  { s.publish snapshot with active := none }
+
+/-- Source events. Payload validity follows from Rust `is_reported`; it says nothing about
+inventory freshness. A HID check and the request snapshot are separate events: a publication may
+intervene, so `request` deliberately has no online precondition. -/
+inductive Step : Source → Source → Prop
+  | publish (s : Source) (m : Snapshot) (valid : m.held = true → m.online = true) :
+      Step s (s.publish m)
+  | request (s : Source) (idle : s.active = none) : Step s s.request
+  | arrival (s : Source) (m : Snapshot) (valid : m.held = true → m.online = true) :
+      Step s (s.arrival m)
+  | finish (s : Source) (m : Snapshot) (valid : m.held = true → m.online = true) :
+      Step s (s.finish m)
+
+private structure Ok (s : Source) : Prop where
+  reports : ∀ r, r ≤ s.revision → (s.history r).held = true → (s.history r).online = true
+  issued : ∀ r ∈ s.issued, r ≤ s.revision ∧ (r = s.revision → s.active = some r)
+
+private structure Advances (s t : Source) : Prop where
+  revision : s.revision ≤ t.revision
+  history : ∀ r, r ≤ s.revision → t.history r = s.history r
+  issued : ∀ r ∈ s.issued, r ∈ t.issued
+
+private theorem Ok.step {s t : Source} (h : Ok s) (step : Step s t) :
+    Ok t ∧ Advances s t := by
+  have published (m : Snapshot) (valid : m.held = true → m.online = true) :
+      Ok (s.publish m) ∧ Advances s (s.publish m) := by
+    refine ⟨⟨fun r hr ↦ ?_, fun r mem ↦ ?_⟩, ⟨by simp [publish], ?_, ?_⟩⟩
+    · by_cases eq : r = s.revision + 1
+      · simpa [publish, eq] using valid
+      · simpa [publish, Function.update_of_ne eq] using h.reports r (by
+          change r ≤ s.revision + 1 at hr
+          omega)
+    · have := (h.issued r mem).1
+      exact ⟨by change r ≤ s.revision + 1; omega, by
+        change r = s.revision + 1 → _
+        omega⟩
+    · intro r hr
+      simp [publish, Function.update_of_ne (show r ≠ s.revision + 1 by omega)]
+    · exact fun _ mem ↦ mem
+  cases step with
+  | publish m valid => exact published m valid
+  | request idle =>
+    refine ⟨⟨h.reports, ?_⟩, ⟨le_rfl, fun _ _ ↦ rfl, ?_⟩⟩
+    · intro r mem
+      simp only [request, List.mem_cons] at mem
+      rcases mem with rfl | mem
+      · exact ⟨le_rfl, fun _ ↦ rfl⟩
+      · exact ⟨(h.issued r mem).1, fun eq ↦ by simp [request, eq]⟩
+    · exact fun _ mem ↦ List.mem_cons_of_mem _ mem
+  | arrival m valid =>
+    obtain ⟨hp, ha⟩ := published m valid
+    refine ⟨⟨hp.reports, ?_⟩, ⟨ha.revision, ha.history, ?_⟩⟩
+    · intro r mem
+      simp only [arrival, publish, List.mem_cons] at mem
+      have : r ≤ s.revision := mem.elim (fun eq ↦ eq.le) (fun mem ↦ (h.issued r mem).1)
+      exact ⟨by change r ≤ s.revision + 1; omega, by
+        change r = s.revision + 1 → _
+        omega⟩
+    · exact fun _ mem ↦ List.mem_cons_of_mem _ mem
+  | finish m valid =>
+    obtain ⟨hp, ha⟩ := published m valid
+    refine ⟨⟨hp.reports, ?_⟩, ⟨ha.revision, ha.history, ha.issued⟩⟩
+    intro r mem
+    have := (h.issued r mem).1
+    exact ⟨by change r ≤ s.revision + 1; omega, by
+      change r = s.revision + 1 → _
+      omega⟩
+
+/-- A successful HID read may precede an empty publication and a request sampling that same
+revision. No online publication at or after the stamp exists until the task finishes. -/
+theorem request_can_sample_absence :
+    let start : Source := ⟨0, fun _ ↦ ⟨true, true⟩, [], none⟩
+    let departed := start.publish ⟨false, false⟩
+    let requested := departed.request
+    Step start departed ∧ Step departed requested ∧ requested.issued = [1] ∧
+      ∀ r, 1 ≤ r → r ≤ requested.revision → (requested.history r).online = false := by
+  refine ⟨Step.publish _ _ (by simp), Step.request _ rfl, rfl, ?_⟩
+  intro r lo hi
+  have eq : r = 1 := by change r ≤ 1 at hi; omega
+  subst r
+  rfl
+
+end Source
+
+/-- One receiver and all source histories relevant to it. Reports may arrive in any order;
+issued stamps may be received or replayed at any time. Source and receiver events can interleave.
+The model permits additional source publications and arbitrary stale inventories. -/
+structure Network (Host : Type*) where
+  /-- The receiver's Rust presence state. -/
+  view : Presence Host
+  /-- Publications and unfinished sender tasks at every source. -/
+  source : Host → Source
+
+namespace Network
+
+/-- Replace the source that took one event. -/
+def atSource (s : Network Host) (p : Host) (source : Source) : Network Host :=
+  { s with source := Function.update s.source p source }
+
+/-- Events affecting this receiver's view. Successful HID checks may precede arbitrary source
+publications before the request event. Modern peers always send a revision. -/
+inductive Step (here : Host) : Network Host → Network Host → Prop
+  | source (s : Network Host) (p : Host) {t : Source} (event : Source.Step (s.source p) t) :
+      Step here s (s.atSource p t)
+  | report (s : Network Host) {p : Host} (ne : p ≠ here) (r : ℕ)
+      (sent : r ≤ (s.source p).revision) :
+      Step here s { s with view := s.view.report p r ((s.source p).history r).held }
+  | claim (s : Network Host) {p : Host} (ne : p ≠ here) (r : ℕ)
+      (issued : r ∈ (s.source p).issued) :
+      Step here s { s with view := s.view.claim p (some r) }
+  | inventory (s : Network Host) (online fresh : Bool) :
+      Step here s { s with view := s.view.inventory online fresh }
+  | arrive (s : Network Host) : Step here s { s with view := s.view.arrive }
+  | connect (s : Network Host) (p : Host) :
+      Step here s { s with view := s.view.connect p }
+
+/-- Reachability starts without peer claims or cached reports. -/
+inductive Reachable (here : Host) : Network Host → Prop
+  | start (online : Bool) (snapshots : Host → Snapshot)
+      (valid : ∀ p, (snapshots p).held = true → (snapshots p).online = true) :
+      Reachable here ⟨⟨online, .unclaimed, fun _ ↦ none⟩,
+        fun p ↦ ⟨0, fun _ ↦ snapshots p, [], none⟩⟩
+  | step {s t : Network Host} : Reachable here s → Step here s t → Reachable here t
+
+private def Evidence (s : Source) (r : ℕ) : Prop :=
+  r ≤ s.revision ∧ (r ∈ s.issued ∨ (s.history r).held = true)
+
+private def HoldOk (s : Network Host) (p : Host) : Hold → Prop
+  | .unconfirmed => False
+  | .previousConnection => s.view.last p = none
+  | .revision r => Evidence (s.source p) r ∧
+      ∀ latest, s.view.last p = some (latest, false) → latest ≤ r
+
+private structure Ok (here : Host) (s : Network Host) : Prop where
+  source : ∀ p, Source.Ok (s.source p)
+  last : ∀ p r listed, s.view.last p = some (r, listed) →
+    r ≤ (s.source p).revision ∧ listed = ((s.source p).history r).held
+  holder : ∀ p since, s.view.holder = .peer p since → p ≠ here ∧ HoldOk s p since
+
+private theorem Evidence.advance {s t : Source} (ha : Source.Advances s t) {r : ℕ}
+    (h : Evidence s r) : Evidence t r := by
+  refine ⟨h.1.trans ha.revision, h.2.imp (ha.issued r) ?_⟩
+  rw [ha.history r h.1]
+  exact id
+
+private theorem Ok.atSource {here : Host} {s : Network Host} (h : Ok here s) (p : Host)
+    {t : Source} (event : Source.Step (s.source p) t) : Ok here (s.atSource p t) := by
+  obtain ⟨ht, ha⟩ := (h.source p).step event
+  refine ⟨?_, ?_, ?_⟩
+  · intro q
+    by_cases eq : q = p
+    · simpa [Network.atSource, eq] using ht
+    · simpa [Network.atSource, Function.update_of_ne eq] using h.source q
+  · intro q r listed last
+    obtain ⟨hr, hl⟩ := h.last q r listed last
+    by_cases eq : q = p
+    · subst q
+      simpa [Network.atSource, ha.history r hr] using And.intro (hr.trans ha.revision) hl
+    · simpa [Network.atSource, Function.update_of_ne eq] using And.intro hr hl
+  · intro q since holder
+    obtain ⟨hne, hh⟩ := h.holder q since holder
+    refine ⟨hne, ?_⟩
+    cases since with
+    | unconfirmed => exact hh
+    | previousConnection => exact hh
+    | revision r =>
+      refine ⟨?_, hh.2⟩
+      by_cases eq : q = p
+      · subst q
+        simpa [Network.atSource] using hh.1.advance ha
+      · simpa [Network.atSource, Function.update_of_ne eq] using hh.1
+
+private theorem Ok.report {here : Host} {s : Network Host} (h : Ok here s)
+    {p : Host} (ne : p ≠ here) (r : ℕ) (sent : r ≤ (s.source p).revision) :
+    Ok here { s with view := s.view.report p r ((s.source p).history r).held } := by
+  by_cases stale : (s.view.last p).any (fun last ↦ decide (r ≤ last.1)) = true
+  · simpa [Presence.report, stale] using h
+  have accept : (s.view.last p).any (fun last ↦ decide (r ≤ last.1)) = false :=
+    Bool.eq_false_iff.mpr stale
+  let listed := ((s.source p).history r).held
+  refine ⟨h.source, ?_, ?_⟩
+  · intro q rev bit last
+    by_cases eq : q = p
+    · subst q
+      simp only [Presence.report, accept, Bool.false_eq_true, ↓reduceIte,
+        Function.update_self] at last
+      cases last
+      exact ⟨sent, rfl⟩
+    · exact h.last q rev bit (by
+        simpa [Presence.report, accept, Function.update_of_ne eq] using last)
+  · intro q since holder
+    change (s.view.report p r listed).holder = .peer q since at holder
+    simp only [Presence.report, accept, Bool.false_eq_true, ↓reduceIte] at holder
+    cases bit : listed with
+    | false =>
+      simp only [bit, Bool.false_eq_true, ↓reduceIte] at holder
+      cases old : s.view.holder with
+      | unclaimed => simp [old] at holder
+      | letGo => simp [old] at holder
+      | peer key boundary =>
+        simp only [old] at holder
+        split_ifs at holder with released
+        · cases holder
+          obtain ⟨hn, hh⟩ := h.holder q since old
+          refine ⟨hn, ?_⟩
+          by_cases eq : q = p
+          · subst q
+            cases since with
+            | unconfirmed => exact hh
+            | previousConnection => simp [Hold.releasedBy] at released
+            | revision stamp =>
+              refine ⟨hh.1, ?_⟩
+              intro latest last
+              simp only [Presence.report, accept, Bool.false_eq_true, ↓reduceIte,
+                Function.update_self, Option.some.injEq, Prod.mk.injEq] at last
+              have : ¬ stamp < r := by
+                simpa [Hold.releasedBy, reconcile] using released
+              omega
+          · cases since with
+            | unconfirmed => exact hh
+            | previousConnection =>
+              simpa [HoldOk, Presence.report, accept, Function.update_of_ne eq] using hh
+            | revision stamp =>
+              exact ⟨hh.1, fun latest last ↦ hh.2 latest (by
+                simpa [Presence.report, accept, Function.update_of_ne eq] using last)⟩
+    | true =>
+      have ev : Evidence (s.source p) r := ⟨sent, Or.inr bit⟩
+      have fresh (stamp : ℕ) (ev : Evidence (s.source p) stamp) :
+          p ≠ here ∧ HoldOk { s with view := s.view.report p r listed } p (.revision stamp) := by
+        refine ⟨ne, ev, ?_⟩
+        intro latest last
+        simp [Presence.report, accept, bit, Function.update_self] at last
+      simp only [bit, ↓reduceIte] at holder
+      cases old : s.view.holder with
+      | unclaimed =>
+        simp only [old] at holder
+        split_ifs at holder
+        · cases holder; exact fresh r ev
+      | letGo =>
+        simp only [old] at holder
+        split_ifs at holder
+        · cases holder; exact fresh r ev
+      | peer key boundary =>
+        simp only [old] at holder
+        split_ifs at holder with eq edge
+        · subst key
+          cases holder
+          cases boundary with
+          | unconfirmed => exact fresh r ev
+          | previousConnection => exact fresh r ev
+          | revision stamp =>
+            have hh := (h.holder p (.revision stamp) old).2.1
+            exact fresh (max stamp r) (by
+              rcases le_total stamp r with le | le
+              · simpa [max_eq_right le] using ev
+              · simpa [max_eq_left le] using hh)
+        · cases holder; exact fresh r ev
+        · cases holder
+          obtain ⟨hn, hh⟩ := h.holder q since old
+          refine ⟨hn, ?_⟩
+          cases since with
+          | unconfirmed => exact hh
+          | previousConnection =>
+            simpa [HoldOk, Presence.report, accept, Function.update_of_ne eq] using hh
+          | revision stamp =>
+            exact ⟨hh.1, fun latest last ↦ hh.2 latest (by
+              simpa [Presence.report, accept, Function.update_of_ne eq] using last)⟩
+
+omit [DecidableEq Host] in
+private theorem Ok.claim {here : Host} {s : Network Host} (h : Ok here s)
+    {p : Host} (ne : p ≠ here) (r : ℕ) (issued : r ∈ (s.source p).issued) :
+    Ok here { s with view := s.view.claim p (some r) } := by
+  have ev : Evidence (s.source p) r := ⟨((h.source p).issued r issued).1, Or.inl issued⟩
+  refine ⟨h.source, h.last, ?_⟩
+  intro q since holder
+  simp only [Presence.claim, Option.map_some, Option.getD_some] at holder
+  cases cached : s.view.last p with
+  | none =>
+    simp only [cached] at holder
+    obtain ⟨hp, hb⟩ := Holder.peer.inj holder
+    subst q; subst since
+    exact ⟨ne, ev, fun latest last ↦ by simp [Presence.claim, cached] at last⟩
+  | some pair =>
+    obtain ⟨latest, bit⟩ := pair
+    cases bit with
+    | false =>
+      simp only [cached] at holder
+      split_ifs at holder with released
+      obtain ⟨hp, hb⟩ := Holder.peer.inj holder
+      subst q; subst since
+      refine ⟨ne, ev, ?_⟩
+      intro rev last
+      have bound : latest ≤ r := by simpa [Hold.releasedBy, reconcile] using released
+      have eq : latest = rev := by simpa [Presence.claim, cached] using last
+      omega
+    | true =>
+      simp only [cached] at holder
+      obtain ⟨hp, hb⟩ := Holder.peer.inj holder
+      subst q; subst since
+      have hl := h.last p latest true cached
+      refine ⟨ne, ?_, ?_⟩
+      · rcases le_total r latest with le | le
+        · simpa [max_eq_right le] using
+            (show Evidence (s.source p) latest from ⟨hl.1, Or.inr hl.2.symm⟩)
+        · simpa [max_eq_left le] using ev
+      · intro rev last
+        simp [Presence.claim, cached] at last
+
+private theorem Ok.step {here : Host} {s t : Network Host} (h : Ok here s)
+    (event : Step here s t) : Ok here t := by
+  cases event with
+  | source p event => exact h.atSource p event
+  | report ne r sent => exact h.report ne r sent
+  | claim ne r issued => exact h.claim ne r issued
+  | inventory online fresh =>
+    refine ⟨h.source, h.last, ?_⟩
+    intro p since holder
+    simp only [Presence.inventory] at holder
+    split_ifs at holder
+    exact h.holder p since holder
+  | arrive =>
+    refine ⟨h.source, h.last, ?_⟩
+    intro p since holder
+    cases holder
+  | connect p =>
+    refine ⟨h.source, ?_, ?_⟩
+    · intro q r listed last
+      by_cases eq : q = p
+      · simp [Presence.connect, eq] at last
+      · exact h.last q r listed (by
+          simpa [Presence.connect, Function.update_of_ne eq] using last)
+    · intro q since holder
+      simp only [Presence.connect] at holder
+      cases old : s.view.holder with
+      | unclaimed => simp [old] at holder
+      | letGo => simp [old] at holder
+      | peer key boundary =>
+        simp only [old] at holder
+        split_ifs at holder with eq
+        · subst key
+          obtain ⟨hp, hb⟩ := Holder.peer.inj holder
+          subst q; subst since
+          exact ⟨(h.holder p boundary old).1, by simp [HoldOk, Presence.connect]⟩
+        · obtain ⟨hp, hb⟩ := Holder.peer.inj holder
+          subst q; subst since
+          obtain ⟨hn, hh⟩ := h.holder key boundary old
+          refine ⟨hn, ?_⟩
+          cases boundary with
+          | unconfirmed => exact hh
+          | previousConnection =>
+            simpa [HoldOk, Presence.connect, Function.update_of_ne eq] using hh
+          | revision stamp =>
+            exact ⟨hh.1, fun latest last ↦ hh.2 latest (by
+              simpa [Presence.connect, Function.update_of_ne eq] using last)⟩
+
+private theorem Reachable.ok {here : Host} {s : Network Host} (h : Reachable here s) :
+    Ok here s := by
+  induction h with
+  | start online snapshots valid =>
+    refine ⟨?_, ?_, ?_⟩
+    · intro p
+      exact ⟨fun _ _ ↦ valid p, by simp⟩
+    · simp
+    · simp
+  | step _ event ih => exact ih.step event
+
+/-- Physical and message quiescence. Inventories reflect the actual host, sender tasks have
+finished, and each source's newest publication has reached this receiver. These are environmental
+progress conditions, not assumptions about the holder or its revision evidence. -/
+structure Settled (here : Host) (actual : Option Host) (s : Network Host) : Prop where
+  /-- The local inventory has caught up. -/
+  inventory : s.view.online = true ↔ actual = some here
+  /-- Each source's current publication uses its settled inventory. -/
+  sources : ∀ p, p ≠ here →
+    (((s.source p).history (s.source p).revision).online = true ↔ actual = some p)
+  /-- Every request has reached its mandatory final publication. -/
+  finished : ∀ p, (s.source p).active = none
+  /-- The latest source state is cached, regardless of earlier delivery order. -/
+  delivered : ∀ p, p ≠ here → s.view.last p =
+    some ((s.source p).revision, ((s.source p).history (s.source p).revision).held)
+
+/-- Every reachable modern-peer state identifies the actual host after inventories, tasks and
+publications settle. There is no unconfirmed-hold exception and no assumed online witness. -/
+theorem isHere_iff {here : Host} {actual : Option Host} {s : Network Host}
+    (reachable : Reachable here s) (settled : Settled here actual s) :
+    s.view.isHere = true ↔ actual = some here := by
+  have h := reachable.ok
+  constructor
+  · intro hh
+    by_cases online : s.view.online = true
+    · exact settled.inventory.mp online
+    · simp [Presence.isHere, Bool.eq_false_iff.mpr online] at hh
+  · intro actual_here
+    have online := settled.inventory.mpr actual_here
+    cases holder : s.view.holder with
+    | unclaimed => simp [Presence.isHere, holder, online]
+    | letGo => simp [Presence.isHere, holder, online]
+    | peer p since =>
+      obtain ⟨ne, hh⟩ := h.holder p since holder
+      have absent : ((s.source p).history (s.source p).revision).online ≠ true := by
+        intro hp
+        have eq := (settled.sources p ne).mp hp
+        simp only [actual_here, Option.some.injEq] at eq
+        exact ne eq.symm
+      have negative : ((s.source p).history (s.source p).revision).held = false :=
+        Bool.eq_false_iff.mpr fun held ↦ absent ((h.source p).reports _ le_rfl held)
+      have cached := settled.delivered p ne
+      rw [negative] at cached
+      cases since with
+      | unconfirmed => exact hh.elim
+      | previousConnection => simp [HoldOk, cached] at hh
+      | revision stamp =>
+        obtain ⟨evidence, normalized⟩ := hh
+        have eq : stamp = (s.source p).revision :=
+          Nat.le_antisymm evidence.1 (normalized _ cached)
+        rcases evidence.2 with issued | positive
+        · have active := ((h.source p).issued stamp issued).2 eq
+          rw [settled.finished p] at active
+          contradiction
+        · rw [eq, negative] at positive
+          contradiction
+
+end Network
+
+end Causal
+
+/-- All devices and queued states, with revision numbers erased but their ordering retained. -/
+structure State (Host Device : Type*) where
+  /-- `LocalDevice::online`. -/
+  online : Host → Device → Bool
+  /-- `LocalDevice::holder`, with its causal boundary erased. -/
+  holder : Host → Device → Holder Host
+  /-- The newest accepted report, never an older out-of-order state. -/
+  last : Host → Host → Option (Device → Bool)
+  /-- Published state not yet sent to this destination. -/
+  unsent : Host → Host → Bool
+  /-- Reports in revision order, oldest first. -/
+  states : Host → Host → List (Device → Bool)
+
+/-- Replace one directed link. -/
 def setAt {α : Type*} (f : Host → Host → α) (p h : Host) (a : α) : Host → Host → α :=
   fun p' h' ↦ if p' = p ∧ h' = h then a else f p' h'
 
@@ -85,370 +653,52 @@ namespace State
 def isHere (s : State Host Device) (h : Host) (d : Device) : Bool :=
   s.online h d && !(s.holder h d).isPeer
 
-/-- `LocalDevice::is_reported`, which `LocalDevices::held` collects. -/
+/-- `LocalDevice::is_reported`. -/
 def held (s : State Host Device) (h : Host) (d : Device) : Bool :=
   s.online h d && decide (s.holder h d = .unclaimed)
 
-/-- `assign_holders`, and the state that the actor publishes when a device came or left. -/
+/-- Both presence and advertised ownership changes trigger publication. In particular,
+`unclaimed → letGo` changes `held` without changing `isHere`. -/
 def assign (s : State Host Device) (h : Host) (holders : Device → Holder Host) :
     State Host Device :=
   let s' := { s with holder := Function.update s.holder h holders }
   { s' with
-    unsent := fun p q ↦ s.unsent p q || decide (p = h ∧ ∃ d, s'.isHere h d ≠ s.isHere h d) }
+    unsent := fun p q ↦ s.unsent p q || decide (p = h ∧ ∃ d,
+      s'.isHere h d ≠ s.isHere h d ∨ s'.held h d ≠ s.held h d) }
 
-/-- How a state of `peer` changes the holder of a device, by whether the state before listed the
-device and whether this one does: `peer_reported`. -/
-def reported (peer : Host) (last : Option Bool) (listed : Bool) (holder : Holder Host) :
+/-- Positive edges start holds; a negative state may release its sender's hold. The `release`
+permission is arbitrary, so this abstraction includes both modern and legacy peers. -/
+def reported (peer : Host) (last : Option Bool) (listed release : Bool) (holder : Holder Host) :
     Holder Host :=
   if listed then
-    if holder = .peer peer false ∨ last = some false then .peer peer true else holder
-  else if holder = .peer peer true then .letGo else holder
+    if last = some false then .peer peer else holder
+  else if holder = .peer peer ∧ release then .letGo else holder
 
-/-- The link sends the newest published state. -/
+/-- Send the newest publication, coalescing earlier unsent publications. -/
 def send (s : State Host Device) (p h : Host) : State Host Device :=
   { s with
     unsent := setAt s.unsent p h false
     states := setAt s.states p h (s.states p h ++ [s.held p]) }
 
-/-- `peer_reported`: `h` reads the state `listed` of `p`. The `newer` states still count when they
-arrive, the older ones do not. -/
-def receive (s : State Host Device) (p h : Host) (listed : Device → Bool)
+/-- Accept one report and discard older revisions. -/
+def receive (s : State Host Device) (p h : Host) (listed release : Device → Bool)
     (newer : List (Device → Bool)) : State Host Device :=
-  { s.assign h fun d ↦ reported p ((s.last h p).map (· d)) (listed d) (s.holder h d) with
+  { s.assign h fun d ↦ reported p ((s.last h p).map (· d)) (listed d) (release d)
+      (s.holder h d) with
     last := setAt s.last h p (some listed)
     states := setAt s.states p h newer }
 
-/-- `peer_holds`: `h` reads a request or a result of `p`. -/
-def hear (s : State Host Device) (p h : Host) (named : Device → Bool)
-    (rest : List (Device → Bool)) : State Host Device :=
-  { s.assign h fun d ↦
-      if named d then .peer p ((s.last h p).any (· d)) else s.holder h d with
-    claims := setAt s.claims p h rest }
-
-/-- `inventory_changed`: `h` reads its inventory. `new` are the devices that were not listed before.
--/
-def readInventory (s : State Host Device) (h : Host) (online new : Device → Bool) :
-    State Host Device :=
-  { s with
-    online := Function.update s.online h online
-    holder := Function.update s.holder h fun d ↦
-      if new d ∨ online d ∧ ¬ s.online h d then .unclaimed else s.holder h d
-    unsent := Function.update s.unsent h fun _ ↦ true }
-
-/-- `local_arrived`: a radio link shows that the devices `arrived` are here. -/
-def arrive (s : State Host Device) (h : Host) (arrived : Device → Bool) : State Host Device :=
-  { s with
-    online := Function.update s.online h fun d ↦ arrived d || s.online h d
-    holder := Function.update s.holder h fun d ↦ if arrived d then .unclaimed else s.holder h d
-    unsent := Function.update s.unsent h fun _ ↦ true }
-
-/-- `connection_started`: a new connection from `p` to `h`. Everything on the old one is lost, and
-`p` sends its state again. -/
-def connect (s : State Host Device) (p h : Host) : State Host Device :=
-  { s with
-    holder := Function.update s.holder h fun d ↦
-      if s.holder h d = .peer p false then .peer p true else s.holder h d
-    last := setAt s.last h p none
-    unsent := setAt s.unsent p h true
-    states := setAt s.states p h []
-    claims := setAt s.claims p h [] }
-
 end State
 
-/-- The exchange of states, which goes on without anything else happening. -/
+/-- Reports only: inventories, physical devices and incoming claims do not change during a run. -/
 inductive Report : State Host Device → State Host Device → Prop
   | send (s : State Host Device) {p h : Host} (hne : p ≠ h) (hs : s.unsent p h) :
       Report s (s.send p h)
   | receive (s : State Host Device) {p h : Host} (hne : p ≠ h)
-      {older newer : List (Device → Bool)} {listed : Device → Bool}
-      (hs : s.states p h = older ++ listed :: newer) : Report s (s.receive p h listed newer)
+      {older newer : List (Device → Bool)} {listed : Device → Bool} (release : Device → Bool)
+      (hs : s.states p h = older ++ listed :: newer) :
+      Report s (s.receive p h listed release newer)
 
-/-- What can happen. The inventory can be late, so the model lets it say anything. -/
-inductive Step : State Host Device → State Host Device → Prop
-  | report {s t : State Host Device} (h : Report s t) : Step s t
-  /-- Devices connect to a computer or disconnect, because a computer or the user switched them. -/
-  | move (s : State Host Device) (location : Device → Option Host) :
-      Step s { s with location := location }
-  | inventory (s : State Host Device) (h : Host) (online new : Device → Bool)
-      (hnew : ∀ d, new d → s.online h d = false) : Step s (s.readInventory h online new)
-  | arrive (s : State Host Device) (h : Host) (arrived : Device → Bool) :
-      Step s (s.arrive h arrived)
-  /-- `p` asks `h` to take devices that it reached, or tells `h` that devices arrived. -/
-  | claim (s : State Host Device) (p h : Host) (named : Device → Bool)
-      (hnamed : ∀ d, named d → s.location d = some p ∨ s.isHere p d) :
-      Step s { s with claims := setAt s.claims p h (s.claims p h ++ [named]) }
-  | hear (s : State Host Device) {p h : Host} (hne : p ≠ h) {before after : List (Device → Bool)}
-      {named : Device → Bool} (hs : s.claims p h = before ++ named :: after) :
-      Step s (s.hear p h named (before ++ after))
-  | connect (s : State Host Device) {p h : Host} (hne : p ≠ h) : Step s (s.connect p h)
-
-/-- The states that the computers can get into. -/
-inductive Reachable : State Host Device → Prop
-  | start (location : Device → Option Host) (online : Host → Device → Bool) :
-      Reachable ⟨location, online, fun _ _ ↦ .unclaimed, fun _ _ ↦ none, fun _ _ ↦ true,
-        fun _ _ ↦ [], fun _ _ ↦ []⟩
-  | step {s t : State Host Device} : Reachable s → Step s t → Reachable t
-
-/-- No state is on its way, and every inventory is right. -/
-structure Settled (s : State Host Device) : Prop where
-  online_iff : ∀ h d, s.online h d = true ↔ s.location d = some h
-  unsent : ∀ p h, p ≠ h → s.unsent p h = false
-  states : ∀ p h, p ≠ h → s.states p h = []
-
-/-! ### What always holds -/
-
-private structure Ok (s : State Host Device) : Prop where
-  /-- No computer takes itself for a peer. -/
-  ne : ∀ {h d p c}, s.holder h d = .peer p c → p ≠ h
-  /-- The last state of a peer with a confirmed hold lists the device. -/
-  confirmed : ∀ {h d p}, s.holder h d = .peer p true → ∀ m ∈ s.last h p, m d = true
-  /-- The newest state that was sent is right, unless a newer one is about to be sent. -/
-  current : ∀ {p h}, p ≠ h → s.unsent p h = false →
-    (s.states p h).getLast?.or (s.last h p) = some (s.held p)
-
-/-- The holder of a device changes only in a way that peers hear of. -/
-private def Told (old new : Holder Host) : Prop :=
-  new.isPeer = true ∨ (new = .unclaimed ↔ old = .unclaimed)
-
-private theorem told_reported (peer : Host) (last : Option Bool) (listed : Bool)
-    (holder : Holder Host) : Told holder (State.reported peer last listed holder) := by
-  unfold State.reported Told
-  split_ifs with h₁ h₂ h₃ <;> simp_all [Holder.isPeer]
-
-private theorem isHere_ne {online : Bool} {old new : Holder Host} (h : Told old new)
-    (hne : (online && decide (new = .unclaimed)) ≠ (online && decide (old = .unclaimed))) :
-    (online && !new.isPeer) ≠ (online && !old.isPeer) := by
-  rcases old with _ | _ | _ <;> rcases new with _ | _ | _ <;> cases online <;>
-    simp_all [Told, Holder.isPeer]
-
-/-- A computer whose holders change either publishes a state or holds what it held. -/
-private theorem assign_held {s : State Host Device} {h : Host} {holders : Device → Holder Host}
-    (ht : ∀ d, Told (s.holder h d) (holders d)) {p q : Host}
-    (hu : (s.assign h holders).unsent p q = false) :
-    s.unsent p q = false ∧ (s.assign h holders).held p = s.held p := by
-  simp only [State.assign, Bool.or_eq_false_iff, decide_eq_false_iff_not] at hu
-  refine ⟨hu.1, funext fun d ↦ ?_⟩
-  by_cases hp : p = h
-  · subst hp
-    by_contra hne
-    refine hu.2 ⟨rfl, d, ?_⟩
-    simp only [State.isHere, State.held, State.assign, Function.update_self] at hne ⊢
-    exact isHere_ne (ht d) hne
-  · simp [State.held, State.assign, Function.update_of_ne hp]
-
-private theorem Ok.report {s t : State Host Device} (h : Ok s) (hr : Report s t) : Ok t := by
-  cases hr with
-  | @send p q hne hs =>
-    refine ⟨h.ne, h.confirmed, fun {p' q'} hne' hu ↦ ?_⟩
-    change (setAt s.states p q (s.states p q ++ [s.held p]) p' q').getLast?.or (s.last q' p') =
-      some (s.held p')
-    by_cases hpq : p' = p ∧ q' = q
-    · obtain ⟨rfl, rfl⟩ := hpq
-      simp [setAt]
-    · simp only [State.send, setAt, hpq, ite_false] at hu ⊢
-      exact h.current hne' hu
-  | @receive p q hne older newer listed hs =>
-    refine ⟨fun {q' d p' c} hh ↦ ?_, fun {q' d p'} hh ↦ ?_, fun {p' q'} hne' hu ↦ ?_⟩
-    · by_cases hq : q' = q
-      · subst hq
-        simp only [State.receive, State.assign, Function.update_self, State.reported] at hh
-        split_ifs at hh
-        · cases hh
-          exact hne
-        all_goals exact h.ne hh
-      · simp only [State.receive, State.assign, Function.update_of_ne hq] at hh
-        exact h.ne hh
-    · by_cases hq : q' = q
-      · subst hq
-        simp only [State.receive, State.assign, Function.update_self, State.reported] at hh
-        by_cases hp : p' = p
-        · subst hp
-          simp only [State.receive, setAt, and_self, ite_true, Option.mem_some_iff, forall_eq']
-          split_ifs at hh with h₁ h₂ h₃ <;> first | exact h₁ | exact absurd hh h₃
-        · simp only [State.receive, setAt, hp, and_false, ite_false]
-          split_ifs at hh with h₁ h₂ h₃
-          · cases hh
-            exact absurd rfl hp
-          all_goals exact h.confirmed hh
-      · simp only [State.receive, State.assign, Function.update_of_ne hq] at hh
-        simpa [State.receive, setAt, hq] using h.confirmed hh
-    · obtain ⟨hu', hheld⟩ := assign_held (fun d ↦ told_reported p _ (listed d) (s.holder q d)) hu
-      have := h.current hne' hu'
-      change _ = some (State.held (s.assign q _) p')
-      rw [hheld, ← this]
-      by_cases hpq : p' = p ∧ q' = q
-      · obtain ⟨rfl, rfl⟩ := hpq
-        simp [State.receive, setAt, hs, List.getLast?_append, List.getLast?_cons]
-      · have hqp : ¬ (q' = q ∧ p' = p) := fun hc ↦ hpq hc.symm
-        simp [State.receive, setAt, hpq, hqp, State.assign]
-
-private theorem Ok.step {s t : State Host Device} (h : Ok s) (hstep : Step s t) : Ok t := by
-  cases hstep with
-  | report hr => exact h.report hr
-  | move location => exact ⟨h.ne, h.confirmed, h.current⟩
-  | inventory q online new hnew =>
-    have hold {q' d p c} (hh : (s.readInventory q online new).holder q' d = .peer p c) :
-        s.holder q' d = .peer p c := by
-      by_cases hq : q' = q
-      · subst hq
-        simp only [State.readInventory, Function.update_self] at hh
-        split_ifs at hh
-        exact hh
-      · simpa [State.readInventory, Function.update_of_ne hq] using hh
-    refine ⟨fun hh ↦ h.ne (hold hh), fun hh ↦ h.confirmed (hold hh), fun {p' q'} hne hu ↦ ?_⟩
-    by_cases hp : p' = q
-    · subst hp
-      simp [State.readInventory] at hu
-    · simp only [State.readInventory, Function.update_of_ne hp] at hu
-      have hheld : (s.readInventory q online new).held p' = s.held p' := by
-        funext d
-        simp [State.held, State.readInventory, Function.update_of_ne hp]
-      rw [hheld]
-      exact h.current hne hu
-  | arrive q arrived =>
-    have hold {q' d p c} (hh : (s.arrive q arrived).holder q' d = .peer p c) :
-        s.holder q' d = .peer p c := by
-      by_cases hq : q' = q
-      · subst hq
-        simp only [State.arrive, Function.update_self] at hh
-        split_ifs at hh
-        exact hh
-      · simpa [State.arrive, Function.update_of_ne hq] using hh
-    refine ⟨fun hh ↦ h.ne (hold hh), fun hh ↦ h.confirmed (hold hh), fun {p' q'} hne hu ↦ ?_⟩
-    by_cases hp : p' = q
-    · subst hp
-      simp [State.arrive] at hu
-    · simp only [State.arrive, Function.update_of_ne hp] at hu
-      have hheld : (s.arrive q arrived).held p' = s.held p' := by
-        funext d
-        simp [State.held, State.arrive, Function.update_of_ne hp]
-      rw [hheld]
-      exact h.current hne hu
-  | claim p q named hnamed => exact ⟨h.ne, h.confirmed, h.current⟩
-  | @hear p q hne before after named hs =>
-    refine ⟨fun {q' d p' c} hh ↦ ?_, fun {q' d p'} hh ↦ ?_, fun {p' q'} hne' hu ↦ ?_⟩
-    · by_cases hq : q' = q
-      · subst hq
-        simp only [State.hear, State.assign, Function.update_self] at hh
-        split_ifs at hh
-        · cases hh
-          exact hne
-        · exact h.ne hh
-      · simp only [State.hear, State.assign, Function.update_of_ne hq] at hh
-        exact h.ne hh
-    · by_cases hq : q' = q
-      · subst hq
-        simp only [State.hear, State.assign, Function.update_self] at hh
-        split_ifs at hh
-        · simp only [Holder.peer.injEq] at hh
-          obtain ⟨rfl, hany⟩ := hh
-          intro m hm
-          change s.last q' p = some m at hm
-          simpa [hm] using hany
-        · exact h.confirmed hh
-      · simp only [State.hear, State.assign, Function.update_of_ne hq] at hh
-        exact h.confirmed hh
-    · obtain ⟨hu', hheld⟩ := assign_held (fun d ↦ by
-        split_ifs
-        · exact Or.inl rfl
-        · exact Or.inr Iff.rfl) hu
-      change _ = some (State.held (s.assign q _) p')
-      rw [hheld]
-      exact h.current hne' hu'
-  | @connect p q hne =>
-    have hold {q' d p' c} (hh : (s.connect p q).holder q' d = .peer p' c) :
-        s.holder q' d = .peer p' c ∨ q' = q ∧ p' = p := by
-      by_cases hq : q' = q
-      · subst hq
-        simp only [State.connect, Function.update_self] at hh
-        split_ifs at hh
-        · cases hh
-          exact Or.inr ⟨rfl, rfl⟩
-        · exact Or.inl hh
-      · exact Or.inl (by simpa [State.connect, Function.update_of_ne hq] using hh)
-    refine ⟨fun {q' d p' c} hh ↦ ?_, fun {q' d p'} hh ↦ ?_, fun {p' q'} hne' hu ↦ ?_⟩
-    · rcases hold hh with hh | ⟨rfl, rfl⟩
-      · exact h.ne hh
-      · exact hne
-    · by_cases hqp : q' = q ∧ p' = p
-      · simp [State.connect, setAt, hqp]
-      · simpa [State.connect, setAt, hqp] using h.confirmed ((hold hh).resolve_right hqp)
-    · by_cases hpq : p' = p ∧ q' = q
-      · simp [State.connect, setAt, hpq] at hu
-      · have hqp : ¬ (q' = q ∧ p' = p) := fun hc ↦ hpq hc.symm
-        have hheld : (s.connect p q).held p' = s.held p' := by
-          funext d
-          by_cases hp : p' = q
-          · subst hp
-            simp only [State.held, State.connect, Function.update_self]
-            split_ifs with hf <;> simp [hf]
-          · simp [State.held, State.connect, Function.update_of_ne hp]
-        rw [hheld]
-        simp only [State.connect, setAt, hpq, hqp, ite_false] at hu ⊢
-        exact h.current hne' hu
-
-private theorem Reachable.ok {s : State Host Device} (h : Reachable s) : Ok s := by
-  induction h with
-  | start location online => constructor <;> simp
-  | step _ hstep ih => exact ih.step hstep
-
-/-! ### Once everything has arrived -/
-
-/-- Once the states have arrived and the inventories are right, a computer takes a device to be here
-exactly when the device is here, unless the computer still has an unconfirmed hold. -/
-theorem isHere_iff {s : State Host Device} (h : Reachable s) (hs : Settled s) {q : Host}
-    {d : Device} (hhold : ∀ p, s.holder q d ≠ .peer p false) :
-    s.isHere q d = true ↔ s.location d = some q := by
-  rw [State.isHere, Bool.and_eq_true, hs.online_iff]
-  refine ⟨And.left, fun hloc ↦ ⟨hloc, ?_⟩⟩
-  rcases hh : s.holder q d with _ | ⟨p, _ | _⟩ | _
-  · rfl
-  · exact absurd hh (hhold p)
-  · have hne := h.ok.ne hh
-    have hlast := h.ok.current hne (hs.unsent p q hne)
-    rw [hs.states p q hne] at hlast
-    have hlists := h.ok.confirmed hh _ hlast
-    rw [State.held, Bool.and_eq_true, hs.online_iff, hloc] at hlists
-    exact absurd (Option.some.inj hlists.1).symm hne
-  · rfl
-
-/-- An unconfirmed hold can stay after everything has arrived. Here the device goes to the other
-computer and comes straight back. The inventory of the first computer misses that, and the state in
-which the other one lists the device is overtaken by the next. -/
-theorem unconfirmed_hold_can_stay : ∃ s : State Bool Unit, Reachable s ∧ Settled s ∧
-    (∀ p h, s.claims p h = []) ∧ s.location () = some false ∧ s.isHere false () = false := by
-  -- `false` is the first computer, `true` the other one. Both hear where the device is.
-  have r := Reachable.start (Device := Unit) (fun _ ↦ some false) fun h _ ↦ !h
-  have r := r.step (.report (.send _ (p := false) (h := true) (by decide) rfl))
-  have r := r.step (.report (.receive _ (p := false) (h := true) (by decide)
-    (older := []) (newer := []) rfl))
-  have r := r.step (.report (.send _ (p := true) (h := false) (by decide) rfl))
-  have r := r.step (.report (.receive _ (p := true) (h := false) (by decide)
-    (older := []) (newer := []) rfl))
-  -- The first one hands the device over. The device arrives, and the other one says so twice: in
-  -- the result and in its state.
-  have r := r.step (.claim _ false true (fun _ ↦ true) (by decide))
-  have r := r.step (.hear _ (p := false) (h := true) (by decide) (before := []) (after := []) rfl)
-  have r := r.step (.move _ fun _ ↦ some true)
-  have r := r.step (.inventory _ true (fun _ ↦ true) (fun _ ↦ false) (by decide))
-  have r := r.step (.claim _ true false (fun _ ↦ true) (by decide))
-  have r := r.step (.report (.send _ (p := true) (h := false) (by decide) rfl))
-  -- The device comes back, and the state that says so arrives first.
-  have r := r.step (.move _ fun _ ↦ some false)
-  have r := r.step (.inventory _ true (fun _ ↦ false) (fun _ ↦ false) (by decide))
-  have r := r.step (.report (.send _ (p := true) (h := false) (by decide) rfl))
-  have r := r.step (.report (.receive _ (p := true) (h := false) (by decide)
-    (older := [fun _ ↦ true]) (newer := []) rfl))
-  -- The result arrives last.
-  have r := r.step (.hear _ (p := true) (h := false) (by decide) (before := []) (after := []) rfl)
-  have r := r.step (.report (.send _ (p := false) (h := true) (by decide) rfl))
-  have r := r.step (.report (.receive _ (p := false) (h := true) (by decide)
-    (older := []) (newer := []) rfl))
-  refine ⟨_, r, ⟨?_, ?_, ?_⟩, ?_, rfl, ?_⟩ <;> decide
-
-/-! ### The exchange stops -/
-
-/-- How often the reports about one device change, from the last one that arrived on. -/
 private def changes : Option Bool → List Bool → ℕ
   | _, [] => 0
   | last, listed :: reports => (if last = some listed then 0 else 1) + changes (some listed) reports
@@ -484,26 +734,28 @@ private theorem changes_twice (last : Option Bool) (reports : List Bool) (a : Bo
   | nil => simp [changes]
   | cons c reports ih => simpa [changes] using ih (some c)
 
+private def weight (hosts : ℕ) : Holder Host → ℕ
+  | .unclaimed => 2 * hosts + 2
+  | .peer _ => 1
+  | .letGo => 0
+
 namespace State
 
-/-- What `h` has heard and will hear from `p` about `d`: how often that changes. -/
 private def news (s : State Host Device) (d : Device) (p h : Host) : ℕ :=
   changes ((s.last h p).map (· d)) ((s.states p h).map (· d) ++ [s.held p d])
 
 variable [Fintype Host]
 
-/-- The news about `d` that is still to come. A computer that gives up its claim makes news for
-every other one, once. -/
+/-- A peer hold has one token for a release with no change in the reported bit. Two tokens per
+bit change pay for starting a new hold, and an unclaimed device pays for its one broadcast. -/
 private def newsLeft (s : State Host Device) (d : Device) : ℕ :=
-  (∑ h, if s.holder h d = .unclaimed then Fintype.card Host + 1 else 0) +
-    ∑ link : Host × Host, s.news d link.1 link.2
+  (∑ h, weight (Fintype.card Host) (s.holder h d)) +
+    2 * ∑ link : Host × Host, s.news d link.1 link.2
 
-/-- The states that are still to be sent and read. -/
 private def traffic (s : State Host Device) : ℕ :=
   ∑ link : Host × Host, ((if s.unsent link.1 link.2 then 2 else 0) +
     (s.states link.1 link.2).length)
 
-/-- What gets smaller with every report. -/
 private def measure (s : State Host Device) : ℕ ×ₗ ℕ := toLex (∑ d, s.newsLeft d, s.traffic)
 
 end State
@@ -514,7 +766,10 @@ private theorem measure_send (s : State Host Device) {p h : Host} (hs : s.unsent
     (s.send p h).measure < s.measure := by
   have hnews : ∀ d, (s.send p h).newsLeft d = s.newsLeft d := by
     intro d
-    refine congrArg _ (Finset.sum_congr rfl fun link _ ↦ ?_)
+    change _ + 2 * (∑ link : Host × Host, (s.send p h).news d link.1 link.2) =
+      _ + 2 * (∑ link : Host × Host, s.news d link.1 link.2)
+    congr 2
+    refine Finset.sum_congr rfl fun link _ ↦ ?_
     obtain ⟨p', h'⟩ := link
     change changes _ ((setAt s.states p h (s.states p h ++ [s.held p]) p' h').map (· d) ++
       [s.held p' d]) = changes _ _
@@ -535,44 +790,49 @@ private theorem measure_send (s : State Host Device) {p h : Host} (hs : s.unsent
     omega
 
 omit [Fintype Host] in
-/-- A computer gives up its claim once, and only for a report that is news. -/
-private theorem newsLeft_receive {p : Host} {last : Option Bool} {listed online : Bool}
+private theorem newsLeft_receive {p : Host} {last : Option Bool} {listed online release : Bool}
     {old : Holder Host} {hosts rest before after : ℕ}
-    (hconfirmed : old = .peer p true → last ≠ some false)
     (hsum : after + (if last ≠ some listed then 1 else 0) ≤ before +
-      if (online && decide (State.reported p last listed old = .unclaimed)) ≠
+      if (online && decide (State.reported p last listed release old = .unclaimed)) ≠
         (online && decide (old = .unclaimed)) then hosts else 0) :
-    (if State.reported p last listed old = .unclaimed then hosts + 1 else 0) + rest + after ≤
-        (if old = .unclaimed then hosts + 1 else 0) + rest + before ∧
-      ((online && !(State.reported p last listed old).isPeer) ≠ (online && !old.isPeer) →
-        (if State.reported p last listed old = .unclaimed then hosts + 1 else 0) + rest + after <
-          (if old = .unclaimed then hosts + 1 else 0) + rest + before) := by
-  by_cases hsame : State.reported p last listed old = old
-  · rw [hsame] at hsum ⊢
-    simp only [ne_eq, not_true_eq_false, ite_false, false_implies, and_true] at hsum ⊢
-    omega
-  have hcases : listed = true ∧ (old = .peer p false ∨ last = some false) ∧
-        State.reported p last listed old = .peer p true ∨
-      listed = false ∧ old = .peer p true ∧ State.reported p last listed old = .letGo := by
-    unfold State.reported at hsame ⊢
-    split_ifs at hsame ⊢ <;> simp_all
-  rcases hcases with ⟨rfl, hold, hnew⟩ | ⟨rfl, rfl, hnew⟩ <;> rw [hnew] at hsum ⊢
-  · rcases hold with rfl | rfl
-    · simp only [Holder.isPeer, reduceCtorEq, decide_false, ne_eq, not_true_eq_false, ite_false,
-        false_implies, and_true] at hsum ⊢
-      omega
-    · rcases old with _ | _ | _ <;> cases online <;> simp [Holder.isPeer] at hsum ⊢ <;> omega
-  · simp only [hconfirmed rfl, reduceCtorEq, decide_false, ne_eq, not_true_eq_false,
-      not_false_eq_true, ite_true, ite_false] at hsum ⊢
-    omega
+    weight hosts (State.reported p last listed release old) + rest + 2 * after ≤
+        weight hosts old + rest + 2 * before ∧
+      (((online && !(State.reported p last listed release old).isPeer) ≠
+          (online && !old.isPeer) ∨
+        (online && decide (State.reported p last listed release old = .unclaimed)) ≠
+          (online && decide (old = .unclaimed))) →
+        weight hosts (State.reported p last listed release old) + rest + 2 * after <
+          weight hosts old + rest + 2 * before) := by
+  cases old with
+  | unclaimed =>
+    cases online <;> cases listed <;> cases release <;>
+      simp only [State.reported, Bool.false_eq_true, ite_true, ite_false,
+        reduceCtorEq, false_and] at hsum ⊢ <;>
+      split_ifs at hsum ⊢ <;> simp_all [weight, Holder.isPeer] <;> omega
+  | peer key =>
+    by_cases hk : key = p
+    · subst hk
+      cases online <;> cases listed <;> cases release <;>
+        simp only [State.reported, Bool.false_eq_true, ite_true, ite_false,
+          and_true, and_false] at hsum ⊢ <;>
+        split_ifs at hsum ⊢ <;> simp_all [weight, Holder.isPeer] <;> omega
+    · cases online <;> cases listed <;> cases release <;>
+        simp only [State.reported, Bool.false_eq_true, ite_true, ite_false,
+          Holder.peer.injEq, hk, false_and] at hsum ⊢ <;>
+        split_ifs at hsum ⊢ <;> simp_all [weight, Holder.isPeer] <;> omega
+  | letGo =>
+    cases online <;> cases listed <;> cases release <;>
+      simp only [State.reported, Bool.false_eq_true, ite_true, ite_false,
+        reduceCtorEq, false_and] at hsum ⊢ <;>
+      split_ifs at hsum ⊢ <;> simp_all [weight, Holder.isPeer] <;> omega
 
-private theorem measure_receive {s : State Host Device} (hok : Ok s) {p h : Host} (hne : p ≠ h)
-    {older newer : List (Device → Bool)} {listed : Device → Bool}
+private theorem measure_receive {s : State Host Device} {p h : Host} (hne : p ≠ h)
+    {older newer : List (Device → Bool)} {listed release : Device → Bool}
     (hs : s.states p h = older ++ listed :: newer) :
-    (s.receive p h listed newer).measure < s.measure := by
-  set t := s.receive p h listed newer with ht
+    (s.receive p h listed release newer).measure < s.measure := by
+  set t := s.receive p h listed release newer with ht
   have hholder : ∀ d, t.holder h d =
-      State.reported p ((s.last h p).map (· d)) (listed d) (s.holder h d) := by
+      State.reported p ((s.last h p).map (· d)) (listed d) (release d) (s.holder h d) := by
     simp [ht, State.receive, State.assign]
   have hother : ∀ {h'}, h' ≠ h → t.holder h' = s.holder h' := fun hh ↦ by
     simp [ht, State.receive, State.assign, Function.update_of_ne hh]
@@ -580,7 +840,6 @@ private theorem measure_receive {s : State Host Device} (hok : Ok s) {p h : Host
     funext d
     simp only [State.held, hother hh]
     rfl
-  -- What the news on each link becomes, with the claims that the computer gives up.
   have hlink : ∀ d p' h', t.news d p' h' + (if p' = p ∧ h' = h ∧
       (s.last h p).map (· d) ≠ some (listed d) then 1 else 0) ≤ s.news d p' h' +
         if p' = h ∧ t.held h d ≠ s.held h d then 1 else 0 := by
@@ -605,7 +864,8 @@ private theorem measure_receive {s : State Host Device} (hok : Ok s) {p h : Host
         · simpa [hsame] using changes_last _ _ _ _
       · simp [hheld hp]
   have hdevice : ∀ d, t.newsLeft d ≤ s.newsLeft d ∧
-      (t.isHere h d ≠ s.isHere h d → t.newsLeft d < s.newsLeft d) := by
+      (t.isHere h d ≠ s.isHere h d ∨ t.held h d ≠ s.held h d →
+        t.newsLeft d < s.newsLeft d) := by
     intro d
     have hsum := Finset.sum_le_sum fun (link : Host × Host) (_ : link ∈ Finset.univ) ↦
       hlink d link.1 link.2
@@ -621,32 +881,26 @@ private theorem measure_receive {s : State Host Device} (hok : Ok s) {p h : Host
       simp
     rw [Finset.sum_add_distrib, Finset.sum_add_distrib, hdrop, hgive] at hsum
     have hclaims : ∀ u : State Host Device,
-        (∑ h', if u.holder h' d = .unclaimed then Fintype.card Host + 1 else 0) =
-          (if u.holder h d = .unclaimed then Fintype.card Host + 1 else 0) +
-            ∑ h' ∈ Finset.univ.erase h,
-              if u.holder h' d = .unclaimed then Fintype.card Host + 1 else 0 := fun u ↦
+        (∑ h', weight (Fintype.card Host) (u.holder h' d)) =
+          weight (Fintype.card Host) (u.holder h d) +
+            ∑ h' ∈ Finset.univ.erase h, weight (Fintype.card Host) (u.holder h' d) := fun u ↦
       (Finset.add_sum_erase _ _ (Finset.mem_univ h)).symm
-    have hrest : (∑ h' ∈ Finset.univ.erase h,
-        if t.holder h' d = .unclaimed then Fintype.card Host + 1 else 0) =
-        ∑ h' ∈ Finset.univ.erase h,
-          if s.holder h' d = .unclaimed then Fintype.card Host + 1 else 0 :=
+    have hrest : (∑ h' ∈ Finset.univ.erase h, weight (Fintype.card Host) (t.holder h' d)) =
+        ∑ h' ∈ Finset.univ.erase h, weight (Fintype.card Host) (s.holder h' d) :=
       Finset.sum_congr rfl fun h' hh ↦ by rw [hother (Finset.ne_of_mem_erase hh)]
     rw [State.newsLeft, State.newsLeft, hclaims t, hclaims s, hrest]
     have honline : t.online h d = s.online h d := rfl
-    have hconfirmed : s.holder h d = .peer p true → (s.last h p).map (· d) ≠ some false := by
-      intro hh hlast
-      obtain ⟨m, hm, hd⟩ := Option.map_eq_some_iff.1 hlast
-      exact absurd (hok.confirmed hh m hm) (by simp [hd])
     simp only [State.held, State.isHere, honline, hholder] at hsum ⊢
-    exact newsLeft_receive hconfirmed hsum
-  by_cases hhere : ∃ d, t.isHere h d ≠ s.isHere h d
+    exact newsLeft_receive hsum
+  by_cases hhere : ∃ d, t.isHere h d ≠ s.isHere h d ∨ t.held h d ≠ s.held h d
   · obtain ⟨d, hd⟩ := hhere
     exact Prod.Lex.toLex_lt_toLex.2 (Or.inl (Finset.sum_lt_sum (fun d _ ↦ (hdevice d).1)
       ⟨d, Finset.mem_univ _, (hdevice d).2 hd⟩))
   · refine Prod.Lex.toLex_lt_toLex'.2 ⟨Finset.sum_le_sum fun d _ ↦ (hdevice d).1, fun _ ↦ ?_⟩
     have hunsent : t.unsent = s.unsent := by
       funext p' q'
-      change (s.unsent p' q' || decide (p' = h ∧ ∃ d, t.isHere h d ≠ s.isHere h d)) = _
+      change (s.unsent p' q' || decide (p' = h ∧ ∃ d,
+        t.isHere h d ≠ s.isHere h d ∨ t.held h d ≠ s.held h d)) = _
       simp [hhere]
     refine Finset.sum_lt_sum (fun ⟨p', h'⟩ _ ↦ ?_) ⟨(p, h), Finset.mem_univ _, ?_⟩
     · rw [hunsent]
@@ -660,22 +914,18 @@ private theorem measure_receive {s : State Host Device} (hok : Ok s) {p h : Host
       omega
 
 omit [Fintype Host] in
-/-- The computers do not answer each other's states forever: every run of reports ends. -/
-theorem reports_stop [Finite Host] {run : ℕ → State Host Device} (h : Reachable (run 0)) :
+/-- Reports stop for arbitrary initial holders and queues, even if every negative report can
+release an unconfirmed hold. No inventory freshness or revision-support assumption is needed. -/
+theorem reports_stop [Finite Host] {run : ℕ → State Host Device} :
     ¬ ∀ n, Report (run n) (run (n + 1)) := by
   have := Fintype.ofFinite Host
   intro hrun
-  have hreach : ∀ n, Reachable (run n) := fun n ↦ by
-    induction n with
-    | zero => exact h
-    | succ n ih => exact ih.step (.report (hrun n))
   refine not_strictAnti_of_wellFoundedLT (fun n ↦ (run n).measure)
     (strictAnti_nat_of_succ_lt fun n ↦ ?_)
-  have hok := (hreach n).ok
   have hstep := hrun n
-  generalize run n = s, run (n + 1) = t at hok hstep
+  generalize run n = s, run (n + 1) = t at hstep
   cases hstep with
   | send _ hs => exact measure_send s hs
-  | receive hne hs => exact measure_receive hok hne hs
+  | receive hne _ hs => exact measure_receive hne hs
 
 end OpenLogi.FlowPresence
