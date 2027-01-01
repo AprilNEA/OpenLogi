@@ -1,0 +1,17 @@
+id: core-battery-presentation-owner
+language: rust
+severity: error
+message: BatteryStatus::is_charging owns the charging states; use it instead of repeating the alternatives.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-core/src/device.rs
+rule:
+  any:
+    - kind: or_pattern
+    - all:
+        - kind: macro_invocation
+        - regex: '^matches!'
+  all:
+    - regex: 'BatteryStatus::Charging\b'
+    - regex: 'BatteryStatus::ChargingSlow\b'

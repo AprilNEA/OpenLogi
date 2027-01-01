@@ -4,9 +4,9 @@
 //! The dormancy gate cannot tell *why* launchd started it: the service plist
 //! carries one trigger for login and crash alike (`SuccessfulExit` implies
 //! `RunAtLoad`). With `launch_at_login` off, a crash respawn — the hook
-//! watchdog's `exit(78)` on a sleep transition, a panic — used to wait out the
-//! dormant window and `exit(0)`, which launchd never respawns: remaps stayed
-//! dead until the user opened the GUI by hand.
+//! watchdog's `exit(78)` on a sleep transition, a panic — must not wait out the
+//! dormant window and `exit(0)`: launchd never respawns that, and remaps stay
+//! dead until the user opens the GUI by hand.
 //!
 //! The question the gate needs answered is "was an agent armed earlier in this
 //! login session and not asked to leave?". Arming records the session here,
@@ -31,8 +31,6 @@ use std::path::PathBuf;
 use objc2_security::{SessionAttributeBits, SessionGetInfo, callerSecuritySession};
 use tracing::{debug, warn};
 
-/// Whether this start follows an agent armed earlier in the same login
-/// session that did not leave through a final exit.
 pub(super) fn rearm() -> bool {
     let (Some(record), Some(session)) = (Record::open(), LoginSession::current()) else {
         return false;
@@ -40,8 +38,7 @@ pub(super) fn rearm() -> bool {
     record.holds(&session)
 }
 
-/// Record the current login session as armed. A failure costs only crash
-/// recovery, so it is logged, not propagated.
+/// A failure costs only crash recovery, so it is logged, not propagated.
 pub(super) fn record() {
     let (Some(record), Some(session)) = (Record::open(), LoginSession::current()) else {
         return;
@@ -51,16 +48,15 @@ pub(super) fn record() {
     }
 }
 
-/// Forget the armed session: this exit was asked for, and the next start must
-/// not mistake it for a crash. Also the tray-Quit fallback's job when the
-/// lifecycle that would normally do it is already gone.
+/// This exit was asked for, and the next start must not mistake it for a crash.
+/// Also the tray-Quit fallback's job when the lifecycle that would normally do
+/// it is already gone.
 pub(crate) fn clear() {
     if let Some(record) = Record::open() {
         record.clear();
     }
 }
 
-/// The login session a process runs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LoginSession {
     boot: String,
@@ -68,8 +64,8 @@ struct LoginSession {
 }
 
 impl LoginSession {
-    /// Read the current session, or `None` if either half is unavailable —
-    /// then no respawn can be recognized and the gate falls back to dormancy.
+    /// `None` if either half is unavailable — then no respawn can be recognized and
+    /// the gate falls back to dormancy.
     fn current() -> Option<Self> {
         let boot = boot_session_uuid()
             .inspect_err(|error| warn!(%error, "could not read the boot session"))
@@ -96,8 +92,8 @@ impl LoginSession {
     }
 }
 
-/// The on-disk record of the armed session. It lives in the runtime dir,
-/// next to the agent's socket, so each profile keeps its own.
+/// Lives in the runtime dir, next to the agent's socket, so each profile keeps
+/// its own.
 struct Record {
     path: PathBuf,
 }
@@ -123,16 +119,13 @@ impl Record {
         }
     }
 
-    /// Written beside the record and renamed into place, so a kill mid-write
-    /// leaves the previous record rather than a truncated one. The singleton
-    /// lock makes this process the only writer.
+    /// Staged and renamed, so a kill mid-write leaves the previous record rather
+    /// than a truncated one. The singleton lock makes this process the only writer.
     fn write(&self, session: &LoginSession) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let staged = self.path.with_extension("tmp");
-        std::fs::write(&staged, session.encode())?;
-        std::fs::rename(&staged, &self.path)
+        openlogi_core::fs::write_atomic(&self.path, session.encode().as_bytes(), None)
     }
 
     fn clear(&self) {
@@ -174,8 +167,7 @@ fn boot_session_uuid() -> io::Result<String> {
         .ok_or_else(|| io::Error::other("kern.bootsessionuuid is not a UTF-8 string"))
 }
 
-/// The audit session this process belongs to — the login that launchd's
-/// `gui/<uid>` domain serves.
+/// The login that launchd's `gui/<uid>` domain serves.
 fn audit_session_id() -> Result<u32, i32> {
     let mut id = 0;
     // SAFETY: `callerSecuritySession` asks about this process's own session;

@@ -1,7 +1,9 @@
-use hidpp::channel::{HidppChannel, HidppMessage, MessageListenerGuard};
+use hidpp::{
+    channel::{HidppChannel, HidppMessage, MessageListenerGuard},
+    protocol::DeviceIndex,
+};
 use tokio::sync::mpsc;
 
-/// Notification sub-IDs the receiver emits during pairing.
 pub(super) mod id {
     pub const DEVICE_CONNECTION: u8 = 0x41;
     pub const UNIFYING_LOCK: u8 = 0x4a;
@@ -11,55 +13,59 @@ pub(super) mod id {
     pub const PAIRING_STATUS: u8 = 0x54;
 }
 
-/// A parsed receiver notification relevant to pairing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Notification {
-    /// Bolt discovery address frame: kind, BTLE address, auth method.
     DiscoveryInfo {
         counter: u16,
         kind: u8,
         address: [u8; 6],
         authentication: u8,
     },
-    /// Bolt discovery name frame.
-    DiscoveryName { counter: u16, name: String },
-    /// Bolt pairing completed; `slot` is the assigned device index.
-    PairingSucceeded { slot: u8 },
-    /// Bolt pairing/discovery failed with a receiver error code.
+    DiscoveryName {
+        counter: u16,
+        name: String,
+    },
+    PairingSucceeded {
+        slot: DeviceIndex,
+    },
     PairingError(u8),
-    /// Bolt passkey to present to the user: the digits shown by the device
-    /// (validated ASCII digits) plus their numeric value for click rendering.
-    Passkey { digits: String, value: u32 },
-    /// A passkey notification whose payload was not ASCII digits; pairing
-    /// must fail rather than present a bogus authentication sequence.
+    /// Validated ASCII digits plus their numeric value for click rendering.
+    Passkey {
+        digits: String,
+        value: u32,
+    },
+    /// Pairing must fail rather than present a bogus authentication sequence.
     MalformedPasskey,
-    /// A device linked to the receiver (`slot` = its device index).
-    Connected { slot: u8, established: bool },
-    /// Unifying pairing lock changed state; `error` is non-zero on failure.
-    UnifyingLock { open: bool, error: u8 },
+    Connected {
+        slot: DeviceIndex,
+        established: bool,
+    },
+    /// `error` is non-zero on failure.
+    UnifyingLock {
+        open: bool,
+        error: u8,
+    },
 }
 
-/// Decodes a raw HID++ message into `(device_index, sub_id, payload)`, where
 /// `payload[0]` is the HID++ 1.0 notification *address* byte and `payload[k]`
 /// for `k >= 1` is Solaar's `data[k - 1]`. Short payloads are zero-padded.
-pub(super) fn decode(msg: &HidppMessage) -> (u8, u8, [u8; 17]) {
+pub(super) fn decode(msg: &HidppMessage) -> (DeviceIndex, u8, [u8; 17]) {
     let mut payload = [0u8; 17];
     match msg {
         HidppMessage::Short(d) => {
             payload[..4].copy_from_slice(&d[2..6]);
-            (d[0], d[1], payload)
+            (DeviceIndex::new(d[0]), d[1], payload)
         }
         HidppMessage::Long(d) => {
             payload.copy_from_slice(&d[2..19]);
-            (d[0], d[1], payload)
+            (DeviceIndex::new(d[0]), d[1], payload)
         }
     }
 }
 
-/// Parses a raw message into a pairing [`Notification`], if it is one.
 pub(super) fn parse_notification(
     sub_id: u8,
-    device_index: u8,
+    device_index: DeviceIndex,
     p: [u8; 17],
 ) -> Option<Notification> {
     match sub_id {
@@ -103,7 +109,9 @@ pub(super) fn parse_notification(
                 Some(Notification::PairingError(error))
             } else if p[0] == 0x02 {
                 // address 0x02 with no error => paired; slot is data[7] = p[8].
-                Some(Notification::PairingSucceeded { slot: p[8] })
+                Some(Notification::PairingSucceeded {
+                    slot: DeviceIndex::new(p[8]),
+                })
             } else {
                 None
             }
@@ -132,8 +140,6 @@ pub(super) fn parse_notification(
     }
 }
 
-/// Subscribes a listener that forwards unmatched messages to an async channel,
-/// and returns the listener guard plus the receiver end.
 pub(super) fn subscribe(
     channel: &HidppChannel,
 ) -> (MessageListenerGuard, mpsc::UnboundedReceiver<HidppMessage>) {
@@ -151,7 +157,6 @@ pub(super) fn subscribe(
 mod tests {
     use super::*;
 
-    /// Builds a long HID++ message from a 17-byte payload (`p[0]` = address).
     fn long(sub_id: u8, device_index: u8, p: [u8; 17]) -> HidppMessage {
         let mut d = [0u8; 19];
         d[0] = device_index;
@@ -169,7 +174,7 @@ mod tests {
             p
         });
         let (idx, sub, payload) = decode(&msg);
-        assert_eq!(idx, 0xff);
+        assert_eq!(idx, DeviceIndex::RECEIVER);
         assert_eq!(sub, id::DEVICE_DISCOVERY);
         assert_eq!(payload[0], 0x07);
         assert_eq!(payload[1], 0x00);
@@ -185,7 +190,7 @@ mod tests {
         p[7..13].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef, 0x01, 0x02]);
         p[15] = 0x01; // auth: keyboard-typed bit
         assert_eq!(
-            parse_notification(id::DEVICE_DISCOVERY, 0xff, p),
+            parse_notification(id::DEVICE_DISCOVERY, DeviceIndex::RECEIVER, p),
             Some(Notification::DiscoveryInfo {
                 counter: 5,
                 kind: 0x02,
@@ -204,7 +209,7 @@ mod tests {
         p[3] = 0x03; // length
         p[4..7].copy_from_slice(b"MX3");
         assert_eq!(
-            parse_notification(id::DEVICE_DISCOVERY, 0xff, p),
+            parse_notification(id::DEVICE_DISCOVERY, DeviceIndex::RECEIVER, p),
             Some(Notification::DiscoveryName {
                 counter: 5,
                 name: "MX3".to_string(),
@@ -219,8 +224,10 @@ mod tests {
         p[1] = 0x00; // no error
         p[8] = 0x03; // slot = data[7]
         assert_eq!(
-            parse_notification(id::PAIRING_STATUS, 0xff, p),
-            Some(Notification::PairingSucceeded { slot: 3 })
+            parse_notification(id::PAIRING_STATUS, DeviceIndex::RECEIVER, p),
+            Some(Notification::PairingSucceeded {
+                slot: DeviceIndex::new(3)
+            })
         );
     }
 
@@ -230,7 +237,7 @@ mod tests {
         p[0] = 0x00;
         p[1] = 0x01; // BoltPairingError::DEVICE_TIMEOUT
         assert_eq!(
-            parse_notification(id::PAIRING_STATUS, 0xff, p),
+            parse_notification(id::PAIRING_STATUS, DeviceIndex::RECEIVER, p),
             Some(Notification::PairingError(0x01))
         );
     }
@@ -240,7 +247,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[1..7].copy_from_slice(b"123456");
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::Passkey {
                 digits: "123456".to_string(),
                 value: 123_456,
@@ -253,7 +260,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[1..4].copy_from_slice(b"042");
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::Passkey {
                 digits: "042".to_string(),
                 value: 42,
@@ -266,7 +273,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[1..7].copy_from_slice(b"12x456");
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::MalformedPasskey)
         );
     }
@@ -275,7 +282,7 @@ mod tests {
     fn empty_passkey_is_malformed() {
         let p = [0u8; 17];
         assert_eq!(
-            parse_notification(id::PASSKEY_REQUEST, 0xff, p),
+            parse_notification(id::PASSKEY_REQUEST, DeviceIndex::RECEIVER, p),
             Some(Notification::MalformedPasskey)
         );
     }
@@ -285,7 +292,7 @@ mod tests {
         let mut p = [0u8; 17];
         p[0] = 0x01; // lock open
         assert_eq!(
-            parse_notification(id::UNIFYING_LOCK, 0xff, p),
+            parse_notification(id::UNIFYING_LOCK, DeviceIndex::RECEIVER, p),
             Some(Notification::UnifyingLock {
                 open: true,
                 error: 0,

@@ -84,8 +84,8 @@ in
     ];
     # Cross target for linting the Windows-only code paths locally. `cargo
     # clippy --target` is check-only (no linking), so this needs the target's
-    # rust-std but NOT a mingw cross-linker; the agent's dep tree is pure Rust
-    # plus prebuilt import libs (no `cc`-compiled C), so it lints cleanly. It is
+    # rust-std but NOT a mingw cross-linker. xtask selects the ring-free leaf
+    # crates; Flow makes agent/agent-core require a cross C toolchain. It is
     # a fast proxy for CI's authoritative `clippy (windows)` (msvc); building a
     # runnable .exe would additionally need pkgsCross.mingwW64 and is out of scope.
     # `wasm32-unknown-unknown` is not a shipping target: nothing here is built
@@ -131,8 +131,7 @@ in
         # whole graphics toolchain.
         RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
           --document-private-items --exclude openlogi-ui \
-          --exclude openlogi-desktop --exclude openlogi-overlay \
-          --exclude openlogi-agent
+          --exclude openlogi-desktop --exclude openlogi-overlay
       '';
     };
     "openlogi:ci" = {
@@ -171,9 +170,8 @@ in
     };
     "openlogi:check-windows" = {
       description = "Lint the Windows code paths locally (check-only cross lint).";
-      # The crate list, the `cargo-clippy` vs `cargo clippy` trap, and why this
-      # is not CI's `clippy (windows)` job all live in one place now:
-      # `WINDOWS_LINT_CRATES` in xtask/src/commands/ci/jobs.rs.
+      # `WINDOWS_LINT_CRATES` in xtask/src/commands/ci/jobs/steps.rs owns the crate
+      # list and says why this is not CI's `clippy (windows)` job.
       exec = "cargo run -p xtask -- ci clippy-windows";
     };
     "openlogi:assets" = {

@@ -7,11 +7,7 @@
 //! and the protocol layer refuses a force outside the range the button
 //! reports.
 
-use std::sync::Arc;
-
 use hidpp::{
-    channel::HidppChannel,
-    device::Device,
     feature::CreatableFeature,
     feature::force_sensing_button::{
         ForceButton, ForceButtonCapabilities, ForceButtonError, ForceButtonIndex,
@@ -22,54 +18,45 @@ use hidpp::{
 use openlogi_core::hid::ForceSensingInfo;
 use tracing::debug;
 
-use super::{
-    HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error, open_feature,
-};
+use super::{HidppFeatureErrorKind, HidppOperation, WriteError, classify_hidpp_error};
 use crate::SharedChannel;
 
-/// Read the metadata of the button OpenLogi drives: the first, and on the
-/// MX Master 4 the only one, its Haptic Sense Panel. The probe offers the
-/// press force for this button too.
+/// The first button is, on the MX Master 4, the only one: its Haptic Sense Panel.
 pub(crate) async fn panel_button(
     feature: &ForceSensingButtonFeature,
 ) -> Result<ForceButton, Hidpp20Error> {
     feature.get_button_info(ForceButtonIndex::from(0)).await
 }
 
-/// Whether software may change `button`'s press force.
 pub(crate) fn force_button_is_changeable(button: &ForceButton) -> bool {
     button
         .capabilities()
         .contains(ForceButtonCapabilities::CHANGEABLE)
 }
 
-/// Read the press force and its range on an already-open
-/// [`SharedChannel`].
+/// Read the press force and its range.
 pub async fn get_force_sensing_on(shared: &SharedChannel) -> Result<ForceSensingInfo, WriteError> {
     let operation = HidppOperation::ReadForceSensing;
-    let index = shared.device_index();
-    let feature = open_force_feature(shared.channel(), index).await?;
+    let feature = shared.open_feature::<ForceSensingButtonFeature>().await?;
     let button = read_button(&feature, operation).await?;
     let current = read_current(&button, operation).await?;
     Ok(info(&button, current))
 }
 
-/// Write `force`, clamped into the range the device reports, on an
-/// already-open [`SharedChannel`], and return what the device reports
-/// afterwards.
+/// `force` is clamped into the range the device reports. Returns what the device
+/// reports afterwards.
 ///
 /// A device that does not let software change its force is refused with
-/// [`WriteError::ForceSensingUnchangeable`] and nothing is written. A force
-/// the device already has is not written again. A failed read-back is
-/// returned as an error, so only a force the device confirmed is ever
-/// saved.
+/// [`WriteError::ForceSensingUnchangeable`] and nothing is written. A failed
+/// read-back is returned as an error, so only a force the device confirmed is
+/// ever saved.
 pub async fn set_force_sensing_on(
     shared: &SharedChannel,
     force: u16,
 ) -> Result<ForceSensingInfo, WriteError> {
     let operation = HidppOperation::WriteForceSensing;
     let index = shared.device_index();
-    let feature = open_force_feature(shared.channel(), index).await?;
+    let feature = shared.open_feature::<ForceSensingButtonFeature>().await?;
     let button = read_button(&feature, operation).await?;
     if !force_button_is_changeable(&button) {
         return Err(WriteError::ForceSensingUnchangeable);
@@ -79,7 +66,7 @@ pub async fn set_force_sensing_on(
     let force = before.clamp(requested);
     if force != requested {
         debug!(
-            index,
+            index = index.get(),
             requested,
             clamped = force,
             min = before.min,
@@ -88,7 +75,7 @@ pub async fn set_force_sensing_on(
         );
     }
     if before.current == force {
-        debug!(index, force, "press force already set");
+        debug!(index = index.get(), force, "press force already set");
         return Ok(before);
     }
     button
@@ -114,21 +101,11 @@ pub async fn set_force_sensing_on(
             actual,
         });
     }
-    debug!(index, force, "press force written");
+    debug!(index = index.get(), force, "press force written");
     Ok(ForceSensingInfo {
         current: actual,
         ..before
     })
-}
-
-async fn open_force_feature(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<Arc<ForceSensingButtonFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<ForceSensingButtonFeature>(&mut device).await
 }
 
 async fn read_button(
@@ -148,7 +125,6 @@ async fn read_current(button: &ForceButton, operation: HidppOperation) -> Result
         .map_err(|error| classify_hidpp_error(error, operation, ForceSensingButtonFeature::ID))
 }
 
-/// The IPC snapshot of `button`'s metadata with `current`, its force now.
 fn info(button: &ForceButton, current: u16) -> ForceSensingInfo {
     let range = button.range();
     ForceSensingInfo {

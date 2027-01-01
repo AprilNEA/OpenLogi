@@ -1,8 +1,4 @@
-//! Implements the `DisableKeysByUsage` feature (ID `0x4522`) that disables or
-//! enables arbitrary keyboard keys by HID usage.
-//!
-//! Unlike [`DisableKeys`](super::disable_keys) (`0x4521`), which toggles a fixed
-//! set of lock keys, this feature operates on any 8-bit keyboard HID usage.
+//! Implements the `DisableKeysByUsage` feature (ID `0x4522`).
 
 use openlogi_hidpp_derive::Feature;
 
@@ -11,14 +7,12 @@ use crate::{
     protocol::v20::{ErrorType, Hidpp20Error},
 };
 
-/// Number of usage bytes carried by one long-report request.
 const USAGES_PER_PACKET: usize = 16;
 
 /// Implements the `DisableKeysByUsage` / `0x4522` feature.
 #[derive(Clone, Feature)]
 #[creatable(id = 0x4522, version = 0)]
 pub struct DisableKeysByUsageFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -28,12 +22,10 @@ impl DisableKeysByUsageFeature {
         Ok(self.endpoint.call(0, [0; 3]).await?.extend_payload()[0])
     }
 
-    /// Disables the given 8-bit keyboard HID `usages`.
-    ///
-    /// Disabling is **cumulative**: these usages are added to the disabled set
-    /// rather than replacing it. A usage of `0` is the list terminator and cannot
-    /// itself be disabled. More usages than fit in one request are sent over
-    /// several requests, which the device still accumulates.
+    /// Disabling is **cumulative**: these 8-bit keyboard HID usages are added to
+    /// the disabled set rather than replacing it. A usage of `0` is the list
+    /// terminator and cannot itself be disabled. More usages than fit in one
+    /// request are sent over several requests, which the device still accumulates.
     pub async fn disable_keys(&self, usages: &[u8]) -> Result<(), Hidpp20Error> {
         validate_usages(usages)?;
         for packet in usage_packets(usages) {
@@ -42,11 +34,8 @@ impl DisableKeysByUsageFeature {
         Ok(())
     }
 
-    /// Enables (removes from the disabled set) the given 8-bit keyboard HID
-    /// `usages`.
-    ///
-    /// Enabling a usage that is not disabled is a no-op. A usage of `0`
-    /// terminates the list.
+    /// Enabling a usage that is not disabled is a no-op. A usage of `0` is the
+    /// list terminator, so a list that contains it is rejected.
     pub async fn enable_keys(&self, usages: &[u8]) -> Result<(), Hidpp20Error> {
         validate_usages(usages)?;
         for packet in usage_packets(usages) {
@@ -69,9 +58,6 @@ fn validate_usages(usages: &[u8]) -> Result<(), Hidpp20Error> {
     Ok(())
 }
 
-/// Splits `usages` into long-report packets of up to [`USAGES_PER_PACKET`]
-/// bytes.
-///
 /// A packet shorter than the full width is zero-padded, which doubles as the
 /// `0x00` end-of-list terminator; a packet filling every byte carries no
 /// terminator, as the device treats a full packet as exactly that many usages.
@@ -103,7 +89,6 @@ mod tests {
         let packets = usage_packets(&[0x39, 0x3a, 0x3b]);
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0][..3], [0x39, 0x3a, 0x3b]);
-        // The remaining bytes are the 0x00 terminator / padding.
         assert!(packets[0][3..].iter().all(|&b| b == 0));
     }
 

@@ -23,8 +23,7 @@ pub struct HidOnlyProduct {
     pub name: String,
 }
 
-/// Enumerate the Logitech products the host lists while it exposes no HID++
-/// node at all.
+/// List Logitech products while the host exposes no HID++ node at all.
 ///
 /// Products a standalone driver claims (Litra, G600, gaming headsets) are not
 /// listed: they need no HID++ node.
@@ -41,9 +40,6 @@ pub async fn enumerate_hid_only(
     Ok(hid_only_products(&all, &hidpp))
 }
 
-/// The Logitech products in `all`, one entry per product id in the order the
-/// host lists them, when `hidpp` is empty.
-///
 /// The verdict is host-wide, not per product. On Linux, `hid-logitech-dj`
 /// publishes a child node for each paired device. That node carries the
 /// receiver's HID++ collection but is reached through the receiver, so
@@ -55,18 +51,18 @@ fn hid_only_products(all: &[NodeInfo], hidpp: &[NodeInfo]) -> Vec<HidOnlyProduct
     }
     let logitech = || {
         all.iter()
-            .filter(|node| node.vendor_id == LOGITECH_VENDOR_ID)
+            .filter(|node| node.usb.vendor == LOGITECH_VENDOR_ID)
     };
     let claimed: HashSet<u16> = logitech()
         .filter(|node| standalone_device(node).is_some())
-        .map(|node| node.product_id)
+        .map(|node| node.usb.product)
         .collect();
     let mut seen = HashSet::new();
     logitech()
-        .filter(|node| !claimed.contains(&node.product_id))
-        .filter(|node| seen.insert(node.product_id))
+        .filter(|node| !claimed.contains(&node.usb.product))
+        .filter(|node| seen.insert(node.usb.product))
         .map(|node| HidOnlyProduct {
-            product_id: node.product_id,
+            product_id: node.usb.product,
             name: node.name.clone(),
         })
         .collect()
@@ -74,16 +70,19 @@ fn hid_only_products(all: &[NodeInfo], hidpp: &[NodeInfo]) -> Vec<HidOnlyProduct
 
 #[cfg(test)]
 mod tests {
+    use openlogi_device_registry::{HidUsage, UsbId};
+
     use super::{HidOnlyProduct, hid_only_products};
     use crate::backend::{NodeId, NodeInfo};
 
-    fn node(vendor_id: u16, product_id: u16, usage: (u16, u16), name: &str) -> NodeInfo {
+    fn node(usb: UsbId, usage: HidUsage, name: &str) -> NodeInfo {
         NodeInfo {
-            id: NodeId::from(format!("{vendor_id:04x}:{product_id:04x}:{:04x}", usage.0)),
-            vendor_id,
-            product_id,
-            usage_page: usage.0,
-            usage_id: usage.1,
+            id: NodeId::from(format!(
+                "{:04x}:{:04x}:{:04x}",
+                usb.vendor, usb.product, usage.page
+            )),
+            usb,
+            usage,
             name: name.into(),
             manufacturer: Some("Logitech".into()),
             serial_number: None,
@@ -95,13 +94,25 @@ mod tests {
     /// collections disabled (`CM_PROB_DISABLED`) and therefore absent.
     fn g502_without_vendor_collections() -> Vec<NodeInfo> {
         [
-            (0x000c, 0x0001),
-            (0x0001, 0x0080),
-            (0x0001, 0x0006),
-            (0x0001, 0x0002),
+            HidUsage {
+                page: 0x000c,
+                id: 0x0001,
+            },
+            HidUsage {
+                page: 0x0001,
+                id: 0x0080,
+            },
+            HidUsage {
+                page: 0x0001,
+                id: 0x0006,
+            },
+            HidUsage {
+                page: 0x0001,
+                id: 0x0002,
+            },
         ]
         .into_iter()
-        .map(|usage| node(0x046d, 0xc08b, usage, "G502 HERO Gaming Mouse"))
+        .map(|usage| node(UsbId::logitech(0xc08b), usage, "G502 HERO Gaming Mouse"))
         .collect()
     }
 
@@ -119,8 +130,22 @@ mod tests {
 
     #[test]
     fn any_hidpp_node_on_the_host_lists_nothing() {
-        let receiver = node(0x046d, 0xc52b, (0xff00, 0x0002), "USB Receiver");
-        let paired_child = node(0x046d, 0x4082, (0x0001, 0x0002), "MX Master 3S");
+        let receiver = node(
+            UsbId::logitech(0xc52b),
+            HidUsage {
+                page: 0xff00,
+                id: 0x0002,
+            },
+            "USB Receiver",
+        );
+        let paired_child = node(
+            UsbId::logitech(0x4082),
+            HidUsage {
+                page: 0x0001,
+                id: 0x0002,
+            },
+            "MX Master 3S",
+        );
         let all = vec![receiver.clone(), paired_child];
         assert_eq!(hid_only_products(&all, &[receiver]), Vec::new());
     }
@@ -128,7 +153,20 @@ mod tests {
     #[test]
     fn other_vendors_are_ignored() {
         let mut all = g502_without_vendor_collections();
-        all.insert(0, node(0x3434, 0x02a1, (0x0001, 0x0002), "Keychron mouse"));
+        all.insert(
+            0,
+            node(
+                UsbId {
+                    vendor: 0x3434,
+                    product: 0x02a1,
+                },
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0002,
+                },
+                "Keychron mouse",
+            ),
+        );
         let products = hid_only_products(&all, &[]);
         assert_eq!(products.len(), 1);
         assert_eq!(products[0].product_id, 0xc08b);
@@ -138,15 +176,19 @@ mod tests {
     fn a_product_a_standalone_driver_claims_is_not_listed() {
         let all = vec![
             node(
-                0x046d,
-                0xc24a,
-                (0x0001, 0x0002),
+                UsbId::logitech(0xc24a),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0002,
+                },
                 "Logitech Gaming Mouse G600",
             ),
             node(
-                0x046d,
-                0xc24a,
-                (0xff80, 0x0080),
+                UsbId::logitech(0xc24a),
+                HidUsage {
+                    page: 0xff80,
+                    id: 0x0080,
+                },
                 "Logitech Gaming Mouse G600",
             ),
         ];
@@ -157,15 +199,19 @@ mod tests {
     fn a_standalone_product_without_its_claimed_collection_is_listed() {
         let all = vec![
             node(
-                0x046d,
-                0xc24a,
-                (0x0001, 0x0002),
+                UsbId::logitech(0xc24a),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0002,
+                },
                 "Logitech Gaming Mouse G600",
             ),
             node(
-                0x046d,
-                0xc24a,
-                (0x0001, 0x0006),
+                UsbId::logitech(0xc24a),
+                HidUsage {
+                    page: 0x0001,
+                    id: 0x0006,
+                },
                 "Logitech Gaming Mouse G600",
             ),
         ];
@@ -178,9 +224,23 @@ mod tests {
 
     #[test]
     fn products_keep_the_order_the_host_lists_them() {
-        let mut all = vec![node(0x046d, 0xc24d, (0x0001, 0x0006), "Gaming Keyboard")];
+        let mut all = vec![node(
+            UsbId::logitech(0xc24d),
+            HidUsage {
+                page: 0x0001,
+                id: 0x0006,
+            },
+            "Gaming Keyboard",
+        )];
         all.extend(g502_without_vendor_collections());
-        all.push(node(0x046d, 0xc24d, (0x000c, 0x0001), "Gaming Keyboard"));
+        all.push(node(
+            UsbId::logitech(0xc24d),
+            HidUsage {
+                page: 0x000c,
+                id: 0x0001,
+            },
+            "Gaming Keyboard",
+        ));
         let ids: Vec<u16> = hid_only_products(&all, &[])
             .into_iter()
             .map(|product| product.product_id)

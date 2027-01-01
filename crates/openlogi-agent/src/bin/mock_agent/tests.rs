@@ -46,8 +46,8 @@ fn test_state_with_unavailable_reads() -> State {
         .expect("unavailable settings should preserve capability consistency")
 }
 
-/// Give the mouse slot (`settings[0]`) the backlight capability, so a profile
-/// that offers it a backlight setting stays consistent with its inventory.
+/// Keeps a profile that offers the mouse slot (`settings[0]`) a backlight
+/// setting consistent with its inventory.
 fn advertise_mouse_backlight(profile: &mut DeviceProfile) {
     let capabilities = profile
         .inventories
@@ -61,14 +61,14 @@ fn advertise_mouse_backlight(profile: &mut DeviceProfile) {
 
 fn mouse_route() -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: MOUSE_SLOT,
     }
 }
 
 fn keyboard_route() -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: KEYBOARD_SLOT,
     }
 }
@@ -215,7 +215,7 @@ async fn profile_backed_wheel_and_backlight_reads_return_exact_values() {
         enabled: true,
         mode: openlogi_hid::BacklightMode::PermanentManual,
         status: openlogi_hid::BacklightStatus::PermanentManual,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: true,
         duration: Some(
@@ -244,7 +244,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
         enabled: true,
         mode: openlogi_hid::BacklightMode::PermanentManual,
         status: openlogi_hid::BacklightStatus::PermanentManual,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: true,
         duration: None,
@@ -268,12 +268,13 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
             .set_backlight(
                 tarpc::context::current(),
                 mouse_route(),
-                BacklightChange::Level(5),
+                BacklightChange::Level(5.into()),
             )
             .await,
         Err(WriteError::BacklightChangeUnsupported {
-            change: BacklightChange::Level(5)
+            change: BacklightChange::Level(level)
         })
+        if level.into_inner() == 5
     ));
     assert_eq!(
         agent
@@ -286,7 +287,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
     );
 
     let keyboard = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: KEYBOARD_SLOT,
     };
     assert!(matches!(
@@ -307,7 +308,7 @@ async fn backlight_changes_are_kept_and_unoffered_ones_refused() {
 async fn wheel_and_backlight_reads_preserve_route_and_support_errors() {
     let agent = MockAgent::new(test_state());
     let keyboard = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: KEYBOARD_SLOT,
     };
     assert!(matches!(
@@ -330,7 +331,7 @@ async fn wheel_and_backlight_reads_preserve_route_and_support_errors() {
     ));
 
     let offline = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: OFFLINE_SLOT,
     };
     assert!(matches!(
@@ -440,7 +441,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
         .set_lighting(
             tarpc::context::current(),
             DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot: KEYBOARD_SLOT,
             },
             Lighting::default(),
@@ -496,7 +497,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
         .read_dpi(
             tarpc::context::current(),
             DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot: KEYBOARD_SLOT,
             },
         )
@@ -513,7 +514,7 @@ async fn profile_backed_support_and_route_errors_remain_typed() {
         .read_dpi(
             tarpc::context::current(),
             DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot: OFFLINE_SLOT,
             },
         )
@@ -618,7 +619,14 @@ fn unpairing_drops_the_slot_from_the_rendered_inventory() {
         state
             .render_inventory()
             .iter()
-            .filter(|inventory| inventory.receiver.unique_id.as_deref() == Some(RECEIVER_UID))
+            .filter(|inventory| {
+                inventory
+                    .receiver
+                    .unique_id
+                    .as_ref()
+                    .map(ReceiverUid::as_str)
+                    == Some(RECEIVER_UID)
+            })
             .flat_map(|inventory| inventory.paired.iter().map(|device| device.slot))
             .collect()
     };
@@ -641,8 +649,6 @@ mod corpus;
 #[path = "tests/flow_pairing.rs"]
 mod flow_pairing;
 
-/// The built-in profile, with the mouse slot offering `hosts` as its
-/// Easy-Switch channels.
 fn test_state_with_easy_switch(hosts: openlogi_core::hid::EasySwitchHosts) -> State {
     let mut profile = built_in_profile().expect("built-in profile should construct");
     profile
@@ -663,7 +669,7 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
     use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection};
 
     let slot = |index, name: Option<&str>| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -671,7 +677,7 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
         os: None,
     };
     let hosts = EasySwitchHosts {
-        current: Some(0),
+        current: HostSlot::new(0),
         slots: vec![slot(0, Some("Desk")), slot(1, None)],
         can_rename: true,
     };
@@ -690,14 +696,20 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
         .rename_easy_switch_host(
             tarpc::context::current(),
             mouse_route(),
-            0,
+            HostSlot::new(0).unwrap(),
             " Studio ".into(),
         )
         .await
         .expect("a paired channel takes a name that fits");
     assert_eq!(renamed.slots[0].name.as_deref(), Some("Studio"));
     for (index, name, error) in [
-        (1, "Laptop", WriteError::HostSlotEmpty { slot: 1 }),
+        (
+            1,
+            "Laptop",
+            WriteError::HostSlotEmpty {
+                slot: HostSlot::new(1).unwrap(),
+            },
+        ),
         (
             0,
             "Workstation",
@@ -710,7 +722,7 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
                 .rename_easy_switch_host(
                     tarpc::context::current(),
                     mouse_route(),
-                    index,
+                    HostSlot::new(index).unwrap(),
                     name.into()
                 )
                 .await,
@@ -733,7 +745,12 @@ async fn easy_switch_names_are_kept_and_rejected_renames_change_nothing() {
     };
     assert_eq!(
         agent
-            .rename_easy_switch_host(tarpc::context::current(), direct_mouse, 0, "Desk".into())
+            .rename_easy_switch_host(
+                tarpc::context::current(),
+                direct_mouse,
+                HostSlot::new(0).unwrap(),
+                "Desk".into()
+            )
             .await,
         Err(WriteError::FeatureUnsupported {
             feature_hex: 0x1815
@@ -1037,4 +1054,55 @@ async fn disable_keys_write_mismatch_is_retained_and_reported() {
             .bits(),
         0xa0
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn microphone_indicator_wakes_when_settings_reload() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOW_TEXT: AtomicBool = AtomicBool::new(true);
+    fn settings() -> AppSettings {
+        AppSettings {
+            microphone_mute_indicator: true,
+            microphone_indicator_show_text: SHOW_TEXT.load(Ordering::SeqCst),
+            ..AppSettings::default()
+        }
+    }
+    SHOW_TEXT.store(true, Ordering::SeqCst);
+    let mut agent = MockAgent::new(test_state());
+    agent.settings = settings;
+    let previous = agent.microphone_indicator_state();
+    let pending = agent
+        .clone()
+        .microphone_indicator(tarpc::context::current(), previous);
+    tokio::pin!(pending);
+    assert!(
+        futures::poll!(pending.as_mut()).is_pending(),
+        "unchanged settings wait"
+    );
+    SHOW_TEXT.store(false, Ordering::SeqCst);
+    agent
+        .clone()
+        .reload_saved_config_with_verdict(
+            tarpc::context::current(),
+            SavedConfig {
+                revision: openlogi_core::config::ConfigRevision::default(),
+                chosen: Vec::new(),
+            },
+        )
+        .await
+        .expect("GUI settings reload");
+    let observed = tokio::time::timeout(Duration::from_millis(10), pending)
+        .await
+        .expect("settings reload must wake the indicator without waiting for the audio timeout");
+    assert!(!observed.appearance.show_text);
+
+    // A save may land between two requests, before the next subscription exists.
+    SHOW_TEXT.store(true, Ordering::SeqCst);
+    let latest = tokio::time::timeout(
+        Duration::from_millis(10),
+        agent.microphone_indicator(tarpc::context::current(), observed),
+    )
+    .await
+    .expect("a presentation change already made must return immediately");
+    assert!(latest.appearance.show_text);
 }

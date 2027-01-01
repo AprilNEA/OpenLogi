@@ -29,6 +29,7 @@
 )]
 
 use std::collections::BTreeMap;
+
 use std::fmt::Write;
 
 use bincode::Options;
@@ -38,26 +39,27 @@ use openlogi_core::binding::{
     GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, ScrollResolution,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, ReceiverUid,
+    StandaloneDevice, UnitId,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
     DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
+    HidppOperation, HostConnection, HostOsInfo, HostOsKind, HostSlot, LightCommand, OnboardMode,
     OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
     ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
 };
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, AgentRequest,
-    AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight, ClientKind,
-    ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
+    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
+    AgentRequest, AgentResponse, AgentSnapshot, AgentStatus, BacklightObservation, ChosenLight,
+    ClientKind, ConfigReloadError, FlowEdgeOff, FlowIdentity, FlowLinkState, FlowPairTarget,
     FlowPairingCommandError, FlowPairingFailure, FlowPairingPeer, FlowPairingPhase, FlowPeerStatus,
     FlowPlatform, FlowStatus, ForegroundApps, FoundDevice, Identity, InventoryHealth,
     LockKeyChange, LockKeyObservation, MonitorEvent, Notice, NoticeKind, NoticeObservation,
@@ -67,8 +69,8 @@ use openlogi_ipc::{
 };
 use succession::{Compat, Run};
 
-/// Serialize exactly as the transport does (`tokio_serde::formats::Bincode`
-/// with its default `O = bincode::DefaultOptions`).
+/// Exactly as the transport does (`tokio_serde::formats::Bincode` with its
+/// default `O = bincode::DefaultOptions`).
 fn wire_bytes<T: serde::Serialize>(value: &T) -> String {
     let bytes = bincode::DefaultOptions::new()
         .serialize(value)
@@ -119,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 49);
 }
 
 #[test]
@@ -190,19 +192,24 @@ fn request_variant_order() {
     assert_wire(&AgentRequest::NextActionRing {}, "12");
     assert_wire(
         &AgentRequest::ActionRingHover {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slot: ActionRingSlot::TopRight,
         },
         "132a01",
     );
     assert_wire(
         &AgentRequest::ActionRingActivate {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slot: ActionRingSlot::TopRight,
         },
         "142a01",
     );
-    assert_wire(&AgentRequest::ActionRingCancel { session_id: 42 }, "152a");
+    assert_wire(
+        &AgentRequest::ActionRingCancel {
+            session_id: ActionRingSessionId::new(42),
+        },
+        "152a",
+    );
     assert_wire(&AgentRequest::Identity {}, "16");
     assert_wire(&AgentRequest::Observe { since: 7 }, "1707");
     assert_wire(&AgentRequest::ObserveActionRing { since: 7 }, "1807");
@@ -299,7 +306,7 @@ fn semantic_read_requests() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            change: BacklightChange::Level(5),
+            change: BacklightChange::Level(5.into()),
         },
         "2100084630304443414645010205",
     );
@@ -318,16 +325,14 @@ fn semantic_read_requests() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             name: "Desk".into(),
         },
         "23000846303044434146450101044465736b",
     );
 }
 
-/// After a save, the GUI names the revision of the file it wrote, as the 32
-/// bytes of its digest, and the controls of lights the user set without a
-/// write to the light.
+/// The revision crosses the wire as the 32 bytes of its digest.
 #[test]
 fn reload_saved_config() {
     assert_wire(
@@ -335,7 +340,7 @@ fn reload_saved_config() {
             saved: SavedConfig {
                 revision: ConfigRevision::of(""),
                 chosen: vec![ChosenLight {
-                    device: "serial:ABC123".into(),
+                    device: ConfigKey::legacy_model("serial:ABC123"),
                     power: false,
                     brightness: true,
                     temperature: true,
@@ -360,7 +365,7 @@ fn reload_saved_config() {
             saved: SavedConfig {
                 revision: ConfigRevision::of(""),
                 chosen: vec![ChosenLight {
-                    device: "serial:ABC123".into(),
+                    device: ConfigKey::legacy_model("serial:ABC123"),
                     power: false,
                     brightness: true,
                     temperature: true,
@@ -406,15 +411,11 @@ fn sidetone_calls() {
     assert_wire(&AgentResponse::SetSidetone(Ok(level)), "320028");
 }
 
-/// The overlay long-polls the backlight indicator by generation, like
-/// the other observe calls.
 #[test]
 fn observe_backlight() {
     assert_wire(&AgentRequest::ObserveBacklight { since: 7 }, "2507");
 }
 
-/// The overlay long-polls the notices by generation; a low-battery notice
-/// carries the device's name and kind and the reading that made it low.
 #[test]
 fn notices() {
     assert_wire(&AgentRequest::ObserveNotices { since: 5 }, "2605");
@@ -447,8 +448,6 @@ fn notices() {
     );
 }
 
-/// The overlay long-polls the lock-key indicator by generation; it carries
-/// the key that changed, whether it is now on, and the configured locale.
 #[test]
 fn lock_keys() {
     assert_wire(&AgentRequest::ObserveLockKeys { since: 4 }, "2704");
@@ -484,10 +483,20 @@ fn switch_host() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            host: 2,
+            host: HostSlot::new(2).unwrap(),
         },
         "30000846303044434146450102",
     );
+}
+
+#[test]
+fn host_slots_preserve_valid_bytes_and_reject_the_current_host_sentinel() {
+    for (index, bytes) in [(0, "00"), (2, "02"), (254, "fe")] {
+        assert_wire(&HostSlot::new(index).unwrap(), bytes);
+    }
+    bincode::DefaultOptions::new()
+        .deserialize::<HostSlot>(&[255])
+        .expect_err("the current-host sentinel cannot cross an explicit-slot boundary");
 }
 
 /// A chord crosses the wire as its modifier bits and the key's HID usage.
@@ -498,6 +507,19 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("Super+L"), "100f");
     assert_wire(&combo("Insert"), "0049");
     assert_wire(&combo("PrintScreen"), "0046");
+}
+
+#[test]
+fn key_triggers_keep_their_text_encoding_and_map_order() {
+    use openlogi_core::config::KeyTrigger;
+
+    let trigger: KeyTrigger = "shift+command+f17".parse().unwrap();
+    assert_wire(&trigger, "1173686966742b636f6d6d616e642b663137");
+    let bindings: BTreeMap<KeyTrigger, bool> = BTreeMap::from([
+        ("f1".parse().unwrap(), true),
+        ("f17".parse().unwrap(), false),
+    ]);
+    assert_wire(&bindings, "02036631370002663101");
 }
 
 /// A bare-modifier hold crosses the wire as its variant index and one byte of
@@ -518,6 +540,12 @@ fn easy_switch_channel_actions() {
     assert_wire(&Action::EasySwitchChannel1, "3e");
     assert_wire(&Action::EasySwitchChannel2, "3f");
     assert_wire(&Action::EasySwitchChannel3, "40");
+}
+
+/// The microphone action follows the existing action variants on the wire.
+#[test]
+fn microphone_mute_action() {
+    assert_wire(&openlogi_core::binding::Action::MuteMicrophone, "41");
 }
 
 /// The Easy-Switch channel icons are unit variants appended after `Ban`, so
@@ -543,7 +571,7 @@ fn agent_identity_is_two_plain_integers() {
 fn action_ring_types() {
     assert_wire(
         &ActionRingInvocation {
-            session_id: 42,
+            session_id: ActionRingSessionId::new(42),
             slots: BTreeMap::from([(
                 ActionRingSlot::Top,
                 ActionRingPresentation {
@@ -582,7 +610,7 @@ fn action_ring_types() {
     assert_wire(
         &BacklightObservation {
             generation: 7,
-            current_level: 3,
+            current_level: 3.into(),
             levels: 8,
             visible: true,
         },
@@ -591,7 +619,12 @@ fn action_ring_types() {
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
     // Appended after the Flow pairing methods.
-    assert_wire(&AgentRequest::ActionRingUnhover { session_id: 7 }, "3907");
+    assert_wire(
+        &AgentRequest::ActionRingUnhover {
+            session_id: ActionRingSessionId::new(7),
+        },
+        "3907",
+    );
     assert_wire(&HidppOperation::WriteFnLock, "0c");
     assert_wire(&HidppOperation::PlayHaptic, "0e");
     assert_wire(&HidppOperation::ReadFnLock, "0f");
@@ -730,8 +763,8 @@ fn agent_snapshot() {
     );
 }
 
-/// Flow state rides the snapshot. The key travels as its canonical
-/// `ed25519:<hex>` text, so a corrupt key fails to decode.
+/// The key travels as its canonical `ed25519:<hex>` text, so a corrupt key
+/// fails to decode.
 #[test]
 fn flow_status() {
     assert_wire(&FlowLinkState::Connected, "00");
@@ -868,8 +901,6 @@ fn flow_pairing() {
     );
 }
 
-/// The foreground application rides the snapshot, so both halves are pinned:
-/// the `None`/empty resting shape and a populated one.
 #[test]
 fn foreground_apps() {
     assert_wire(&ForegroundApps::default(), "0000");
@@ -910,6 +941,10 @@ fn pairing_phases() {
 
 #[test]
 fn device_inventory() {
+    assert_wire(&UnitId::UNKNOWN, "00000000");
+    assert_wire(&UnitId::new([0, 0x80, 1, 0xff]), "008001ff");
+    assert_wire(&ReceiverUid::from(""), "00");
+    assert_wire(&ReceiverUid::from("00aF"), "0430306146");
     // `Light` was appended after `Unknown`; preserve every existing kind's
     // bincode discriminant.
     assert_wire(&DeviceKind::Light, "0d");
@@ -943,7 +978,7 @@ fn device_inventory() {
             model_info: Some(DeviceModelInfo {
                 entity_count: 3,
                 serial_number: Some("2140LZ".into()),
-                unit_id: [0x01, 0x02, 0x03, 0x04],
+                unit_id: [0x01, 0x02, 0x03, 0x04].into(),
                 transports: DeviceTransports {
                     usb: false,
                     equad: true,
@@ -979,6 +1014,7 @@ fn device_inventory() {
                 m_keys: false,
                 macro_record: false,
                 change_host: false,
+                drag_hold: false,
             }),
             settings_revision: 7,
             hidpp10: false,
@@ -986,7 +1022,7 @@ fn device_inventory() {
     }];
     assert_wire(
         &inventory,
-        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b01010100000101010101000101010101010100000001000000000700",
+        "010d426f6c74205265636569766572fb6d04fb48c501084630304443414645010101094d58204d535452335301fb34b00001010150020001030106323134304c5a0102030400010100fb34b0fb8240000b0101010000010101010100010101010101010000000100000000000700",
     );
 }
 
@@ -1140,13 +1176,12 @@ fn device_settings_payloads() {
     let smartshift: Result<SmartShiftStatus, WriteError> = Ok(representative_smartshift_status());
     assert_wire(&smartshift, "0001103c");
 
-    // `Rgb` serializes as the same hex string the field used to hold raw, so
-    // the pinned bytes are identical to the pre-newtype encoding.
+    // `Rgb` serializes as a hex string, not as three bytes.
     assert_wire(
         &Lighting {
             enabled: true,
             color: "8000ff".parse().expect("valid hex"),
-            brightness: 80,
+            brightness: openlogi_core::hid::Percent::clamped(80),
         },
         "010638303030666650",
     );
@@ -1182,7 +1217,7 @@ fn semantic_read_payloads() {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 4,
+        current_level: 4.into(),
         nb_levels: 8,
         power_save: true,
         duration: BacklightDuration::try_from(30).ok(),
@@ -1190,9 +1225,8 @@ fn semantic_read_payloads() {
             | BacklightControls::LEVEL
             | BacklightControls::DURATION,
     });
-    // v36 appends `power_save` and `controls`; the timer's `duration` and
-    // `duration` ride v41 as the controls bit set (30 seconds) — the
-    // validated timer now serializes as an `Option` tag plus its seconds.
+    // `controls` is one bit set, and the validated timer an `Option` tag plus
+    // its seconds (30).
     assert_wire(&backlight, "000101020408010b011e");
 
     let fn_lock: Result<FnLockState, WriteError> = Ok(FnLockState {
@@ -1208,8 +1242,6 @@ fn semantic_read_payloads() {
     assert_wire(&legacy, "000100");
 }
 
-/// A light the agent reads over HID++, with a brightness limit and settings
-/// changed on the light.
 #[test]
 fn observed_light() {
     let brightness =
@@ -1237,7 +1269,7 @@ fn observed_light() {
         },
         changed_on_light: ChangedOnLight {
             enabled: None,
-            brightness_percent: Some(57),
+            brightness_percent: Some(openlogi_core::hid::Percent::clamped(57)),
             temperature_kelvin: Some(4000),
         },
     };
@@ -1272,7 +1304,7 @@ fn standalone_light_dtos_commands_and_errors() {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -1295,7 +1327,13 @@ fn standalone_light_dtos_commands_and_errors() {
     assert_wire(&brightness, "14fa0101");
     assert_wire(&temperature, "fb8c0afb64196402");
     assert_wire(&LightCommand::Power(true), "0001");
-    assert_wire(&LightCommand::BrightnessPercent(65), "0141");
+    assert_wire(
+        &LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(65)),
+        "0141",
+    );
+    bincode::DefaultOptions::new()
+        .deserialize::<LightCommand>(&[1, 101])
+        .expect_err("out-of-range brightness must fail before reaching the driver");
     assert_wire(&LightCommand::TemperatureKelvin(4600), "02fbf811");
     assert_wire(&LightCommand::BrightnessNative(136), "0388");
     assert_wire(
@@ -1336,10 +1374,10 @@ fn standalone_light_dtos_commands_and_errors() {
 fn easy_switch_hosts_and_errors() {
     assert_wire(
         &EasySwitchHosts {
-            current: Some(1),
+            current: HostSlot::new(1),
             slots: vec![
                 EasySwitchSlot {
-                    index: 0,
+                    index: HostSlot::new(0).unwrap(),
                     paired: true,
                     connection: HostConnection::Bluetooth,
                     name: Some("Desk".into()),
@@ -1352,7 +1390,7 @@ fn easy_switch_hosts_and_errors() {
                     }),
                 },
                 EasySwitchSlot {
-                    index: 1,
+                    index: HostSlot::new(1).unwrap(),
                     paired: false,
                     connection: HostConnection::Unknown,
                     name: None,
@@ -1369,7 +1407,12 @@ fn easy_switch_hosts_and_errors() {
     assert_wire(&HidppOperation::WriteLed, "17");
     assert_wire(&HidppOperation::ChangeHost, "1e");
     assert_wire(&WriteError::HostRenameUnsupported, "16");
-    assert_wire(&WriteError::HostSlotEmpty { slot: 2 }, "1702");
+    assert_wire(
+        &WriteError::HostSlotEmpty {
+            slot: HostSlot::new(2).unwrap(),
+        },
+        "1702",
+    );
     assert_wire(&WriteError::HostNameRejected { max_len: 24 }, "1818");
     assert_wire(
         &WriteError::HostNameNotApplied {
@@ -1380,7 +1423,7 @@ fn easy_switch_hosts_and_errors() {
     );
     assert_wire(
         &WriteError::HostOutOfRange {
-            slot: 3,
+            slot: HostSlot::new(3).unwrap(),
             host_count: 2,
         },
         "1f0302",
@@ -1391,7 +1434,8 @@ fn easy_switch_hosts_and_errors() {
 fn backlight_changes_and_errors() {
     assert_wire(&BacklightChange::Enabled(true), "0001");
     assert_wire(&BacklightChange::Automatic(false), "0100");
-    assert_wire(&BacklightChange::Level(3), "0203");
+    assert_wire(&BacklightChange::Level(3.into()), "0203");
+    assert_wire(&BacklightChange::Level(255.into()), "02ff");
     assert_wire(&BacklightChange::PowerSave(true), "0301");
     // Variant 4, then the seconds as a varint. 15 fits one byte; the
     // validated timer serializes transparently as its seconds.
@@ -1401,7 +1445,7 @@ fn backlight_changes_and_errors() {
     );
     assert_wire(
         &WriteError::BacklightChangeUnsupported {
-            change: BacklightChange::Level(8),
+            change: BacklightChange::Level(8.into()),
         },
         "130208",
     );
@@ -1457,8 +1501,16 @@ fn pointer_speed_and_precision_mode() {
     assert_wire(&Action::TogglePrecisionMode, "36");
 }
 
-/// The press force of a force-sensing button (the MX Master 4's Haptic Sense
-/// Panel): raw device values as varints, all of them past one byte.
+#[test]
+fn extra_mouse_button_actions() {
+    use openlogi_core::binding::Action;
+    assert_wire(&Action::MouseButton6, "42");
+    assert_wire(&Action::MouseButton7, "43");
+    assert_wire(&Action::MouseButton8, "44");
+    assert_wire(&Action::MouseButton9, "45");
+}
+
+/// Raw device values as varints, all of them past one byte.
 #[test]
 fn force_sensing_dtos_and_errors() {
     let route = DeviceRoute::Bolt {
@@ -1517,5 +1569,37 @@ fn disable_keys_requests_are_appended() {
             desired: DisableKeysMask::CAPS_LOCK,
         },
         "2d000846303044434146450101",
+    );
+}
+
+/// The indicator query is appended to the service and carries the last state.
+#[test]
+fn microphone_indicator_request_and_response() {
+    assert_wire(
+        &AgentRequest::MicrophoneIndicator {
+            previous: openlogi_ipc::MicrophoneIndicatorObservation {
+                state: openlogi_ipc::MicrophoneMuteState::Muted,
+                ..Default::default()
+            },
+        },
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            ..Default::default()
+        }),
+        "3a02000102",
+    );
+    assert_wire(
+        &AgentResponse::MicrophoneIndicator(openlogi_ipc::MicrophoneIndicatorObservation {
+            state: openlogi_ipc::MicrophoneMuteState::Muted,
+            appearance: openlogi_core::config::MicrophoneIndicatorAppearance {
+                show_text: false,
+                position: openlogi_core::config::MicrophoneIndicatorPosition::BottomCenter,
+            },
+            language: None,
+        }),
+        "3a02000006",
     );
 }

@@ -59,8 +59,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         quote! {
             fn new(
                 chan: ::std::sync::Arc<crate::channel::HidppChannel>,
-                device_index: u8,
-                feature_index: u8,
+                device_index: crate::protocol::DeviceIndex,
+                feature_index: crate::protocol::v20::FeatureIndex,
             ) -> Self {
                 let events =
                     crate::feature::EventSource::attach(&chan, device_index, feature_index);
@@ -74,8 +74,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         quote! {
             fn new(
                 chan: ::std::sync::Arc<crate::channel::HidppChannel>,
-                device_index: u8,
-                feature_index: u8,
+                device_index: crate::protocol::DeviceIndex,
+                feature_index: crate::protocol::v20::FeatureIndex,
             ) -> Self {
                 Self {
                     endpoint: crate::feature::FeatureEndpoint::new(chan, device_index, feature_index),
@@ -108,7 +108,6 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     })
 }
 
-/// Parses `#[creatable(id = 0x1000, version = 0)]`. `version` defaults to `0`.
 fn parse_feature_attr(input: &DeriveInput) -> syn::Result<(u16, u8)> {
     let mut id = None;
     let mut version = 0u8;
@@ -140,10 +139,6 @@ fn parse_feature_attr(input: &DeriveInput) -> syn::Result<(u16, u8)> {
     .map(|id| (id, version))
 }
 
-/// Recognises the struct's field layout as one of the two shapes this derive
-/// supports, returning the `events` field's event type for the emitting
-/// shape (`None` for the plain shape), or a compile error naming what was
-/// found instead.
 fn parse_shape(input: &DeriveInput) -> syn::Result<Option<Type>> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -200,9 +195,8 @@ fn parse_shape(input: &DeriveInput) -> syn::Result<Option<Type>> {
     Ok(event_ty)
 }
 
-/// Whether `ty`'s last path segment is named `name`, ignoring any qualifying
-/// path (fields are always written unqualified, but this is robust either
-/// way).
+/// Ignores any qualifying path (fields are always written unqualified, but this
+/// is robust either way).
 fn is_type_named(ty: &Type, name: &str) -> bool {
     let Type::Path(path) = ty else { return false };
     path.path
@@ -211,7 +205,6 @@ fn is_type_named(ty: &Type, name: &str) -> bool {
         .is_some_and(|seg| seg.ident == name)
 }
 
-/// Extracts `Event` from a field typed `EventSource<Event>`.
 fn event_source_arg(ty: &Type) -> Option<Type> {
     let Type::Path(path) = ty else { return None };
     let seg = path.path.segments.last()?;

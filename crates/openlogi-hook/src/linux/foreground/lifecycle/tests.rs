@@ -4,7 +4,6 @@ use super::*;
 /// so each test can tell which source or worker ended up where.
 type Lifecycle = ObserverLifecycle<&'static str, u8>;
 
-/// Where the lifecycle's source and worker are, read through its queries.
 #[derive(Debug, PartialEq, Eq)]
 enum Seen {
     Idle(&'static str),
@@ -23,7 +22,6 @@ fn seen(lifecycle: &mut Lifecycle) -> Seen {
     }
 }
 
-/// Launch worker `worker`, recording the source it was handed.
 fn launched(
     handed: &mut Option<&'static str>,
     worker: u8,
@@ -70,7 +68,6 @@ fn a_failed_launch_gives_the_source_back_to_idle() {
 
     assert_eq!(started, Start::Failed("worker exited before the hand-off"));
     assert_eq!(seen(&mut lifecycle), Seen::Idle("x11"));
-    // The returned source is the one the next launch receives.
     let mut handed = None;
     assert_eq!(lifecycle.start(launched(&mut handed, 2)), Start::Started);
     assert_eq!(handed, Some("x11"));
@@ -96,7 +93,6 @@ fn stop_takes_the_observing_worker_out() {
 
     assert_eq!(lifecycle.stop(), Some(1));
 
-    // Neither the source nor the worker is reachable until the stop ends.
     assert_eq!(seen(&mut lifecycle), Seen::Stopping);
 }
 
@@ -148,8 +144,8 @@ fn app(id: &str) -> ForegroundApp {
     ForegroundApp::unnamed(id.into())
 }
 
-fn published(version: u64, app: Option<ForegroundApp>) -> Published {
-    Published { version, app }
+fn published(app: Option<ForegroundApp>) -> Published {
+    Published { app }
 }
 
 #[test]
@@ -160,34 +156,33 @@ fn an_inactive_feed_drops_a_publish() {
 
     assert_eq!(feed.latest(), None);
     assert_eq!(feed.snapshot(), ActiveSnapshot::Idle);
-    // Nor does the dropped change surface in the next session.
     feed.begin();
     assert_eq!(feed.latest(), None);
     assert_eq!(feed.snapshot(), ActiveSnapshot::Active(None));
 }
 
 #[test]
-fn an_active_feed_numbers_each_change_and_drops_a_repeat() {
+fn an_active_feed_keeps_each_change_and_drops_a_repeat() {
     let mut feed = Feed::new();
     feed.begin();
     assert_eq!(feed.snapshot(), ActiveSnapshot::Active(None));
 
     // A first `None` is a change: it answers the subscribe-time snapshot.
-    assert_eq!(feed.publish(None), Some(&published(1, None)));
+    assert_eq!(feed.publish(None), Some(&published(None)));
     assert_eq!(feed.publish(None), None);
     assert_eq!(
         feed.publish(Some(app("one"))),
-        Some(&published(2, Some(app("one"))))
+        Some(&published(Some(app("one"))))
     );
     assert_eq!(feed.publish(Some(app("one"))), None);
     assert_eq!(
         feed.publish(Some(app("two"))),
-        Some(&published(3, Some(app("two"))))
+        Some(&published(Some(app("two"))))
     );
     assert_eq!(feed.snapshot(), ActiveSnapshot::Active(Some(app("two"))));
-    assert_eq!(feed.publish(None), Some(&published(4, None)));
+    assert_eq!(feed.publish(None), Some(&published(None)));
 
-    assert_eq!(feed.latest(), Some(&published(4, None)));
+    assert_eq!(feed.latest(), Some(&published(None)));
     assert_eq!(feed.snapshot(), ActiveSnapshot::Active(None));
 }
 
@@ -204,17 +199,16 @@ fn finish_forgets_the_session_and_begin_starts_afresh() {
 
     feed.begin();
     assert_eq!(feed.latest(), None);
-    // Versions restart, and the last session's app is no repeat here.
+    // The last session's app is no repeat here.
     assert_eq!(
         feed.publish(Some(app("two"))),
-        Some(&published(1, Some(app("two"))))
+        Some(&published(Some(app("two"))))
     );
 
-    // Beginning again while active also starts afresh.
     feed.begin();
     assert_eq!(feed.latest(), None);
     assert_eq!(
         feed.publish(Some(app("two"))),
-        Some(&published(1, Some(app("two"))))
+        Some(&published(Some(app("two"))))
     );
 }

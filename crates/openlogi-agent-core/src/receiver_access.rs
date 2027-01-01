@@ -1,45 +1,75 @@
 //! Shared and exclusive access coordination for receiver HID++ sessions.
 //!
-//! Long-running HID++ sessions share pooled receiver channels under read leases.
-//! Pairing and coordinated host transitions announce their intent so those
-//! sessions stop, then wait for an exclusive write lease.
+//! HID++ sessions and device writes hold a shared lease on the devices they
+//! talk to. Pairing takes every device, and a host transition takes the devices
+//! it moves. Both announce their request first: from then on nobody gets a new
+//! shared lease on those devices, their sessions stop, and the request is
+//! granted once the last shared lease is gone. The other devices carry on.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, watch};
+use openlogi_hid::DeviceRoute;
+use tokio::sync::{Notify, watch};
 
-/// Coordinates exclusive access to the receiver HID node.
-#[derive(Clone)]
+/// Coordinates exclusive access to the devices behind the receiver HID nodes.
+#[derive(Clone, Default)]
 pub struct ReceiverAccess {
     inner: Arc<ReceiverAccessInner>,
 }
 
+#[derive(Default)]
 struct ReceiverAccessInner {
-    lease: Arc<RwLock<()>>,
+    state: Mutex<AccessState>,
+    changed: Notify,
+}
+
+/// One lock guards every lease and request, so a shared lease is never granted
+/// next to a request that did not see it.
+#[derive(Default)]
+struct AccessState {
     requests: watch::Sender<ReceiverRequestState>,
+    /// A device without a shared lease is absent.
+    shared: HashMap<DeviceRoute, usize>,
+    next_request: u64,
 }
 
-/// Authoritative count of queued or active exclusive receiver requests.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Queued and active, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiverRequestState {
-    pairing: usize,
-    host_transition: usize,
+    requests: Vec<ExclusiveRequest>,
 }
 
-/// Operation requiring sole ownership of a receiver transport.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExclusiveRequest {
+    id: u64,
+    reason: ExclusiveAccessReason,
+}
+
+/// Operation requiring sole ownership of a receiver transport or of some of
+/// the devices on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExclusiveAccessReason {
-    /// Receiver discovery and pairing.
+    /// Takes every device.
     Pairing,
-    /// Coordinated movement of linked devices to another host.
-    HostTransition,
+    /// Coordinated movement of these devices to another host.
+    HostTransition(Vec<DeviceRoute>),
 }
 
 impl ExclusiveAccessReason {
-    fn count_mut(self, requests: &mut ReceiverRequestState) -> &mut usize {
+    fn covers(&self, route: &DeviceRoute) -> bool {
         match self {
-            Self::Pairing => &mut requests.pairing,
-            Self::HostTransition => &mut requests.host_transition,
+            Self::Pairing => true,
+            Self::HostTransition(routes) => routes.contains(route),
+        }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::HostTransition(routes), Self::HostTransition(_)) => {
+                routes.iter().any(|route| other.covers(route))
+            }
+            _ => true,
         }
     }
 }
@@ -47,153 +77,226 @@ impl ExclusiveAccessReason {
 impl ReceiverRequestState {
     /// Whether any exclusive operation is queued or active.
     #[must_use]
-    pub fn any(self) -> bool {
-        self.pairing != 0 || self.host_transition != 0
+    pub fn any(&self) -> bool {
+        !self.requests.is_empty()
     }
 
-    /// Whether an operation for `reason` is queued or active.
+    /// Whether an exclusive operation that takes `route` is queued or active.
     #[must_use]
-    pub fn requested(self, reason: ExclusiveAccessReason) -> bool {
-        match reason {
-            ExclusiveAccessReason::Pairing => self.pairing != 0,
-            ExclusiveAccessReason::HostTransition => self.host_transition != 0,
+    pub fn covers(&self, route: &DeviceRoute) -> bool {
+        self.requests
+            .iter()
+            .any(|request| request.reason.covers(route))
+    }
+}
+
+impl AccessState {
+    fn share(&mut self, routes: &[DeviceRoute]) -> bool {
+        if routes
+            .iter()
+            .any(|route| self.requests.borrow().covers(route))
+        {
+            return false;
+        }
+        for route in routes {
+            *self.shared.entry(route.clone()).or_default() += 1;
+        }
+        true
+    }
+
+    fn unshare(&mut self, routes: &[DeviceRoute]) {
+        for route in routes {
+            if let Some(count) = self.shared.get_mut(route) {
+                *count -= 1;
+                if *count == 0 {
+                    self.shared.remove(route);
+                }
+            }
+        }
+    }
+
+    fn request(&mut self, reason: ExclusiveAccessReason) -> u64 {
+        let id = self.next_request;
+        self.next_request += 1;
+        self.requests
+            .send_modify(|state| state.requests.push(ExclusiveRequest { id, reason }));
+        id
+    }
+
+    fn withdraw(&mut self, id: u64) {
+        self.requests
+            .send_modify(|state| state.requests.retain(|request| request.id != id));
+    }
+
+    fn is_granted(&self, id: u64) -> bool {
+        let state = self.requests.borrow();
+        let mut older = state.requests.iter().take_while(|request| request.id != id);
+        state
+            .requests
+            .iter()
+            .find(|request| request.id == id)
+            .is_some_and(|request| {
+                !older.any(|other| other.reason.overlaps(&request.reason))
+                    && !self.shared.keys().any(|route| request.reason.covers(route))
+            })
+    }
+}
+
+impl ReceiverAccessInner {
+    /// Counts and ids: a panic while they were held leaves nothing torn.
+    fn state(&self) -> MutexGuard<'_, AccessState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut AccessState) -> T) -> T {
+        let changed = change(&mut self.state());
+        self.changed.notify_waiters();
+        changed
+    }
+
+    async fn wait_until(&self, mut ready: impl FnMut(&mut AccessState) -> bool) {
+        loop {
+            // Listening starts before the check, so no change falls between.
+            let mut changed = std::pin::pin!(self.changed.notified());
+            changed.as_mut().enable();
+            if ready(&mut self.state()) {
+                return;
+            }
+            changed.await;
         }
     }
 }
 
-/// Shared receiver lease held by a long-running HID++ session.
+/// Shared lease on the devices one HID++ session or device write talks to.
 pub struct SessionReceiverLease {
-    _guard: OwnedRwLockReadGuard<()>,
+    access: Arc<ReceiverAccessInner>,
+    routes: Vec<DeviceRoute>,
 }
 
-/// Exclusive receiver lease held by a pairing or host-transition operation.
+impl Drop for SessionReceiverLease {
+    fn drop(&mut self) {
+        self.access.update(|state| state.unshare(&self.routes));
+    }
+}
+
+/// The request stays announced until the lease is dropped.
 pub struct ExclusiveReceiverLease {
-    _guard: OwnedRwLockWriteGuard<()>,
-    _request: ExclusiveRequest,
+    access: Arc<ReceiverAccessInner>,
+    request: u64,
 }
 
-impl Default for ReceiverAccess {
-    fn default() -> Self {
-        let (requests, _) = watch::channel(ReceiverRequestState::default());
-        Self {
-            inner: Arc::new(ReceiverAccessInner {
-                lease: Arc::new(RwLock::new(())),
-                requests,
-            }),
-        }
+impl Drop for ExclusiveReceiverLease {
+    fn drop(&mut self) {
+        self.access.update(|state| state.withdraw(self.request));
     }
 }
 
 impl ReceiverAccess {
-    /// Whether any exclusive operation is waiting for or holding receiver access.
-    #[must_use]
-    pub fn exclusive_requested(&self) -> bool {
-        self.request_state().any()
+    /// Lets a test tell that a queued write got as far as its lease.
+    #[cfg(test)]
+    pub(crate) fn is_shared(&self, route: &DeviceRoute) -> bool {
+        self.inner.state().shared.contains_key(route)
     }
 
-    /// Whether `reason` is waiting for or holding receiver access.
-    #[must_use]
-    pub fn requested(&self, reason: ExclusiveAccessReason) -> bool {
-        self.request_state().requested(reason)
-    }
-
-    /// Subscribe to requested-state changes, starting with the current counts.
+    /// Do not call back into this type while a value is borrowed from the
+    /// receiver: a request that starts meanwhile holds the lock that the call
+    /// needs, and waits for the borrow to end.
     #[must_use]
     pub fn subscribe_requests(&self) -> watch::Receiver<ReceiverRequestState> {
-        self.inner.requests.subscribe()
+        self.inner.state().requests.subscribe()
     }
 
-    /// Try to acquire receiver access for a pooled HID++ session.
-    ///
-    /// Capture is opportunistic: if pairing is waiting or active, capture should
-    /// stay idle until the next requested-state reconciliation.
+    /// Wait until an exclusive operation wants the device at `route`. Returns
+    /// at once when one already does.
+    pub async fn requested_for(&self, route: &DeviceRoute) {
+        self.inner
+            .wait_until(|state| state.requests.borrow().covers(route))
+            .await;
+    }
+
+    /// Capture is opportunistic: if an exclusive operation takes one of the
+    /// devices, capture should stay idle until the next requested-state
+    /// reconciliation.
     #[must_use]
-    pub fn try_acquire_for_session(&self) -> Option<SessionReceiverLease> {
-        if self.exclusive_requested() {
-            return None;
-        }
-        let guard = Arc::clone(&self.inner.lease).try_read_owned().ok()?;
-        if self.exclusive_requested() {
-            return None;
-        }
-        Some(SessionReceiverLease { _guard: guard })
+    pub fn try_acquire_for_session(&self, routes: &[DeviceRoute]) -> Option<SessionReceiverLease> {
+        self.inner
+            .state()
+            .share(routes)
+            .then(|| self.shared_lease(routes))
     }
 
-    /// Wait for shared access for a bounded device-I/O operation.
-    ///
     /// Unlike long-running sessions, ordinary reads and writes must not be
-    /// dropped merely because an exclusive operation is queued. Tokio's fair
-    /// lock ordering makes them wait behind that operation instead.
-    pub async fn acquire_for_io(&self) -> SessionReceiverLease {
-        let guard = Arc::clone(&self.inner.lease).read_owned().await;
-        SessionReceiverLease { _guard: guard }
+    /// dropped merely because an exclusive operation is queued. They wait
+    /// behind that operation instead.
+    pub async fn acquire_for_io(&self, route: &DeviceRoute) -> SessionReceiverLease {
+        let routes = std::slice::from_ref(route);
+        self.inner.wait_until(|state| state.share(routes)).await;
+        self.shared_lease(routes)
     }
 
-    /// Request and acquire exclusive receiver access for `reason`.
-    ///
-    /// If the returned future is cancelled while waiting, the pairing request is
+    fn shared_lease(&self, routes: &[DeviceRoute]) -> SessionReceiverLease {
+        SessionReceiverLease {
+            access: Arc::clone(&self.inner),
+            routes: routes.to_vec(),
+        }
+    }
+
+    /// If the returned future is cancelled while waiting, the request is
     /// withdrawn automatically so capture can resume.
     pub async fn acquire_exclusive(&self, reason: ExclusiveAccessReason) -> ExclusiveReceiverLease {
-        let request = ExclusiveRequest::new(self.inner.requests.clone(), reason);
-        let guard = Arc::clone(&self.inner.lease).write_owned().await;
-        ExclusiveReceiverLease {
-            _guard: guard,
-            _request: request,
-        }
-    }
-
-    fn request_state(&self) -> ReceiverRequestState {
-        *self.inner.requests.borrow()
-    }
-}
-
-struct ExclusiveRequest {
-    requests: watch::Sender<ReceiverRequestState>,
-    reason: ExclusiveAccessReason,
-}
-
-impl ExclusiveRequest {
-    fn new(requests: watch::Sender<ReceiverRequestState>, reason: ExclusiveAccessReason) -> Self {
-        requests.send_if_modified(|state| {
-            let count = reason.count_mut(state);
-            *count += 1;
-            true
-        });
-        Self { requests, reason }
-    }
-}
-
-impl Drop for ExclusiveRequest {
-    fn drop(&mut self) {
-        self.requests.send_if_modified(|state| {
-            let count = self.reason.count_mut(state);
-            debug_assert!(*count != 0, "every request drop has a matching begin");
-            *count -= 1;
-            true
-        });
+        let request = self.inner.update(|state| state.request(reason));
+        let lease = ExclusiveReceiverLease {
+            access: Arc::clone(&self.inner),
+            request,
+        };
+        self.inner
+            .wait_until(|state| state.is_granted(request))
+            .await;
+        lease
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use futures_lite::future::poll_once;
+
     use super::*;
+
+    fn route(slot: u8) -> DeviceRoute {
+        DeviceRoute::Bolt {
+            receiver_uid: "cafe".into(),
+            slot,
+        }
+    }
+
+    fn moving(slots: &[u8]) -> ExclusiveAccessReason {
+        ExclusiveAccessReason::HostTransition(slots.iter().copied().map(route).collect())
+    }
+
+    async fn acquire_at_once(
+        access: &ReceiverAccess,
+        reason: ExclusiveAccessReason,
+    ) -> ExclusiveReceiverLease {
+        poll_once(access.acquire_exclusive(reason))
+            .await
+            .expect("nothing holds the request up")
+    }
 
     #[tokio::test]
     async fn pairing_request_blocks_new_capture_until_pairing_lease_drops() {
         let access = ReceiverAccess::default();
 
-        let pairing = access
-            .acquire_exclusive(ExclusiveAccessReason::Pairing)
-            .await;
+        let pairing = acquire_at_once(&access, ExclusiveAccessReason::Pairing).await;
 
-        assert!(access.requested(ExclusiveAccessReason::Pairing));
-        assert!(access.exclusive_requested());
-        assert!(access.try_acquire_for_session().is_none());
+        assert!(access.subscribe_requests().borrow().any());
+        assert!(access.try_acquire_for_session(&[route(1)]).is_none());
 
         drop(pairing);
 
-        assert!(!access.exclusive_requested());
-        assert!(access.try_acquire_for_session().is_some());
+        assert!(!access.subscribe_requests().borrow().any());
+        assert!(access.try_acquire_for_session(&[route(1)]).is_some());
     }
 
     #[tokio::test]
@@ -201,20 +304,28 @@ mod tests {
         let access = ReceiverAccess::default();
 
         let first = access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[route(1)])
             .expect("fresh receiver access should grant first session lease");
         let second = access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[route(1)])
             .expect("pooled sessions should share receiver access");
+        let mut pairing = std::pin::pin!(access.acquire_exclusive(ExclusiveAccessReason::Pairing));
 
-        drop((first, second));
+        assert!(poll_once(&mut pairing).await.is_none());
+        drop(first);
+        assert!(
+            poll_once(&mut pairing).await.is_none(),
+            "one lease on the device is left"
+        );
+        drop(second);
+        assert!(poll_once(&mut pairing).await.is_some());
     }
 
     #[tokio::test]
     async fn cancelled_pairing_wait_withdraws_request() {
         let access = ReceiverAccess::default();
         let capture = access
-            .try_acquire_for_session()
+            .try_acquire_for_session(&[route(1)])
             .expect("fresh receiver access should grant capture lease");
 
         let waiting = tokio::spawn({
@@ -225,34 +336,15 @@ mod tests {
                     .await
             }
         });
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        assert!(access.requested(ExclusiveAccessReason::Pairing));
+        tokio::time::timeout(Duration::from_secs(1), access.requested_for(&route(1)))
+            .await
+            .expect("the request is announced while it waits");
 
         waiting.abort();
         let _ = waiting.await;
-        assert!(!access.exclusive_requested());
+        assert!(!access.subscribe_requests().borrow().any());
         drop(capture);
-        assert!(access.try_acquire_for_session().is_some());
-    }
-
-    #[test]
-    fn same_reason_overlap_stays_requested_until_every_request_drops() {
-        let access = ReceiverAccess::default();
-        let first = ExclusiveRequest::new(
-            access.inner.requests.clone(),
-            ExclusiveAccessReason::Pairing,
-        );
-        let second = ExclusiveRequest::new(
-            access.inner.requests.clone(),
-            ExclusiveAccessReason::Pairing,
-        );
-
-        drop(first);
-        assert!(access.requested(ExclusiveAccessReason::Pairing));
-        assert!(access.exclusive_requested());
-
-        drop(second);
-        assert!(!access.exclusive_requested());
+        assert!(access.try_acquire_for_session(&[route(1)]).is_some());
     }
 
     #[tokio::test]
@@ -260,58 +352,63 @@ mod tests {
         let access = ReceiverAccess::default();
         let mut requests = access.subscribe_requests();
 
-        let request = ExclusiveRequest::new(
-            access.inner.requests.clone(),
-            ExclusiveAccessReason::Pairing,
-        );
-        requests
-            .changed()
-            .await
-            .expect("request publication should remain open");
-        assert!(
-            requests
-                .borrow_and_update()
-                .requested(ExclusiveAccessReason::Pairing)
-        );
+        assert!(!requests.borrow_and_update().any());
+        let pairing = acquire_at_once(&access, ExclusiveAccessReason::Pairing).await;
+        assert!(requests.has_changed().expect("access is alive"));
+        assert!(requests.borrow_and_update().any());
 
-        drop(request);
-        requests
-            .changed()
-            .await
-            .expect("request publication should remain open");
+        drop(pairing);
+        assert!(requests.has_changed().expect("access is alive"));
         assert!(!requests.borrow_and_update().any());
     }
 
     #[tokio::test]
-    async fn host_transition_blocks_shared_sessions() {
+    async fn a_host_transition_takes_only_the_devices_it_moves() {
         let access = ReceiverAccess::default();
+        let _stays = access
+            .try_acquire_for_session(&[route(3)])
+            .expect("nothing is requested yet");
+        let _moving = acquire_at_once(&access, moving(&[1, 2])).await;
 
-        let transition = access
-            .acquire_exclusive(ExclusiveAccessReason::HostTransition)
-            .await;
-
-        assert!(access.requested(ExclusiveAccessReason::HostTransition));
-        assert!(access.try_acquire_for_session().is_none());
-        drop(transition);
-        assert!(access.try_acquire_for_session().is_some());
+        let requests = access.subscribe_requests().borrow().clone();
+        assert!(requests.covers(&route(1)) && requests.covers(&route(2)));
+        assert!(!requests.covers(&route(3)));
+        assert!(access.try_acquire_for_session(&[route(3)]).is_some());
+        assert!(
+            access
+                .try_acquire_for_session(&[route(3), route(2)])
+                .is_none(),
+            "a session that also talks to a moving device waits"
+        );
+        assert!(
+            poll_once(access.acquire_for_io(&route(1))).await.is_none(),
+            "a write to a moving device waits behind the transition"
+        );
+        assert!(poll_once(access.acquire_for_io(&route(3))).await.is_some());
     }
 
     #[tokio::test]
-    async fn bounded_io_waits_for_host_transition() {
+    async fn exclusive_operations_queue_only_behind_ones_that_share_a_device() {
         let access = ReceiverAccess::default();
-        let transition = access
-            .acquire_exclusive(ExclusiveAccessReason::HostTransition)
-            .await;
-        let waiting = tokio::spawn({
-            let access = access.clone();
-            async move { access.acquire_for_io().await }
-        });
+        let first = acquire_at_once(&access, moving(&[1, 2])).await;
+        let mut overlapping = std::pin::pin!(access.acquire_exclusive(moving(&[2, 3])));
+        let mut pairing = std::pin::pin!(access.acquire_exclusive(ExclusiveAccessReason::Pairing));
 
-        tokio::task::yield_now().await;
-        assert!(!waiting.is_finished());
-        drop(transition);
-        waiting
+        assert!(poll_once(&mut overlapping).await.is_none());
+        assert!(poll_once(&mut pairing).await.is_none());
+        drop(first);
+        let overlapping = poll_once(&mut overlapping)
             .await
-            .expect("bounded io must acquire its lease once the host transition releases");
+            .expect("the older of the two waiting requests goes first");
+        assert!(poll_once(&mut pairing).await.is_none());
+        drop(overlapping);
+        let _pairing = poll_once(&mut pairing).await.expect("pairing is next");
+    }
+
+    #[tokio::test]
+    async fn disjoint_host_transitions_run_together() {
+        let access = ReceiverAccess::default();
+        let _first = acquire_at_once(&access, moving(&[1])).await;
+        let _second = acquire_at_once(&access, moving(&[2])).await;
     }
 }

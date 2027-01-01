@@ -1,5 +1,4 @@
-//! Implements the `GamingGKeys` feature (ID `0x8010`): a gaming keyboard's
-//! dedicated G-key column.
+//! Implements the `GamingGKeys` feature (ID `0x8010`).
 //!
 //! Logitech's public feature index names this feature but publishes no
 //! function table. Everything here is reverse-engineered, after Solaar's
@@ -28,13 +27,12 @@ const FN_SET_SOFTWARE_CONTROL: u8 = 2;
 #[derive(Feature)]
 #[creatable(id = 0x8010, version = 0)]
 pub struct GamingGKeysFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 bitflags::bitflags! {
-    /// The G-keys a state event reports held. Bit `n` is G`n+1`; bits past
-    /// the named keys are kept, so a longer row still decodes.
+    /// Bit `n` is G`n+1`; bits past the named keys are kept, so a longer row
+    /// still decodes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct GKeys: u32 {
@@ -88,9 +86,6 @@ impl GamingGKeysFeature {
             .extend_payload()[0])
     }
 
-    /// Hand the whole G-key row to software, which then receives
-    /// [`GamingGKeysEvent`]s instead of the keys' onboard actions.
-    ///
     /// Both ownership writes finish on the wire before they return, so a
     /// release can never overtake a stalled take and leave the row captured
     /// with nobody listening. The caller must drive each to completion.

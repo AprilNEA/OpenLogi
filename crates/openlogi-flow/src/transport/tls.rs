@@ -23,8 +23,6 @@ use crate::sas::{FixedBytesError, PublicKey};
 /// The application-layer protocol negotiated by every Flow QUIC connection.
 pub const ALPN: &[u8] = b"olf/1";
 
-/// A persistent Ed25519 private key and its replaceable self-signed certificate.
-///
 /// Persist [`Self::private_key_pkcs8`] as machine-local secret state. Reloading
 /// it may produce a fresh certificate while preserving the pinned public key.
 #[derive(Clone)]
@@ -66,14 +64,6 @@ impl MachineIdentity {
         self.public_key
     }
 
-    /// Returns the current self-signed certificate in DER form.
-    #[must_use]
-    pub fn certificate_der(&self) -> &[u8] {
-        self.certificate.as_ref()
-    }
-
-    /// Returns the secret Ed25519 PKCS#8 bytes for caller-provided persistence.
-    ///
     /// Callers must protect these bytes as machine-local secret state and must
     /// never place them in OpenLogi's syncable configuration.
     #[must_use]
@@ -121,7 +111,8 @@ pub enum IdentityError {
 /// Whether the TLS-authenticated peer key was already trusted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionTrust {
-    /// The peer key was in the configured pin set before this connection.
+    /// The peer key was in the configured pin set before this connection, or
+    /// pairing completed on this connection and promoted it.
     Trusted,
     /// Pairing mode admitted this one unknown key, pending SAS confirmation.
     Untrusted,
@@ -139,8 +130,6 @@ struct CandidateSlot {
     next_lease: u64,
 }
 
-/// Pinned peer-key policy shared by the TLS client and server verifiers.
-///
 /// Pairing mode is explicit. TLS admits unknown keys as untrusted, but only
 /// one connection at a time may hold the pairing slot, and only after its
 /// handshake and `Hello` exchange completed ([`CandidateLease`]). The slot is
@@ -152,7 +141,7 @@ struct CandidateSlot {
 pub struct PeerTrust(Arc<TrustState>);
 
 impl PeerTrust {
-    /// Creates strict trust that accepts only the supplied peer keys.
+    /// Accepts only the supplied peer keys.
     #[must_use]
     pub fn pinned(keys: impl IntoIterator<Item = PublicKey>) -> Self {
         Self(Arc::new(TrustState {
@@ -161,7 +150,7 @@ impl PeerTrust {
         }))
     }
 
-    /// Creates explicit pairing mode, while continuing to trust existing pins.
+    /// Continues to trust existing pins.
     #[must_use]
     pub fn pairing(keys: impl IntoIterator<Item = PublicKey>) -> Self {
         Self(Arc::new(TrustState {
@@ -180,10 +169,8 @@ impl PeerTrust {
             .map(|(key, _)| key)
     }
 
-    /// Classifies a TLS identity without reserving anything.
-    ///
-    /// While another key holds the pairing slot, further unknown keys are
-    /// refused early; [`Self::lease_candidate`] remains the authority.
+    /// Reserves nothing. While another key holds the pairing slot, further unknown
+    /// keys are refused early; [`Self::lease_candidate`] remains the authority.
     pub(super) fn classify(&self, key: PublicKey) -> Result<SessionTrust, RustlsError> {
         if self
             .0
@@ -205,8 +192,6 @@ impl PeerTrust {
         }
     }
 
-    /// Claims the pairing slot for one completed untrusted connection.
-    ///
     /// Returns `None` outside pairing mode or while any live connection,
     /// including another one from the same key, holds the slot.
     pub(super) fn lease_candidate(&self, key: PublicKey) -> Option<CandidateLease> {
@@ -225,8 +210,6 @@ impl PeerTrust {
     }
 }
 
-/// Exclusive hold on the pairing slot, released when dropped.
-///
 /// Each lease carries a unique id, so a stale lease can never clear a newer
 /// holder.
 #[derive(Debug)]
@@ -234,14 +217,6 @@ pub struct CandidateLease {
     trust: PeerTrust,
     key: PublicKey,
     id: u64,
-}
-
-impl CandidateLease {
-    /// Returns the unknown key holding the slot.
-    #[must_use]
-    pub const fn key(&self) -> PublicKey {
-        self.key
-    }
 }
 
 impl Drop for CandidateLease {
@@ -439,7 +414,7 @@ mod tests {
         let reloaded = MachineIdentity::from_pkcs8(identity.private_key_pkcs8().to_vec()).unwrap();
         assert_eq!(identity.public_key(), reloaded.public_key());
         assert_eq!(
-            public_key_from_certificate(reloaded.certificate_der()).unwrap(),
+            public_key_from_certificate(&reloaded.certificate()).unwrap(),
             identity.public_key()
         );
     }
@@ -459,7 +434,6 @@ mod tests {
         let (first, second) = (PublicKey::new([1; 32]), PublicKey::new([2; 32]));
 
         let lease = policy.lease_candidate(first).unwrap();
-        assert_eq!(lease.key(), first);
         assert_eq!(policy.pairing_candidate(), Some(first));
         policy.classify(second).unwrap_err();
         assert!(policy.lease_candidate(second).is_none());

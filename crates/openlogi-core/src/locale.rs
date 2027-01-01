@@ -1,32 +1,24 @@
-//! Locale negotiation: which shipped catalog a BCP-47 code resolves to.
-//!
-//! Shared by every process that renders localized text — the settings app
-//! picks the locale from its stored [`AppSettings`](crate::config::AppSettings),
-//! the agent from the same setting for its menu-bar tray, and the overlay
-//! helper from the code the agent hands it per invocation. Keeping one
+//! Every process that renders localized text negotiates here. Keeping one
 //! implementation is what stops the processes from disagreeing about, say,
 //! whether `zh-Hant-HK` is Hong Kong or Taiwan.
 //!
-//! The catalogs themselves stay in `crates/openlogi-ui/locales/` (each binary
-//! expands its own `rust_i18n::i18n!` over that directory by relative path);
-//! this module is only the negotiation over their codes, so it can live in the
+//! The catalogs themselves stay in `crates/openlogi-ui/locales/`; this module
+//! is only the negotiation over their codes, so it can live in the
 //! platform-free core where the GUI-less agent can reach it.
 //!
 //! Setting the locale is global: `rust_i18n` stores it in a process-wide atomic
-//! that gpui-component reads too, so in the settings app
-//! [`crate::locale::activate`] re-localizes the framework's own widget strings
-//! alongside ours.
+//! that gpui-component reads too, so in the settings app [`activate`]
+//! re-localizes the framework's own widget strings alongside ours.
 
 use fluent_langneg::{LanguageIdentifier, NegotiationStrategy, negotiate_languages};
 
-/// Locales the GUI ships, as `(code, native name)`. The codes match the
-/// `locales/*.toml` filenames; a subset (`en`, `zh-CN`, `zh-HK`, `it`) also
-/// matches gpui-component's bundled `ui.yml`, so choosing one localizes the
-/// framework's own widgets too. Under a locale the framework doesn't bundle, our
-/// app strings localize but gpui-component's built-in widget strings fall back
-/// to English.
-/// Order here is the order shown in the Settings picker (after "Follow system"):
-/// native-name alphabetical within each script.
+/// The codes match the `locales/*.toml` filenames; a subset (`en`, `zh-CN`,
+/// `zh-HK`, `it`) also matches gpui-component's bundled `ui.yml`. Under a
+/// locale the framework doesn't bundle, our app strings localize but
+/// gpui-component's built-in widget strings fall back to English.
+///
+/// Order here is the order shown in the Settings picker: native-name
+/// alphabetical within each script.
 pub const SUPPORTED: &[(&str, &str)] = &[
     ("be", "Беларуская"),
     ("cs", "Čeština"),
@@ -54,9 +46,8 @@ pub const SUPPORTED: &[(&str, &str)] = &[
     ("ko", "한국어"),
 ];
 
-/// Resolve the locale to apply, preferring an explicit stored `setting`, then
-/// the system locale, and finally `"en"`. An unrecognized stored code is
-/// treated as "follow system" rather than failing.
+/// An unrecognized stored code is treated as "follow system" rather than
+/// failing.
 fn resolve(setting: Option<&str>) -> &'static str {
     setting
         .and_then(match_supported)
@@ -68,15 +59,10 @@ fn resolve(setting: Option<&str>) -> &'static str {
         .unwrap_or("en")
 }
 
-/// Collapse an arbitrary BCP-47 locale onto one of [`SUPPORTED`], or `None`,
-/// by matching its primary subtag. Three families need more than a primary-tag
-/// match:
-/// - `zh` is decided by examining all subtags for script and region: explicit
-///   `Hans` → `zh-CN` (always wins); `hk` / `mo` region → `zh-HK`; `tw` region
-///   or bare `Hant` script → `zh-TW`; no recognized indicator → `zh-CN`. So
-///   `zh-Hans-HK` stays Simplified (script wins), `zh-Hant-HK` resolves to Hong
-///   Kong (region wins over generic script), and bare `zh-Hant` → Taiwan.
-/// - `pt` splits on region: a `br` subtag → `pt-BR`, otherwise `pt-PT`.
+/// Some families need more than a primary-tag match:
+/// - `zh`: an explicit `Hans` script wins over the region, so `zh-Hans-HK`
+///   stays Simplified; the region wins over the generic `Hant` script, so
+///   `zh-Hant-HK` resolves to Hong Kong and bare `zh-Hant` to Taiwan.
 /// - Norwegian's `nb` / `nn` / the macrolanguage `no` all fold onto `nb`
 ///   (the catalog ships Bokmål, shown as "Norsk").
 fn match_supported(code: &str) -> Option<&'static str> {
@@ -135,10 +121,8 @@ fn supported_langids() -> Vec<LanguageIdentifier> {
         .collect()
 }
 
-/// Switch the process-global locale to the resolution of `language`
-/// (`None` = follow system). The single resolve→`set_locale` surface for every
-/// caller — app startup, the live Settings switch, and each overlay
-/// invocation — so the resolution policy can't drift between them.
+/// The single resolve→`set_locale` surface for every caller, so the resolution
+/// policy can't drift between them.
 ///
 /// The caller is responsible for refreshing any open window afterwards; views
 /// already rendered do not re-read the locale on their own.
@@ -192,7 +176,6 @@ mod tests {
     fn explicit_setting_wins_over_system() {
         assert_eq!(resolve(Some("zh-CN")), "zh-CN");
         assert_eq!(resolve(Some("cs")), "cs");
-        // An unknown stored code falls through to system/`en`, never panics.
         assert!(
             SUPPORTED
                 .iter()

@@ -1,27 +1,41 @@
 use std::sync::Arc;
+
 use std::time::{Duration, Instant};
 
-use hidpp::channel::HidppChannel;
-use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
+use openlogi_core::device::{BatteryInfo, BatteryLevel, ReceiverUid, UnitId};
 
-use super::events::{EventFeatureIndices, EventSubscriptionHandle};
+use super::events::EventFeatureIndices;
 use super::features::{
     BatteryProbe, BatteryRead, ProbedFeatures, ProbedProtocol, Refresh, Refreshed, probe_features,
     read_battery, refresh_features,
 };
+use super::probe::PassContext;
 use crate::backend::NodeId;
 use crate::host_lock::ReceiverRegisterPhase;
 
-/// How long a device's probe is reused before a fresh read.
-/// The expensive part of a probe (the `enumerate_features` feature-table walk)
-/// reads *immutable* data — model, capabilities, marketing type — so it never
-/// needs re-reading for a known device; the periodic full probe is kept only as
-/// a self-healing pass (e.g. a firmware update reshuffling the feature table).
+/// How long a device's probe is reused before the device is asked again.
+///
+/// A due refresh pings the device, which is what shows that its channel still
+/// delivers replies. The refresh repeats the feature-table walk only when
+/// [`REWALK_INTERVAL`] has also passed.
 /// The volatile battery does NOT ride this window: cache hits re-read it every
 /// reconciliation through the memoized feature index (see [`read_battery`]).
-/// Elapsed time rather than scan count preserves cache freshness now that
-/// event-driven scans are intentionally irregular.
+/// It counts elapsed time rather than scans, because event-driven scans are
+/// intentionally irregular.
 pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long a device's feature-table walk is reused before a due refresh
+/// repeats it.
+///
+/// The walk (`enumerate_features`) reads *immutable* data: model,
+/// capabilities, marketing type. A known device needs it re-read only as a
+/// self-healing pass, for example after a firmware update reshuffles the
+/// feature table. The walk costs one request per feature and per
+/// reprogrammable control, about 60 for an MX keyboard, and each request
+/// wakes the radio of an idle wireless device. Repeating it on every due
+/// refresh shortened a keyboard's charge from weeks to days (#2611).
+pub(super) const REWALK_INTERVAL: Duration = Duration::from_hours(1);
 
 /// How long a due refresh may re-read a known device after the device answered
 /// its ping (see [`refresh_features`]).
@@ -34,57 +48,62 @@ pub(super) const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// cached data as one cut off by its own slot budget.
 pub(super) const REFRESH_WALK_BUDGET: Duration = Duration::from_secs(8);
 
-/// Stable identity used to memoize a device's probe across `enumerate` ticks.
 /// Keyed on the device's *own* identity (never its slot) so a re-paired or
 /// moved device can't inherit another device's cached probe.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum CacheKey {
-    /// Bolt: the unit id from the pairing register (cheap, read every tick).
-    Bolt { unit_id: [u8; 4] },
-    /// Unifying: keyed on the full receiver serial number + pairing slot.
-    /// Using the complete serial (not just a prefix) avoids collisions between
-    /// two receivers whose serials share a common prefix (e.g. "DA2699E1" and
-    /// "DA2604F2" share "DA2").
-    UnifyingSlot { receiver_uid: String, slot: u8 },
-    /// Direct (Bluetooth/USB): the OS-assigned HID node id (macOS registry-entry
-    /// id, Linux dev path, Windows interface path). Unique *per node*, so two
-    /// units of the same model never collide, and stable while connected so the
-    /// cache still hits across ticks.
+    /// From the pairing register (cheap, read every tick).
+    Bolt { unit_id: UnitId },
+    /// Using the complete receiver serial (not just a prefix) avoids collisions
+    /// between two receivers whose serials share a common prefix (e.g.
+    /// "DA2699E1" and "DA2604F2" share "DA2").
+    UnifyingSlot {
+        receiver_uid: ReceiverUid,
+        slot: DeviceIndex,
+    },
+    /// The OS-assigned HID node id (macOS registry-entry id, Linux dev path,
+    /// Windows interface path) is unique *per node*, so two units of the same
+    /// model never collide, and stable while connected so the cache still hits
+    /// across ticks.
     Direct(NodeId),
 }
 
-/// Enumeration ticks a device may be missing before its cache entry is evicted.
-/// A small grace rides out a transient receiver timeout without dropping the
-/// device's memoized data.
+/// In enumeration ticks. A small grace rides out a transient receiver timeout
+/// without dropping the device's memoized data.
 pub(super) const CACHE_MISS_GRACE: u8 = 3;
 
-/// A memoized probe result plus the instant it was taken.
 #[derive(Clone)]
 pub(super) struct Cached {
     pub(super) probe: ProbedFeatures,
-    /// Which battery feature this device exposes and its runtime index, captured
-    /// by the full probe. Lets cache hits re-read the volatile battery in one
-    /// round-trip — no `Device::new` ping, no table walk. `None` when the device
-    /// exposes no battery source [`BatteryProbe`] knows.
+    /// Lets cache hits re-read the volatile battery in one round-trip — no
+    /// `Device::new` ping, no table walk. `None` when the device exposes no
+    /// battery source [`BatteryProbe`] knows.
     pub(super) battery: Option<BatteryProbe>,
-    /// Event-capable feature indexes found by the same immutable table walk.
     pub(super) events: EventFeatureIndices,
+    /// When the device last answered a probe or a due refresh's ping.
     pub(super) probed_at: Instant,
+    /// When the feature-table walk was made, while it is trusted to describe
+    /// the device the key names now. `None` makes the next due refresh repeat
+    /// it:
+    /// - the entry was restored from disk, so its walk is as old as the file;
+    /// - the walk lost an identity or marketing read, so what the cache filled
+    ///   in for it is unverified;
+    /// - the key is a Unifying slot, which another device can be paired into;
+    /// - the key is a direct node whose channel was opened after the walk,
+    ///   possibly to another device that took over the node id.
+    pub(super) walked_at: Option<Instant>,
 }
 
-/// Carry the last-known percentage through a charge for battery sources that
-/// cannot gauge charge under load, so the reading stays trackable.
+/// For battery sources that cannot gauge charge under load, so the reading
+/// stays trackable.
 ///
 /// - The legacy `0x1000` feature (MX2S-era mice) reports `discharge_level = 0`
 ///   while charging, which reads as no percentage and an unknown level. Only
-///   that charging reading is held. The last-known percentage carries through
-///   it, or the last-known level of a device without mileage, whose readings
-///   carry no percentage. A genuine 0% while discharging is untouched, and so
-///   is a level that a device without mileage reports while charging.
+///   that charging reading is held. The readings of a device without mileage
+///   carry no percentage, so its last-known level is held instead.
 /// - The voltage sources `0x1001` and `0x1F20` report millivolt, and the
 ///   charge current lifts that reading: a G733 at an estimated 65% on battery
 ///   reads 96% seconds after being plugged in. Every charging reading is held.
-///   Charge complete (`Full`) reads live again.
 ///
 /// A *frozen* pre-charge value, not a live charging %, because none of these
 /// sources exposes one. Cold edge: a device first seen while already charging
@@ -96,11 +115,7 @@ fn hold_percentage_while_charging(
     prev: Option<&BatteryInfo>,
     probe: BatteryProbe,
 ) -> BatteryInfo {
-    let charging = matches!(
-        fresh.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    );
-    if !charging {
+    if !fresh.status.is_charging() {
         return fresh;
     }
     let held = |p: &BatteryInfo| BatteryInfo {
@@ -128,8 +143,6 @@ fn hold_percentage_while_charging(
     }
 }
 
-/// Whether a prior `0x1000` reading is worth carrying through a charge: a
-/// non-zero percentage, or the level of a device without mileage.
 fn legacy_reading_to_hold(battery: &BatteryInfo) -> bool {
     match battery.percentage {
         Some(percentage) => percentage > 0,
@@ -140,32 +153,31 @@ fn legacy_reading_to_hold(battery: &BatteryInfo) -> bool {
 /// A failed battery read cannot overturn a previously confirmed link state.
 async fn refresh_battery(
     channel: &Arc<HidppChannel>,
-    index: u8,
+    index: DeviceIndex,
     probe: BatteryProbe,
     registers: Option<&ReceiverRegisterPhase>,
     previous: Option<&ProbedFeatures>,
-) -> (Option<BatteryInfo>, bool) {
+) -> BatteryRead {
     match read_battery(channel, index, probe, registers).await {
-        BatteryRead::Reading(battery) => (
-            Some(hold_percentage_while_charging(
-                battery,
-                previous.and_then(|known| known.battery.as_ref()),
-                probe,
-            )),
-            false,
-        ),
-        BatteryRead::Unlinked => (None, true),
-        BatteryRead::Unavailable => previous.map_or((None, false), |known| {
-            (known.battery.clone(), known.unlinked)
-        }),
+        BatteryRead::Reading(battery) => BatteryRead::Reading(hold_percentage_while_charging(
+            battery,
+            previous.and_then(|known| match &known.battery {
+                BatteryRead::Reading(info) => Some(info),
+                BatteryRead::Unlinked | BatteryRead::Unavailable => None,
+            }),
+            probe,
+        )),
+        BatteryRead::Unlinked => BatteryRead::Unlinked,
+        BatteryRead::Unavailable => {
+            previous.map_or(BatteryRead::Unavailable, |known| known.battery.clone())
+        }
     }
 }
 
-/// What a probed device contributes to the cache this tick. The key lets stale
-/// entries be evicted; `Fresh` (a full probe) and `Update` (a cache hit whose
-/// volatile battery was re-read) also carry the value to insert. `Unkeyed` is a
-/// device we can't (or won't) cache — an all-zero unit id, or a rejected
-/// non-peripheral — so its key is neither inserted nor kept alive.
+/// The key lets stale entries be evicted. `Fresh` is a full probe, `Update` a
+/// cache hit whose volatile battery was re-read. `Unkeyed` is a device we can't
+/// (or won't) cache — an all-zero unit id, or a rejected non-peripheral — so its
+/// key is neither inserted nor kept alive.
 pub(super) enum CacheOutcome {
     Fresh(CacheKey, Cached),
     Update(CacheKey, Cached),
@@ -174,7 +186,6 @@ pub(super) enum CacheOutcome {
 }
 
 impl CacheOutcome {
-    /// The entry this outcome keeps alive, if it has one.
     pub(super) fn key(&self) -> Option<&CacheKey> {
         match self {
             Self::Fresh(key, _) | Self::Update(key, _) | Self::Seen(key) => Some(key),
@@ -183,55 +194,50 @@ impl CacheOutcome {
     }
 }
 
-/// `Seen` when the device has a stable key, else `Unkeyed`.
 pub(super) fn seen(id: Option<CacheKey>) -> CacheOutcome {
     id.map_or(CacheOutcome::Unkeyed, CacheOutcome::Seen)
 }
 
-/// The device a probe addresses, and the register access its caller holds.
 #[derive(Clone, Copy)]
 pub(super) struct ProbeTarget<'a> {
     /// A receiver slot, or `0xff` for a direct device.
-    pub(super) index: u8,
-    /// The receiver's register phase, when the caller holds it for the whole
-    /// probe. A HID++ 1.0 device's registers are read only under it, because
-    /// their replies carry no software id. Only the Unifying slot walk holds
-    /// it that long.
+    pub(super) index: DeviceIndex,
+    /// `Some` when the caller holds the phase for the whole probe. A HID++ 1.0
+    /// device's registers are read only under it, because their replies carry
+    /// no software id. Only the Unifying slot walk holds it that long.
     pub(super) registers: Option<&'a ReceiverRegisterPhase>,
 }
 
-/// Whether `cached` is stale enough that the device should be re-probed.
 pub(super) fn is_stale(cached: &Cached, now: Instant) -> bool {
     super::probe_cache_is_stale(cached.probed_at, now)
 }
 
-/// Decide a device's probe: reuse a fresh cache, or (online + miss/stale)
-/// re-probe — but keep the last-known immutable data if the re-probe fails
-/// rather than overwriting it with an empty default. An unprobed offline device
-/// with no cache yields a default probe. Returns the probe plus its cache
-/// contribution (only a *successful* probe is cached).
+pub(super) fn walk_is_due(cached: &Cached, now: Instant) -> bool {
+    cached
+        .walked_at
+        .is_none_or(|walked_at| now.saturating_duration_since(walked_at) > REWALK_INTERVAL)
+}
+
+/// If a re-probe fails, the last-known immutable data is kept rather than
+/// overwritten with an empty default.
 ///
-/// A stale entry's re-probe is a [`refresh_features`]. If the device answers
-/// its ping, the last-known data is a live answer even when the re-read does
-/// not finish. Only a device that does not answer the ping gets a stand-in
-/// marked [`Refresh::Failed`].
+/// A stale entry's re-probe is a [`refresh_features`]: a ping, followed by the
+/// feature-table re-read only when [`walk_is_due`]. If the device answers its
+/// ping, the last-known data is a live answer even when the re-read does not
+/// finish. Only a device that does not answer the ping gets a stand-in marked
+/// [`Refresh::Failed`].
 ///
-/// Also keeps the device's lock-key state for the on-screen indicator: an
-/// online device has it read once per connection, after its feature indexes
-/// are registered; an offline one has it forgotten (see
-/// [`EventSubscriptionHandle::sync_lock_keys`]).
+/// The lock-key state is synced after the probe, once the device's feature
+/// indexes are registered.
 pub(super) async fn probe_or_reuse(
     channel: &Arc<HidppChannel>,
     target: ProbeTarget<'_>,
     id: Option<CacheKey>,
-    cached: Option<&Cached>,
     online: bool,
-    now: Instant,
-    subscriptions: Option<&EventSubscriptionHandle>,
+    pass: PassContext<'_>,
 ) -> (ProbedFeatures, CacheOutcome) {
-    let probed =
-        probe_or_reuse_registered(channel, target, id, cached, online, now, subscriptions).await;
-    if let Some(subscriptions) = subscriptions {
+    let probed = probe_or_reuse_registered(channel, target, id, online, pass).await;
+    if let Some(subscriptions) = pass.subscriptions {
         subscriptions
             .sync_lock_keys(channel, target.index, online)
             .await;
@@ -239,21 +245,32 @@ pub(super) async fn probe_or_reuse(
     probed
 }
 
-/// [`probe_or_reuse`] without the lock-key state.
 async fn probe_or_reuse_registered(
     channel: &Arc<HidppChannel>,
     target: ProbeTarget<'_>,
     id: Option<CacheKey>,
-    cached: Option<&Cached>,
     online: bool,
-    now: Instant,
-    subscriptions: Option<&EventSubscriptionHandle>,
+    pass: PassContext<'_>,
 ) -> (ProbedFeatures, CacheOutcome) {
+    let cached = id.as_ref().and_then(|key| pass.cache.get(key));
+    let (now, subscriptions) = (pass.now, pass.subscriptions);
     let ProbeTarget { index, registers } = target;
     if let (Some(cached), Some(subscriptions)) = (cached, subscriptions) {
         subscriptions.register_device(index, cached.events);
     }
-    if online && cached.is_none_or(|c| is_stale(c, now)) {
+    let due = online && cached.is_none_or(|c| is_stale(c, now));
+    // A due refresh of a device whose walk is still trusted is the ping alone.
+    // An answered ping falls through to the cache hit below, which stamps it.
+    let pinged = match cached {
+        Some(c) if due && !walk_is_due(c, now) => {
+            match refresh_features(channel, index, subscriptions, registers, None).await {
+                Refreshed::Answered(_) => true,
+                Refreshed::Unreachable => return (unreachable_stand_in(c), seen(id)),
+            }
+        }
+        _ => false,
+    };
+    if due && !pinged {
         let probed = match cached {
             None => probe_features(channel, index, subscriptions, registers).await,
             // The ping tells a re-read that did not finish apart from a
@@ -265,7 +282,7 @@ async fn probe_or_reuse_registered(
                 index,
                 subscriptions,
                 registers,
-                REFRESH_WALK_BUDGET,
+                Some(REFRESH_WALK_BUDGET),
             )
             .await
             {
@@ -276,7 +293,7 @@ async fn probe_or_reuse_registered(
         };
         let (mut fresh, battery, events) = probed;
         if let Some(probe) = battery {
-            (fresh.battery, fresh.unlinked) = refresh_battery(
+            fresh.battery = refresh_battery(
                 channel,
                 index,
                 probe,
@@ -285,21 +302,23 @@ async fn probe_or_reuse_registered(
             )
             .await;
         }
-        // Only a completed probe is worth caching.
         if fresh.completed() {
+            // Taken before the cache fills the gaps: what it fills them with
+            // may be another device's.
+            let lost_a_read = fresh.identity_incomplete || fresh.marketing_incomplete;
             if let Some(c) = cached {
                 backfill_identity(&mut fresh, &c.probe);
             }
-            // A first-sight probe whose identity reads failed is served but not
+            // A first-sight probe whose identity reads were lost is served but not
             // memoized: caching it would pin a wrong (all-zero unit or
-            // serial-less) config key for `REFRESH_INTERVAL` (#482). The next
+            // serial-less) config key for `REWALK_INTERVAL` (#482). The next
             // reconciliation re-probes instead.
             if fresh.identity_incomplete && cached.is_none() {
                 return (fresh, seen(id));
             }
             // Same reasoning for a capability read that failed part-way: the
             // walk understates the device, and memoizing that hides a panel in
-            // the GUI for `REFRESH_INTERVAL`. A previous complete walk
+            // the GUI for `REWALK_INTERVAL`. A previous complete walk
             // outranks this partial one, so defer to it and re-probe next
             // reconciliation.
             if fresh.capabilities_incomplete() {
@@ -310,21 +329,23 @@ async fn probe_or_reuse_registered(
             }
             return match id {
                 Some(key) => {
+                    let trusted = !lost_a_read && !matches!(key, CacheKey::UnifyingSlot { .. });
                     let value = Cached {
                         probe: fresh.clone(),
                         battery,
                         events,
                         probed_at: now,
+                        walked_at: trusted.then_some(now),
                     };
                     (fresh, CacheOutcome::Fresh(key, value))
                 }
                 None => (fresh, CacheOutcome::Unkeyed),
             };
         }
-        // Re-probe failed: don't cache the failure. Fall back to the last-known
-        // data so a transient glitch doesn't drop the device or its battery.
-        // A known device reaches this point only after it answered its ping,
-        // so the last-known data still answers for it now.
+        // Don't cache the failure: the last-known data keeps a transient glitch
+        // from dropping the device or its battery. A known device reaches this
+        // point only after it answered its ping, so the last-known data still
+        // answers for it now.
         return match cached {
             Some(c) => (c.probe.clone(), seen(id)),
             None => (fresh, seen(id)),
@@ -332,18 +353,21 @@ async fn probe_or_reuse_registered(
     }
     match cached {
         Some(c) => {
-            // Cache hit: the immutable data is reused as-is, but the battery is
-            // volatile (#153) — re-read just it through the memoized feature
-            // index and fold the reading back into the cache. A failed read
-            // (asleep, mid-host-switch) keeps the last-known value; an
+            // The battery is volatile (#153), unlike the rest of the entry. A
+            // failed read (asleep, mid-host-switch) keeps the last-known value; an
             // unlinked answer clears it.
-            if online
-                && let Some(probe) = c.battery
-                && let Some(key) = id.clone()
+            let battery = c.battery.filter(|_| online);
+            if let Some(key) = id.clone()
+                && (pinged || battery.is_some())
             {
                 let mut entry = c.clone();
-                (entry.probe.battery, entry.probe.unlinked) =
-                    refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+                if pinged {
+                    entry.probed_at = now;
+                }
+                if let Some(probe) = battery {
+                    entry.probe.battery =
+                        refresh_battery(channel, index, probe, registers, Some(&c.probe)).await;
+                }
                 return (entry.probe.clone(), CacheOutcome::Update(key, entry));
             }
             (c.probe.clone(), seen(id))
@@ -352,22 +376,18 @@ async fn probe_or_reuse_registered(
     }
 }
 
-/// The last-known data standing in for a known device that did not answer its
-/// refresh ping. It is marked so that no caller reads it as a live answer,
-/// which would report an unreachable device healthy.
+/// Marked so that no caller reads it as a live answer, which would report an
+/// unreachable device healthy.
 fn unreachable_stand_in(cached: &Cached) -> ProbedFeatures {
     let mut last_known = cached.probe.clone();
     last_known.refresh = Refresh::Failed;
     last_known
 }
 
-/// Carry a previous *complete* capability walk forward over one that a lost
-/// reply cut short.
-///
 /// A partial walk understates the device — a control-table read that failed
 /// half way reads exactly like "this device has no haptic panel" — and the GUI
 /// gates its panels on capabilities, so publishing the shrunken set makes a
-/// feature vanish. A probe whose capability reads all succeeded is returned
+/// feature vanish. A probe whose capability reads all succeeded is left
 /// untouched, including one that legitimately lost a capability.
 pub(super) fn keep_known_capabilities(fresh: &mut ProbedFeatures, cached: &ProbedFeatures) {
     if let (
@@ -385,10 +405,8 @@ pub(super) fn keep_known_capabilities(fresh: &mut ProbedFeatures, cached: &Probe
     }
 }
 
-/// Carry immutable identity data the fresh probe failed to read forward from
-/// the cached probe, so a transient `DeviceInformation` failure can't flip the
-/// device's config key (#482). A probe whose identity reads all succeeded is
-/// returned untouched.
+/// Keeps a transient `DeviceInformation` failure from flipping the device's
+/// config key (#482).
 pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatures) {
     if fresh.kind.is_none() {
         fresh.kind = cached.kind;
@@ -416,6 +434,7 @@ pub(super) fn backfill_identity(fresh: &mut ProbedFeatures, cached: &ProbedFeatu
 
 #[cfg(test)]
 mod hold_tests {
+    use hidpp::protocol::v20::FeatureIndex;
     use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
 
     use super::{BatteryProbe, hold_percentage_while_charging};
@@ -439,14 +458,17 @@ mod hold_tests {
     }
 
     const UNIFIED: BatteryProbe = BatteryProbe::Unified {
-        index: 0,
+        index: FeatureIndex::new(0),
         state_of_charge: true,
     };
 
     #[test]
     fn charging_without_a_percentage_holds_last_known_percentage() {
         for mileage in [true, false] {
-            let legacy = BatteryProbe::Legacy { index: 0, mileage };
+            let legacy = BatteryProbe::Legacy {
+                index: FeatureIndex::new(0),
+                mileage,
+            };
             let held = hold_percentage_while_charging(
                 no_reading(BatteryStatus::Charging),
                 Some(&battery(Some(85), BatteryStatus::Discharging)),
@@ -456,7 +478,7 @@ mod hold_tests {
             assert_eq!(held.status, BatteryStatus::Charging, "mileage {mileage}");
         }
         let legacy = BatteryProbe::Legacy {
-            index: 0,
+            index: FeatureIndex::new(0),
             mileage: true,
         };
 
@@ -482,7 +504,7 @@ mod hold_tests {
     #[test]
     fn a_legacy_device_without_mileage_holds_its_last_level_while_charging() {
         let legacy = BatteryProbe::Legacy {
-            index: 0,
+            index: FeatureIndex::new(0),
             mileage: false,
         };
         let good = battery(None, BatteryStatus::Discharging);
@@ -511,7 +533,6 @@ mod hold_tests {
         let live = hold_percentage_while_charging(fresh.clone(), Some(&good), legacy);
         assert_eq!(live, fresh);
 
-        // A prior reading without a level has nothing to hold.
         let cold = hold_percentage_while_charging(
             no_reading(BatteryStatus::Charging),
             Some(&no_reading(BatteryStatus::Charging)),
@@ -522,7 +543,10 @@ mod hold_tests {
 
     #[test]
     fn voltage_estimates_hold_the_last_reading_while_charging() {
-        for probe in [BatteryProbe::Voltage(0), BatteryProbe::Adc(0)] {
+        for probe in [
+            BatteryProbe::Voltage(FeatureIndex::new(0)),
+            BatteryProbe::Adc(FeatureIndex::new(0)),
+        ] {
             // G733: 3890 mV on battery estimates 65%; plugged in, the charge
             // current lifts the reading to 4134 mV, which would estimate 96%.
             let held = hold_percentage_while_charging(
@@ -533,7 +557,6 @@ mod hold_tests {
             assert_eq!(held.percentage, Some(65), "{probe:?}");
             assert_eq!(held.status, BatteryStatus::Charging, "{probe:?}");
 
-            // A held reading carries forward across charging polls.
             let still = hold_percentage_while_charging(
                 battery(Some(97), BatteryStatus::ChargingSlow),
                 Some(&held),
@@ -542,7 +565,6 @@ mod hold_tests {
             assert_eq!(still.percentage, Some(65), "{probe:?}");
             assert_eq!(still.status, BatteryStatus::ChargingSlow, "{probe:?}");
 
-            // Charge complete and unplugged read the voltage live again.
             let full = hold_percentage_while_charging(
                 battery(Some(100), BatteryStatus::Full),
                 Some(&still),
@@ -560,7 +582,10 @@ mod hold_tests {
 
     #[test]
     fn voltage_estimate_charging_from_cold_start_has_no_reading() {
-        for probe in [BatteryProbe::Voltage(0), BatteryProbe::Adc(0)] {
+        for probe in [
+            BatteryProbe::Voltage(FeatureIndex::new(0)),
+            BatteryProbe::Adc(FeatureIndex::new(0)),
+        ] {
             let cold = hold_percentage_while_charging(
                 battery(Some(96), BatteryStatus::Charging),
                 None,
@@ -587,7 +612,7 @@ mod hold_tests {
         // `0x1004` without state of charge and the HID++ 1.0 `0x07` register
         // report a level and never a percentage, so there is none to hold.
         let level_only = BatteryProbe::Unified {
-            index: 0,
+            index: FeatureIndex::new(0),
             state_of_charge: false,
         };
         for probe in [level_only, BatteryProbe::StatusRegister] {

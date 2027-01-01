@@ -1,8 +1,5 @@
-//! Standalone-light visuals used by the gallery and detail screen.
-//!
-//! Known models can opt into source-owned product artwork. Unknown models keep
-//! the protocol-neutral generated visual and never borrow another model's
-//! image or diffuser geometry.
+//! Unknown models keep the protocol-neutral generated visual and never borrow
+//! another model's image or diffuser geometry.
 
 use gpui::{BoxShadow, ParentElement, Styled, div, hsla, point, prelude::FluentBuilder as _, px};
 use gpui_kit::component::{Icon, IconName};
@@ -11,16 +8,14 @@ use openlogi_core::config::LightSettings;
 use crate::services::assets::ResolvedAsset;
 use crate::ui::theme::Palette;
 
-/// What a light's visual reflects about the device — connection and power
-/// are independent facts (an enabled light can be offline), so this is a
-/// named pair rather than two adjacent `bool`s.
+/// Connection and power are independent facts (an enabled light can be
+/// offline), so this is a named pair rather than two adjacent `bool`s.
 #[derive(Clone, Copy)]
 pub(crate) struct LightView {
     pub(crate) online: bool,
     pub(crate) enabled: bool,
 }
 
-/// Render a standalone light inside a home-gallery image slot.
 pub(crate) fn gallery(
     asset: Option<&ResolvedAsset>,
     view: LightView,
@@ -36,7 +31,6 @@ pub(crate) fn gallery(
         })
 }
 
-/// Render a standalone light as the large hero in its detail view.
 pub(crate) fn detail(
     asset: Option<&ResolvedAsset>,
     view: LightView,
@@ -71,9 +65,8 @@ fn product_image(asset: &ResolvedAsset, width: f32, height: f32, online: bool) -
         .h(px(height))
         .overflow_hidden()
         .opacity(image_opacity)
-        // `size_full` lets transparent product artwork escape this slot when
-        // its intrinsic aspect ratio differs from the slot. Keep the source
-        // aspect ratio while bounding both dimensions to the slot.
+        // `size_full` lets transparent product artwork escape this slot when its
+        // intrinsic aspect ratio differs from the slot.
         .child(crate::services::assets::ScaledImage::contain(
             asset.image_path.clone(),
             width,
@@ -100,7 +93,7 @@ fn generated_visual(
     let LightView { online, enabled } = view;
     let powered = online && enabled;
     let glow = light_color(settings.temperature_kelvin.unwrap_or(4600));
-    let brightness = f32::from(settings.brightness_percent.min(100)) / 100.;
+    let brightness = f32::from(settings.brightness_percent.into_inner()) / 100.;
     let halo_size = width.min(height) * 0.56;
     let face_size = halo_size * 0.58;
 

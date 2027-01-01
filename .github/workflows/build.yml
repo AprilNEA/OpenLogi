@@ -92,14 +92,12 @@ env:
   CARGO_INCREMENTAL: 0
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
-  RUSTC_WRAPPER: sccache
-  SCCACHE_GHA_ENABLED: "true"
-  # PR merge refs and release tags cannot warm another ref. Only dispatches
-  # and other branch-scoped runs write reusable compiler objects. Stamped
-  # workspace objects depend on the stamped version, so a stamped dispatch
-  # only reads; objects for unchanged third-party crates stay reusable.
-  SCCACHE_GHA_RW_MODE: ${{ (github.event_name != 'pull_request' && github.ref_type != 'tag' && !inputs.stamp_version) && 'READ_WRITE' || 'READ_ONLY' }}
 
+# Cache policy: an unsigned build keeps Cargo's registry, git sources and
+# target/ on a Namespace cache volume, tagged per leg. A signed build compiles
+# everything from scratch, because a fork's PR can edit its own `runs-on` label
+# and commit any volume, and that code would then ship signed. The volume is
+# still attached to a signed job, but nothing links it into the build.
 jobs:
   # Opt-in gate for PR builds. Non-PR triggers (workflow_call / dispatch)
   # always pass. closed/unlabeled still start a run so concurrency can cancel
@@ -157,7 +155,12 @@ jobs:
     # runner is supported by Rust and Xcode; every bundled Mach-O is checked
     # below before it can ship.
     # The slim image pre-grants the Finder automation create-dmg needs.
-    runs-on: nscloud-macos-tahoe-slim-arm64-6x14
+    runs-on:
+      - nscloud-macos-tahoe-slim-arm64-6x14-with-cache
+      - nscloud-cache-tag-openlogi-build-macos-${{ matrix.cache }}
+      # Only an unsigned dispatch on master commits a volume. A stamped one
+      # does not: its workspace crates carry a version no later build has.
+      - &commit_from_master ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && !inputs.sign && !inputs.stamp_version && 'nscloud-cache-allow-commit-from-master' || 'nscloud-cache-exp-do-not-commit' }}
     # Bound a stuck brew/linker/notarize hang so it can't hold a PR build slot
     # for the 6-hour runner default (the signed path also notarizes).
     timeout-minutes: 60
@@ -165,9 +168,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `cache` ends a volume tag, and tags cannot contain an underscore.
           - arch: arm64
+            cache: arm64
             target: aarch64-apple-darwin
           - arch: x86_64
+            cache: x64
             target: x86_64-apple-darwin
     permissions:
       contents: read
@@ -179,25 +185,15 @@ jobs:
     env:
       OPENLOGI_BUNDLE_ASSETS: ${{ vars.OPENLOGI_BUNDLE_ASSETS }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.16.0"
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          # Release profile (fat LTO) — never share with CI debug keys.
-          shared-key: macos-stable-release
-          cache-targets: false
-          # PR and tag caches are isolated to that ref. Restore there, but only
-          # save Cargo inputs from branch-scoped dispatches/callers.
-          save-if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' }}
+      - uses: ./.github/actions/cargo-volume
+        if: ${{ !inputs.sign }}
 
       - name: Verify runner architecture
         run: test "$(uname -m)" = arm64
@@ -228,16 +224,6 @@ jobs:
           service-account-token: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
           environment-id: ${{ vars.OP_RELEASE_ENVIRONMENT_ID }}
 
-      - name: Cache Homebrew downloads
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/Library/Caches/Homebrew
-            ~/Library/Caches/Homebrew/downloads
-          key: brew-macos-${{ runner.arch }}-librsvg-create-dmg-cargo-bundle-v2
-          restore-keys: |
-            brew-macos-${{ runner.arch }}-
-
       - name: Install packaging tools
         run: |
           # cargo-bundle has bottles for both hosted macOS architectures.
@@ -262,14 +248,13 @@ jobs:
 
       - name: Import Apple signing certificate
         if: ${{ inputs.sign }}
-        uses: apple-actions/import-codesign-certs@v7
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
         with:
           p12-file-base64: ${{ env.APPLE_CERTIFICATE }}
           p12-password: ${{ env.APPLE_CERTIFICATE_PASSWORD }}
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
+      # A beta builds at its own version, so its bundles, packages and update
+      # engine all report it.
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
@@ -437,7 +422,7 @@ jobs:
             --dmg "dist/OpenLogi-${GITHUB_REF_NAME}-macos-${{ matrix.arch }}.dmg" \
             --tag "$GITHUB_REF_NAME"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: OpenLogi-macos-dmg-${{ matrix.arch }}
           # The deltas travel with their DMG; `release appcast` reads the
@@ -458,14 +443,19 @@ jobs:
     # Both arches build on the x86_64 runner — arm64 as an MSVC cross-compile.
     # Native Arm runners are not an option: artifact-signing-action refuses to
     # run on them, while the signing itself is arch-agnostic over the PE file.
-    runs-on: nscloud-windows-2022-amd64-8x16
+    runs-on:
+      - nscloud-windows-2022-amd64-8x16-with-cache
+      - nscloud-cache-tag-openlogi-build-windows-${{ matrix.cache }}
+      - *commit_from_master
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
+            cache: x64
             target: x86_64-pc-windows-msvc
           - arch: arm64
+            cache: arm64
             target: aarch64-pc-windows-msvc
     # A hung signing/login call must become a normal failure (which publish
     # tolerates), not a 6-hour stall: publish waits for this job to reach a
@@ -491,24 +481,15 @@ jobs:
     # can't access a protected environment at all, then build fine).
     environment: ${{ inputs.sign && 'release' || '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: "v0.16.0"
-
-      # Both targets consume the same Cargo registry/git inputs. Compiler
-      # outputs stay isolated by sccache's command and target-triple hashes.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          shared-key: windows-stable-release
-          cache-targets: false
-          save-if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' }}
+      - uses: ./.github/actions/cargo-volume
+        if: ${{ !inputs.sign }}
 
       # The release Environment, matching the macOS job's secret flow: the
       # Azure signing config, and the updater host and minisign public key
@@ -537,13 +518,10 @@ jobs:
           : "${AZURE_SIGNING_ACCOUNT:?Configure AZURE_SIGNING_ACCOUNT in the release Environment}"
           : "${AZURE_CERT_PROFILE:?Configure AZURE_CERT_PROFILE in the release Environment}"
 
-      # The minisign public key the binary embeds and the base URL its
-      # manifest URL derives from, read above with the Azure config. Without
-      # this env the exe ships with no key, and the updater's Strict policy
-      # fails every Windows check with "policy requires a minisign signature,
-      # but no public key is configured" — auto-update never worked on Windows.
-      # Same rationale as the Azure gate above: an empty key would rebuild the
-      # broken no-key release instead of failing here with the cause named.
+      # Without this env the exe ships with no key, and the updater's Strict
+      # policy fails every Windows check with "policy requires a minisign
+      # signature, but no public key is configured". Fail here instead, with the
+      # cause named.
       - name: Validate updater config
         if: ${{ inputs.sign }}
         shell: bash
@@ -552,9 +530,6 @@ jobs:
           : "${OPENLOGI_UPDATE_BASE_URL:?Configure OPENLOGI_UPDATE_BASE_URL in the release Environment}"
           : "${OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY:?Configure OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY in the release Environment}"
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
@@ -563,16 +538,13 @@ jobs:
         run: cargo run -q -p xtask -- release stamp-version --version "$STAMP_VERSION"
 
       # The CLI ships inside the same zip and MSI rather than as a separate
-      # artifact, so job and artifact names carry no GUI qualifier. The GUI is
-      # a thin IPC client; the headless agent (ported in
-      # #167) owns the device I/O, input hook, and IPC server, and the GUI
-      # spawns a sibling `openlogi-agent.exe` when the pipe is absent — so the
+      # artifact, so job and artifact names carry no GUI qualifier. The GUI
+      # spawns a sibling `openlogi-agent.exe` when the pipe is absent, so the
       # agent MUST ship next to the GUI or the app connects to nothing (#347).
-      # The updater env mirrors the macOS bundle step: openlogi-desktop reads the
-      # key and update host via option_env! at compile time and derives the
-      # manifest URL from the host itself. Unsigned builds get empty values:
-      # the app then reads the official host and keeps the fail-closed dev
-      # behaviour, since no key is embedded.
+      # openlogi-desktop reads the updater key and host via option_env! at
+      # compile time. Unsigned builds get empty values: the app then reads the
+      # official host and keeps the fail-closed dev behaviour, since no key is
+      # embedded.
       - name: Build OpenLogi executables
         shell: bash
         run: |
@@ -584,7 +556,7 @@ jobs:
       # "Artifact Signing Certificate Profile Signer" role on the signing account.
       - name: Azure login (OIDC)
         if: ${{ inputs.sign }}
-        uses: azure/login@v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ env.AZURE_CLIENT_ID }}
           tenant-id: ${{ env.AZURE_TENANT_ID }}
@@ -608,7 +580,7 @@ jobs:
       # default AzureCliCredential picks up, so no azure-* secret inputs are needed.
       - name: Sign OpenLogi Windows executables with Artifact Signing
         if: ${{ inputs.sign }}
-        uses: azure/artifact-signing-action@v2
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ env.AZURE_SIGNING_ENDPOINT }}
           signing-account-name: ${{ env.AZURE_SIGNING_ACCOUNT }}
@@ -681,7 +653,7 @@ jobs:
           $ref = $env:GITHUB_REF_NAME -replace '/', '-'
           Compress-Archive -Path stage\* -DestinationPath "dist\OpenLogi-$ref-windows-${{ matrix.arch }}.zip"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: OpenLogi-windows-${{ matrix.arch }}
           path: dist/*.zip
@@ -717,13 +689,11 @@ jobs:
     environment: ${{ inputs.sign && 'release' || '' }}
     steps:
       # Needed for packaging/windows/OpenLogi.wxs.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The portable zip from this arch's windows leg, containing the
-      # already-signed OpenLogi.exe, openlogi-agent.exe, openlogi-overlay.exe,
-      # and openlogi.exe. The MSI packages exactly the bytes the portable
-      # artifact ships.
-      - uses: actions/download-artifact@v8
+      # The MSI packages exactly the already-signed bytes the portable artifact
+      # ships.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: OpenLogi-windows-${{ matrix.arch }}
           path: signed-zip
@@ -814,7 +784,7 @@ jobs:
 
       - name: Azure login (OIDC)
         if: ${{ inputs.sign }}
-        uses: azure/login@v3
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ env.AZURE_CLIENT_ID }}
           tenant-id: ${{ env.AZURE_TENANT_ID }}
@@ -831,7 +801,7 @@ jobs:
 
       - name: Sign OpenLogi.msi with Artifact Signing
         if: ${{ inputs.sign }}
-        uses: azure/artifact-signing-action@v2
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ env.AZURE_SIGNING_ENDPOINT }}
           signing-account-name: ${{ env.AZURE_SIGNING_ACCOUNT }}
@@ -863,7 +833,7 @@ jobs:
           $ref = $env:GITHUB_REF_NAME -replace '/', '-'
           Copy-Item out\OpenLogi.msi "dist\OpenLogi-$ref-windows-${{ matrix.arch }}.msi"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: OpenLogi-windows-msi-${{ matrix.arch }}
           path: dist/*.msi
@@ -883,32 +853,32 @@ jobs:
         include:
           # The native build host defines the oldest GLIBC these binaries can
           # load against. Keep both architectures on the documented 2.35 floor.
+          # Cargo does not include the host GLIBC in its freshness checks, so
+          # the volume tag names the release: a newer image starts empty.
           - arch: amd64
-            runner: nscloud-ubuntu-22.04-amd64-8x32
+            runner:
+              - nscloud-ubuntu-22.04-amd64-8x32-with-cache
+              - nscloud-cache-tag-openlogi-build-jammy-amd64
+              - *commit_from_master
             nfpm_sha256: "d6417f99d5fa32bba7a4e007084615d3897651498c2e443118c26b9ec3b698a8"
           - arch: arm64
-            runner: nscloud-ubuntu-22.04-arm64-16x32;linux-on-apple-silicon=true
+            runner:
+              - nscloud-ubuntu-22.04-arm64-16x32-with-cache-with-features
+              - namespace-features:linux-on-apple-silicon=true
+              - nscloud-cache-tag-openlogi-build-jammy-arm64
+              - *commit_from_master
             nfpm_sha256: "dc63aa7228ec70490bae67ad3146883055a055639dcf0dffc82fa965bac75a31"
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          version: "v0.16.0"
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-cargo
-          # Cargo does not include the host GLIBC in its freshness checks. Do
-          # not share Cargo inputs under the Ubuntu 24.04 CI key; sccache hashes
-          # the compiler command and target environment independently.
-          shared-key: linux-jammy-stable-release
-          cache-targets: false
-          save-if: ${{ github.event_name != 'pull_request' && github.ref_type != 'tag' }}
+      - uses: ./.github/actions/cargo-volume
+        if: ${{ !inputs.sign }}
 
       # The nfpm `arch` and the runner's native arch must agree — the packages
       # are built natively, not cross-compiled, so a mismatched runner would
@@ -931,12 +901,8 @@ jobs:
           NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
         run: |
           sudo apt-get update
-          # The Linux packaging task builds openlogi-desktop, which links GPUI's full
-          # wayland / x11 stack — keep this in sync with ci.yml's Linux deps
-          # (the proven set). The previous short list was missing
-          # libxkbcommon-x11-dev / libwayland-dev / libx11-xcb-dev, so every
-          # tagged Linux build failed to link (`-lxkbcommon-x11`) and took the
-          # whole GitHub Release down with it.
+          # openlogi-desktop links GPUI's full wayland / x11 stack — keep this in
+          # sync with ci.yml's Linux deps.
           # `zstd` lets `linux package` read the Arch package's .PKGINFO back.
           sudo apt-get install -y \
             libudev-dev \
@@ -948,9 +914,6 @@ jobs:
           echo "${NFPM_SHA256}  /tmp/nfpm.deb" | sha256sum -c
           sudo dpkg -i /tmp/nfpm.deb
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
@@ -958,8 +921,10 @@ jobs:
           STAMP_VERSION: ${{ inputs.stamp_version }}
         run: cargo run -q -p xtask -- release stamp-version --version "$STAMP_VERSION"
 
+      # Outside target/, which the cache volume keeps: a package left there by
+      # an earlier version would be collected below in place of this one.
       - name: Build and package
-        run: cargo run -p xtask -- linux package
+        run: cargo run -p xtask -- linux package --output "$RUNNER_TEMP/packages"
 
       - name: Verify GLIBC baseline
         env:
@@ -985,24 +950,25 @@ jobs:
           done
 
       - name: Collect packages
+        shell: bash
         env:
           PKG_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p dist
           ref_name="${GITHUB_REF_NAME:-dev}"
           ref_name="${ref_name//\//-}"
-          for pkg in target/release/*.deb target/release/*.rpm; do
+          for pkg in "$RUNNER_TEMP"/packages/*.deb "$RUNNER_TEMP"/packages/*.rpm; do
             [ -f "$pkg" ] || continue
             ext="${pkg##*.}"
             cp "$pkg" "dist/openlogi-${ref_name}-linux-${PKG_ARCH}.${ext}"
           done
           # .pkg.tar.zst has a compound extension; handle it separately.
-          for pkg in target/release/*.pkg.tar.zst; do
+          for pkg in "$RUNNER_TEMP"/packages/*.pkg.tar.zst; do
             [ -f "$pkg" ] || continue
             cp "$pkg" "dist/openlogi-${ref_name}-linux-${PKG_ARCH}.pkg.tar.zst"
           done
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: OpenLogi-linux-packages-${{ matrix.arch }}
           path: dist/*
@@ -1010,7 +976,7 @@ jobs:
   # The same tree the .deb/.rpm are cut from, packaged as a single-file Flatpak
   # bundle for the distributions where neither is native. Separate from
   # linux-packages rather than folded into it: this build compiles the whole
-  # workspace again inside the Flatpak SDK, where the runner's rust-cache cannot
+  # workspace again inside the Flatpak SDK, where the runner's cache volume cannot
   # reach, so pairing them would tie a thirty-minute job to an hour-long one and
   # lose the .deb when the Flatpak leg failed.
   linux-flatpak:
@@ -1038,7 +1004,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Native builds, like the packages above: the bundle is labelled with this
       # arch, so a mismatched runner would ship a wrongly-named file.
@@ -1069,21 +1035,18 @@ jobs:
             "org.freedesktop.Sdk//${RUNTIME_VERSION}" \
             "org.freedesktop.Sdk.Extension.llvm20//${RUNTIME_VERSION}"
 
-      # A beta builds at its own version, so its bundles, packages and
-      # update engine all report it. `cargo xtask release stamp-version`
-      # writes it into the workspace manifests and Cargo.lock, uncommitted.
       # The AppStream stamp below reads the version back, so this goes first.
       # The bundle itself builds inside the Flatpak SDK; only this step
       # compiles on the runner, so only a stamped run sets up a toolchain.
-      # This leg runs no sccache action, so the workflow's sccache wrapper is
-      # switched off here. The bundle's sources skip target/.
-      - uses: dtolnay/rust-toolchain@stable
+      # The bundle's sources skip target/.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: ${{ inputs.stamp_version }}
+        with:
+          toolchain: stable
       - name: Stamp the release version
         if: ${{ inputs.stamp_version }}
         shell: bash
         env:
-          RUSTC_WRAPPER: ""
           STAMP_VERSION: ${{ inputs.stamp_version }}
         run: cargo run -q -p xtask -- release stamp-version --version "$STAMP_VERSION"
 
@@ -1143,18 +1106,12 @@ jobs:
             org.openlogi.OpenLogi stable
           ls -lh dist/
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: OpenLogi-linux-flatpak-${{ matrix.arch }}
           path: dist/*
           # Already a compressed OSTree stream; zipping it again buys nothing.
           compression-level: 0
-
-  # Single owner of the GitHub Release. softprops/action-gh-release@v3 creates the
-  # release as a draft, uploads every asset to that (mutable) draft, then publishes
-  # it as its final step — so the release only becomes immutable once all DMGs and
-  # checksums are attached. The static updater assets are pushed to R2 *before* that
-  # softprops call, so the GitHub Release is the last thing published.
 
   # Surfaces each platform's result as a workflow output so the caller's publish
   # gate can ship a partial release (e.g. the macOS DMG even when a Windows leg

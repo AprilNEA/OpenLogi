@@ -1,8 +1,8 @@
 use hidpp::protocol::v10::{ErrorType, Hidpp10Error};
-use hidpp::{channel::HidppChannel, receiver::NotificationFlags};
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex, receiver::NotificationFlags};
 use tracing::warn;
 
-use super::{PairingError, RECEIVER_INDEX};
+use super::PairingError;
 
 /// Unifying pairing lock + unpair.
 pub(super) const UNIFYING_PAIRING: u8 = 0xb2;
@@ -11,8 +11,7 @@ pub(super) const BOLT_DISCOVERY: u8 = 0xc0;
 /// Bolt pair / cancel / unpair (long register).
 pub(super) const BOLT_PAIRING: u8 = 0xc1;
 
-/// Notification flags a session adds to the ones it finds: the receiver
-/// streams pairing events only while both are set.
+/// The receiver streams pairing events only while both are set.
 pub(super) const PAIRING_NOTIFICATIONS: NotificationFlags =
     NotificationFlags::WIRELESS.union(NotificationFlags::SOFTWARE_PRESENT);
 
@@ -45,7 +44,7 @@ pub(super) async fn write_register(
     payload: [u8; 3],
 ) -> Result<(), PairingError> {
     channel
-        .write_register(RECEIVER_INDEX, address, payload)
+        .write_register(DeviceIndex::RECEIVER, address, payload)
         .await
         .map_err(|e| {
             warn!(
@@ -70,7 +69,7 @@ pub(super) async fn write_long_register(
     payload: [u8; 16],
 ) -> Result<(), PairingError> {
     channel
-        .write_long_register(RECEIVER_INDEX, address, payload)
+        .write_long_register(DeviceIndex::RECEIVER, address, payload)
         .await
         .map_err(|e| {
             warn!(

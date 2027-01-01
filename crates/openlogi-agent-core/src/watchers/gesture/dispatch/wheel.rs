@@ -31,8 +31,8 @@ const ACTION_COOLDOWN: Duration = Duration::from_millis(200);
 /// Bound synchronous action dispatch for one captured event.
 const MAX_REPEATS_PER_EVENT: i32 = 20;
 
-/// Per-direction wheel state. Reversing the physical wheel must not cancel
-/// progress already earned in the other direction.
+/// Reversing the physical wheel must not cancel progress already earned in the
+/// other direction.
 #[derive(Default)]
 pub(super) struct WheelAccumulators {
     up: WheelDirection,
@@ -40,7 +40,6 @@ pub(super) struct WheelAccumulators {
 }
 
 impl WheelAccumulators {
-    /// Advance the state belonging to `rotation`'s physical direction.
     pub(super) fn advance(
         &mut self,
         rotation: WheelRotation,
@@ -56,8 +55,6 @@ impl WheelAccumulators {
     }
 }
 
-/// One non-zero captured wheel rotation, split into physical direction and
-/// positive magnitude once at the input boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct WheelRotation {
     direction: PhysicalDirection,
@@ -65,7 +62,6 @@ pub(super) struct WheelRotation {
 }
 
 impl WheelRotation {
-    /// Decode the signed HID++ increment count. Zero carries no rotation.
     pub(super) fn from_increments(increments: i16) -> Option<Self> {
         let direction = match increments.cmp(&0) {
             std::cmp::Ordering::Greater => PhysicalDirection::Up,
@@ -79,7 +75,6 @@ impl WheelRotation {
         })
     }
 
-    /// Binding key for this physical direction.
     pub(super) const fn button(self) -> ButtonId {
         match self.direction {
             PhysicalDirection::Up => ButtonId::ThumbwheelScrollUp,
@@ -88,21 +83,18 @@ impl WheelRotation {
     }
 }
 
-/// Physical sign of one captured rotation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PhysicalDirection {
     Up,
     Down,
 }
 
-/// Running state for one physical rotation direction.
 #[derive(Default)]
 struct WheelDirection {
     state: WheelState,
 }
 
 impl WheelDirection {
-    /// Advance this direction for its current effective binding.
     fn advance(
         &mut self,
         action: &Action,
@@ -120,8 +112,6 @@ impl WheelDirection {
         self.advance_action(action, magnitude, scale.sensitivity, now)
     }
 
-    /// Emit continuous scroll as a typed fractional delta once the roll clears
-    /// [`SCROLL_DEAD_ZONE`]. The smooth-scroll runtime owns interpolation.
     fn advance_scroll(
         &mut self,
         binding: ScrollBinding,
@@ -166,8 +156,8 @@ impl WheelDirection {
         }
     }
 
-    /// Accumulate one discrete action. Progress, decay, and cooldown all belong
-    /// to the exact action and sensitivity that earned them.
+    /// Progress, decay, and cooldown all belong to the exact action and
+    /// sensitivity that earned them.
     fn advance_action(
         &mut self,
         action: &Action,
@@ -232,7 +222,6 @@ impl WheelDirection {
     }
 }
 
-/// Advance one non-repeatable discrete action phase and return the fire decision.
 fn advance_non_repeatable(
     phase: NonRepeatablePhase,
     magnitude: i32,
@@ -285,27 +274,22 @@ fn advance_non_repeatable(
     }
 }
 
-/// Mutually exclusive state for one physical wheel direction.
 #[derive(Default)]
 enum WheelState {
-    /// No binding has retained state.
     #[default]
     Idle,
-    /// Continuous scrolling under one exact axis, resolution, and sensitivity.
     /// `held` counts the current roll up to [`SCROLL_DEAD_ZONE`].
     Scroll {
         context: ScrollContext,
         held: i32,
         last_event: Instant,
     },
-    /// Increment progress and timing retained for one exact discrete binding.
     Action {
         binding: DiscreteBinding,
         progress: DiscreteProgress,
     },
 }
 
-/// Distance tracking for repeatable actions; phase machine for everything else.
 enum DiscreteProgress {
     Repeatable {
         increments: i32,
@@ -314,7 +298,6 @@ enum DiscreteProgress {
     NonRepeatable(NonRepeatablePhase),
 }
 
-/// Explicit phases for one non-repeatable discrete action under a binding.
 enum NonRepeatablePhase {
     Accumulating {
         increments: i32,
@@ -325,21 +308,18 @@ enum NonRepeatablePhase {
     },
 }
 
-/// Identity of one continuous-scroll mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ScrollContext {
     binding: ScrollBinding,
     scale: ScrollScale,
 }
 
-/// Identity of one discrete binding, including the threshold it uses.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DiscreteBinding {
     action: Action,
     sensitivity: ThumbwheelSensitivity,
 }
 
-/// Axis and sign encoded by a continuous-scroll action.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ScrollBinding {
     Up,
@@ -359,7 +339,6 @@ impl ScrollBinding {
         }
     }
 
-    /// Convert positive distance into the configured axis and sign.
     fn output(self, distance: f64) -> WheelOutput {
         let delta = match self {
             Self::Up => ScrollDelta::wheel_ticks(0.0, distance),
@@ -371,28 +350,21 @@ impl ScrollBinding {
     }
 }
 
-/// What advancing one direction should produce.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum WheelOutput {
-    /// Below threshold or suppressed.
     Idle,
-    /// Typed fractional distance for the smooth-scroll runtime or injector.
     Scroll(ScrollDelta),
-    /// Fire the bound action this many times; only volume actions may repeat.
+    /// How many times to fire the bound action.
     FireAction(u32),
 }
 
-/// Device-native scroll scale combined with the user's sensitivity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ScrollScale {
-    /// Native and diverted increments per revolution reported by the device.
     resolution: WheelResolution,
-    /// User multiplier relative to the device's native amount.
     sensitivity: ThumbwheelSensitivity,
 }
 
 impl ScrollScale {
-    /// Pair one captured event's device resolution with the active setting.
     pub(super) const fn new(
         resolution: WheelResolution,
         sensitivity: ThumbwheelSensitivity,
@@ -403,7 +375,7 @@ impl ScrollScale {
         }
     }
 
-    /// Native scroll ticks one diverted increment contributes.
+    /// In native scroll ticks.
     fn per_increment(self) -> f64 {
         self.resolution.native_per_increment() * self.sensitivity.scroll_multiplier()
     }

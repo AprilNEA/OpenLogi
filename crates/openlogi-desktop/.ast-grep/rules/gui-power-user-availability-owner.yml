@@ -1,0 +1,9 @@
+id: gui-power-user-availability-owner
+language: rust
+severity: error
+message: PowerUserKind::is_available owns platform availability for the keyboard and ring action editors.
+files:
+  - crates/openlogi-desktop/src/features/keyboard/function_row.rs
+  - crates/openlogi-desktop/src/features/action_ring/editor.rs
+rule:
+  pattern: cfg!(target_os = "macos")

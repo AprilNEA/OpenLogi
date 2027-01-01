@@ -1,5 +1,3 @@
-//! Protocol identity extraction tests.
-
 use super::protocol_identity::ProtocolRequestTarget;
 use super::*;
 
@@ -9,29 +7,35 @@ const SW_ID: u8 = 3;
 #[test]
 fn extractor_classifies_bolt_and_unifying_receiver_identities() {
     let mut extractor = ProtocolIdentityExtractor::default();
-    let bolt = extractor
-        .classify_exchange(
-            &short(0xff, 0x83, 0xfb, [0; 3]),
-            &long(0xff, 0x83, 0xfb, b"OL-BOLT-UID-0001"),
-        )
-        .expect("tagged Bolt UID classifies");
+    let bolt = inspect_identities(
+        &mut extractor,
+        &short(0xff, 0x83, 0xfb, [0; 3]),
+        &long(0xff, 0x83, 0xfb, b"OL-BOLT-UID-0001"),
+    )
+    .expect("tagged Bolt UID classifies");
     assert_eq!(
         bolt,
-        vec![(SyntheticIdentityKind::BoltReceiverUid, ordinal(1))]
+        vec![(
+            SyntheticIdentityKind::BoltReceiverUid,
+            b"OL-BOLT-UID-0001".to_vec()
+        )]
     );
 
     let mut receiver_info = [0; 16];
     receiver_info[0] = 0x03;
     receiver_info[1..5].copy_from_slice(&[b'O', b'L', b'R', 2]);
-    let unifying = extractor
-        .classify_exchange(
-            &short(0xff, 0x83, 0xb5, [0x03, 0, 0]),
-            &long(0xff, 0x83, 0xb5, &receiver_info),
-        )
-        .expect("tagged Unifying serial classifies");
+    let unifying = inspect_identities(
+        &mut extractor,
+        &short(0xff, 0x83, 0xb5, [0x03, 0, 0]),
+        &long(0xff, 0x83, 0xb5, &receiver_info),
+    )
+    .expect("tagged Unifying serial classifies");
     assert_eq!(
         unifying,
-        vec![(SyntheticIdentityKind::UnifyingReceiverSerial, ordinal(2))]
+        vec![(
+            SyntheticIdentityKind::UnifyingReceiverSerial,
+            vec![b'O', b'L', b'R', 2]
+        )]
     );
 }
 
@@ -57,40 +61,34 @@ fn extractor_learns_root_and_feature_set_for_repeated_device_identities() {
     let unit_response = long(DEVICE, 5, SW_ID, &info);
     for _ in 0..2 {
         assert_eq!(
-            extractor
-                .classify_exchange(&unit_request, &unit_response)
+            inspect_identities(&mut extractor, &unit_request, &unit_response)
                 .expect("repeated unit ID classifies"),
-            vec![(SyntheticIdentityKind::DeviceUnitId, ordinal(9))]
+            vec![(
+                SyntheticIdentityKind::DeviceUnitId,
+                vec![b'O', b'L', b'D', 9]
+            )]
         );
     }
 
     let mut serial = [0; 16];
     serial[..12].copy_from_slice(b"OL-SER-00009");
     assert_eq!(
-        extractor
-            .classify_exchange(
-                &short(DEVICE, 5, 0x20 | SW_ID, [0; 3]),
-                &long(DEVICE, 5, 0x20 | SW_ID, &serial),
-            )
-            .expect("device serial classifies"),
-        vec![(SyntheticIdentityKind::DeviceSerialNumber, ordinal(9))]
+        inspect_identities(
+            &mut extractor,
+            &short(DEVICE, 5, 0x20 | SW_ID, [0; 3]),
+            &long(DEVICE, 5, 0x20 | SW_ID, &serial),
+        )
+        .expect("device serial classifies"),
+        vec![(
+            SyntheticIdentityKind::DeviceSerialNumber,
+            b"OL-SER-00009".to_vec()
+        )]
     );
 }
 
 #[test]
-fn extractor_rejects_real_looking_malformed_pairing_and_unknown_identity_traffic() {
+fn extractor_rejects_malformed_pairing_and_unknown_identity_traffic() {
     let mut extractor = ProtocolIdentityExtractor::default();
-    let real = extractor
-        .classify_exchange(
-            &short(0xff, 0x83, 0xfb, [0; 3]),
-            &long(0xff, 0x83, 0xfb, b"ABCDEF0123456789"),
-        )
-        .expect_err("real-looking UID is not synthetic");
-    assert!(matches!(
-        real,
-        ProtocolIdentityError::NonSyntheticIdentity { .. }
-    ));
-
     let malformed = extractor
         .inspect_exchange(
             &short(0xff, 0x83, 0xfb, [0; 3]),
@@ -281,8 +279,21 @@ fn unmatched_reports_claim_only_requests_they_could_answer() {
     assert!(unreadable.may_be_answered_by(&answer));
 }
 
-fn ordinal(value: u16) -> SyntheticIdentityOrdinal {
-    SyntheticIdentityOrdinal::new(value).expect("test ordinal is valid")
+fn inspect_identities(
+    extractor: &mut ProtocolIdentityExtractor,
+    request: &[u8],
+    response: &[u8],
+) -> Result<Vec<(SyntheticIdentityKind, Vec<u8>)>, ProtocolIdentityError> {
+    extractor
+        .inspect_exchange(request, response)?
+        .fields
+        .iter()
+        .map(|field| {
+            field
+                .value(response)
+                .map(|value| (field.kind, value.to_vec()))
+        })
+        .collect()
 }
 
 fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {

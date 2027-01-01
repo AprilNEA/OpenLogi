@@ -13,16 +13,15 @@ use openlogi_core::action_ring::DISPLAY_LIFETIME;
 use openlogi_core::binding::{
     Action, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot,
 };
+use openlogi_core::config::ConfigKey;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, Generation, OBSERVE_HOLD,
-    RingObservation,
+    ActionRingCommandError, ActionRingInvocation, ActionRingPresentation, ActionRingSessionId,
+    Generation, RingObservation,
 };
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-/// Slack between the window closing and the session expiring.
-///
 /// The two clocks do not start together: a session is stamped in `begin`,
 /// while the overlay's timer starts only once the long poll has delivered the
 /// invocation and the window is up. Giving them equal durations expired the
@@ -32,17 +31,12 @@ use tokio::time::Instant;
 /// round-trip back.
 const SESSION_GRACE: Duration = Duration::from_secs(3);
 
-/// How long a session lives after [`ActionRingManager::begin`] opens it.
-///
 /// No session outlives this: hover, activation, and cancel all find an older
 /// one expired. Work that must not outlast a session, but may never hear it
 /// close (the overlay can exit without cancelling), ends this long after the
 /// session opened.
 pub const SESSION_LIFETIME: Duration = DISPLAY_LIFETIME.saturating_add(SESSION_GRACE);
 
-/// How long the trigger must stay down after the ring opens for its release
-/// to choose.
-///
 /// A shorter press is a click: the ring stays open for the pointer to pick a
 /// slot, so a hand still moving the mouse as it clicks cannot run an action
 /// it only passed over.
@@ -51,12 +45,12 @@ pub const HOLD_TO_CHOOSE: Duration = Duration::from_millis(250);
 /// Immutable input used to open one ring session.
 pub struct ActionRingSessionSpec {
     /// Config key of the device whose control opened the ring.
-    pub device_key: String,
-    /// HID++ route used for feedback when both config and capabilities allow it.
+    pub device_key: ConfigKey,
+    /// `None` when config or capabilities do not allow feedback.
     pub haptic_route: Option<DeviceRoute>,
     /// Exact layout the agent will execute for this session.
     pub layout: ActionRingLayout,
-    /// Configured UI locale, or `None` to follow the overlay host's system locale.
+    /// `None` follows the overlay host's system locale.
     pub language: Option<String>,
     /// How large the overlay draws the ring.
     pub size: ActionRingSize,
@@ -65,7 +59,7 @@ pub struct ActionRingSessionSpec {
 /// A validated slot activation returned to the action dispatcher.
 pub struct ActionRingActivation {
     /// Config key of the device whose control opened the ring.
-    pub device_key: String,
+    pub device_key: ConfigKey,
     /// Action snapshotted when the ring opened.
     pub action: Action,
     /// Route of the triggering device when activation feedback is available.
@@ -81,18 +75,18 @@ pub struct ActionRingHover {
 
 /// What releasing the trigger that opened the ring did to it.
 pub enum ActionRingRelease {
-    /// Nothing closed: the press was a click, which leaves the ring open for
-    /// the pointer, or no ring was waiting on a held trigger.
+    /// The press was a click, which leaves the ring open for the pointer, or no
+    /// ring was waiting on a held trigger.
     Kept,
     /// Held with no slot highlighted, so the ring closed without an action.
     Cancelled {
         /// The session that closed.
-        session_id: u64,
+        session_id: ActionRingSessionId,
     },
     /// Held over a slot, so the ring closed and that slot's action runs.
     Activated {
         /// The session that closed.
-        session_id: u64,
+        session_id: ActionRingSessionId,
         /// The action to run.
         activation: ActionRingActivation,
     },
@@ -100,17 +94,15 @@ pub enum ActionRingRelease {
 
 struct Session {
     invocation: ActionRingInvocation,
-    device_key: String,
+    device_key: ConfigKey,
     haptic_route: Option<DeviceRoute>,
     actions: BTreeMap<ActionRingSlot, Action>,
     hovered: Option<ActionRingSlot>,
-    /// The trigger that opened this ring has not been released yet.
     trigger_held: bool,
     opened_at: Instant,
 }
 
 impl Session {
-    /// Close this session on `slot`, or `None` when the slot is empty.
     fn activate(mut self, slot: ActionRingSlot) -> Option<ActionRingActivation> {
         let action = self.actions.remove(&slot)?;
         Some(ActionRingActivation {
@@ -141,7 +133,10 @@ impl State {
         matches!(&self.active, Some(session) if !session.actions.is_empty())
     }
 
-    fn active_session(&mut self, session_id: u64) -> Result<&mut Session, ActionRingCommandError> {
+    fn active_session(
+        &mut self,
+        session_id: ActionRingSessionId,
+    ) -> Result<&mut Session, ActionRingCommandError> {
         match self.active.as_mut() {
             Some(session) if session.invocation.session_id == session_id => Ok(session),
             _ => Err(ActionRingCommandError::SessionNotFound),
@@ -153,10 +148,10 @@ impl State {
 pub struct ActionRingManager {
     next_session: AtomicU64,
     state: Mutex<State>,
-    /// What the overlay observes. Derived from [`Self::state`] after every
-    /// change, so "no ring" is simply the absence of one — there is no closed
-    /// message to invent, and an overlay that restarts mid-ring reads the live
-    /// one instead of having missed its invocation.
+    /// Derived from [`Self::state`] after every change, so "no ring" is simply the
+    /// absence of one — there is no closed message to invent, and an overlay that
+    /// restarts mid-ring reads the live one instead of having missed its
+    /// invocation.
     published: watch::Sender<RingObservation>,
 }
 
@@ -178,7 +173,8 @@ impl Default for ActionRingManager {
 impl ActionRingManager {
     /// Open or replace the current session and wake the overlay long-poll.
     pub fn begin(&self, spec: ActionRingSessionSpec) -> ActionRingInvocation {
-        let session_id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let session_id =
+            ActionRingSessionId::new(self.next_session.fetch_add(1, Ordering::Relaxed));
         let mut actions = BTreeMap::new();
         let mut slots = BTreeMap::new();
         for (slot, entry) in spec.layout.slots {
@@ -214,16 +210,12 @@ impl ActionRingManager {
         invocation
     }
 
-    /// Dismiss the showing session, if any, and return its session id —
-    /// which is what lets a second press of the ring trigger toggle the ring
-    /// closed, and tells the caller which session that press ended.
+    /// The returned session id tells the caller which session a second press of the
+    /// ring trigger ended.
     ///
-    /// Dismissing simply removes the session. The old wire format could only
-    /// carry invocations, so a dismissal had to be encoded as an *empty*
-    /// invocation for the overlay to acknowledge; observing state needs no such
-    /// placeholder, and a trigger press racing the close now finds no session
-    /// and opens a fresh ring.
-    pub fn dismiss_active(&self) -> Option<u64> {
+    /// Dismissing simply removes the session, so a trigger press racing the
+    /// close finds none and opens a fresh ring.
+    pub fn dismiss_active(&self) -> Option<ActionRingSessionId> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         let dismissed = if state.showing() {
@@ -246,26 +238,17 @@ impl ActionRingManager {
         state.showing()
     }
 
-    /// Subscribe to the latest ring state. Every close path republishes the state.
-    /// Rapid updates may replace intermediate states before a subscriber reads them.
+    /// Every close path republishes the state. Rapid updates may replace
+    /// intermediate states before a subscriber reads them.
     pub fn subscribe(&self) -> watch::Receiver<RingObservation> {
         self.published.subscribe()
     }
 
     /// Serve one [`Agent::observe_action_ring`](openlogi_ipc::Agent::observe_action_ring).
     pub async fn observe(&self, since: Generation) -> RingObservation {
-        let mut rx = self.published.subscribe();
-        let changed = rx.wait_for(|observed| observed.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(observed)) => observed.clone(),
-            // Hold elapsed, or the manager is gone: answer with what we have.
-            Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
-        }
+        crate::observable::observe_change(&self.published, since).await
     }
 
-    /// Republish what the overlay should be showing. Called after every change
-    /// to [`Self::state`], and a republish that says the same thing wakes
-    /// nobody.
     fn publish(&self, state: &State) {
         let invocation = state
             .active
@@ -277,15 +260,17 @@ impl ActionRingManager {
             }
             observed.invocation = invocation;
             observed.generation += 1;
+            #[cfg(target_os = "macos")]
+            crate::watchers::pointer::ring_changed();
             true
         });
     }
 
-    /// Record a changed highlighted slot. Repeated hover reports are ignored so
-    /// one stationary pointer cannot flood the HID++ haptic queue.
+    /// Repeated hover reports are ignored so one stationary pointer cannot flood
+    /// the HID++ haptic queue.
     pub fn hover(
         &self,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<Option<ActionRingHover>, ActionRingCommandError> {
         let mut state = self.state();
@@ -303,9 +288,9 @@ impl ActionRingManager {
         }))
     }
 
-    /// Record that the pointer left every slot, so releasing the held trigger
-    /// now cancels rather than choosing the slot it last passed over.
-    pub fn unhover(&self, session_id: u64) -> Result<(), ActionRingCommandError> {
+    /// Releasing the held trigger now cancels rather than choosing the slot the
+    /// pointer last passed over.
+    pub fn unhover(&self, session_id: ActionRingSessionId) -> Result<(), ActionRingCommandError> {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
         state.active_session(session_id)?.hovered = None;
@@ -315,7 +300,7 @@ impl ActionRingManager {
     /// Consume a session and return the snapshotted action for `slot`.
     pub fn activate(
         &self,
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<ActionRingActivation, ActionRingCommandError> {
         let mut state = self.state();
@@ -336,12 +321,7 @@ impl ActionRingManager {
             .ok_or(ActionRingCommandError::SlotEmpty)
     }
 
-    /// The trigger that opened the showing ring was released.
-    ///
-    /// Released within [`HOLD_TO_CHOOSE`] it was a click, and the ring stays
-    /// open. Held longer, the release chooses: the highlighted slot runs, and
-    /// with none highlighted the ring closes. Only the first release after a
-    /// ring opens counts.
+    /// Only the first release after a ring opens counts.
     pub fn release(&self) -> ActionRingRelease {
         let mut state = self.state();
         self.expire_and_publish(&mut state);
@@ -367,7 +347,7 @@ impl ActionRingManager {
     }
 
     /// Cancel `session_id` if it is still active.
-    pub fn cancel(&self, session_id: u64) {
+    pub fn cancel(&self, session_id: ActionRingSessionId) {
         let mut state = self.state();
         if state
             .active
@@ -397,7 +377,7 @@ mod tests {
 
     fn spec() -> ActionRingSessionSpec {
         ActionRingSessionSpec {
-            device_key: "mouse-a".to_string(),
+            device_key: ConfigKey::legacy_model("mouse-a"),
             haptic_route: None,
             layout: ActionRingConfig::default().default,
             language: None,
@@ -440,19 +420,15 @@ mod tests {
     async fn second_trigger_press_dismisses_and_third_reopens() {
         let manager = ActionRingManager::default();
 
-        // Nothing showing yet: the first press must open, not dismiss.
         assert_eq!(manager.dismiss_active(), None);
         let opened = manager.begin(spec());
         let showing = manager.observe(0).await;
         assert_eq!(showing.invocation, Some(opened.clone()));
 
-        // Second press: dismissed, and the overlay observes "no ring" rather
-        // than a placeholder invocation it has to acknowledge.
         assert_eq!(manager.dismiss_active(), Some(opened.session_id));
         let dismissed = manager.observe(showing.generation).await;
         assert_eq!(dismissed.invocation, None);
 
-        // Nothing is showing, so a third press opens again.
         assert_eq!(manager.dismiss_active(), None);
         let reopened = manager.begin(spec());
         assert!(!reopened.slots.is_empty());
@@ -482,7 +458,7 @@ mod tests {
         let activation = manager
             .activate(invocation.session_id, ActionRingSlot::Top)
             .expect("a live session must activate its top slot");
-        assert_eq!(activation.device_key, "mouse-a");
+        assert_eq!(activation.device_key, ConfigKey::legacy_model("mouse-a"));
         assert_eq!(activation.action, Action::Cut);
         assert!(matches!(
             manager.activate(invocation.session_id, ActionRingSlot::Top),
@@ -505,8 +481,6 @@ mod tests {
         );
     }
 
-    /// A click on the trigger, even one that ends with the pointer over a
-    /// slot, leaves the ring open; a later release does not reach it either.
     #[tokio::test(start_paused = true)]
     async fn a_click_on_the_trigger_leaves_the_ring_open() {
         let manager = ActionRingManager::default();
@@ -551,7 +525,6 @@ mod tests {
         assert_eq!(ring.borrow_and_update().invocation, None);
     }
 
-    /// Back over the centre after passing a slot, a held release cancels.
     #[tokio::test(start_paused = true)]
     async fn releasing_a_held_trigger_over_no_slot_cancels() {
         let manager = ActionRingManager::default();
@@ -594,7 +567,7 @@ mod tests {
     fn a_subscriber_hears_every_way_a_ring_closes() {
         let manager = ActionRingManager::default();
         let mut ring = manager.subscribe();
-        let closes: [fn(&ActionRingManager, u64); 3] = [
+        let closes: [fn(&ActionRingManager, ActionRingSessionId); 3] = [
             |manager, session| assert_eq!(manager.dismiss_active(), Some(session)),
             |manager, session| {
                 manager
@@ -627,10 +600,6 @@ mod tests {
             .expect("the replacement session must still be activatable");
     }
 
-    /// The two clocks start at different moments — the session when `begin`
-    /// stamps it, the window once the long poll has delivered and the overlay
-    /// is up — so equal durations expire the session while the ring is still
-    /// on screen, and the click that lands there is silently dropped.
     #[test]
     fn a_session_outlives_the_window_it_serves() {
         assert!(

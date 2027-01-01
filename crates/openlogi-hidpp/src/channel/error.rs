@@ -1,16 +1,12 @@
-//! The errors a HID or HID++ channel operation can fail with.
-
 use std::error::Error;
 
 use thiserror::Error;
 
-/// Represents an error that occurred when creating or interacting with a HID or
-/// HID++ communication channel.
+/// An error creating or interacting with a HID or HID++ channel.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ChannelError {
-    /// Indicates that the concrete implementation of
-    /// [`RawHidChannel`](super::RawHidChannel) returned an error.
+    /// Indicates that the [`RawHidChannel`](super::RawHidChannel) returned an error.
     #[error("the HID channel implementation returned an error")]
     Implementation(#[from] Box<dyn Error + Sync + Send>),
 
@@ -22,8 +18,7 @@ pub enum ChannelError {
     #[error("the HID channel does not support HID++")]
     HidppNotSupported,
 
-    /// Indicates that the HID++ channel does not support messages of the given
-    /// type (short/long).
+    /// Indicates that the channel does not support the message type (short/long).
     #[error("the channel does not support the given HID++ message type")]
     MessageTypeNotSupported,
 
@@ -37,10 +32,7 @@ pub enum ChannelError {
 
     /// Indicates that a bounded channel operation did not complete — typically
     /// because the device is asleep, out of range, connected to another host,
-    /// or its transport write is wedged. See
-    /// [`HidppChannel::send_with_timeout`](super::HidppChannel::send_with_timeout)
-    /// and
-    /// [`HidppChannel::write_raw_report`](super::HidppChannel::write_raw_report).
+    /// or its transport write is wedged.
     #[error("the HID channel operation timed out")]
     Timeout,
 }

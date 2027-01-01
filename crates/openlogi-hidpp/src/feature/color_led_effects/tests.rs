@@ -4,11 +4,15 @@ use std::assert_matches;
 
 use super::event::{ColorLedEffectsEvent, decode_event};
 use super::types::{
-    ColorLedInfo, EffectId, EffectSettings, ExtCapabilities, LedBinIndex, LedBinInfo,
-    LocationEffect, NvCapabilities, PersistencyCapabilities, ZoneEffect, ZoneEffectInfo, ZoneInfo,
+    ColorLedInfo, EffectId, EffectSettings, ExtCapabilities, LedBinInfo, LocationEffect,
+    NvCapabilities, PersistencyCapabilities, ZoneEffect, ZoneEffectInfo, ZoneInfo,
 };
 use super::validate_single_nv_capability;
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
+use crate::feature::LedBinIndex;
+use crate::protocol::{
+    DeviceIndex,
+    v20::{ErrorType, FeatureIndex, Hidpp20Error},
+};
 
 #[test]
 fn parses_info() {
@@ -180,8 +184,6 @@ fn validates_single_nv_capability() {
     );
 }
 
-/// Answers one `getZoneInfo(zone_index)` request with `reply` and returns the
-/// wrapper's result.
 fn zone_info_reply(
     zone_index: u8,
     reply: crate::protocol::v20::Message,
@@ -195,7 +197,8 @@ fn zone_info_reply(
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = ColorLedEffectsFeature::new(channel, 3, 8);
+        let feature =
+            ColorLedEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         handle.queue_response(reply.into());
         feature.get_zone_info(zone_index).await
     })
@@ -203,15 +206,13 @@ fn zone_info_reply(
 
 fn zone_info_header() -> crate::protocol::v20::MessageHeader {
     crate::protocol::v20::MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: crate::nibble::U4::from_lo(1),
         software_id: crate::nibble::U4::from_lo(1),
     }
 }
 
-/// A long `getZoneInfo` payload for `zone_index`: primary location, three
-/// effects, volatile persistency.
 fn zone_info_payload(zone_index: u8) -> [u8; 16] {
     let mut payload = [0; 16];
     payload[0] = zone_index;
@@ -251,9 +252,6 @@ fn zone_info_refuses_a_short_reply() {
     assert_matches!(reply, Err(Hidpp20Error::UnsupportedResponse));
 }
 
-/// Walks the feature table of a mock device that lists `0x8070` at
-/// `version`, and returns whether the device then provides
-/// `(ColorLedEffectsFeature, ColorLedEffectsV1Feature)`.
 fn enumerated_color_led_effects(version: u8) -> (bool, bool) {
     use std::sync::Arc;
 
@@ -264,8 +262,8 @@ fn enumerated_color_led_effects(version: u8) -> (bool, bool) {
     use crate::protocol::v20::{Message, MessageHeader};
 
     let header = |feature_index, function| MessageHeader {
-        device_index: 3,
-        feature_index,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(feature_index),
         function_id: U4::from_lo(function),
         software_id: U4::from_lo(1),
     };
@@ -291,7 +289,7 @@ fn enumerated_color_led_effects(version: u8) -> (bool, bool) {
             handle.queue_response(reply.into());
         }
         let channel = Arc::new(channel_with_reader(raw).await);
-        let mut device = Device::new(channel, 3)
+        let mut device = Device::new(channel, DeviceIndex::new(3))
             .await
             .expect("the mock device answers the ping");
         device
@@ -329,15 +327,16 @@ fn version_1_functions_keep_their_wire_layout() {
     use crate::protocol::v20::{Message, MessageHeader};
 
     let header = |function| MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: crate::nibble::U4::from_lo(function),
         software_id: crate::nibble::U4::from_lo(1),
     };
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = ColorLedEffectsV1Feature::new(channel, 3, 8);
+        let feature =
+            ColorLedEffectsV1Feature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
 
         // getSwControl (function 7): byte 0 is the owner, byte 1 the
         // sync-event flag.

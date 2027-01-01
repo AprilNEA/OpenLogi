@@ -1,5 +1,3 @@
-//! The shape shared by the agent's grant watchers.
-//!
 //! A macOS privacy grant has no public change API. It has two undocumented
 //! notifications, which `axwatch` observes, and a missed one costs only a stale
 //! status here — so each grant is read on a thread when a notification arrives
@@ -15,9 +13,6 @@
 //! - a thread that cannot start degrades the feature with a warning rather than
 //!   taking the agent down, and a watch that cannot start leaves the heartbeat
 //!   cadence alone, with the same warning.
-//!
-//! Watchers with more to say than "the value changed" — the HID inventory, the
-//! gesture and pairing sessions — keep their own loops.
 
 use std::fmt::Debug;
 use std::sync::mpsc as sync_mpsc;
@@ -34,8 +29,7 @@ pub struct Poll {
     pub name: &'static str,
     /// The longest the grant goes unread when no notification arrives.
     pub heartbeat: Duration,
-    /// What stops working if the thread cannot start, for the warning that
-    /// says so — phrased to complete "could not spawn watcher — …".
+    /// Phrased to complete "could not spawn watcher — …".
     pub degrades: &'static str,
 }
 
@@ -44,18 +38,15 @@ pub struct Poll {
 pub enum Cause {
     /// The watcher just started.
     Start,
-    /// A privacy notification arrived: some grant, for some app, changed.
+    /// Some grant, for some app, changed.
     Notification,
-    /// Only time passed: the heartbeat, or the sleep that stands in for a
-    /// watch that could not start.
+    /// Also the sleep that stands in for a watch that could not start.
     Heartbeat,
 }
 
 impl Poll {
-    /// Report what `read` returns whenever it differs from the last value sent.
-    ///
-    /// `read` runs on the watcher's own thread, once per wake, with the cause
-    /// of that wake, and must not block for long.
+    /// `read` runs on the watcher's own thread, once per wake, and must not
+    /// block for long.
     pub fn on_change<T, F>(self, mut read: F) -> mpsc::UnboundedReceiver<T>
     where
         T: Clone + PartialEq + Debug + Send + 'static,
@@ -100,11 +91,9 @@ impl Poll {
     }
 }
 
-/// What the watcher thread blocks on between samples.
 enum Wakes {
-    /// A privacy notification or the watch's heartbeat. The watch is owned
-    /// here so it lives exactly as long as the thread and unregisters when the
-    /// thread exits.
+    /// The watch is owned here so it lives exactly as long as the thread and
+    /// unregisters when the thread exits.
     Watch {
         _watch: axwatch::Watch,
         wakes: sync_mpsc::Receiver<axwatch::Wake>,
@@ -156,8 +145,6 @@ impl Wakes {
     }
 }
 
-/// The cause of one burst of wakes: a notification if any wake in it was one.
-/// The whole burst is consumed either way.
 fn cause_of(burst: impl Iterator<Item = axwatch::Wake>) -> Cause {
     burst.fold(Cause::Heartbeat, |cause, wake| match wake {
         axwatch::Wake::Heartbeat => cause,
@@ -165,8 +152,7 @@ fn cause_of(burst: impl Iterator<Item = axwatch::Wake>) -> Cause {
     })
 }
 
-/// A watcher for a platform where the answer cannot change: `value` is
-/// reported once, and nothing follows it.
+/// For a platform where the answer cannot change.
 pub fn constant<T>(value: T) -> mpsc::UnboundedReceiver<T> {
     let (tx, rx) = mpsc::unbounded_channel();
     // The queued value outlives the sender, so the consumer still sees it.
@@ -174,7 +160,7 @@ pub fn constant<T>(value: T) -> mpsc::UnboundedReceiver<T> {
     rx
 }
 
-/// A watcher for a platform that has no such source: nothing is ever reported.
+/// For a platform that has no such source.
 pub fn never<T>() -> mpsc::UnboundedReceiver<T> {
     mpsc::unbounded_channel().1
 }
@@ -186,8 +172,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    /// Drain what the watcher reports until it goes quiet, bounded so a broken
-    /// watcher fails the test instead of hanging it.
+    /// Bounded so a broken watcher fails the test instead of hanging it.
     fn drain<T>(rx: &mut mpsc::UnboundedReceiver<T>, want: usize) -> Vec<T> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut seen = Vec::new();
@@ -218,8 +203,7 @@ mod tests {
                 .unwrap_or(false)
         });
 
-        // `false` opens the stream even though it equals `T::default()`, then
-        // only the two transitions follow.
+        // `false` opens the stream even though it equals `T::default()`.
         assert_eq!(drain(&mut rx, 3), vec![false, true, false]);
     }
 

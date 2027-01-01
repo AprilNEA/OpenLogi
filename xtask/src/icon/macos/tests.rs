@@ -1,7 +1,6 @@
 use super::*;
 
-/// A bundle carrying only an empty `Info.plist`, which is what
-/// [`IconPipeline::install`] is handed after `cargo-bundle` runs.
+/// What [`IconPipeline::install`] is handed after `cargo-bundle` runs.
 fn bundle() -> tempfile::TempDir {
     let app = tempfile::tempdir().unwrap();
     fs_err::create_dir_all(app.path().join("Contents/Resources")).unwrap();
@@ -11,12 +10,10 @@ fn bundle() -> tempfile::TempDir {
     app
 }
 
-/// The catalog [`IconPipeline::verify`] looks for first.
 fn with_catalog(app: &Path) {
     fs_err::write(app.join("Contents/Resources").join(CATALOG), []).unwrap();
 }
 
-/// The preview every icon Settings offers has to ship.
 fn with_previews(app: &Path) {
     for icon in AppIcon::ALL {
         let path = preview(app, icon);
@@ -77,8 +74,8 @@ fn a_bundle_that_does_not_name_the_catalog_entry_is_rejected() {
     assert!(error.contains("CFBundleIconName"), "got: {error}");
 }
 
-/// The default icon *is* the bundle's own, so it never ships a second copy
-/// under `Icons/`: the app clears the override to go back to it.
+/// The default icon *is* the bundle's own: the app clears the override to go
+/// back to it.
 #[test]
 fn only_the_alternates_ship_a_second_copy() {
     let app = bundle();

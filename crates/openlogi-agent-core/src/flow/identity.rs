@@ -1,5 +1,3 @@
-//! The machine's persistent Flow identity.
-//!
 //! Peers pin this key, so it must survive restarts. The PKCS#8 file is
 //! created once, readable only by the user, and never replaced: an unreadable
 //! file is an error, because a new key would silently break every pairing.
@@ -18,21 +16,16 @@ const FILE_NAME: &str = "flow-identity.pk8";
 /// Numbers this process's staging files, so two creations never share one.
 static STAGED: AtomicU32 = AtomicU32::new(0);
 
-/// Why the Flow identity could not be loaded or created.
 #[derive(Debug, Error)]
 pub(crate) enum IdentityLoadError {
-    /// No data directory to keep the identity in.
     #[error("no data directory for the Flow identity")]
     Paths(#[from] openlogi_core::paths::PathsError),
-    /// Reading or writing the identity file failed.
     #[error("Flow identity file I/O failed")]
     Io(#[from] io::Error),
-    /// The identity file does not hold a valid key.
     #[error("the Flow identity file does not hold a valid key")]
     Invalid(#[from] IdentityError),
 }
 
-/// Load the identity from the data directory, creating it on first use.
 pub(crate) fn load() -> Result<MachineIdentity, IdentityLoadError> {
     load_at(&openlogi_core::paths::data_dir()?.join(FILE_NAME))
 }
@@ -73,7 +66,6 @@ fn load_at(path: &Path) -> Result<MachineIdentity, IdentityLoadError> {
     }
 }
 
-/// Write `bytes` to `path`, readable only by the user on Unix, and sync them.
 /// A leftover file from a crashed process with the same id is overwritten.
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
@@ -91,8 +83,6 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Make an existing identity file readable only by its owner.
-///
 /// Unix only: on Windows the file inherits the per-user data directory's ACL.
 #[cfg(unix)]
 fn restrict(path: &Path) -> io::Result<()> {

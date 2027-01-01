@@ -2,9 +2,13 @@
 
 use super::event::{RgbEffectsEvent, decode_event};
 use super::types::{
-    ActivityEventType, DisplayPersistencyCapabilities, LedBinIndex, PowerModeTarget,
-    RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities,
-    RgbPersistence, RgbPowerMode, RgbPowerModeConfig, SlotInfoType,
+    ActivityEventType, DisplayPersistencyCapabilities, PowerModeTarget, RgbClusterInfo,
+    RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities, RgbPersistence,
+    RgbPowerMode, RgbPowerModeConfig, SlotInfoType,
+};
+use crate::{
+    feature::LedBinIndex,
+    protocol::{DeviceIndex, v20::FeatureIndex},
 };
 
 #[test]
@@ -24,15 +28,15 @@ fn restoring_control_rejects_late_claim_and_different_notification_flags() {
         let _listener = channel.add_msg_listener_guarded(move |_, matched| {
             seen.try_send(matched).unwrap();
         });
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let mut restore = Box::pin(feature.set_sw_control(
             SwControlFlags::from_bits_retain(0x82),
             EventsNotificationFlags::from_bits_retain(0x45),
         ));
         assert!(futures::poll!(restore.as_mut()).is_pending());
         let header = MessageHeader {
-            device_index: 3,
-            feature_index: 8,
+            device_index: DeviceIndex::new(3),
+            feature_index: FeatureIndex::new(8),
             function_id: U4::from_lo(5),
             software_id: U4::from_lo(1),
         };
@@ -53,8 +57,8 @@ fn restoring_control_rejects_late_claim_and_different_notification_flags() {
 
 fn nv_config_header() -> crate::protocol::v20::MessageHeader {
     crate::protocol::v20::MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: crate::nibble::U4::from_lo(3),
         software_id: crate::nibble::U4::from_lo(1),
     }
@@ -72,7 +76,7 @@ fn nv_config_write_hands_back_every_parameter_it_read() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
 
         let mut read = Box::pin(feature.get_nv_config(RgbNvCapabilities::BOOT_UP_EFFECT));
         assert!(futures::poll!(read.as_mut()).is_pending());
@@ -114,7 +118,7 @@ fn nv_config_rejects_a_short_reply() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let mut read = Box::pin(feature.get_nv_config(RgbNvCapabilities::BOOT_UP_EFFECT));
         assert!(futures::poll!(read.as_mut()).is_pending());
         handle
@@ -264,7 +268,6 @@ fn decodes_nv_effect_sync_event_with_its_raw_payload() {
     );
 }
 
-/// Sub-ids past the four known events stay dropped.
 #[test]
 fn ignores_unknown_event_sub_id() {
     let payload = [0xa5; 16];
@@ -277,8 +280,7 @@ fn ignores_unknown_event_sub_id() {
     }
 }
 
-/// Receives the next event, or fails the test when none arrives within one
-/// second. The feature keeps the sender alive, so a bare `recv` would hang.
+/// The feature keeps the sender alive, so a bare `recv` would hang.
 async fn next_event(events: &async_channel::Receiver<RgbEffectsEvent>) -> RgbEffectsEvent {
     use futures::FutureExt as _;
 
@@ -290,7 +292,6 @@ async fn next_event(events: &async_channel::Receiver<RgbEffectsEvent>) -> RgbEff
     }
 }
 
-/// The public `listen` path publishes event `3` and still drops event `4`.
 #[test]
 fn listeners_receive_the_nv_effect_sync_event() {
     use std::sync::Arc;
@@ -302,8 +303,8 @@ fn listeners_receive_the_nv_effect_sync_event() {
     use crate::protocol::v20::{Message, MessageHeader};
 
     let broadcast = |sub_id| MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: U4::from_lo(sub_id),
         software_id: U4::from_lo(0),
     };
@@ -317,7 +318,7 @@ fn listeners_receive_the_nv_effect_sync_event() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let events = feature.listen();
 
         handle
@@ -362,7 +363,6 @@ fn maps_stable_enum_wire_values() {
     SlotInfoType::try_from(7u8).unwrap_err();
 }
 
-/// Totality: the user-activity event must decode for any activity byte.
 #[test]
 fn keeps_user_activity_event_with_unknown_type() {
     for byte in 0..=u8::MAX {
@@ -376,8 +376,7 @@ fn keeps_user_activity_event_with_unknown_type() {
     }
 }
 
-/// Totality: the cluster-changed event must decode for any flags byte. The
-/// 2-bit power-mode nibble can hold values 2 and 3 that the enum does not
+/// The 2-bit power-mode nibble can hold values 2 and 3 that the enum does not
 /// model; those must surface as `None` without dropping the event.
 #[test]
 fn keeps_cluster_changed_event_with_unknown_power_mode() {
@@ -394,8 +393,6 @@ fn keeps_cluster_changed_event_with_unknown_power_mode() {
     }
 }
 
-/// Answers one `getInfo` cluster-mode request for `cluster_index` with
-/// `reply` and returns the wrapper's result.
 fn cluster_info_reply(
     cluster_index: u8,
     reply: crate::protocol::v20::Message,
@@ -409,7 +406,7 @@ fn cluster_info_reply(
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         handle.queue_response(reply.into());
         feature.get_cluster_info(cluster_index).await
     })
@@ -417,14 +414,13 @@ fn cluster_info_reply(
 
 fn cluster_info_header() -> crate::protocol::v20::MessageHeader {
     crate::protocol::v20::MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: crate::nibble::U4::from_lo(0),
         software_id: crate::nibble::U4::from_lo(1),
     }
 }
 
-/// A long cluster-info payload for `cluster_index` with five effects.
 fn cluster_info_payload(cluster_index: u8) -> [u8; 16] {
     let mut payload = [0; 16];
     payload[0] = cluster_index;

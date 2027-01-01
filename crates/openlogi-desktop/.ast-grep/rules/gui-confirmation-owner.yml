@@ -1,0 +1,12 @@
+id: gui-confirmation-owner
+language: rust
+severity: error
+message: Use ui::components::Confirmation; it owns confirmation buttons, cancellation, and action dispatch.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/ui/components.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  pattern: $PROPS.show_cancel(true)

@@ -1,10 +1,7 @@
-//! Sparkle deltas from the newest earlier releases to this one.
-//!
 //! Runs on the macOS build leg right after the DMG is stapled: Sparkle's
 //! `BinaryDelta` is a macOS tool, and the publish job is not. Each delta is
 //! applied to its old app and compared with the new one before it is kept
-//! (`gpui-updater-release` removes one that fails), and the metadata the
-//! publish job's `release appcast` needs is written next to it.
+//! (`gpui-updater-release` removes one that fails).
 //!
 //! A delta that cannot be made is a warning, not a failure. The feed still
 //! offers the full DMG, which every installed app can take, so a missing delta
@@ -29,9 +26,8 @@ use crate::support::fs::repo_root;
 use crate::support::release_tag::ReleaseTag;
 use crate::support::update_feed::MacArch;
 
-/// The first release whose bundle embeds Sparkle. Older apps update through
-/// `latest.json` and never read an appcast, so a delta from them is never
-/// used.
+/// Older apps update through `latest.json` and never read an appcast, so a
+/// delta from them is never used.
 const FIRST_SPARKLE_RELEASE: Version = Version::new(0, 8, 14);
 
 #[derive(Parser)]
@@ -53,17 +49,16 @@ pub(crate) struct Args {
     repo: String,
 }
 
-/// The release tags to make deltas from: final releases that embed Sparkle
-/// and are older than `current`, newest first, at most `count`.
-fn delta_bases<'a>(tags: &'a [String], current: &Version, count: usize) -> Vec<&'a str> {
-    let mut bases: Vec<(Version, &str)> = tags
+/// Newest first.
+fn delta_bases<'a>(tags: &'a [ReleaseTag], current: &Version, count: usize) -> Vec<&'a ReleaseTag> {
+    let mut bases: Vec<_> = tags
         .iter()
-        .filter_map(|tag| Some((ReleaseTag::stable_version(tag)?, tag.as_str())))
-        .filter(|(version, _)| *version >= FIRST_SPARKLE_RELEASE && version < current)
+        .filter(|tag| tag.channel() == UpdateChannel::Stable)
+        .filter(|tag| *tag.version() >= FIRST_SPARKLE_RELEASE && tag.version() < current)
         .collect();
     bases.sort_unstable_by(|a, b| b.cmp(a));
-    bases.dedup_by(|a, b| a.0 == b.0);
-    bases.into_iter().take(count).map(|(_, tag)| tag).collect()
+    bases.dedup();
+    bases.into_iter().take(count).collect()
 }
 
 pub(crate) fn run(args: &Args) -> Result<()> {
@@ -93,8 +88,8 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Make every delta for one DMG. An error here is from the shared setup;
-/// [`run`] reports it as a warning, and a failed base is reported here.
+/// An error here is from the shared setup; [`run`] reports it as a warning, and
+/// a failed base is reported here.
 fn make_deltas(
     args: &Args,
     current: &Version,
@@ -110,7 +105,7 @@ fn make_deltas(
     )
     .read()
     .context("could not list the earlier releases")?;
-    let tags: Vec<String> = listed.lines().map(str::to_owned).collect();
+    let tags = ReleaseTag::list(listed.lines());
     let bases = delta_bases(&tags, current, args.count);
     if bases.is_empty() {
         println!("no earlier Sparkle release to make a delta from");
@@ -145,7 +140,6 @@ fn make_deltas(
     Ok(())
 }
 
-/// What every delta of one DMG shares.
 struct DeltaMaker<'a> {
     sh: &'a Shell,
     repo: &'a str,
@@ -158,12 +152,11 @@ struct DeltaMaker<'a> {
 }
 
 impl DeltaMaker<'_> {
-    /// Download `base`'s DMG of this architecture, make the verified delta
-    /// from its app, and write the metadata next to it.
-    fn make(&self, base: &str) -> Result<PathBuf> {
-        let dir = self.scratch.join(base);
+    fn make(&self, base: &ReleaseTag) -> Result<PathBuf> {
+        let dir = self.scratch.join(base.to_string());
         fs_err::create_dir_all(&dir)?;
-        let asset = format!("OpenLogi-{base}-macos-{}.dmg", self.arch.as_str());
+        let asset = self.arch.dmg_name(base);
+        let base = base.to_string();
         let (sh, repo) = (self.sh, self.repo);
         cmd!(
             sh,

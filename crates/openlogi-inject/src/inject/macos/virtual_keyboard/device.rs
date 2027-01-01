@@ -1,5 +1,3 @@
-//! The `IOHIDUserDevice` behind the virtual keyboard.
-//!
 //! The device is never scheduled on a dispatch queue, so it needs no
 //! activation and no cancel handler: releasing the last reference removes
 //! it, as it does for Logi Options+'s gesture keyboard. Without a queue it
@@ -8,6 +6,8 @@
 
 use std::ffi::CStr;
 use std::ptr::NonNull;
+
+use openlogi_device_registry::UsbId;
 
 use objc2_core_foundation::{
     CFData, CFDictionary, CFIndex, CFNumber, CFRetained, CFString, CFType,
@@ -19,14 +19,12 @@ use objc2_io_kit::{
 
 use super::{REPORT_LEN, Report, SendError, Sink};
 
-/// [`REPORT_LEN`] as the `CFIndex` the report call takes.
 #[expect(
     clippy::cast_possible_wrap,
     reason = "the eight-byte report length fits a CFIndex"
 )]
 const REPORT_LEN_INDEX: CFIndex = REPORT_LEN as CFIndex;
 
-/// A created virtual HID device; dropping it removes the device.
 pub(super) struct Device(CFRetained<IOHIDUserDevice>);
 
 // SAFETY: `IOHIDUserDevice` is a CoreFoundation object, whose retain and
@@ -36,17 +34,10 @@ pub(super) struct Device(CFRetained<IOHIDUserDevice>);
 unsafe impl Send for Device {}
 
 impl Device {
-    /// Create a HID device with `descriptor` as its report descriptor and
-    /// `product`, `vendor_id` and `product_id` as its identity. `None` when
-    /// the system refuses, as it does for a process without the
+    /// `None` when the system refuses, as it does for a process without the
     /// `com.apple.developer.hid.virtual.device` entitlement.
-    pub(super) fn create(
-        product: &str,
-        vendor_id: u16,
-        product_id: u16,
-        descriptor: &[u8],
-    ) -> Option<Self> {
-        let properties = properties(product, vendor_id, product_id, descriptor)?;
+    pub(super) fn create(product: &str, usb: UsbId, descriptor: &[u8]) -> Option<Self> {
+        let properties = properties(product, usb, descriptor)?;
         // SAFETY: `properties` maps each key to the type its key documents;
         // `None` selects the default allocator and `0` no options.
         let device = unsafe { IOHIDUserDevice::with_properties(None, properties.as_opaque(), 0) }?;
@@ -54,13 +45,9 @@ impl Device {
     }
 }
 
-/// The properties a device is created with: its report descriptor as
-/// `CFData`, its product name as a `CFString`, and its vendor and product
-/// IDs as `CFNumber`s.
 pub(super) fn properties(
     product: &str,
-    vendor_id: u16,
-    product_id: u16,
+    usb: UsbId,
     descriptor: &[u8],
 ) -> Option<CFRetained<CFDictionary<CFString, CFType>>> {
     let descriptor_key = key(kIOHIDReportDescriptorKey)?;
@@ -69,8 +56,8 @@ pub(super) fn properties(
     let product_id_key = key(kIOHIDProductIDKey)?;
     let descriptor = CFData::from_bytes(descriptor);
     let product = CFString::from_str(product);
-    let vendor_id = CFNumber::new_i32(i32::from(vendor_id));
-    let product_id = CFNumber::new_i32(i32::from(product_id));
+    let vendor_id = CFNumber::new_i32(i32::from(usb.vendor));
+    let product_id = CFNumber::new_i32(i32::from(usb.product));
     Some(CFDictionary::from_slices(
         &[
             &descriptor_key,
@@ -105,7 +92,6 @@ impl Sink for Device {
     }
 }
 
-/// A HID property key as the `CFString` a properties dictionary takes.
 fn key(name: &CStr) -> Option<CFRetained<CFString>> {
     name.to_str().ok().map(CFString::from_str)
 }

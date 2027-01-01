@@ -15,26 +15,23 @@
 
 use std::path::Path;
 
+use openlogi_assets::METADATA_FILES;
 use serde::Deserialize;
 use tracing::warn;
 
-/// Metadata files to read the precomputed mask from, newest schema first.
-const META_FILES: [&str; 3] = ["core_metadata.json", "metadata_full.json", "metadata.json"];
-
-/// Ceiling on a runtime-derived mask's width — the same ~1k scale as the
-/// pipeline-baked masks, and what keeps the flood fill cheap.
+/// The same ~1k scale as the pipeline-baked masks, and what keeps the flood
+/// fill cheap.
 const COMPUTED_MASK_MAX_W: u32 = 1024;
-/// Alpha below this counts as see-through when deriving holes from a render.
+/// Alpha below this counts as see-through.
 const HOLE_ALPHA: u8 = 96;
 
-/// Sanity bound on a baked mask's stored dimensions. The masks are ~1k px wide;
-/// anything far larger is a corrupt or hostile `metadata.json`. The cap also
-/// keeps `width * height` well inside `u64`, so the run accumulator can't wrap.
+/// The masks are ~1k px wide; anything far larger is a corrupt or hostile
+/// `metadata.json`. The cap also keeps `width * height` well inside `u64`, so
+/// the run accumulator can't wrap.
 const MAX_MASK_DIM: u32 = 8192;
 
-/// Precomputed inter-key hole mask embedded in a depot's `metadata.json`:
-/// a run-length-encoded binary mask, row-major, runs alternating
-/// transparent/opaque starting transparent (so `sum(runs) == width * height`).
+/// Row-major, runs alternating transparent/opaque starting transparent (so
+/// `sum(runs) == width * height`).
 #[derive(Deserialize)]
 struct GlowMask {
     width: u32,
@@ -48,8 +45,8 @@ struct MetaGlow {
     glow: Option<GlowMask>,
 }
 
-/// One horizontal run of inter-key holes, normalized to the mask's `[0, 1]`
-/// extent so it scales to whatever size the device image renders at.
+/// Normalized to the mask's `[0, 1]` extent so it scales to whatever size the
+/// device image renders at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GlowSeg {
     pub x: f32,
@@ -58,43 +55,32 @@ pub(crate) struct GlowSeg {
     pub h: f32,
 }
 
-/// The baked inter-key holes as normalized segments plus the mask's aspect
-/// ratio, ready to paint over the device image at any size. Decoded once per
-/// asset resolve; the segment list is the entire runtime footprint — there is
-/// no recoloured texture, so a session that cycles colours costs nothing extra.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GlowGeometry {
     pub aspect: f32,
     pub segments: Vec<GlowSeg>,
 }
 
-/// The inter-key hole geometry for a depot: the pipeline-baked mask when the
-/// metadata ships one, otherwise derived at resolve time from the render's own
-/// alpha channel — so any keyboard with a transparent render glows, not just
-/// the depots the asset pipeline has processed.
+/// Derived from the render's own alpha channel when the metadata ships no mask,
+/// so any keyboard with a transparent render glows, not just the depots the
+/// asset pipeline has processed.
 pub(crate) fn resolve_glow_geometry(dir: &Path, image_path: &Path) -> Option<GlowGeometry> {
     load_glow_geometry(dir).or_else(|| compute_glow_geometry(image_path))
 }
 
-/// Load and decode the precomputed glow mask from a depot directory's metadata.
-/// `None` when the depot ships no mask or it's malformed.
 fn load_glow_geometry(dir: &Path) -> Option<GlowGeometry> {
-    let mask = META_FILES.iter().find_map(|name| {
+    let mask = METADATA_FILES.iter().find_map(|name| {
         let text = std::fs::read_to_string(dir.join(name)).ok()?;
         serde_json::from_str::<MetaGlow>(&text).ok()?.glow
     })?;
     GlowGeometry::from_mask(&mask)
 }
 
-/// Derive the inter-key holes straight from the render's alpha channel:
-/// flood-fill the see-through field inward from the image border, and whatever
-/// see-through cells remain unreached are enclosed by the silhouette — the
-/// holes. The image is binned to ≤[`COMPUTED_MASK_MAX_W`] cells wide; a cell
-/// is see-through when *any* source pixel in its bin is, so the few-pixel
-/// slits between floating keycaps survive the binning. Border-connected
-/// transparency (including background reachable through open seams) is
-/// "outside" and never glows, which is what keeps the colour inside the
-/// silhouette.
+/// A cell is see-through when *any* source pixel in its bin is, so the
+/// few-pixel slits between floating keycaps survive the binning.
+/// Border-connected transparency (including background reachable through open
+/// seams) is "outside" and never glows, which is what keeps the colour inside
+/// the silhouette.
 ///
 /// The leading bytes pick the decoder, not the extension: the catalog names
 /// many renders by bare UUID, most of them PNG or WebP.
@@ -187,10 +173,8 @@ fn compute_glow_geometry(image_path: &Path) -> Option<GlowGeometry> {
 }
 
 impl GlowGeometry {
-    /// Decode the RLE mask into normalized per-row hole segments. A run that
-    /// crosses a row boundary is split so every segment stays on one row.
-    /// `None` if the stored dimensions are out of range or the runs don't cover
-    /// exactly `width * height`.
+    /// A run that crosses a row boundary is split so every segment stays on one
+    /// row.
     #[expect(
         clippy::cast_precision_loss,
         reason = "mask coords are < 8192 px — well within f32 mantissa"
@@ -286,8 +270,6 @@ mod tests {
         assert!(GlowGeometry::from_mask(&mask).is_none());
     }
 
-    /// A ring of opaque pixels around one transparent pixel (a hole), with
-    /// border-connected transparency everywhere else.
     const RING: &[&[u8]] = &[
         &[0, 0, 0, 0, 0],
         &[0, 1, 1, 1, 0],
@@ -296,8 +278,7 @@ mod tests {
         &[0, 0, 0, 0, 0],
     ];
 
-    /// Write an RGBA render in `format` where `1` cells are solid and the rest
-    /// fully transparent. The format is explicit, so `name` needs no extension.
+    /// The format is explicit, so `name` needs no extension.
     fn write_render(
         dir: &std::path::Path,
         name: &str,
