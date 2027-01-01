@@ -23,7 +23,6 @@
 **/Cargo.toml                   @AprilNEA
 **/build.rs                     @AprilNEA
 /Cargo.lock                     @AprilNEA
-/release-plz.toml               @AprilNEA
 /rust-toolchain.toml            @AprilNEA
 /rustfmt.toml                   @AprilNEA
 /prek.toml                      @AprilNEA

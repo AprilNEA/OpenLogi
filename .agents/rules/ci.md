@@ -221,7 +221,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 |---|---|
 | anything Rust | the local-gate tier above; the pre-push hook always runs full-workspace Clippy and non-GUI rustdoc; `ast-grep` (the prek hook runs it over the staged files at commit) |
 | `**/.ast-grep/**`, `.config/ast-grep/**`, `sgconfig.yml` | Follow [ast-grep rules](#ast-grep-rules): full scan plus prohibited-copy, owner, and path checks |
-| crate publish flags, workspace path dependencies, `release-plz.toml` | `publish-closure` |
+| crate publish flags, workspace path dependencies, `.config/release-plz.toml` | `publish-closure` |
 | any `*.sh`, any file with a shell shebang, the `shellcheck` or `shfmt` hook in `prek.toml` | `shell` (it runs the same two prek hooks as a commit, over every script) |
 | `#[cfg(target_os = …)]`, hook/inject/hid/camera platform files | `clippy-windows` proxy + the linux-musl recipe; say so if you cannot |
 | `crates/openlogi-hidpp/**`, `crates/openlogi-device/**`, `crates/openlogi-core/**`, or any dependency they gain | `wasm` — those crates must keep building with no OS under them |

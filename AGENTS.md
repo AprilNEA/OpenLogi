@@ -193,7 +193,7 @@ release-plz drives releases: one unified workspace version and ONE root `CHANGEL
 only `.github/workflows/prerelease.yml` creates a beta `v{version}-beta.{N}` tag —
 **never hand-create either tag**. Published GitHub releases are immutable:
 never re-run a failed release job or re-dispatch on an existing tag.
-`release-plz.toml` is the versioning contract — don't trim it.
+`.config/release-plz.toml` is the versioning contract — don't trim it.
 
 ## Maintaining agent guidance
 

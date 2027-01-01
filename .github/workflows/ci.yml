@@ -92,7 +92,7 @@ jobs:
               - '.rustfmt.toml'
               - 'prek.toml'
               - 'sgconfig.yml'
-              - 'release-plz.toml'
+              - '.config/release-plz.toml'
               - 'devenv.*'
               - '.envrc'
               - 'flake.*'
