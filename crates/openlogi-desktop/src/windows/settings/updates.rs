@@ -438,6 +438,7 @@ mod tests {
 
     #[gpui::test]
     fn a_portable_copy_is_offered_the_zip_of_the_found_version(cx: &mut TestAppContext) {
+        let _locale = LOCALE_LOCK.lock().unwrap();
         let updater = cx.update(|cx| {
             gpui_kit::init(cx);
             crate::ui::theme::register_builtin_themes(cx);
