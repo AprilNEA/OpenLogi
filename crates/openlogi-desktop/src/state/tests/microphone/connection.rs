@@ -3,6 +3,7 @@
 //! only the present connection's reading counts.
 
 use super::*;
+use crate::state::AgentLink;
 
 /// A microphone on screen, and what was sent to it.
 struct TestContext {
@@ -274,6 +275,35 @@ fn an_offline_microphone_is_read_only_when_it_is_back(cx: &mut gpui::TestAppCont
     assert_eq!(answer_every_read(drain(&mut commands), turned), 5);
     cx.run_until_parked();
     assert_eq!(answer_every_read(drain(&mut commands), turned), 0);
+    assert_eq!(every_load(cx), ready(turned));
+}
+
+/// A new agent counts a microphone's changes from zero again, so an equal
+/// count does not say that nothing changed while no agent looked.
+#[gpui::test]
+fn a_new_agent_is_asked_for_every_setting_again(cx: &mut gpui::TestAppContext) {
+    let (state, mut commands) = yeti_x_state(Config::default());
+    install(state, cx);
+    assert_eq!(answer_every_read(drain(&mut commands), KNOBS), 5);
+    cx.run_until_parked();
+
+    let mut snapshot = openlogi_ipc::testing::snapshot();
+    snapshot.status.inventory = InventoryHealth::Ready;
+    snapshot.inventory = vec![yeti_x_inventory()];
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            let _ = state.set_agent_link(AgentLink::Unreachable { retrying: true });
+            state
+                .apply_agent_snapshot(&snapshot, &AssetResolver::new(), &[])
+                .events
+        });
+        AppState::load_current_device_reads(cx);
+    });
+    cx.run_until_parked();
+
+    let turned = Knobs { gain: 20, ..KNOBS };
+    assert_eq!(answer_every_read(drain(&mut commands), turned), 5);
+    cx.run_until_parked();
     assert_eq!(every_load(cx), ready(turned));
 }
 
