@@ -120,9 +120,14 @@ fn follows_motion(etype: CGEventType) -> bool {
 /// filtering tap's callback and never waits for new motion.
 fn deliver_pending_motion() {
     let mode = CFString::from_static_string(PENDING_MOTION_MODE);
+    drain_motion(|wait| CFRunLoop::run_in_mode(mode.as_concrete_TypeRef(), wait, true));
+}
+
+/// Call `run_slice`, with the longest it may wait, until no motion is left or
+/// the limit is reached.
+fn drain_motion(mut run_slice: impl FnMut(Duration) -> CFRunLoopRunResult) {
     for _ in 0..PENDING_MOTION_LIMIT {
-        let result = CFRunLoop::run_in_mode(mode.as_concrete_TypeRef(), Duration::ZERO, true);
-        if !matches!(result, CFRunLoopRunResult::HandledSource) {
+        if !matches!(run_slice(Duration::ZERO), CFRunLoopRunResult::HandledSource) {
             break;
         }
     }
@@ -395,8 +400,8 @@ mod tests {
         let run_loop = CFRunLoop::get_current();
         add_motion_source(&run_loop, &source);
 
-        assert!(follows_motion(CGEventType::OtherMouseDown));
-        deliver_pending_motion();
+        let press = CGEventType::OtherMouseDown;
+        LastPress::default().note_after_motion(press, &mouse_event(press, 1_000));
         assert_eq!(
             resolve_button_source(None, ButtonId::MiddleClick, true),
             Some(mouse)
@@ -404,12 +409,29 @@ mod tests {
         remove_motion_source(&run_loop, &source);
     }
 
-    /// The common case, and the fallback without a motion tap.
+    /// The waits asked for while `queued` motion events are delivered.
+    fn waits_for(queued: usize) -> Vec<Duration> {
+        let mut waits = Vec::new();
+        drain_motion(|wait| {
+            waits.push(wait);
+            if waits.len() <= queued {
+                CFRunLoopRunResult::HandledSource
+            } else {
+                CFRunLoopRunResult::TimedOut
+            }
+        });
+        waits
+    }
+
     #[test]
-    fn a_press_with_no_motion_tap_does_not_wait() {
-        let started = std::time::Instant::now();
-        deliver_pending_motion();
-        assert!(started.elapsed() < Duration::from_millis(250));
+    fn a_press_never_waits_for_new_motion() {
+        assert_eq!(waits_for(0), [Duration::ZERO]);
+        assert_eq!(waits_for(2), [Duration::ZERO; 3]);
+    }
+
+    #[test]
+    fn a_press_delivers_a_bounded_amount_of_motion() {
+        assert_eq!(waits_for(usize::MAX).len(), PENDING_MOTION_LIMIT);
     }
 
     /// An unwind out of the C callback would abort the agent.
