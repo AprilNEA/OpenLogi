@@ -8,14 +8,16 @@ use openlogi_flow::sas::PublicKey;
 use openlogi_flow::session::TrustedInitialState;
 use openlogi_flow::transport::message_envelope;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use super::{Actor, ActorInputs, ActorPeer, Outgoing};
 use crate::flow::devices::{InventoryDevice, LocalDevice};
 use crate::flow::pointer::PointerThread;
 use crate::flow::runtime::Event;
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::sender::SendReport;
 use crate::flow::test_support::{
-    KEYBOARD, config_with_key, configured, no_hardware, record, unit_identity,
+    KEYBOARD, config_with_key, configured, no_hardware, peer, record, unit_identity,
 };
 use crate::observable::ObservableState;
 
@@ -34,11 +36,7 @@ fn peer_state(revision: u64, units: &[u8]) -> Event {
     }
 }
 
-/// The result of a transfer can arrive while its sender still writes, and the
-/// peer can let go of the device before the sender reports back. That report
-/// must not hand the device to the peer again.
-#[tokio::test]
-async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
+fn actor(online: bool) -> Actor {
     let config = Arc::new(config_with_key(
         FlowPublicKey::from_bytes(*PEER.as_bytes()),
         vec![configured(KEYBOARD, Some(1))],
@@ -46,36 +44,83 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     let (frames, _frames) = mpsc::channel(8);
     let peers = vec![ActorPeer::new(PEER, &config.peers()[0], frames)];
     let listed: Arc<[InventoryDevice]> =
-        Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, true)]);
+        Arc::from([record(KEYBOARD, DeviceKind::Keyboard, 0x0b, online)]);
     let (_inventory, inventory) = watch::channel(listed);
+    let (_configs, configs) = watch::channel(config);
     let (state, _state) = watch::channel(TrustedInitialState::default());
     let (crossings_tx, crossings) = mpsc::channel(1);
+    let (sees_edges_tx, sees_edges) = watch::channel(false);
     let pointer =
-        PointerThread::start(false, crossings_tx, |_| {}).expect("start the pointer thread");
+        PointerThread::start(false, crossings_tx, sees_edges_tx).expect("start the pointer thread");
     let (_device_io, hardware) = no_hardware();
     let (events_tx, events) = mpsc::channel(8);
     let (_stop, stop) = watch::channel(false);
-    let (_found, pointer_found) = oneshot::channel();
-    let mut actor = Actor::new(
-        config,
+    Actor::new(
+        configs,
         peers,
         inventory,
         state,
         pointer,
         Arc::new(ObservableState::new("test".to_owned())),
         hardware,
+        ClipboardSync::default(),
         ActorInputs {
             events,
             events_tx,
             crossings,
-            pointer_found,
+            sees_edges,
             stop,
         },
-    );
+    )
+}
+
+/// The peer takes its request back before it switched the keyboard, which is
+/// still there. One that connects here later was brought by the user, so it
+/// must not count as one that belongs here and follows the mouse back.
+#[tokio::test]
+async fn a_cancelled_request_leaves_the_keyboard_with_the_peer() {
+    for crossed_here in [false, true] {
+        cancelled_request(crossed_here);
+    }
+}
+
+fn cancelled_request(crossed_here: bool) {
+    let mut actor = actor(false);
+    let mut request = proto::HandoffRequest {
+        transfer_id: 9,
+        devices: vec![unit_identity(0x0b)],
+        ..Default::default()
+    };
+    request.entry.get_or_insert_default().side = proto::Side::Left.into();
+    let answer = actor.handoff_request(PEER, &request).expect("encode");
+    assert_eq!(answer.kind, FrameKind::HandoffAccept);
+    let resting = |actor: &Actor| actor.presence.resting_here(&peer(), Instant::now()).count();
+    assert_eq!(resting(&actor), 1);
+    if crossed_here {
+        actor.ledger.leave().expect("the transfer was armed");
+    }
+
+    let cancel = proto::HandoffCancel {
+        transfer_id: 9,
+        ..Default::default()
+    };
+    actor.handle(Event::Notification {
+        peer: PEER,
+        envelope: message_envelope(FrameKind::HandoffCancel, &cancel).expect("encode the cancel"),
+    });
+    assert_eq!(resting(&actor), 0);
+}
+
+/// The result of a transfer can arrive while its sender still writes, and the
+/// peer can let go of the device before the sender reports back. That report
+/// must not hand the device to the peer again.
+#[tokio::test]
+async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
+    let mut actor = actor(true);
     let (result_tx, _result) = oneshot::channel();
     actor.outgoing = Some(Outgoing {
         peer: PEER,
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         result: Some(result_tx),
         task: tokio::spawn(std::future::pending()),
         _departures: tokio::task::JoinSet::new(),
@@ -104,7 +149,7 @@ async fn the_end_of_a_transfer_does_not_undo_a_later_release() {
     );
     actor.handle(peer_state(3, &[]));
     actor.handle(Event::Sent {
-        transfer_id: 9,
+        transfer_id: crate::flow::handoff::TransferId::new(9).unwrap(),
         report: SendReport::Finished(result),
     });
 

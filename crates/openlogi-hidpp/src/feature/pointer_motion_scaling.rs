@@ -1,5 +1,4 @@
-//! Implements the `PointerMotionScaling` feature (ID `0x2205`), a
-//! device-specific multiplier applied to pointer motion.
+//! Implements the `PointerMotionScaling` feature (ID `0x2205`).
 //!
 //! The value is 8.8 fixed point: `0x0100` is 1×. The spec recommends
 //! `0x0010`–`0x1000` and says firmware clips out-of-range writes, but an MX
@@ -58,7 +57,6 @@ impl PointerScaling {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2205, version = 0)]
 pub struct PointerMotionScalingFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -69,9 +67,8 @@ impl PointerMotionScalingFeature {
         PointerScaling::from_payload(&payload)
     }
 
-    /// Requests a new scaling (`SetPointerScalingValue`) and returns the value
-    /// the device echoes. The spec allows firmware to clip the request, so read
-    /// the value back when the applied scaling matters.
+    /// Returns the value the device echoes. The spec allows firmware to clip the
+    /// request, so read the value back when the applied scaling matters.
     pub async fn set_pointer_scaling(
         &self,
         scaling: PointerScaling,

@@ -1,7 +1,4 @@
-//! Report-rate read-back snapshot — pure data, no I/O.
-//!
-//! The HID++ reads and writes that produce a [`ReportRateInfo`] live in
-//! `openlogi_device::write::report_rate`.
+//! Report-rate read-back snapshot.
 
 use nutype::nutype;
 use serde::{Deserialize, Serialize};
@@ -40,7 +37,22 @@ pub struct ReportRateInfo {
     pub current: ReportRate,
     /// Every rate the device accepts on its current connection, ascending
     /// and without duplicates. The device layer never builds an empty list.
+    #[serde(deserialize_with = "deserialize_supported")]
     pub supported: Vec<ReportRate>,
+}
+
+fn deserialize_supported<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ReportRate>, D::Error> {
+    let mut supported = Vec::<ReportRate>::deserialize(deserializer)?;
+    supported.sort_unstable();
+    supported.dedup();
+    if supported.is_empty() {
+        return Err(serde::de::Error::custom(
+            "report-rate list must not be empty",
+        ));
+    }
+    Ok(supported)
 }
 
 impl ReportRateInfo {
@@ -71,5 +83,25 @@ mod tests {
         assert!(info.supports(ReportRate::new(125)));
         assert!(info.supports(ReportRate::new(1000)));
         assert!(!info.supports(ReportRate::new(500)));
+    }
+
+    #[test]
+    fn deserialization_normalizes_rates_and_rejects_empty_lists() {
+        let info: ReportRateInfo =
+            toml::from_str("current = 1000\nsupported = [1000, 125, 125]").unwrap();
+        assert_eq!(
+            info.supported,
+            [ReportRate::new(125), ReportRate::new(1000)]
+        );
+        assert_eq!(
+            toml::to_string(&info).unwrap(),
+            "current = 1000\nsupported = [125, 1000]\n"
+        );
+        let error = toml::from_str::<ReportRateInfo>("current = 1000\nsupported = []").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("report-rate list must not be empty")
+        );
     }
 }

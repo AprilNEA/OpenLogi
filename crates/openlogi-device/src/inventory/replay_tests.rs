@@ -5,7 +5,6 @@ use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, LockKey};
 use openlogi_fixture::RequestMatch;
 use tokio::sync::mpsc;
 
-use super::Enumerator;
 use super::cache::{CACHE_MISS_GRACE, CacheKey, REFRESH_INTERVAL};
 use super::events::{HidppEventSource, event_channel, observed_event_channel};
 use super::replay_test_support::{
@@ -14,6 +13,7 @@ use super::replay_test_support::{
     direct_fixture, headset_fixture, lock_key_fixture, malformed_dpi_fixture, setting_fixture,
     short, voltage_reading,
 };
+use super::{Enumerator, ScanPass};
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
 use crate::{ChannelRegistry, get_dpi};
 
@@ -38,7 +38,7 @@ async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channe
     let inventory = enumerator.enumerate().await.unwrap();
     assert_eq!(inventory.len(), 1);
     assert!(inventory[0].paired.is_empty());
-    assert_eq!(inventory[0].receiver.unique_id.as_deref(), Some(BOLT_UID));
+    assert_eq!(inventory[0].receiver.unique_id, Some(BOLT_UID.into()));
     // Pairing retains identity evidence after exclusive ownership closes the
     // inventory channels. It must not need a paired-device route to do so.
     drop(enumerator);
@@ -51,7 +51,7 @@ async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channe
         &*backend,
         crate::pairing::ReceiverSelector::ReceiverUid {
             product_id: 0xc548,
-            uid: BOLT_UID.to_ascii_lowercase(),
+            uid: BOLT_UID.to_ascii_lowercase().into(),
         },
         command_rx,
         events,
@@ -119,7 +119,11 @@ async fn a_missing_receiver_uid_requests_repair_without_retiring_a_healthy_chann
         .unwrap(),
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
-    let (first, _, healthy) = enumerator.enumerate_reporting_completeness().await.unwrap();
+    let ScanPass {
+        inventories: first,
+        healthy,
+        ..
+    } = enumerator.enumerate_reporting_completeness().await.unwrap();
     assert!(healthy, "a missing UID must not suspend healthy devices");
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].receiver.unique_id, None);
@@ -127,9 +131,13 @@ async fn a_missing_receiver_uid_requests_repair_without_retiring_a_healthy_chann
         enumerator.retry_needed_last_tick(),
         "identity needs a bounded repair pass"
     );
-    let (second, _, healthy) = enumerator.enumerate_reporting_completeness().await.unwrap();
+    let ScanPass {
+        inventories: second,
+        healthy,
+        ..
+    } = enumerator.enumerate_reporting_completeness().await.unwrap();
     assert!(healthy);
-    assert_eq!(second[0].receiver.unique_id.as_deref(), Some(BOLT_UID));
+    assert_eq!(second[0].receiver.unique_id, Some(BOLT_UID.into()));
     assert!(!enumerator.retry_needed_last_tick());
     assert_eq!(backend.open_count(&node_id).unwrap(), 1);
     backend.require_complete().unwrap();
@@ -246,7 +254,11 @@ async fn transient_open_failure_requests_one_bounded_repair() {
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
 
-    let (failed, complete, healthy) = enumerator
+    let ScanPass {
+        inventories: failed,
+        complete,
+        healthy,
+    } = enumerator
         .enumerate_reporting_completeness()
         .await
         .expect("a per-node open error is not a fatal enumeration error");
@@ -259,7 +271,11 @@ async fn transient_open_failure_requests_one_bounded_repair() {
     backend
         .set_open_outcome(&node_id, OpenOutcome::Hidpp)
         .expect("known node");
-    let (repaired, complete, healthy) = enumerator
+    let ScanPass {
+        inventories: repaired,
+        complete,
+        healthy,
+    } = enumerator
         .enumerate_reporting_completeness()
         .await
         .expect("repair succeeds");
@@ -292,7 +308,7 @@ async fn disconnected_stale_channel_replays_last_good_then_opens_a_replacement()
     );
     let expected = fixture.inventory.clone();
     let route = crate::DeviceRoute::Bolt {
-        receiver_uid: BOLT_UID.to_string(),
+        receiver_uid: BOLT_UID.into(),
         slot: 1,
     };
     let node_id = fixture.node_id.clone();
@@ -449,8 +465,8 @@ async fn reopening_a_channel_the_agent_saw_go_offline_reports_no_replacement() {
     );
     assert!(!enumerator.ledger.contains_last_good(&node_id));
 
-    // The receiver answers again on the next reopen. The agent saw it go
-    // offline, so its offline→online transition re-applies the settings.
+    // The agent saw it go offline, so its offline→online transition re-applies
+    // the settings.
     backend
         .set_channel_connection(BOLT_CHANNEL, ChannelConnection::Connected)
         .expect("known channel");
@@ -478,12 +494,11 @@ async fn reopening_a_channel_the_agent_saw_go_offline_reports_no_replacement() {
         .expect("both successful probe cassettes consumed");
 }
 
-/// The direct-device counterpart of the receiver case above. Windows can drop
-/// and re-create a Bluetooth HID node faster than one reconciliation, so the
-/// node never leaves the OS listing while its handle is dead. Node-vanish
-/// retirement cannot fire, and a still-fresh cached probe asks the device
-/// nothing: the transport's disconnect is the only evidence left, and the
-/// probe must report it so the ledger retires the channel.
+/// Windows can drop and re-create a Bluetooth HID node faster than one
+/// reconciliation, so the node never leaves the OS listing while its handle is
+/// dead. Node-vanish retirement cannot fire, and a still-fresh cached probe asks
+/// the device nothing: the transport's disconnect is the only evidence left, and
+/// the probe must report it so the ledger retires the channel.
 #[tokio::test]
 async fn disconnected_direct_channel_replays_last_good_then_opens_a_replacement() {
     let fixture = direct_fixture(OpenOutcome::Hidpp, 1);
@@ -566,9 +581,9 @@ async fn disconnected_direct_channel_replays_last_good_then_opens_a_replacement(
         .expect("the initial probe cassette is consumed");
 }
 
-/// Capture's liveness ping can find a direct channel dead while inventory
-/// still publishes it and would need two failed probes, each up to its whole
-/// timeout, to notice (#2020). A report retires it on the very next pass.
+/// Capture's liveness ping can find a direct channel dead while inventory still
+/// publishes it and would need two failed probes, each up to its whole timeout,
+/// to notice (#2020).
 #[tokio::test]
 async fn a_direct_channel_capture_reports_dead_retires_on_the_next_pass() {
     let fixture = direct_fixture(OpenOutcome::Hidpp, 1);
@@ -656,12 +671,10 @@ async fn a_direct_channel_capture_reports_dead_retires_on_the_next_pass() {
         .expect("the initial probe cassette is consumed");
 }
 
-/// Upper bound on one enumeration pass in the channel-replacement tests
-/// below, so a pass that stops returning fails the test instead of hanging
-/// it. A failing pass over the replay backend takes milliseconds.
+/// A pass that stops returning fails the test instead of hanging it. A failing
+/// pass over the replay backend takes milliseconds.
 const PASS_DEADLINE: Duration = Duration::from_secs(10);
 
-/// One enumeration pass, bounded by [`PASS_DEADLINE`].
 async fn bounded_pass(enumerator: &mut Enumerator) {
     tokio::time::timeout(PASS_DEADLINE, enumerator.enumerate())
         .await
@@ -669,8 +682,6 @@ async fn bounded_pass(enumerator: &mut Enumerator) {
         .expect("a pass still yields a snapshot");
 }
 
-/// A probed direct node on a replay backend, with its last-good inventory
-/// established, for the channel-replacement tests below.
 async fn probed_direct_node() -> (
     Arc<ReplayBackend>,
     ChannelRegistry,
@@ -700,9 +711,7 @@ async fn probed_direct_node() -> (
     (backend, registry, enumerator, node_id, route)
 }
 
-/// Failed passes the node's channel generation `opens` sits through before
-/// the enumerator retires it. Passes spent draining the previous generation
-/// are not counted.
+/// Passes spent draining the previous generation are not counted.
 async fn failed_passes_until_retired(
     backend: &ReplayBackend,
     enumerator: &mut Enumerator,
@@ -723,11 +732,8 @@ async fn failed_passes_until_retired(
     panic!("generation {opens} was never retired");
 }
 
-/// A replacement that fails the way the channel it replaced did is not a
-/// cure, so it is held to twice the failures before it is replaced in turn:
-/// a node the OS keeps listing but will not let us reach (while another
-/// process holds Secure Event Input, #1799) must not churn handles every few
-/// seconds.
+/// A node the OS keeps listing but will not let us reach (while another process
+/// holds Secure Event Input, #1799) must not churn handles every few seconds.
 #[tokio::test]
 async fn a_replacement_that_keeps_failing_is_retired_after_twice_the_failures() {
     let (backend, _registry, mut enumerator, node_id, _route) = probed_direct_node().await;
@@ -748,8 +754,7 @@ async fn a_replacement_that_keeps_failing_is_retired_after_twice_the_failures() 
 }
 
 /// Capture reporting a channel dead is not the ledger's failure streak, even
-/// when it lands mid-streak: the channel opened in its place starts from the
-/// base threshold.
+/// when it lands mid-streak.
 #[tokio::test]
 async fn a_capture_reported_retirement_does_not_raise_the_threshold() {
     let (backend, registry, mut enumerator, node_id, route) = probed_direct_node().await;
@@ -788,7 +793,7 @@ async fn a_receiver_slot_capture_report_leaves_the_receiver_channel_published() 
         1,
     );
     let route = crate::DeviceRoute::Bolt {
-        receiver_uid: BOLT_UID.to_string(),
+        receiver_uid: BOLT_UID.into(),
         slot: 1,
     };
     let backend = Arc::new(
@@ -961,8 +966,6 @@ async fn malformed_response_is_released_only_after_the_request_barrier() {
         .expect("malformed response cassette consumed");
 }
 
-/// Enumerate once and return the `(online, battery reading)` of the node
-/// listed under `product_id`.
 async fn battery_node_reading(
     enumerator: &mut Enumerator,
     product_id: u16,
@@ -976,14 +979,11 @@ async fn battery_node_reading(
     (device.online, device.battery.clone())
 }
 
-/// Enumerate once and return the `(online, battery percentage)` of the node
-/// listed under `product_id`.
 async fn battery_node_state(enumerator: &mut Enumerator, product_id: u16) -> (bool, Option<u8>) {
     let (online, battery) = battery_node_reading(enumerator, product_id).await;
     (online, battery.and_then(|battery| battery.percentage))
 }
 
-/// Enumerate once and return the headset's `(online, battery percentage)`.
 async fn headset_state(enumerator: &mut Enumerator) -> (bool, Option<u8>) {
     battery_node_state(enumerator, HEADSET_PRODUCT_ID).await
 }
@@ -1061,11 +1061,12 @@ async fn headset_stale_reprobe_preserves_unavailable_link_state() {
         enumerator.timeouts.arrival_drain = Duration::ZERO;
 
         assert_eq!(headset_state(&mut enumerator).await, before);
-        enumerator
+        let entry = enumerator
             .cache
             .get_mut(&key)
-            .expect("the initial probe is cached")
-            .probed_at = Instant::now()
+            .expect("the initial probe is cached");
+        entry.walked_at = None;
+        entry.probed_at = Instant::now()
             .checked_sub(REFRESH_INTERVAL + Duration::from_nanos(1))
             .expect("the refresh interval fits the monotonic clock");
         assert_eq!(
@@ -1137,17 +1138,13 @@ async fn headset_switch_off_broadcast_requests_reconciliation_to_offline() {
         .expect("the broadcast must be recognised as a reconciliation request");
     assert_eq!(events.try_recv(), Ok(HidppEventSource::AdcMeasurement));
 
-    // The reconciliation it requests re-reads the battery and finds the
-    // headset unlinked, without waiting for the recovery scan.
     assert_eq!(headset_state(&mut enumerator).await, (false, None));
     backend
         .require_complete()
         .expect("every scripted headset exchange consumed");
 }
 
-/// Probe a node whose only battery source is `feature_id` (at index 2), emit
-/// that feature's event-`0` broadcast carrying `broadcast`, and return the
-/// battery reading before and after the reconciliation it requests.
+/// `feature_id` sits at index 2; `broadcast` is the payload of its event `0`.
 async fn battery_broadcast_refresh(
     feature_id: u16,
     answers: [Vec<u8>; 2],
@@ -1193,8 +1190,6 @@ async fn battery_broadcast_refresh(
     (before, after)
 }
 
-/// The `(percentage, status)` of a reading, for the assertions below. These
-/// 0x1001 readings always carry a percentage.
 fn charge(battery: Option<BatteryInfo>) -> Option<(u8, BatteryStatus)> {
     battery.map(|battery| {
         let percentage = battery
@@ -1204,8 +1199,8 @@ fn charge(battery: Option<BatteryInfo>) -> Option<(u8, BatteryStatus)> {
     })
 }
 
-/// The `(level, status)` of a `0x1000` reading, for the assertions below. The
-/// fixture's battery reports no mileage, so its readings carry no percentage.
+/// The fixture's battery reports no mileage, so its readings carry no
+/// percentage.
 fn legacy_level(battery: Option<BatteryInfo>) -> Option<(BatteryLevel, BatteryStatus)> {
     battery.map(|battery| {
         assert_eq!(
@@ -1219,8 +1214,7 @@ fn legacy_level(battery: Option<BatteryInfo>) -> Option<(BatteryLevel, BatterySt
 #[tokio::test]
 async fn legacy_battery_broadcast_requests_reconciliation_to_a_fresh_reading() {
     // 0x1000 `getBatteryLevelStatus`: level 50 (good), next 20, discharging;
-    // the broadcast reports the drop to 20 (low), which the reconciliation
-    // re-reads.
+    // the broadcast reports the drop to 20 (low).
     let (before, after) = battery_broadcast_refresh(
         0x1000,
         [
@@ -1242,8 +1236,7 @@ async fn legacy_battery_broadcast_requests_reconciliation_to_a_fresh_reading() {
 
 #[tokio::test]
 async fn legacy_battery_broadcast_reports_a_charging_change() {
-    // Plugged in: only the status byte moves to 1 (recharging), so the
-    // reconciliation must surface "charging" with the same good level.
+    // Plugged in: only the status byte moves to 1 (recharging).
     let (before, after) = battery_broadcast_refresh(
         0x1000,
         [
@@ -1265,8 +1258,7 @@ async fn legacy_battery_broadcast_reports_a_charging_change() {
 
 #[tokio::test]
 async fn legacy_battery_broadcast_reports_charging_while_holding_the_level() {
-    // Plugged in, and the firmware stops reporting: 0 while recharging. The
-    // pre-charge good level is held, but the status must still change.
+    // Plugged in, and the firmware stops reporting: 0 while recharging.
     let (before, after) = battery_broadcast_refresh(
         0x1000,
         [
@@ -1312,8 +1304,7 @@ async fn voltage_battery_broadcast_requests_reconciliation_to_a_fresh_reading() 
 #[tokio::test]
 async fn voltage_battery_broadcast_reports_charging_while_holding_the_percentage() {
     // Plugged in: flags bit 7 (external power), status 0 (charging). A
-    // voltage under charge is no gauge, so the pre-charge estimate is held,
-    // but the status must still change.
+    // voltage under charge is no gauge, so the pre-charge estimate is held.
     let (before, after) = battery_broadcast_refresh(
         0x1001,
         [voltage_reading(3700, 0x00), voltage_reading(3900, 0x80)],
@@ -1326,10 +1317,8 @@ async fn voltage_battery_broadcast_reports_charging_while_holding_the_percentage
     assert_eq!(charge(after), Some((percentage, BatteryStatus::Charging)));
 }
 
-/// Probe a [`setting_fixture`] node carrying `feature_id` (at index 3), emit
-/// that feature's long `broadcasts` (each a function, then its payload) on
-/// its channel in one burst, and return the node's settings revision before
-/// and after the one reconciliation they request together.
+/// `feature_id` sits at index 3. Each of `broadcasts` is a function, then its
+/// payload.
 async fn setting_broadcast_revisions(
     feature_id: u16,
     broadcasts: &[&[u8]],
@@ -1376,7 +1365,6 @@ async fn setting_broadcast_revisions(
     tokio::time::timeout(Duration::from_secs(2), observed.wait_for(broadcasts.len()))
         .await
         .expect("each broadcast must be recognised as a reconciliation request");
-    // However many arrived, one reconciliation is due.
     assert_eq!(events.try_recv(), Ok(source));
     assert_eq!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 
@@ -1434,8 +1422,7 @@ async fn a_finished_sensor_calibration_moves_the_mouses_settings_revision() {
 
 #[tokio::test]
 async fn a_dpi_button_and_a_calibration_in_one_burst_ask_for_one_reconciliation() {
-    // Event 0 (sensor 0 now at 1600 DPI), then event 1: each moves the
-    // revision, and together they queue one reconciliation request.
+    // Event 0: sensor 0 now at 1600 DPI.
     assert_eq!(
         setting_broadcast_revisions(
             0x2202,
@@ -1451,8 +1438,7 @@ async fn a_dpi_button_and_a_calibration_in_one_burst_ask_for_one_reconciliation(
 async fn a_disabled_key_change_from_elsewhere_moves_the_keyboards_settings_revision() {
     // 0x4521 function 2, unsolicited: software on another host replaced the
     // disabled-key set. Byte 0 would name Caps Lock and Windows, but it is
-    // not decoded — the report only asks for the reconciliation, and the
-    // revision tells clients to re-read the set.
+    // not decoded.
     assert_eq!(
         setting_broadcast_revisions(
             0x4521,
@@ -1485,8 +1471,6 @@ async fn the_first_lock_key_broadcast_names_the_key_against_the_state_read_on_co
     let mut enumerator = Enumerator::with_backend(backend.clone()).with_event_notifier(notifier);
     enumerator.timeouts.arrival_drain = Duration::ZERO;
     enumerator.enumerate().await.expect("node probe succeeds");
-    // The second pass reuses the cached probe and reads the lock state no
-    // more: the device is still connected.
     enumerator.enumerate().await.expect("cache hit succeeds");
     backend
         .require_complete()

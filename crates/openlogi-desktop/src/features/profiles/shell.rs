@@ -1,13 +1,9 @@
-//! Reusable profile tabs and feature-independent controls.
-
-use crate::ui::theme::FocusRingStyle as _;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement as _, Styled, Window, div, img, prelude::FluentBuilder as _, px,
 };
-use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    IconName, Sizable as _,
+    IconName, Selectable as _, Sizable as _,
     button::ButtonVariants as _,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -17,14 +13,11 @@ use gpui_kit::component::{
 use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::picker::add_app_popover;
 use super::{ProfileChoice, ProfileScopeActions, ProfileScopeModel};
-use crate::ui::components::control_button;
-use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
+use crate::ui::components::{ProfileTab, control_button};
+use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Icon edge inside single-line profile tabs.
 const TAB_ICON_EDGE: f32 = 18.;
 
-/// Feature-independent profile switcher. Feature adapters provide the
-/// profiles and own selection/removal behavior through [`ProfileScopeActions`].
 #[derive(IntoElement)]
 pub(crate) struct ProfileScopeShell {
     id_base: &'static str,
@@ -64,13 +57,13 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
     let selected_profile = shell
         .model
         .editing_app
-        .as_deref()
+        .as_ref()
         .and_then(|app| {
             shell
                 .model
                 .profiles
                 .iter()
-                .find(|profile| profile.app == app)
+                .find(|profile| &profile.app == app)
         })
         .cloned();
     let profile_tabs = shell
@@ -78,21 +71,20 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
         .profiles
         .iter()
         .map(|profile| {
-            let selected = shell.model.editing_app.as_deref() == Some(profile.app.as_str());
+            let selected = shell.model.editing_app.as_ref() == Some(&profile.app);
             let app = profile.app.clone();
             let actions = shell.actions.clone();
-            profile_tab(
+            ProfileTab::new(
                 format!("{}:app:{}", shell.id_base, profile.app),
                 profile.name.clone(),
-                Some(application_mark(
-                    shell.icons.state(&profile.icon),
-                    &profile.name,
-                    TAB_ICON_EDGE,
-                    pal,
-                )),
-                selected,
-                pal,
             )
+            .leading(application_mark(
+                shell.icons.state(&profile.icon),
+                &profile.name,
+                TAB_ICON_EDGE,
+                pal,
+            ))
+            .selected(selected)
             .on_click(move |_event, _window, cx| {
                 actions.select(Some(app.clone()), cx);
             })
@@ -129,22 +121,17 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
                 .gap_1()
                 .overflow_x_scroll()
                 .child(
-                    profile_tab(
-                        format!("{}:default", shell.id_base),
-                        tr!("common.default"),
-                        None,
-                        default_selected,
-                        pal,
-                    )
-                    .on_click(move |_event, _window, cx| {
-                        default_actions.select(None, cx);
-                    }),
+                    ProfileTab::new(format!("{}:default", shell.id_base), tr!("common.default"))
+                        .selected(default_selected)
+                        .on_click(move |_event, _window, cx| {
+                            default_actions.select(None, cx);
+                        }),
                 )
                 .children(profile_tabs),
         )
         .child(add_app_popover(
             shell.id_base,
-            shell.model.choices,
+            shell.model,
             shell.catalog,
             shell.icons,
             shell.actions.clone(),
@@ -153,37 +140,6 @@ fn profile_scope_content(shell: ProfileScopeShell, pal: Palette) -> impl IntoEle
         .when_some(selected_profile, |row, profile| {
             row.child(profile_options_menu(shell.id_base, profile, shell.actions))
         })
-}
-
-fn profile_tab(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    leading: Option<gpui::Div>,
-    selected: bool,
-    pal: Palette,
-) -> BaseButton {
-    let label = label.into();
-    BaseButton::new(id)
-        .role(Role::Tab)
-        .selected(selected)
-        .accessibility_label(label.clone())
-        .aria_selected(selected)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_1p5()
-        .h(px(theme::CONTROL_H))
-        .px_2p5()
-        .rounded(pal.control_radius)
-        .cursor_pointer()
-        .text_body()
-        .text_color(pal.text_primary)
-        // The same neutral lift as a segment: selection is not an accent.
-        .when(selected, |tab| tab.bg(pal.control))
-        .pressable_fill(false, pal)
-        .focus_visible(move |style| style.focus_ring(pal))
-        .children(leading)
-        .child(label)
 }
 
 pub(super) fn application_mark(
@@ -248,7 +204,7 @@ fn profile_options_menu(
                             let profile = reset_profile.clone();
                             let actions = reset_actions.clone();
                             // Open after the menu restores focus to its trigger.
-                            window.defer(cx, move |window, cx| actions.reset(profile, window, cx));
+                            window.defer(cx, move |window, cx| actions.reset(&profile, window, cx));
                         }),
                 )
                 .separator()
@@ -261,7 +217,7 @@ fn profile_options_menu(
                     .on_click(move |_event, window, cx| {
                         let profile = profile.clone();
                         let actions = actions.clone();
-                        window.defer(cx, move |window, cx| actions.remove(profile, window, cx));
+                        window.defer(cx, move |window, cx| actions.remove(&profile, window, cx));
                     }),
                 )
                 .separator()
@@ -271,7 +227,7 @@ fn profile_options_menu(
                             let profile = all_profile.clone();
                             let actions = all_actions.clone();
                             window.defer(cx, move |window, cx| {
-                                actions.remove_all(profile, window, cx);
+                                actions.remove_all(&profile, window, cx);
                             });
                         },
                     ),

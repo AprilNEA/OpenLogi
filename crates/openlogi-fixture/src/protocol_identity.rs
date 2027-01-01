@@ -1,14 +1,9 @@
-//! Stateful, read-only extraction of identity-bearing HID++ fields.
-
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use thiserror::Error;
 
-use super::{
-    RequestMatch, SyntheticIdentityError, SyntheticIdentityKind, SyntheticIdentityOrdinal,
-    classify_synthetic_identity_bytes,
-};
+use super::{RequestMatch, SyntheticIdentityKind};
 
 const ROOT: u16 = 0x0000;
 const FEATURE_SET: u16 = 0x0001;
@@ -24,7 +19,7 @@ enum Hidpp10Operation {
     BoltCodename { slot: u8 },
 }
 
-/// Protocol address of an inspected request, including receiver-register slot selectors.
+/// Includes receiver-register slot selectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProtocolRequestTarget {
     Receiver,
@@ -46,19 +41,6 @@ impl ProtocolIdentityField {
         response
             .get(self.range.clone())
             .ok_or(ProtocolIdentityError::MalformedIdentity)
-    }
-
-    /// Classify this field as canonical synthetic evidence.
-    pub fn classify(
-        &self,
-        response: &[u8],
-    ) -> Result<SyntheticIdentityOrdinal, ProtocolIdentityError> {
-        classify_synthetic_identity_bytes(self.kind, self.value(response)?).map_err(|source| {
-            ProtocolIdentityError::NonSyntheticIdentity {
-                kind: self.kind,
-                source,
-            }
-        })
     }
 }
 
@@ -118,18 +100,8 @@ pub enum ProtocolIdentityError {
     /// Pairing, discovery-address, or passkey traffic is never fixture evidence.
     #[error("pairing or passkey traffic is unsupported")]
     PairingTraffic,
-    /// A protocol identity carries real-looking or noncanonical bytes.
-    #[error("non-synthetic {kind:?} identity: {source}")]
-    NonSyntheticIdentity {
-        /// Strong representation expected at the field.
-        kind: SyntheticIdentityKind,
-        /// Policy rejection.
-        source: SyntheticIdentityError,
-    },
 }
 
-/// Stateful read-only HID++ identity-field extractor.
-///
 /// Runtime Root and FeatureSet mappings are learned in exchange order. The
 /// extractor accepts only the existing recorder's proven read-only traffic;
 /// unknown identity-capable features and functions fail closed.
@@ -167,7 +139,9 @@ impl ProtocolIdentityExtractor {
         validate_report(request)?;
         validate_report(response)?;
         let hidpp10 = self.is_hidpp10_request(request);
-        if hidpp10 && (is_pairing_report(request) || is_pairing_report(response)) {
+        if hidpp10
+            && (is_pairing_identity_traffic(request) || is_pairing_identity_traffic(response))
+        {
             return Err(ProtocolIdentityError::PairingTraffic);
         }
 
@@ -184,29 +158,6 @@ impl ProtocolIdentityExtractor {
             },
             fields,
         })
-    }
-
-    /// Inspect an exchange and require every nonzero identity field to carry a
-    /// canonical synthetic value.
-    pub fn classify_exchange(
-        &mut self,
-        request: &[u8],
-        response: &[u8],
-    ) -> Result<Vec<(SyntheticIdentityKind, SyntheticIdentityOrdinal)>, ProtocolIdentityError> {
-        let inspection = self.inspect_exchange(request, response)?;
-        inspection
-            .fields
-            .iter()
-            .filter_map(|field| match field.value(response) {
-                Ok(value) if value.iter().all(|byte| *byte == 0) => None,
-                Ok(_) => Some(
-                    field
-                        .classify(response)
-                        .map(|ordinal| (field.kind, ordinal)),
-                ),
-                Err(error) => Some(Err(error)),
-            })
-            .collect()
     }
 
     fn inspect_hidpp10(
@@ -374,26 +325,18 @@ impl ProtocolIdentityExtractor {
     }
 }
 
-/// Whether a report belongs to pairing, discovery-address, or passkey traffic.
-#[must_use]
-pub fn is_pairing_identity_traffic(report: &[u8]) -> bool {
-    is_pairing_report(report)
-}
-
-/// One request a recorded channel sent, with the incoming report the channel
-/// matched to it.
+/// One request a recorded channel sent, with the report matched to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordedRequestReports<'a> {
     /// The outgoing request report.
     pub request: &'a [u8],
-    /// The one incoming report matched to the request, or `None` when the
-    /// channel matched none or more than one.
+    /// `None` when the channel matched none or more than one incoming report.
     pub answer: Option<&'a [u8]>,
 }
 
 impl RecordedRequestReports<'_> {
-    /// Whether `report`, an incoming report the channel matched to no request,
-    /// could still be the device's answer to this request.
+    /// Whether `report`, which the channel matched to no request, could still be
+    /// the device's answer to this request.
     ///
     /// When it could, the answer recorded for this request may belong to
     /// another sender, so the recording proves nothing about this exchange.
@@ -403,11 +346,9 @@ impl RecordedRequestReports<'_> {
     /// through the same hidraw node, so their requests' replies reach every
     /// reader.
     ///
-    /// A report cannot answer a request when its correlation header differs,
-    /// when it repeats the recorded answer byte for byte (whichever copy the
-    /// channel matched, the exchange is the same), or when it is a Root ping
-    /// reply echoing data this ping did not send. Framing this module cannot
-    /// read fails closed: such a report may answer.
+    /// A byte-for-byte repeat of the recorded answer is no answer: whichever
+    /// copy the channel matched, the exchange is the same. Framing this module
+    /// cannot read fails closed: such a report may answer.
     #[must_use]
     pub fn may_be_answered_by(&self, report: &[u8]) -> bool {
         if validate_report(self.request).is_err() || validate_report(report).is_err() {
@@ -492,17 +433,12 @@ fn validate_hidpp20_correlation(
         .ok_or(ProtocolIdentityError::CorrelationMismatch)
 }
 
-/// Whether `report` correlates with `request` under either protocol version.
-///
 /// An unmatched report's version is unknown, so both readings count.
 fn correlates(request: &[u8], report: &[u8]) -> bool {
     validate_hidpp10_correlation(request, report).is_ok()
         || validate_hidpp20_correlation(request, report).is_ok()
 }
 
-/// Whether `report` is a Root ping reply to `request`'s header that echoes a
-/// different data byte.
-///
 /// The ping (Root function 1) is the one request whose reply echoes a token
 /// of the request: the third parameter byte. hid-logitech-hidpp pings with
 /// software id 1 and data `0x5a` on every connection event, so its reply
@@ -540,7 +476,9 @@ fn is_identity_feature(feature_id: u16) -> bool {
     matches!(feature_id, 0x0004 | 0x0007 | 0x0021 | 0x1814 | 0x1815)
 }
 
-fn is_pairing_report(report: &[u8]) -> bool {
+/// Whether a report belongs to pairing, discovery-address, or passkey traffic.
+#[must_use]
+pub fn is_pairing_identity_traffic(report: &[u8]) -> bool {
     if report.len() < 4 {
         return false;
     }

@@ -1,0 +1,21 @@
+id: hook-windows-modifier-read-owner
+language: rust
+severity: error
+message: Use windows::hook::current_modifiers to read the current modifier set.
+files:
+  - crates/openlogi-hook/src/windows/**
+ignores:
+  - crates/openlogi-hook/src/windows/hook.rs
+rule:
+  pattern: key_held($KEY)
+---
+id: hook-macos-modifier-read-owner
+language: rust
+severity: error
+message: Use macos::translate::modifiers_from_flags for both Core Graphics bindings.
+files:
+  - crates/openlogi-hook/src/macos/**
+ignores:
+  - crates/openlogi-hook/src/macos/translate.rs
+rule:
+  pattern: $FLAGS.contains(CGEventFlags::$FLAG)

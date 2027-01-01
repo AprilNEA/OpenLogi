@@ -47,8 +47,7 @@ fn snapshot(status: AgentStatus) -> AgentSnapshot {
 #[test]
 fn input_monitoring_stacks_only_to_fit_a_hint() {
     let cases = [
-        // A plain grant, or no agent to ask: status and button on the
-        // right, like the other permission rows.
+        // A plain grant, or no agent to ask.
         (
             Some(status(true, false)),
             PermissionStatus::Granted,
@@ -81,10 +80,9 @@ fn redraw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// The real Settings window for an agent reporting `status`, at its minimum
-/// size and 125% scale, showing the Input Monitoring row — reached the way a
-/// user would: Tab to the sidebar search, the window's first stop, and type
-/// the row's title. The search leaves that row alone on the page.
+/// The row is reached the way a user would: Tab to the sidebar search, the
+/// window's first stop, and type the row's title. The search leaves that row
+/// alone on the page.
 fn permissions_page(
     cx: &mut TestAppContext,
     status: AgentStatus,
@@ -96,7 +94,7 @@ fn permissions_page(
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, sender)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, sender)));
         AppState::set_global(state, cx);
         AppState::update(cx, |state, cx| {
             state
@@ -107,9 +105,11 @@ fn permissions_page(
         });
         crate::windows::settings::open(cx);
     });
+    cx.run_until_parked();
     let handle = cx.update(|cx| {
         cx.global::<crate::windows::WindowRegistry>()
             .settings
+            .handle()
             .expect("Settings opened")
     });
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
@@ -143,8 +143,6 @@ fn assert_on_screen(cx: &mut VisualTestContext, selector: &'static str) -> Bound
     bounds
 }
 
-/// Without a hint the Input Monitoring status and Open button sit in the
-/// row's right-hand slot, like the other permission rows.
 #[gpui::test]
 fn a_plain_grant_keeps_input_monitoring_on_the_right(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK
@@ -166,8 +164,6 @@ fn a_plain_grant_keeps_input_monitoring_on_the_right(cx: &mut TestAppContext) {
     );
 }
 
-/// A missing grant shows the hint, so the row stacks its field under the
-/// title — and the Open button and the hint both stay reachable.
 #[gpui::test]
 fn a_missing_grant_stacks_input_monitoring_over_its_hint(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK

@@ -8,8 +8,8 @@ use std::sync::{
 };
 
 use anyhow::{Context as _, Result};
-use openlogi_ipc::{Identity, PROTOCOL_VERSION, RUN_ENV};
-use succession::{Allegiance, Compat, Record, Role, Run, Tenancy, Tenant};
+use openlogi_ipc::{ActionRingSessionId, Identity, PROTOCOL_VERSION, RUN_ENV};
+use succession::{Allegiance, Compat, Record, Run, Tenancy, Tenant};
 use tokio::sync::mpsc;
 use tracing::warn;
 
@@ -21,15 +21,13 @@ pub(crate) struct ClickAwaySession {
     windows: AtomicUsize,
 }
 
-/// Publication guard tied to one window of a ring.
-///
 /// Wayland opens one window per display, so one ring holds several guards. The
 /// session stays published until the last of them drops, and that drop
 /// compares the id it published so it cannot clear a ring that replaced it.
 #[must_use = "the guard must live as long as its ring view"]
 pub(crate) struct ShowingRing {
     live: Arc<ClickAwaySession>,
-    session_id: u64,
+    session_id: ActionRingSessionId,
 }
 
 impl ClickAwaySession {
@@ -40,11 +38,10 @@ impl ClickAwaySession {
         }
     }
 
-    /// Publish `session_id` until the last guard opened for this ring is dropped.
-    pub(crate) fn showing(self: &Arc<Self>, session_id: u64) -> ShowingRing {
+    pub(crate) fn showing(self: &Arc<Self>, session_id: ActionRingSessionId) -> ShowingRing {
         // Publish the id before the count so a reader cannot pair the previous ring with this window.
-        if self.session_id.load(Ordering::Acquire) != session_id {
-            self.session_id.store(session_id, Ordering::Release);
+        if self.session_id.load(Ordering::Acquire) != session_id.get() {
+            self.session_id.store(session_id.get(), Ordering::Release);
         }
         self.windows.fetch_add(1, Ordering::AcqRel);
         ShowingRing {
@@ -53,15 +50,14 @@ impl ClickAwaySession {
         }
     }
 
-    /// Session id at click time, or `None` when no ring is showing.
     #[must_use]
-    pub(crate) fn observe(&self) -> Option<u64> {
+    pub(crate) fn observe(&self) -> Option<ActionRingSessionId> {
         if self.windows.load(Ordering::Acquire) == 0 {
             return None;
         }
         match self.session_id.load(Ordering::Acquire) {
             0 => None,
-            session_id => Some(session_id),
+            session_id => Some(ActionRingSessionId::new(session_id)),
         }
     }
 }
@@ -70,7 +66,7 @@ impl Drop for ShowingRing {
     fn drop(&mut self) {
         if self.live.windows.fetch_sub(1, Ordering::AcqRel) == 1 {
             let _ = self.live.session_id.compare_exchange(
-                self.session_id,
+                self.session_id.get(),
                 0,
                 Ordering::AcqRel,
                 Ordering::Acquire,
@@ -79,16 +75,15 @@ impl Drop for ShowingRing {
     }
 }
 
-/// True when the click still names the ring that is open.
 #[must_use]
-pub(crate) const fn click_away_targets(observed: u64, open: u64) -> bool {
-    observed != 0 && observed == open
+pub(crate) const fn click_away_targets(
+    observed: ActionRingSessionId,
+    open: ActionRingSessionId,
+) -> bool {
+    observed.get() != 0 && observed.get() == open.get()
 }
 
-/// Dismiss a showing ring when the user clicks anywhere off it, the way a
-/// transient popup closes on click-away — without swallowing that click.
-///
-/// The ring window only covers its own 360×360 bounds, so an outside click
+/// The ring window only covers its own bounds, so an outside click
 /// never reaches the window's handlers. A global monitor closes the gap:
 /// macOS only delivers it events routed to *other* applications, so clicks on
 /// the ring itself can't race the slot/cancel handlers, and monitors can't
@@ -120,19 +115,15 @@ pub(crate) fn spawn_click_away_dismissal(cx: &mut gpui::App, live: Arc<ClickAway
     .detach();
 }
 
-/// Drop the stub monitor; non-macOS has no native owner to keep alive.
+/// Non-macOS has no native owner to keep alive.
 #[cfg(not(target_os = "macos"))]
 const fn drop_unused_click_away_monitor(_monitor: Option<platform::ClickAwayMonitor>) {}
 
-/// Dismiss every window of `session_id` from a click handled by `current`.
-///
-/// On macOS the ring's `NSPanel` is parked and ordered off screen for reuse
-/// instead of being destroyed; elsewhere the window is removed.
 pub(crate) fn dismiss_from_window(
     cx: &mut gpui::App,
     current: &mut gpui::Window,
     view: &gpui::Entity<RingView>,
-    session_id: u64,
+    session_id: ActionRingSessionId,
 ) {
     // `current` is checked out of the app while its click handler runs.
     close_ring_windows(cx, session_id);
@@ -149,8 +140,6 @@ pub(crate) fn dismiss_from_window(
     }
 }
 
-/// Dismiss every window showing ring `session_id`, reporting whether any was.
-///
 /// A ring is one window per display on Wayland (see [`crate::ring`]), so
 /// closing "the" ring means closing all of them: the windows the cursor was
 /// not on are transparent, but they still cover their display and would go on
@@ -160,7 +149,7 @@ pub(crate) fn dismiss_from_window(
 ///
 /// On macOS the reusable ring window is parked and ordered off screen rather
 /// than removed so later invocations skip `NSPanel`/Metal creation.
-pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: u64) -> bool {
+pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: ActionRingSessionId) -> bool {
     let mut closed = false;
     for handle in cx.windows() {
         let Some(ring) = handle.downcast::<RingView>() else {
@@ -187,8 +176,6 @@ pub(crate) fn close_ring_windows(cx: &mut gpui::App, session_id: u64) -> bool {
     closed
 }
 
-/// Dismiss every ring window, whichever session it shows.
-///
 /// For when the agent names the ring that should be showing, or none: any
 /// other ring is stale. Only ring windows are touched, so a notice that is
 /// showing stays up while rings come and go.
@@ -206,8 +193,7 @@ pub(crate) fn close_all_ring_windows(cx: &mut gpui::App) {
     }
 }
 
-/// Cancel the open ring only if it is still the session the click named.
-pub(crate) fn dismiss_click_away(cx: &mut gpui::App, session_id: u64) {
+pub(crate) fn dismiss_click_away(cx: &mut gpui::App, session_id: ActionRingSessionId) {
     let target = cx.windows().into_iter().find_map(|handle| {
         let ring = handle.downcast::<RingView>()?;
         ring.update(cx, |view, _, _| {
@@ -230,7 +216,7 @@ pub(crate) fn claim_the_role() -> Result<Tenancy> {
     // holds the role while being unevictable by the ordinary path, so failing
     // here and letting the supervisor start a replacement beats running as
     // one (#842).
-    Role::new(directory, "overlay")
+    openlogi_ipc::overlay_role(directory)
         .claim(&Record::new(
             Identity::new(serving, Compat::from(PROTOCOL_VERSION)),
             Tenant::current(),
@@ -238,8 +224,6 @@ pub(crate) fn claim_the_role() -> Result<Tenancy> {
         .context("Actions Ring overlay single-instance check")
 }
 
-/// The agent run this overlay serves.
-///
 /// Seeded from the run token the supervisor passes in the environment, so even
 /// the first handshake catches an overlay left behind by a previous agent; a
 /// hand-started overlay adopts whichever run answers first.
@@ -254,7 +238,6 @@ pub(crate) fn allegiance() -> &'static Allegiance {
     })
 }
 
-/// The run token of the agent that started this process, when there is one.
 pub(crate) fn spawned_by() -> Option<Run> {
     std::env::var(RUN_ENV).ok()?.parse().ok().map(Run::from_raw)
 }
@@ -267,8 +250,8 @@ mod tests {
     fn no_click_is_observed_when_no_ring_is_showing() {
         let live = Arc::new(ClickAwaySession::new());
         assert_eq!(live.observe(), None);
-        let showing = live.showing(11);
-        assert_eq!(live.observe(), Some(11));
+        let showing = live.showing(ActionRingSessionId::new(11));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(11)));
         drop(showing);
         assert_eq!(live.observe(), None);
     }
@@ -276,9 +259,9 @@ mod tests {
     #[test]
     fn a_click_queued_before_a_new_ring_does_not_target_it() {
         let live = Arc::new(ClickAwaySession::new());
-        let previous = live.showing(11);
+        let previous = live.showing(ActionRingSessionId::new(11));
         let queued = live.observe().expect("a showing ring is observable");
-        let replacement = live.showing(12);
+        let replacement = live.showing(ActionRingSessionId::new(12));
         drop(previous);
         assert!(
             !click_away_targets(queued, live.observe().expect("replacement is showing")),
@@ -291,18 +274,18 @@ mod tests {
     #[test]
     fn a_click_against_the_showing_ring_targets_it() {
         let live = Arc::new(ClickAwaySession::new());
-        let _showing = live.showing(7);
+        let _showing = live.showing(ActionRingSessionId::new(7));
         let queued = live.observe().expect("a showing ring is observable");
-        assert!(click_away_targets(queued, 7));
+        assert!(click_away_targets(queued, ActionRingSessionId::new(7)));
     }
 
     #[test]
     fn a_ring_stays_observable_until_its_last_window_drops() {
         let live = Arc::new(ClickAwaySession::new());
-        let first = live.showing(4);
-        let second = live.showing(4);
+        let first = live.showing(ActionRingSessionId::new(4));
+        let second = live.showing(ActionRingSessionId::new(4));
         drop(first);
-        assert_eq!(live.observe(), Some(4));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(4)));
         drop(second);
         assert_eq!(live.observe(), None);
     }
@@ -310,10 +293,10 @@ mod tests {
     #[test]
     fn an_older_window_dropping_leaves_the_replacement_observable() {
         let live = Arc::new(ClickAwaySession::new());
-        let older = live.showing(4);
-        let replacement = live.showing(5);
+        let older = live.showing(ActionRingSessionId::new(4));
+        let replacement = live.showing(ActionRingSessionId::new(5));
         drop(older);
-        assert_eq!(live.observe(), Some(5));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(5)));
         drop(replacement);
         assert_eq!(live.observe(), None);
     }
@@ -321,8 +304,8 @@ mod tests {
     #[test]
     fn a_replacement_that_drops_first_does_not_stay_observable() {
         let live = Arc::new(ClickAwaySession::new());
-        let older = live.showing(4);
-        let replacement = live.showing(5);
+        let older = live.showing(ActionRingSessionId::new(4));
+        let replacement = live.showing(ActionRingSessionId::new(5));
         drop(replacement);
         drop(older);
         assert_eq!(

@@ -1,0 +1,14 @@
+id: hidpp-nibble-validation-owner
+language: rust
+severity: error
+message: hidpp::nibble::U4::new owns checked nibble construction; validate through the type instead of duplicating its range check.
+files:
+  - crates/openlogi-hidpp/src/feature.rs
+  - crates/openlogi-hidpp/src/feature/illumination.rs
+  - crates/openlogi-device/src/write/diagnostics.rs
+rule:
+  any:
+    - pattern: $VALUE > 0x0f
+    - pattern: $VALUE < 16
+    - pattern: $VALUE >= 16
+    - pattern: debug_assert!($VALUE < 16, $$$ARGS)

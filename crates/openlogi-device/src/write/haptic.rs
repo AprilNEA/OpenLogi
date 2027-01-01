@@ -1,8 +1,10 @@
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
+
+use openlogi_core::device::UnitId;
+
 use std::time::Duration;
 
 use hidpp::{
-    channel::HidppChannel,
     device::Device,
     feature::{
         CreatableFeature,
@@ -14,61 +16,37 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::SharedChannel;
-use crate::backend::HidBackend;
-use crate::channel::route::DeviceRoute;
+use crate::{FeatureIndex, SharedChannel, WeakSharedChannel};
 
 use super::unit_id::unit_id;
-use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
+use super::{HidppOperation, WriteError, classify_hidpp_error};
 
-/// How long the advisory haptic-status read may take.
-///
-/// It follows a capabilities read the device has just answered, so a device
-/// that serves function 3 answers well inside this. Without its own deadline,
-/// a device that never answers would hold the open for the channel's 5 s
-/// response timeout. That is past the agent's 1 s arming and 2 s play
-/// budgets, so the play would be cancelled before falling back, and no
+/// The advisory haptic-status read follows a capabilities read the device has
+/// just answered, so a device that serves function 3 answers well inside this.
+/// Without its own deadline, a device that never answers would hold the open for
+/// the channel's 5 s response timeout. That is past the agent's 1 s arming and
+/// 2 s play budgets, so the play would be cancelled before falling back, and no
 /// location would ever be cached.
 const STATUS_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// The haptic feature on one device, the waveforms it advertises, and
-/// whether it reports that it can play.
 struct Haptics {
     feature: Arc<HapticFeedbackFeature>,
-    /// Where the feature was found — the part worth caching, see
-    /// [`FeatureLocation`].
-    feature_index: u8,
-    /// The function-0 capability mask.
+    feature_index: FeatureIndex,
     waveforms: SupportedWaveforms,
-    /// The function-3 haptic status, or `None` when the device did not
-    /// answer it within [`STATUS_READ_TIMEOUT`].
+    /// `None` when the device did not answer within [`STATUS_READ_TIMEOUT`].
     status: Option<HapticStatus>,
 }
 
 impl Haptics {
-    /// Refuse, before anything is sent, a play this device would not serve:
-    /// a waveform it does not advertise, or any play while it reports a
-    /// non-zero haptic status.
     fn check(&self, waveform: HapticWaveform) -> Result<(), WriteError> {
         ensure_advertised(self.waveforms, waveform)?;
         ensure_ready(self.status)
     }
 }
 
-/// Open the device at `device_index` on `channel`: a device ping.
-async fn open_device(channel: &Arc<HidppChannel>, device_index: u8) -> Result<Device, WriteError> {
-    Device::new(Arc::clone(channel), device_index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable {
-            index: device_index,
-        })
-}
-
-/// Resolve the haptic feature on `device`: a root lookup. Returns the
-/// accessor and the feature index.
 async fn resolve_feature(
     device: &mut Device,
-) -> Result<(Arc<HapticFeedbackFeature>, u8), WriteError> {
+) -> Result<(Arc<HapticFeedbackFeature>, FeatureIndex), WriteError> {
     let info = device
         .root()
         .get_feature(HapticFeedbackFeature::ID)
@@ -85,14 +63,9 @@ async fn resolve_feature(
     ))
 }
 
-/// Resolve the haptic feature on `channel`, read which waveforms it
-/// advertises and its haptic status. Logi Options+ reads the same mask when
-/// it starts the feature.
-async fn open_haptics(
-    channel: &Arc<HidppChannel>,
-    device_index: u8,
-) -> Result<Haptics, WriteError> {
-    let mut device = open_device(channel, device_index).await?;
+/// Logi Options+ reads the same waveform mask when it starts the feature.
+async fn open_haptics(shared: &SharedChannel) -> Result<Haptics, WriteError> {
+    let mut device = shared.open().await?;
     let (feature, feature_index) = resolve_feature(&mut device).await?;
     let capabilities = feature.get_capabilities().await.map_err(|error| {
         classify_hidpp_error(error, HidppOperation::PlayHaptic, HapticFeedbackFeature::ID)
@@ -120,10 +93,9 @@ async fn open_haptics(
     })
 }
 
-/// Refuse, before anything is sent, a waveform the device does not
-/// advertise. Logi Options+ refuses it the same way ("Waveform is not
-/// supported."); sending it anyway would spend a round-trip, and the play's
-/// retries, on a request the firmware never offered to serve.
+/// Logi Options+ refuses it the same way ("Waveform is not supported."); sending
+/// it anyway would spend a round-trip, and the play's retries, on a request the
+/// firmware never offered to serve.
 fn ensure_advertised(
     waveforms: SupportedWaveforms,
     waveform: HapticWaveform,
@@ -137,10 +109,9 @@ fn ensure_advertised(
     }
 }
 
-/// Refuse, before anything is sent, a play while the device reports a
-/// non-zero haptic status. Logi Options+ refuses every play while the status
-/// it last read is non-zero, without naming any value: the status is passed
-/// on raw. An unread status refuses nothing, as Options+ starts from zero.
+/// Logi Options+ refuses every play while the status it last read is non-zero,
+/// without naming any value: the status is passed on raw. An unread status
+/// refuses nothing, as Options+ starts from zero.
 fn ensure_ready(status: Option<HapticStatus>) -> Result<(), WriteError> {
     match status {
         Some(status) if !status.is_ready() => Err(WriteError::HapticsUnavailable {
@@ -150,47 +121,35 @@ fn ensure_ready(status: Option<HapticStatus>) -> Result<(), WriteError> {
     }
 }
 
-/// Where the haptic feature lives, what it advertises, and the status it
-/// reported: enough to rebuild the accessor and check a play without I/O. Haptic plays are fired per ring hover, and resolving the feature
+/// Haptic plays are fired per ring hover, and resolving the feature
 /// (device ping + root lookup) costs two extra HID++ round-trips per play —
 /// on a busy receiver each round-trip is a fresh chance to lose the reply
 /// under concurrent pointer traffic. One entry suffices: haptics come from
 /// one pointing device at a time.
 ///
-/// The channel is held **weakly** on purpose. A strong `Arc` here once pinned
-/// a retired channel past the enumerator's reopen gate
-/// (`Arc::strong_count == 1`), wedging the node forever — the Actions Ring
-/// trigger died with capture, so no later haptic call arrived to invalidate
-/// the entry, and every retire path had to remember a manual cache clear. A
-/// `Weak` cannot pin, so that deadlock class is unrepresentable rather than
-/// re-checked: a stale entry simply fails its identity check on the next play
-/// (the `Weak` keeps the allocation alive, so the address cannot be recycled
-/// into a false match) and the feature is re-resolved.
+/// The channel is held **weakly** on purpose. A strong `Arc` here would pin a
+/// retired channel past the enumerator's reopen gate
+/// (`Arc::strong_count == 1`), wedging the node forever: the Actions Ring
+/// trigger dies with capture, so no later haptic call arrives to invalidate
+/// the entry. With a `Weak`, a stale entry fails its identity check on the
+/// next play (the `Weak` keeps the allocation alive, so the address cannot be
+/// recycled into a false match) and the feature is re-resolved.
 struct FeatureLocation {
-    channel: Weak<HidppChannel>,
-    device_index: u8,
-    feature_index: u8,
+    channel: WeakSharedChannel,
+    feature_index: FeatureIndex,
     waveforms: SupportedWaveforms,
     status: Option<HapticStatus>,
 }
 
 static CACHED_LOCATION: Mutex<Option<FeatureLocation>> = Mutex::new(None);
 
-/// Rebuild the cached accessor for exactly `channel`, without I/O, with the
-/// waveforms and status the open read. `None` when nothing is cached, the
-/// entry belongs to another (or a dead) channel, or the device index differs.
-fn cached_feature(channel: &Arc<HidppChannel>, index: u8) -> Option<Haptics> {
+fn cached_feature(shared: &SharedChannel) -> Option<Haptics> {
     let guard = CACHED_LOCATION.lock().ok()?;
     let location = guard.as_ref()?;
-    (location.device_index == index
-        && location
-            .channel
-            .upgrade()
-            .is_some_and(|live| Arc::ptr_eq(&live, channel)))
-    .then(|| Haptics {
+    location.channel.is(shared).then(|| Haptics {
         feature: Arc::new(<HapticFeedbackFeature as CreatableFeature>::new(
-            Arc::clone(channel),
-            index,
+            Arc::clone(shared.channel()),
+            shared.device_index(),
             location.feature_index,
         )),
         feature_index: location.feature_index,
@@ -199,15 +158,13 @@ fn cached_feature(channel: &Arc<HidppChannel>, index: u8) -> Option<Haptics> {
     })
 }
 
-/// Remember where a successful open found the feature. Unconditional: an
-/// entry for a channel the enumerator retires later holds nothing alive and
-/// can never match another channel, so no store/retire ordering can produce
-/// wreckage.
-fn store_cached_location(channel: &Arc<HidppChannel>, device_index: u8, haptics: &Haptics) {
+/// Unconditional: an entry for a channel the enumerator retires later holds
+/// nothing alive and can never match another channel, so no store/retire ordering
+/// can produce wreckage.
+fn store_cached_location(shared: &SharedChannel, haptics: &Haptics) {
     if let Ok(mut guard) = CACHED_LOCATION.lock() {
         *guard = Some(FeatureLocation {
-            channel: Arc::downgrade(channel),
-            device_index,
+            channel: shared.downgrade(),
             feature_index: haptics.feature_index,
             waveforms: haptics.waveforms,
             status: haptics.status,
@@ -215,46 +172,39 @@ fn store_cached_location(channel: &Arc<HidppChannel>, device_index: u8, haptics:
     }
 }
 
-/// Forget the cached location — called when I/O through it fails, so the next
-/// play re-resolves instead of replaying a location the device disowned.
+/// Called when I/O through the location fails, so the next play re-resolves
+/// instead of replaying a location the device disowned.
 fn clear_cached_location() {
     if let Ok(mut guard) = CACHED_LOCATION.lock() {
         *guard = None;
     }
 }
 
-/// Proof that [`ensure_haptics_armed_on`] turned the device-wide enable flag
-/// on: which device it turned on, and the configuration that device
-/// reported after the write.
-///
 /// Only arming creates one, and only when its own write set the flag, so
 /// [`restore_haptics_on`] can undo nothing but an enable OpenLogi made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HapticRestore {
     /// The `0x0003` unit ID, or `None` for a device without that feature.
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     armed: HapticConfiguration,
 }
 
 /// What [`restore_haptics_on`] found on the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HapticRestoreOutcome {
-    /// The configuration was still the one arming left, and the enable flag
-    /// is clear again.
+    /// The enable flag is clear again.
     Restored,
-    /// The configuration differs from the one arming left: another writer
-    /// (another app or host, or the firmware) changed it after OpenLogi, so
-    /// it is theirs now. Nothing was written.
+    /// Another writer (another app or host, or the firmware) changed the
+    /// configuration after OpenLogi, so it is theirs now. Nothing was written.
     Superseded,
     /// Another device answers on the route: one paired to the same receiver
-    /// slot since, or another unit of the same model. Arming did not turn
-    /// its engine on. Nothing was written.
+    /// slot since, or another unit of the same model. Arming did not turn its
+    /// engine on. Nothing was written.
     OtherDevice,
 }
 
-/// Ensure the firmware haptic engine is armed: the enable flag set. Returns
-/// the [`HapticRestore`] the caller owes the device when this call turned the
-/// flag on, and `None` when it wrote nothing.
+/// Returns the [`HapticRestore`] the caller owes the device when this call turned
+/// the enable flag on, and `None` when it wrote nothing.
 ///
 /// Nothing else in the stack ever asserts this state — devices historically
 /// inherited it from Logi Options+, and some power transitions clear the
@@ -288,10 +238,8 @@ pub enum HapticRestoreOutcome {
 pub async fn ensure_haptics_armed_on(
     shared: &SharedChannel,
 ) -> Result<Option<HapticRestore>, WriteError> {
-    let channel = shared.channel();
-    let index = shared.device_index();
-    let haptics = open_haptics(channel, index).await?;
-    store_cached_location(channel, index, &haptics);
+    let haptics = open_haptics(shared).await?;
+    store_cached_location(shared, &haptics);
     let feature = haptics.feature;
     let config = feature.get_configuration().await.map_err(|error| {
         clear_cached_location();
@@ -300,7 +248,8 @@ pub async fn ensure_haptics_armed_on(
     if config.flags.contains(HapticConfigFlags::ENABLED) || config.intensity.get() == 0 {
         return Ok(None);
     }
-    let mut device = open_device(channel, index)
+    let mut device = shared
+        .open()
         .await
         .inspect_err(|_| clear_cached_location())?;
     let unit = unit_id(&mut device, HidppOperation::PlayHaptic)
@@ -326,28 +275,21 @@ pub async fn ensure_haptics_armed_on(
     }))
 }
 
-/// Undo the enable that `restore` proves: clear the device-wide enable flag
-/// again, and write power save, unnamed bits, and intensity back as read.
+/// The device is written only while it is the one arming turned on and its
+/// configuration is still exactly the one arming left. Any difference means
+/// another writer changed it since, so the state is no longer OpenLogi's to undo
+/// and is left alone. A reply that still shows the flag set fails with
+/// [`WriteError::UnsupportedResponse`].
 ///
-/// The device is read first. Another device on the route, which reports
-/// another `0x0003` unit ID, is left alone
-/// ([`HapticRestoreOutcome::OtherDevice`]). The device is written only while
-/// its configuration is still exactly the one arming left. Any difference
-/// means another writer changed it since, so the state is no longer
-/// OpenLogi's to undo and is left alone
-/// ([`HapticRestoreOutcome::Superseded`]). The restore counts only once the
-/// device's reply reports the flag clear; a reply that still shows it set
-/// fails with [`WriteError::UnsupportedResponse`].
-///
-/// The feature is resolved fresh and the plays' cached location is neither
-/// used nor changed: a restore runs after the session that played from it.
+/// The plays' cached location is neither used nor changed: a restore runs after
+/// the session that played from it.
 pub async fn restore_haptics_on(
     shared: &SharedChannel,
     restore: HapticRestore,
 ) -> Result<HapticRestoreOutcome, WriteError> {
     let classify =
         |error| classify_hidpp_error(error, HidppOperation::PlayHaptic, HapticFeedbackFeature::ID);
-    let mut device = open_device(shared.channel(), shared.device_index()).await?;
+    let mut device = shared.open().await?;
     if unit_id(&mut device, HidppOperation::PlayHaptic).await? != restore.unit {
         return Ok(HapticRestoreOutcome::OtherDevice);
     }
@@ -372,33 +314,27 @@ pub async fn restore_haptics_on(
     Ok(HapticRestoreOutcome::Restored)
 }
 
-/// Play a waveform immediately on an open capture channel.
+/// Any I/O error invalidates the cached location and the play is retried once
+/// through a fresh open, so a rebuilt channel or stale index self-heals.
 ///
-/// Reuses the cached feature handle when it belongs to this channel (one
-/// round-trip); any I/O error invalidates the cache and the play is retried
-/// once through a fresh open, so a rebuilt channel or stale index self-heals.
-///
-/// A waveform the device does not advertise fails with
-/// [`WriteError::HapticWaveformUnsupported`], and a play while the device
-/// reports a non-zero haptic status with [`WriteError::HapticsUnavailable`],
-/// before anything is sent. The cache is kept: the mask and status, read
-/// once per open, are facts about the device, not signs the location went
-/// stale.
+/// A waveform the device does not advertise
+/// ([`WriteError::HapticWaveformUnsupported`]) and a non-zero haptic status
+/// ([`WriteError::HapticsUnavailable`]) fail before anything is sent. The cache is
+/// kept then: the mask and status, read once per open, are facts about the device,
+/// not signs the location went stale.
 pub async fn play_haptic_on(
     shared: &SharedChannel,
     waveform: HapticWaveform,
 ) -> Result<(), WriteError> {
-    let channel = shared.channel();
-    let index = shared.device_index();
-    if let Some(haptics) = cached_feature(channel, index) {
+    if let Some(haptics) = cached_feature(shared) {
         haptics.check(waveform)?;
         if haptics.feature.play(waveform).await.is_ok() {
             return Ok(());
         }
         clear_cached_location();
     }
-    let haptics = open_haptics(channel, index).await?;
-    store_cached_location(channel, index, &haptics);
+    let haptics = open_haptics(shared).await?;
+    store_cached_location(shared, &haptics);
     haptics.check(waveform)?;
     haptics.feature.play(waveform).await.map_err(|error| {
         clear_cached_location();
@@ -406,35 +342,17 @@ pub async fn play_haptic_on(
     })
 }
 
-/// Play a waveform immediately by route. A waveform the device does not
-/// advertise fails with [`WriteError::HapticWaveformUnsupported`], and a play
-/// while the device reports a non-zero haptic status with
-/// [`WriteError::HapticsUnavailable`], before anything is sent.
-pub async fn play_haptic(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    waveform: HapticWaveform,
-) -> Result<(), WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        let haptics = open_haptics(&channel, index).await?;
-        haptics.check(waveform)?;
-        haptics.feature.play(waveform).await.map_err(|error| {
-            classify_hidpp_error(error, HidppOperation::PlayHaptic, HapticFeedbackFeature::ID)
-        })
-    })
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
     use std::sync::Mutex as StdMutex;
 
+    use hidpp::channel::HidppChannel;
     use hidpp::feature::device_information::DeviceInformationFeature;
 
     use super::*;
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+    use crate::{DeviceIndex, DeviceRoute};
 
     /// Serializes the tests that touch the one process-wide cache slot.
     static CACHE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -452,9 +370,6 @@ mod tests {
         )
     }
 
-    /// A haptic device that advertises `waveforms`, stores what
-    /// `setConfiguration` sends, lets `firmware` adjust it, answers with the
-    /// result, reports a zero haptic status, and accepts every play.
     fn stateful_haptics(
         initial: [u8; 3],
         firmware: fn(&mut [u8; 3]),
@@ -463,18 +378,13 @@ mod tests {
         haptics_reporting(initial, firmware, waveforms, StatusReply::Status(0))
     }
 
-    /// How a scripted device answers `getHapticInfo`.
     #[derive(Clone, Copy)]
     enum StatusReply {
-        /// Reports this status byte.
         Status(u8),
-        /// Answers with an invalid-function error.
         Error,
-        /// Never answers.
         Silent,
     }
 
-    /// [`stateful_haptics`] whose `getHapticInfo` answers as `status` says.
     fn haptics_reporting(
         initial: [u8; 3],
         firmware: fn(&mut [u8; 3]),
@@ -484,15 +394,12 @@ mod tests {
         haptics_identified(initial, firmware, waveforms, status, None)
     }
 
-    /// Where the scripted device keeps `0x0003`.
     const DEVICE_INFO_INDEX: u8 = 0x02;
 
-    /// The unit ID a scripted device reports through `0x0003`. Holding
-    /// `None`, `getDeviceInfo` answers with an error.
-    type Unit = Arc<StdMutex<Option<[u8; 4]>>>;
+    /// Holding `None`, `getDeviceInfo` answers with an error.
+    type Unit = Arc<StdMutex<Option<UnitId>>>;
 
-    /// [`haptics_reporting`] that also has `0x0003` when `unit` is given, and
-    /// reports the unit ID it holds at the time of each read.
+    /// The device has `0x0003` only when `unit` is given.
     fn haptics_identified(
         initial: [u8; 3],
         firmware: fn(&mut [u8; 3]),
@@ -522,7 +429,7 @@ mod tests {
                     // getDeviceInfo: a long reply, the unit ID in payload
                     // bytes 1..5.
                     let mut response = vec![0x11, request[1], request[2], request[3], 1];
-                    response.extend_from_slice(&id);
+                    response.extend_from_slice(id.as_bytes());
                     response.resize(20, 0);
                     return Some(response);
                 }
@@ -572,9 +479,7 @@ mod tests {
         })
     }
 
-    /// Arm a device holding `initial` whose firmware applies `firmware` to
-    /// each write. Returns the result, the `setConfiguration` payloads, and
-    /// whether the feature location is still cached afterwards.
+    /// The `bool` is whether the feature location is still cached afterwards.
     async fn arm_with(
         initial: [u8; 3],
         firmware: fn(&mut [u8; 3]),
@@ -587,11 +492,10 @@ mod tests {
         let shared = shared_channel(raw).await;
         let result = ensure_haptics_armed_on(&shared).await;
         let writes = config_writes(&handle);
-        let cached = cached_feature(shared.channel(), shared.device_index()).is_some();
+        let cached = cached_feature(&shared).is_some();
         (result, writes, cached)
     }
 
-    /// The `setConfiguration` payloads `handle` saw, in order.
     fn config_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<[u8; 3]> {
         handle
             .written_reports()
@@ -601,7 +505,6 @@ mod tests {
             .collect()
     }
 
-    /// What the device behind `shared` reports as its configuration now.
     async fn configuration(shared: &SharedChannel) -> HapticConfiguration {
         let (feature, _) = resolve_feature(&mut scripted_device(shared).await)
             .await
@@ -628,7 +531,8 @@ mod tests {
     }
 
     async fn scripted_device(shared: &SharedChannel) -> Device {
-        open_device(shared.channel(), shared.device_index())
+        shared
+            .open()
             .await
             .expect("the scripted device answers the ping")
     }
@@ -643,7 +547,6 @@ mod tests {
         )
     }
 
-    /// How many `getHapticInfo` requests `handle` saw.
     fn status_reads(handle: &crate::replay::ReplayChannelHandle) -> usize {
         handle
             .written_reports()
@@ -652,7 +555,6 @@ mod tests {
             .count()
     }
 
-    /// The waveform IDs `handle` saw played, in order.
     fn plays(handle: &crate::replay::ReplayChannelHandle) -> Vec<u8> {
         handle
             .written_reports()
@@ -721,9 +623,8 @@ mod tests {
     #[tokio::test]
     async fn restoring_clears_only_the_enable_bit_arming_set() {
         let _slot = CACHE_SLOT.lock().await;
-        // The user turned haptics off elsewhere; power save and an unnamed
-        // bit are on. The session turns the engine on, and its end turns it
-        // off again with everything else as the user left it.
+        // The user turned haptics off elsewhere; power save and an unnamed bit
+        // are on.
         let (raw, handle) = stateful_haptics([0x82, 60, 0x34], |_| {}, RING_WAVEFORMS);
         let shared = shared_channel(raw).await;
         let before = configuration(&shared).await;
@@ -792,9 +693,8 @@ mod tests {
     async fn a_restore_leaves_another_device_on_the_route_alone() {
         let _slot = CACHE_SLOT.lock().await;
         // Another mouse took the receiver slot after the session, with the
-        // same configuration. It is left alone; the mouse arming turned on
-        // is handed its engine back once it answers on the route again.
-        let armed_unit = Some([0x12, 0x34, 0x56, 0x78]);
+        // same configuration.
+        let armed_unit = Some([0x12, 0x34, 0x56, 0x78].into());
         let unit: Unit = Arc::new(StdMutex::new(armed_unit));
         let (raw, handle) = haptics_identified(
             [0x82, 60, 0x34],
@@ -808,7 +708,7 @@ mod tests {
             .await
             .expect("arming succeeds")
             .expect("arming turned the engine on");
-        *unit.lock().expect("unit") = Some([0x9a, 0xbc, 0xde, 0xf0]);
+        *unit.lock().expect("unit") = Some([0x9a, 0xbc, 0xde, 0xf0].into());
         assert_matches!(
             restore_haptics_on(&shared, restore).await,
             Ok(HapticRestoreOutcome::OtherDevice)
@@ -846,35 +746,51 @@ mod tests {
         );
         assert!(config_writes(&handle).is_empty(), "nothing was written");
         assert!(
-            cached_feature(shared.channel(), shared.device_index()).is_none(),
+            cached_feature(&shared).is_none(),
             "a refused repair leaves no cached location behind"
         );
     }
 
-    /// Holds [`CACHE_SLOT`]: every check below reads the shared cache slot.
     #[tokio::test]
     async fn the_cache_matches_exactly_the_channel_it_was_stored_for() {
         let _slot = CACHE_SLOT.lock().await;
-        let channel = silent_channel().await;
+        let channel = SharedChannel::new(
+            silent_channel().await,
+            DeviceRoute::Bolt {
+                receiver_uid: "haptic-test".into(),
+                slot: 2,
+            },
+        );
         let haptics = Haptics {
-            feature: Arc::new(HapticFeedbackFeature::new(Arc::clone(&channel), 2, 7)),
-            feature_index: 7,
+            feature: Arc::new(HapticFeedbackFeature::new(
+                Arc::clone(channel.channel()),
+                DeviceIndex::new(2),
+                FeatureIndex::new(7),
+            )),
+            feature_index: FeatureIndex::new(7),
             waveforms: SupportedWaveforms::empty(),
             status: None,
         };
-        store_cached_location(&channel, 2, &haptics);
+        store_cached_location(&channel, &haptics);
         assert!(
-            cached_feature(&channel, 2).is_some(),
+            cached_feature(&channel).is_some(),
             "the stored channel at the stored index is a hit"
         );
         assert!(
-            cached_feature(&channel, 3).is_none(),
+            cached_feature(&SharedChannel::new(
+                Arc::clone(channel.channel()),
+                DeviceRoute::Bolt {
+                    receiver_uid: "haptic-test".into(),
+                    slot: 3
+                }
+            ))
+            .is_none(),
             "another device index is a miss"
         );
 
-        let other = silent_channel().await;
+        let other = SharedChannel::new(silent_channel().await, channel.route().clone());
         assert!(
-            cached_feature(&other, 2).is_none(),
+            cached_feature(&other).is_none(),
             "another channel is a miss — identity, not address, decides"
         );
 
@@ -883,14 +799,14 @@ mod tests {
         // including a fresh channel that might reuse the allocation, which
         // the surviving Weak makes impossible.
         drop(channel);
-        let replacement = silent_channel().await;
+        let replacement = SharedChannel::new(silent_channel().await, other.route().clone());
         assert!(
-            cached_feature(&replacement, 2).is_none(),
+            cached_feature(&replacement).is_none(),
             "a dead entry must not match any later channel"
         );
 
         clear_cached_location();
-        assert!(cached_feature(&replacement, 2).is_none());
+        assert!(cached_feature(&replacement).is_none());
     }
 
     #[tokio::test]
@@ -901,18 +817,16 @@ mod tests {
         let (raw, handle) = stateful_haptics([0x03, 40, 0x34], |_| {}, 1 << 4);
         let shared = shared_channel(raw).await;
 
-        // A fresh open reads the mask and refuses without a play request.
         assert_matches!(
             play_haptic_on(&shared, HapticWaveform::DampStateChange).await,
             Err(WriteError::HapticWaveformUnsupported { waveform: 1 })
         );
         assert_eq!(plays(&handle), Vec::<u8>::new());
         assert!(
-            cached_feature(shared.channel(), shared.device_index()).is_some(),
+            cached_feature(&shared).is_some(),
             "a refusal is a fact about the device; the location stays cached"
         );
 
-        // The cached mask refuses the same waveform without any I/O at all.
         let sent = handle.written_reports().len();
         assert_matches!(
             play_haptic_on(&shared, HapticWaveform::DampStateChange).await,
@@ -920,7 +834,6 @@ mod tests {
         );
         assert_eq!(handle.written_reports().len(), sent);
 
-        // The advertised waveform still plays through the cached location.
         assert_matches!(
             play_haptic_on(&shared, HapticWaveform::SubtleCollision).await,
             Ok(())
@@ -989,18 +902,16 @@ mod tests {
         );
         let shared = shared_channel(raw).await;
 
-        // A fresh open reads the status and refuses without a play request.
         assert_matches!(
             play_haptic_on(&shared, HapticWaveform::SubtleCollision).await,
             Err(WriteError::HapticsUnavailable { status: 2 })
         );
         assert_eq!(plays(&handle), Vec::<u8>::new());
         assert!(
-            cached_feature(shared.channel(), shared.device_index()).is_some(),
+            cached_feature(&shared).is_some(),
             "a refusal is a fact about the device; the location stays cached"
         );
 
-        // The cached status refuses again without any I/O at all.
         let sent = handle.written_reports().len();
         assert_matches!(
             play_haptic_on(&shared, HapticWaveform::DampStateChange).await,
@@ -1030,8 +941,6 @@ mod tests {
             "the plays reuse the status cached with the location"
         );
 
-        // A session that starts while the device reports it cannot play
-        // refuses its plays.
         let (raw, handle) = haptics_reporting(
             [0x03, 40, 0x34],
             |_| {},

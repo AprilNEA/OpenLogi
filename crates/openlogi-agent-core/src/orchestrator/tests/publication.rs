@@ -1,29 +1,35 @@
-//! Inventory readiness and what every mutator republishes.
-
 use super::*;
 
-/// An *empty* snapshot still flips the health to `Ready`: the watcher only
-/// forwards completed enumerations, so "checked and found nothing" must not
-/// be reported as "still scanning" — that's the whole distinction the
-/// health exists to carry.
+/// The watcher only forwards completed enumerations, so "checked and found
+/// nothing" must not be reported as "still scanning".
 #[test]
 fn empty_refresh_marks_inventory_ready() {
     let mut orch = orchestrator(Config::default());
     assert_eq!(orch.inventory_health(), InventoryHealth::Scanning);
-    orch.refresh_inventory(&[], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: Vec::new(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(orch.inventory_health(), InventoryHealth::Ready);
 }
 
-/// `Unavailable` is a startup-only downgrade: it reports "enumeration has
-/// never worked", recovers when a snapshot finally lands, and never
-/// clobbers a live device set on a mid-session failure (mirroring the
-/// watcher's keep-last-snapshot policy).
 #[test]
 fn unavailable_only_downgrades_a_pending_inventory() {
     let mut orch = orchestrator(Config::default());
     orch.mark_inventory_unavailable();
     assert_eq!(orch.inventory_health(), InventoryHealth::Unavailable);
-    orch.refresh_inventory(&[], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: Vec::new(),
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(orch.inventory_health(), InventoryHealth::Ready);
     orch.mark_inventory_unavailable();
     assert_eq!(orch.inventory_health(), InventoryHealth::Ready);
@@ -46,9 +52,12 @@ fn every_inventory_mutator_republishes_what_the_ipc_server_answers() {
     );
 
     orch.refresh_inventory(
-        &[direct_inventory(Some("serial-1"), [1, 2, 3, 4])],
-        &[],
-        false,
+        InventorySnapshot {
+            inventories: vec![direct_inventory(Some("serial-1"), [1, 2, 3, 4].into())],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
     );
     let published = observable.snapshot();
     assert_eq!(published.status.inventory, InventoryHealth::Ready);
@@ -56,8 +65,8 @@ fn every_inventory_mutator_republishes_what_the_ipc_server_answers() {
     assert_eq!(published.standalone, orch.standalone());
     assert_eq!(published.inventory.len(), 1);
 
-    // A camera sample and a config reload are the other two facts the cell
-    // carries; both must reach it from inside the mutator.
+    // A camera sample and a config reload must also reach the cell from inside
+    // the mutator.
     orch.set_camera_active(true);
     assert!(observable.snapshot().camera_active);
 
@@ -71,7 +80,7 @@ fn every_inventory_mutator_republishes_what_the_ipc_server_answers() {
 fn settings_changes_only_publish_for_online_inventory_routes() {
     let observable = Arc::new(ObservableState::new("test".to_string()));
     let mut orch = Orchestrator::new(Config::default(), observable.clone());
-    let mut inventory = direct_inventory(Some("synthetic-keyboard"), [1, 2, 3, 4]);
+    let mut inventory = direct_inventory(Some("synthetic-keyboard"), [1, 2, 3, 4].into());
     let route = DeviceRoute::for_slot(&inventory, 0xff).unwrap();
     let mut observation = observable.subscribe();
 
@@ -89,7 +98,14 @@ fn settings_changes_only_publish_for_online_inventory_routes() {
     );
 
     inventory.paired[0].online = false;
-    orch.refresh_inventory(&[inventory.clone()], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     observation.borrow_and_update();
     orch.announce_settings_changed(&route);
     assert!(
@@ -99,7 +115,14 @@ fn settings_changes_only_publish_for_online_inventory_routes() {
 
     inventory.paired[0].online = true;
     inventory.paired[0].settings_revision = 5;
-    orch.refresh_inventory(&[inventory.clone()], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory.clone()],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     observation.borrow_and_update();
     orch.announce_settings_changed(&route);
     assert!(observation.has_changed().unwrap());
@@ -114,7 +137,14 @@ fn settings_changes_only_publish_for_online_inventory_routes() {
     );
 
     inventory.paired[0].settings_revision = 6;
-    orch.refresh_inventory(&[inventory], &[], false);
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(
         observable.snapshot().inventory[0].paired[0].settings_revision,
         7

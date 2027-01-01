@@ -2,6 +2,8 @@
 
 use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 
+use crate::protocol::v20::be16;
+
 /// Number of effect parameters carried by `setRgbClusterEffect`.
 pub const CLUSTER_EFFECT_PARAM_COUNT: usize = 10;
 /// Number of raw parameters returned for onboard-stored effect info.
@@ -14,12 +16,6 @@ pub const ALL_CLUSTERS: u8 = 0xff;
 /// `0xFF` effect index — queries the cluster or device level in `getInfo`.
 pub const ALL_EFFECTS: u8 = 0xff;
 
-/// Reads a big-endian `u16` at `offset` of a payload.
-pub(super) fn be16(payload: &[u8; 16], offset: usize) -> u16 {
-    u16::from_be_bytes([payload[offset], payload[offset + 1]])
-}
-
-/// Whether a `manage*` call reads or writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive)]
 #[repr(u8)]
 pub(super) enum GetOrSet {
@@ -75,26 +71,6 @@ pub enum PowerModeTarget {
     PowerSave = 1,
 }
 
-/// Selects which LED bin parameter a LED-bin call addresses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-#[repr(u8)]
-pub enum LedBinIndex {
-    /// Bin value: brightness.
-    BinValueBrightness = 0,
-    /// Bin value: color.
-    BinValueColor = 1,
-    /// Calibration factors.
-    CalibrationFactors = 2,
-    /// Brightness.
-    Brightness = 3,
-    /// Colorimetric X.
-    ColorimetricX = 4,
-    /// Colorimetric Y.
-    ColorimetricY = 5,
-}
-
 /// The kind of user-activity event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, FromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -111,8 +87,7 @@ pub enum ActivityEventType {
 }
 
 bitflags::bitflags! {
-    /// Persistence of a cluster effect, packed into the low two bits of the
-    /// `setRgbClusterEffect` flags byte.
+    /// Packed into the low two bits of the `setRgbClusterEffect` flags byte.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct RgbPersistence: u8 {
@@ -205,8 +180,7 @@ bitflags::bitflags! {
     }
 }
 
-/// Device-level information from
-/// [`get_device_info`](super::RgbEffectsFeature::get_device_info).
+/// Device-level RGB information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -232,8 +206,7 @@ impl RgbDeviceInfo {
     }
 }
 
-/// Cluster-level information from
-/// [`get_cluster_info`](super::RgbEffectsFeature::get_cluster_info).
+/// Cluster-level RGB information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -265,8 +238,7 @@ impl RgbClusterInfo {
     }
 }
 
-/// Effect-level information from
-/// [`get_effect_info`](super::RgbEffectsFeature::get_effect_info).
+/// Effect-level RGB information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -296,8 +268,7 @@ impl RgbEffectInfo {
     }
 }
 
-/// Software-control state from
-/// [`get_sw_control`](super::RgbEffectsFeature::get_sw_control).
+/// Software-control state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -308,8 +279,7 @@ pub struct RgbSwControl {
     pub events: EventsNotificationFlags,
 }
 
-/// A non-volatile configuration entry from
-/// [`get_nv_config`](super::RgbEffectsFeature::get_nv_config).
+/// A non-volatile configuration entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -326,8 +296,7 @@ pub struct RgbNvConfig {
     pub params: [u8; 6],
 }
 
-/// Power-mode configuration from
-/// [`get_power_mode_config`](super::RgbEffectsFeature::get_power_mode_config).
+/// Power-mode configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]

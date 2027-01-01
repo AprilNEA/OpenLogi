@@ -1,7 +1,4 @@
-//! Headset sidetone level — pure data, no I/O.
-//!
-//! The HID++ reads and writes that carry a [`SidetoneLevel`] live in
-//! `openlogi_device::write::sidetone`.
+//! Headset sidetone level.
 
 use nutype::nutype;
 
@@ -25,6 +22,7 @@ const RAW_MAX: u8 = 100;
         Ord,
         Hash,
         TryFrom,
+        FromStr,
         Into,
         Display,
         Serialize,
@@ -46,8 +44,7 @@ impl SidetoneLevel {
         Err(_) => panic!("valid maximum sidetone level"),
     };
 
-    /// The level nearest to `raw` inside the range: anything above 100 is
-    /// [`Self::MAX`].
+    /// The level nearest to `raw` inside the range.
     #[must_use]
     pub fn clamped(raw: u8) -> Self {
         let Ok(level) = Self::try_new(raw.min(RAW_MAX)) else {

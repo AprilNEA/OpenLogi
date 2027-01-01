@@ -1,19 +1,13 @@
-//! Event-aware liveness state for the gesture capture channel.
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-/// A channel must be wholly idle for this long before capture probes it.
-pub(super) const IDLE_INTERVAL: Duration = Duration::from_secs(20);
+pub(in crate::session) const IDLE_INTERVAL: Duration = Duration::from_secs(20);
 
-/// Consecutive all-silent probes after which capture replaces the channel.
 const SILENT_STRIKES_BEFORE_RESTART: u8 = 2;
 
-/// Coalescing signal that the HID++ read thread delivered at least one report.
-///
 /// Recording activity is one atomic increment plus a notification: routine
 /// captured input never takes a lock, blocks the read thread, or builds an
 /// unbounded queue. The sequence number preserves activity that races waiter
@@ -25,19 +19,15 @@ pub(super) struct ChannelActivity {
 }
 
 impl ChannelActivity {
-    /// Record one or more inbound reports as the next sequence number.
     pub(super) fn record(&self) {
         self.seq.fetch_add(1, Ordering::Release);
         self.changed.notify_one();
     }
 
-    /// Return the latest coalesced activity sequence number.
     pub(super) fn seq(&self) -> u64 {
         self.seq.load(Ordering::Acquire)
     }
 
-    /// Wait until activity differs from `observed`, including activity that
-    /// lands immediately before or during waiter registration.
     pub(super) async fn changed_after(&self, observed: u64) -> u64 {
         loop {
             let notified = self.changed.notified();
@@ -56,25 +46,19 @@ impl ChannelActivity {
     }
 }
 
-/// Whether one completed probe observed delivery on the capture channel.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PingOutcome {
-    /// A response arrived, regardless of whether it was a pong or HID++ error.
     Delivered,
-    /// Neither a response nor any other report arrived before the timeout.
     AllSilent,
-    /// The channel failed before delivery could be established.
     ChannelFailed,
 }
 
-/// What capture should do after accounting for a completed probe.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LivenessDecision {
     Continue,
     Restart,
 }
 
-/// Pure deadline and strike state for one capture channel.
 pub(super) struct CaptureLiveness {
     activity_seq: u64,
     idle_deadline: Instant,
@@ -98,21 +82,18 @@ impl CaptureLiveness {
         self.idle_deadline
     }
 
-    /// Account for delivered reports and defer probing until another complete
-    /// idle interval has elapsed. Any delivery also clears a silent strike.
     pub(super) fn record_activity(&mut self, now: Instant, seq: u64) {
         let _ = self.take_activity(now, seq);
     }
 
-    /// Re-check activity when the current timer expires. This closes the race
-    /// where a report lands as the deadline becomes ready.
+    /// Re-checking activity closes the race where a report lands as the
+    /// deadline becomes ready.
     pub(super) fn ping_due(&mut self, now: Instant, seq: u64) -> bool {
         !self.take_activity(now, seq) && now >= self.idle_deadline
     }
 
-    /// Account for a completed probe and schedule the next one after another
-    /// full interval. Activity racing an all-silent result proves delivery and
-    /// wins over the strike.
+    /// Activity racing an all-silent result proves delivery and wins over the
+    /// strike.
     pub(super) fn finish_ping(
         &mut self,
         now: Instant,

@@ -1,12 +1,33 @@
-//! `openlogi camera` — read and write device-level UVC image controls.
-//!
-//! Exercises the `openlogi-camera` UVC path (the same primitive the GUI controls
-//! panel uses). Changes land in the camera's own registers, so other apps
-//! (Google Meet, Zoom, OBS) see them too.
+//! Changes land in the camera's own registers, so other apps (Google Meet,
+//! Zoom, OBS) see them too.
 
 use anyhow::{Result, anyhow};
 use clap::{Args, Subcommand};
-use openlogi_camera::{AutoToggle, CameraControl};
+use openlogi_camera::{AutoToggle, CameraControl, CameraId};
+
+#[derive(Debug, Clone, Copy)]
+pub enum Control {
+    Value(CameraControl),
+    Auto(AutoToggle),
+}
+
+impl std::str::FromStr for Control {
+    type Err = anyhow::Error;
+
+    fn from_str(raw: &str) -> Result<Self> {
+        raw.parse()
+            .map(Self::Value)
+            .or_else(|_| raw.parse().map(Self::Auto))
+            .map_err(|_| {
+                let names: Vec<_> = CameraControl::ALL
+                    .into_iter()
+                    .map(CameraControl::name)
+                    .chain(AutoToggle::ALL.into_iter().map(AutoToggle::name))
+                    .collect();
+                anyhow!("unknown control {raw:?} ({})", names.join("|"))
+            })
+    }
+}
 
 #[derive(Debug, Args)]
 pub struct CameraArgs {
@@ -14,7 +35,7 @@ pub struct CameraArgs {
     pub cmd: Option<CameraCmd>,
     /// Operate on the camera with this unique id (default: first Logitech).
     #[arg(long, global = true)]
-    pub camera: Option<String>,
+    pub camera: Option<CameraId>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -25,78 +46,65 @@ pub enum CameraCmd {
     /// Set a control to a value (or an auto toggle to 0/1); persists on the
     /// device.
     Set {
-        /// zoom | pan | tilt | focus | exposure | power_line_frequency |
-        /// low_light_compensation | brightness | contrast | saturation |
-        /// sharpness | gain | backlight_compensation | white_balance | tint,
-        /// or focus_auto | exposure_auto | white_balance_auto
-        control: String,
+        /// Camera control name; an invalid name lists the available controls.
+        control: Control,
         value: i32,
     },
 }
 
 pub fn run(args: CameraArgs) -> Result<()> {
-    let uid = match args.camera {
-        Some(id) => id,
-        None => openlogi_camera::enumerate_cameras()
-            .into_iter()
-            .next()
-            .map(|c| c.unique_id)
-            .ok_or_else(|| anyhow!("no Logitech camera found"))?,
-    };
+    let uid = camera_or_first(args.camera)?;
 
     match args.cmd.unwrap_or(CameraCmd::Get) {
         CameraCmd::Get => {
             println!("controls for {uid}:");
-            match openlogi_camera::read_camera_state(&uid) {
-                Ok(state) if !state.controls.is_empty() => {
-                    for (control, r) in &state.controls {
-                        println!(
-                            "  {}: min={} max={} default={} current={}",
-                            control.name(),
-                            r.min,
-                            r.max,
-                            r.default,
-                            r.current
-                        );
-                    }
-                    for (toggle, st) in &state.autos {
-                        println!(
-                            "  {}: current={} default={}",
-                            toggle.name(),
-                            st.current,
-                            st.default
-                        );
-                    }
+            let state = openlogi_camera::read_camera_state(&uid)?;
+            if state.controls.is_empty() && state.autos.is_empty() {
+                println!("  (no adjustable controls)");
+            } else {
+                for (control, r) in &state.controls {
+                    println!(
+                        "  {}: min={} max={} default={} current={}",
+                        control.name(),
+                        r.min(),
+                        r.max(),
+                        r.default,
+                        r.current
+                    );
                 }
-                Ok(_) => println!("  (no adjustable controls, or camera not found)"),
-                Err(e) => println!("  {e}"),
+                for (toggle, st) in &state.autos {
+                    println!(
+                        "  {}: current={} default={}",
+                        toggle.name(),
+                        st.current,
+                        st.default
+                    );
+                }
             }
         }
-        CameraCmd::Set { control, value } => {
-            let raw = control.to_ascii_lowercase();
-            if let Some(toggle) = AutoToggle::ALL.iter().find(|t| t.name() == raw) {
-                openlogi_camera::set_auto(&uid, *toggle, value != 0).map_err(|e| anyhow!("{e}"))?;
+        CameraCmd::Set { control, value } => match control {
+            Control::Auto(toggle) => {
+                openlogi_camera::set_auto(&uid, toggle, value != 0)?;
                 println!("set {} = {}", toggle.name(), value != 0);
-            } else {
-                let control = parse_control(&raw)?;
-                openlogi_camera::set_control(&uid, control, value).map_err(|e| anyhow!("{e}"))?;
+            }
+            Control::Value(control) => {
+                openlogi_camera::set_control(&uid, control, value)?;
                 println!("set {} = {value}", control.name());
             }
-        }
+        },
     }
     Ok(())
 }
 
-fn parse_control(raw: &str) -> Result<CameraControl> {
-    CameraControl::ALL
-        .into_iter()
-        .find(|c| c.name() == raw)
-        .ok_or_else(|| {
-            let names: Vec<&str> = CameraControl::ALL
-                .iter()
-                .map(|c| c.name())
-                .chain(AutoToggle::ALL.iter().map(|t| t.name()))
-                .collect();
-            anyhow!("unknown control {raw:?} ({})", names.join("|"))
-        })
+pub(super) fn camera_or_first(camera: Option<CameraId>) -> Result<CameraId> {
+    camera.map_or_else(
+        || {
+            openlogi_camera::enumerate_cameras()
+                .into_iter()
+                .next()
+                .map(|camera| camera.unique_id)
+                .ok_or_else(|| anyhow!("no Logitech camera found"))
+        },
+        Ok,
+    )
 }

@@ -44,7 +44,6 @@ const SPURIOUS_TIMEOUT: Duration = Duration::from_millis(12);
 /// no other entry of that quirk can apply.
 const NEVER_DEBOUNCED: [u16; 4] = [0x4024, 0x404B, 0x404C, 0x404D];
 
-/// A button going down or up, as one evdev key event reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ButtonChange {
     pub(super) button: KeyCode,
@@ -54,8 +53,7 @@ pub(super) struct ButtonChange {
 impl TryFrom<InputEvent> for ButtonChange {
     type Error = ();
 
-    /// The change `event` reports, if it is a key event of a button libinput
-    /// debounces. Like libinput, any non-zero value is a press.
+    /// Like libinput, any non-zero value is a press.
     fn try_from(event: InputEvent) -> Result<Self, Self::Error> {
         match event.destructure() {
             EventSummary::Key(_, button, value) if is_button(button) => Ok(Self {
@@ -73,9 +71,9 @@ impl From<ButtonChange> for InputEvent {
     }
 }
 
-/// Whether libinput debounces `code`: its `evdev_usage_is_button` from
-/// `BTN_MISC` (`BTN_0`) up to the digitizer tools. Above those it also counts
-/// stylus and gear buttons, which a grabbed relative mouse does not have.
+/// libinput's `evdev_usage_is_button` from `BTN_MISC` (`BTN_0`) up to the
+/// digitizer tools. Above those it also counts stylus and gear buttons, which a
+/// grabbed relative mouse does not have.
 fn is_button(code: KeyCode) -> bool {
     (KeyCode::BTN_0.0..KeyCode::BTN_TOOL_PEN.0).contains(&code.0)
 }
@@ -92,7 +90,6 @@ enum State {
     IsDownDetectingSpurious,
     IsUpWaiting,
     IsDownDelaying,
-    /// Debouncing is off for this device: every change passes at once.
     Disabled,
 }
 
@@ -101,19 +98,16 @@ enum State {
 enum Event {
     Press,
     Release,
-    /// The [`BOUNCE_TIMEOUT`] timer ran out.
     Timeout,
-    /// The [`SPURIOUS_TIMEOUT`] timer ran out.
     TimeoutShort,
     /// Another button changed, or several did in one report.
     OtherButton,
 }
 
-/// The button-debounce state of one grabbed mouse.
 #[derive(Debug)]
 pub(super) struct ButtonDebounce {
     state: State,
-    /// The button `state` is about. `None` until the first button change.
+    /// `None` until the first button change.
     button: Option<KeyCode>,
     /// Set for good by the first spurious release.
     spurious: bool,
@@ -121,13 +115,10 @@ pub(super) struct ButtonDebounce {
     bounce_at: Option<Instant>,
     /// When libinput's `timer_short` runs out.
     spurious_at: Option<Instant>,
-    /// The button changes of the report being read.
     report: Vec<ButtonChange>,
 }
 
 impl ButtonDebounce {
-    /// The state for a newly grabbed device `id`. Debouncing is off where
-    /// libinput turns it off.
     pub(super) fn for_device(id: &InputId) -> Self {
         let never = id.bus_type() == BusType::BUS_USB
             && u32::from(id.vendor()) == LOGITECH_VENDOR_ID
@@ -142,14 +133,12 @@ impl ButtonDebounce {
         }
     }
 
-    /// Take a button change of the report being read. It is held until the
-    /// report ends.
+    /// Held until the report ends.
     pub(super) fn changed(&mut self, change: ButtonChange) {
         self.report.push(change);
     }
 
-    /// End the report being read, at `now`. Like libinput, run the timers due
-    /// by then first. Returns the button changes to deliver, in order.
+    /// Like libinput, run the timers due by then first.
     pub(super) fn end_report(&mut self, now: Instant) -> Vec<ButtonChange> {
         let mut deliver = self.expire(now);
         let mut report = std::mem::take(&mut self.report);
@@ -190,13 +179,12 @@ impl ButtonDebounce {
         deliver
     }
 
-    /// When the next timer runs out, if one runs. The device thread must
-    /// wake by then even without a report, to deliver a held change.
+    /// The device thread must wake by then even without a report, to deliver a held
+    /// change.
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.bounce_at.into_iter().chain(self.spurious_at).min()
     }
 
-    /// Run the timers due at `now`. Returns the button changes to deliver.
     pub(super) fn expire(&mut self, now: Instant) -> Vec<ButtonChange> {
         let mut deliver = Vec::new();
         while let Some(event) = self.take_due(now) {
@@ -205,10 +193,9 @@ impl ButtonDebounce {
         deliver
     }
 
-    /// Deliver a release that is still held, for a device thread that
-    /// stops: the callback must not keep a button down that the user let go
-    /// of. A held press stays undelivered: the device goes away with the
-    /// button down.
+    /// For a device thread that stops: the callback must not keep a button down
+    /// that the user let go of. A held press stays undelivered: the device goes
+    /// away with the button down.
     pub(super) fn release_held(&mut self, now: Instant) -> Option<ButtonChange> {
         match self.state {
             State::IsUpDelaying | State::IsUpDelayingSpurious => {
@@ -218,9 +205,8 @@ impl ButtonDebounce {
         }
     }
 
-    /// Stop the timer due at `now`, if any, and name its event. The short
-    /// timer is only ever set together with the bounce timer, so when both
-    /// are due it is the earlier one.
+    /// The short timer is only ever set together with the bounce timer, so when
+    /// both are due it is the earlier one.
     fn take_due(&mut self, now: Instant) -> Option<Event> {
         if self.spurious_at.is_some_and(|at| at <= now) {
             self.spurious_at = None;
@@ -395,8 +381,6 @@ mod tests {
         InputId::new(BusType::BUS_USB, 0x046D, 0xB034, 0)
     }
 
-    /// Drives a [`ButtonDebounce`] as the device thread does, waking at each
-    /// deadline, and records every delivery with its time in milliseconds.
     struct Run {
         debounce: ButtonDebounce,
         start: Instant,
@@ -426,7 +410,6 @@ mod tests {
                 .extend(changes.into_iter().map(|change| (ms, change)));
         }
 
-        /// Stay idle until `ms`, waking at each deadline before then.
         fn idle(&mut self, ms: u64) -> &mut Self {
             let until = self.at(ms);
             while let Some(deadline) = self.debounce.deadline().filter(|&at| at <= until) {
@@ -436,7 +419,6 @@ mod tests {
             self
         }
 
-        /// A report of `changes` that ends at `ms`.
         fn report(&mut self, ms: u64, changes: &[ButtonChange]) -> &mut Self {
             self.idle(ms);
             for &change in changes {
@@ -473,8 +455,7 @@ mod tests {
         }
     }
 
-    /// `debounce_bounce`: a press that bounces and a release that bounces
-    /// each reach the desktop once.
+    /// `debounce_bounce`
     #[test]
     fn a_bouncing_press_and_release_are_delivered_once_each() {
         let mut run = Run::new();
@@ -490,8 +471,8 @@ mod tests {
         assert_eq!(run.debounce.deadline(), None);
     }
 
-    /// `debounce_bounce_high_delay`: each bounce restarts the timeout, so a
-    /// bounce longer than the timeout as a whole is still one change.
+    /// `debounce_bounce_high_delay`: a bounce longer than the timeout as a whole is
+    /// still one change.
     #[test]
     fn every_bounce_restarts_the_timeout() {
         let mut run = Run::new();
@@ -506,8 +487,7 @@ mod tests {
         assert_eq!(run.delivered, [(0, press(LEFT)), (70, release(LEFT))]);
     }
 
-    /// `debounce_bounce_check_immediate`: a click that does not bounce is
-    /// delivered without delay.
+    /// `debounce_bounce_check_immediate`
     #[test]
     fn a_clean_click_is_not_delayed() {
         let mut run = Run::new();
@@ -518,8 +498,6 @@ mod tests {
         assert_eq!(run.delivered, [(0, press(LEFT)), (40, release(LEFT))]);
     }
 
-    /// A click faster than the timeout is not dropped: its release waits
-    /// until the button has been still for the timeout.
     #[test]
     fn a_fast_click_delays_its_release() {
         let mut run = Run::new();
@@ -552,8 +530,7 @@ mod tests {
         }
     }
 
-    /// `debounce_spurious_multibounce`: a button that chatters while held
-    /// is one press and one release.
+    /// `debounce_spurious_multibounce`
     #[test]
     fn chatter_while_held_is_one_click() {
         let mut run = Run::new();
@@ -599,8 +576,7 @@ mod tests {
         );
     }
 
-    /// `debounce_spurious_dont_enable_on_otherbutton`: a release and press
-    /// with another button's change between them are not spurious.
+    /// `debounce_spurious_dont_enable_on_otherbutton`
     #[test]
     fn another_button_between_release_and_press_is_not_spurious() {
         let mut run = Run::new();
@@ -634,8 +610,7 @@ mod tests {
         );
     }
 
-    /// `debounce_spurious_cancel_debounce_otherbutton`: another button's
-    /// change delivers the held release at once.
+    /// `debounce_spurious_cancel_debounce_otherbutton`
     #[test]
     fn another_button_delivers_a_held_spurious_release() {
         let mut run = Run::new();
@@ -661,8 +636,7 @@ mod tests {
         );
     }
 
-    /// `debounce_spurious_switch_to_otherbutton`: the next button is
-    /// debounced on its own.
+    /// `debounce_spurious_switch_to_otherbutton`
     #[test]
     fn the_other_button_bounces_on_its_own() {
         let mut run = Run::new();
@@ -716,7 +690,6 @@ mod tests {
         assert_eq!(delivered, [release(LEFT), press(LEFT)]);
     }
 
-    /// The deadline is the earlier of the two timers.
     #[test]
     fn the_deadline_is_the_next_timer() {
         let mut run = Run::new();
@@ -727,7 +700,6 @@ mod tests {
         assert_eq!(run.debounce.deadline(), Some(run.at(52)));
     }
 
-    /// libinput's `ModelBouncingKeys` devices pass every change at once.
     #[test]
     fn quirked_keyboards_are_not_debounced() {
         for product in NEVER_DEBOUNCED {
@@ -761,7 +733,6 @@ mod tests {
         assert_eq!(run.delivered, [(0, press(LEFT))]);
     }
 
-    /// A stopping thread gets the release it holds, never a held press.
     #[test]
     fn release_held_delivers_only_a_held_release() {
         let mut run = Run::new();
@@ -784,8 +755,7 @@ mod tests {
         assert_eq!(run.debounce.release_held(run.at(62)), None);
     }
 
-    /// Key events of buttons convert; anything else does not. A repeat
-    /// (value 2) is a press, as libinput reads it.
+    /// A repeat (value 2) is a press, as libinput reads it.
     #[test]
     fn button_changes_convert_from_and_into_key_events() {
         let key = |code: KeyCode, value| InputEvent::new(EventType::KEY.0, code.0, value);

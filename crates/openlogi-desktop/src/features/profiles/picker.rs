@@ -1,5 +1,3 @@
-//! Add-application popover for per-application profiles.
-
 use crate::ui::theme::FocusRingStyle as _;
 use std::sync::Arc;
 
@@ -18,19 +16,21 @@ use gpui_kit::component::{
 
 use super::catalog::{AppCatalogPicker, ApplicationIconState, ProfileIconCache};
 use super::shell::application_mark;
-use super::{AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions};
+use super::{
+    AddAppChoices, CatalogPresentation, ProfileChoice, ProfileScopeActions, ProfileScopeModel,
+};
 use crate::features::binding_editor::{compact_panel, divider, title};
 use crate::ui::components::{MenuRow, control_button, control_input};
 use crate::ui::theme::{Palette, PressableStyle as _, SelectableStyle as _, Typography as _};
 
 const APP_ROW_H: f32 = 44.;
-/// Icon tile edge inside picker rows: the height of the two-line text block,
-/// so the 64 px source rendition maps 1:1 at 2× scale.
+/// The height of the two-line text block, so the 64 px source rendition maps
+/// 1:1 at 2× scale.
 const ROW_ICON_EDGE: f32 = 32.;
 
 pub(super) fn add_app_popover(
     id_base: &'static str,
-    choices: AddAppChoices,
+    model: ProfileScopeModel,
     catalog: Entity<AppCatalogPicker>,
     icons: ProfileIconCache,
     actions: ProfileScopeActions,
@@ -61,6 +61,9 @@ pub(super) fn add_app_popover(
                 window,
                 cx,
             );
+            let choices = model
+                .coverage
+                .choices(model.editing_app.as_ref(), catalog.read(cx), cx);
             add_app_content(id_base, &choices, &catalog, &icons, &actions, pal, cx)
         })
 }
@@ -169,9 +172,6 @@ fn add_app_content(
         })
 }
 
-/// The scrollable catalog body: a `uniform_list` capped at six rows, with a
-/// scrollbar signalling position in the full inventory. Rows resolve their
-/// icons as they enter the viewport.
 fn catalog_list(
     id_base: &'static str,
     rows: Arc<Vec<ProfileChoice>>,
@@ -300,7 +300,7 @@ fn application_row(
                                     .truncate()
                                     .text_caption()
                                     .text_color(pal.text_muted)
-                                    .child(choice.app),
+                                    .child(choice.app.to_string()),
                             ),
                     ),
             )
@@ -352,9 +352,7 @@ mod tests {
     use crate::ui::components::MenuRow;
     use crate::ui::theme;
 
-    /// The Add-app popover structure — unstyled popover, `compact_panel`
-    /// surface, `uniform_list` catalog — with rows that record activation
-    /// instead of touching `AppState`.
+    /// Rows record activation instead of touching `AppState`.
     struct PickerScrollHarness {
         clicked: Rc<RefCell<Option<usize>>>,
     }
@@ -408,8 +406,8 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        // Open through the trigger, then let the deferred popup capture its
-        // anchor and paint the content on the following frame.
+        // The deferred popup captures its anchor first and paints the content on the
+        // following frame.
         cx.simulate_click(point(px(20.), px(10.)), Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));

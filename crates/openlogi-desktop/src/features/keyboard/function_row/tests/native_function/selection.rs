@@ -1,5 +1,3 @@
-//! Exercise the real inspector's checkmarks and scoped action callbacks.
-
 use super::*;
 
 const APP: &str = "com.example.Editor";
@@ -9,7 +7,11 @@ fn inspector(cx: &mut gpui::TestAppContext) -> (&mut gpui::VisualTestContext, te
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let (mut config, mut file) = ConfigFile::load_from_path(&path).unwrap();
-    config.set_binding(KEY, CALCULATOR, Binding::Single(Action::Copy));
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device
+            .bindings
+            .insert(CALCULATOR, Binding::Single(Action::Copy));
+    });
     file.save(&config).unwrap();
     let (mut state, _) = keyboard_state(config, ConfigPersistence::UserFile(file));
     let _ = state.set_editing_app(Some(APP.into()));
@@ -30,8 +32,20 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 
 /// Callers hold `LOCALE_LOCK`.
 fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-    let bounds = cx.debug_bounds(selector).expect("action row is rendered");
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    let list = cx
+        .debug_bounds("scrollbar-overlay")
+        .expect("the action list is rendered");
+    let row = cx.debug_bounds(selector).expect("action row is rendered");
+    if !list.contains(&row.center()) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), list.center().y - row.center().y)),
+            ..Default::default()
+        });
+        redraw(cx);
+    }
+    let row = cx.debug_bounds(selector).expect("action row is rendered");
+    cx.simulate_click(row.center(), gpui::Modifiers::default());
     redraw(cx);
 }
 
@@ -77,7 +91,8 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert_eq!(
         Config::load_from_path(&path)
             .unwrap()
-            .per_app_overrides(KEY, APP)
+            .device(&ConfigKey::legacy_model(KEY))
+            .per_app_overrides(&APP.into())
             .unwrap()[&CALCULATOR],
         Action::Copy
     );
@@ -86,7 +101,8 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     assert!(
         Config::load_from_path(&path)
             .unwrap()
-            .per_app_overrides(KEY, APP)
+            .device(&ConfigKey::legacy_model(KEY))
+            .per_app_overrides(&APP.into())
             .is_none()
     );
     click(cx, "panel-action-Copy");
@@ -94,9 +110,14 @@ fn keyboard_native_inherited_copy_can_be_explicitly_selected_and_cleared(
     click(cx, "panel-action-Copy");
     assert_copy_selection(cx, true);
     let saved = Config::load_from_path(&path).unwrap();
-    assert!(saved.per_app_overrides(KEY, APP).is_none());
+    assert!(
+        saved
+            .device(&ConfigKey::legacy_model(KEY))
+            .per_app_overrides(&APP.into())
+            .is_none()
+    );
     assert_eq!(
-        saved.stored_bindings(KEY)[&CALCULATOR],
+        (&saved.device(&ConfigKey::legacy_model(KEY)).bindings)[&CALCULATOR],
         Binding::Single(Action::Copy)
     );
 }
@@ -130,8 +151,12 @@ fn keyboard_native_inspector_distinguishes_inherited_and_explicit_actions() {
         Action::None,
         Action::TypeText("example".into()),
     ] {
-        let mut config = Config::ephemeral();
-        config.set_binding(KEY, CALCULATOR, Binding::Single(action.clone()));
+        let mut config = Config::default();
+        config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+            device
+                .bindings
+                .insert(CALCULATOR, Binding::Single(action.clone()));
+        });
         let (mut state, _) = keyboard_state(config, ConfigPersistence::MemoryOnly);
         let target = KeyTarget::Control(CALCULATOR);
         assert_eq!(selected_key_action(&state, &target), Some(action.clone()));

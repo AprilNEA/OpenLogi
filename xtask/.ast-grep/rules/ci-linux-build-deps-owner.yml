@@ -1,0 +1,10 @@
+id: ci-linux-build-deps-owner
+language: yaml
+severity: error
+message: Use .github/actions/linux-build-deps for Linux workspace dependencies instead of copying the package list.
+files:
+  - .github/workflows/ci.yml
+  - .github/workflows/stale-allows.yml
+rule:
+  kind: block_scalar
+  regex: libfontconfig-dev

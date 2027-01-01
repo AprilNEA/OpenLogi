@@ -45,7 +45,8 @@ commit_parsers = [
 ]
 protect_breaking_commits = true
 filter_commits = false
-tag_pattern = "v[0-9].*"
+# Stable tags only: a beta tag must not split its release's section.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "newest"
 # No include_path / exclude_path — every conventional commit since the last tag
 # counts, including gui/agent work that never touches a crates.io package.

@@ -28,8 +28,9 @@ pub struct SmartShiftEnhancedInfo {
     pub capabilities: SmartShiftEnhancedCapabilities,
     /// Default automatic disengage threshold.
     pub auto_disengage_default: u8,
-    /// Default tunable torque, as a percentage of maximum force.
-    pub default_tunable_torque: u8,
+    /// Default tunable torque, as a percentage of maximum force. `None` when the
+    /// device reports no valid level, which must not hide its capabilities.
+    pub default_tunable_torque: Option<TorquePercent>,
     /// Maximum force in gram-force units.
     pub max_force: u8,
 }
@@ -42,12 +43,12 @@ pub struct SmartShiftEnhancedStatus {
     /// Current requested wheel mode.
     pub wheel_mode: WheelMode,
     /// Automatic disengage threshold.
-    pub auto_disengage: u8,
+    pub auto_disengage: NonZeroU8,
     /// Current tunable torque, as a percentage of maximum force.
-    pub current_tunable_torque: u8,
+    pub current_tunable_torque: Option<TorquePercent>,
 }
 
-/// A tunable-torque level to write, in percent of the wheel's maximum force.
+/// In percent of the wheel's maximum force.
 ///
 /// Only `1..=100` is a level. Zero is the write-only "do not change"
 /// sentinel, which [`SmartShiftEnhancedStatusChange`] spells as `None`, and a
@@ -79,6 +80,15 @@ impl TorquePercent {
     pub const fn get(self) -> u8 {
         self.0
     }
+
+    fn decode(value: u8) -> Result<Option<Self>, Hidpp20Error> {
+        if value == 0 {
+            return Ok(None);
+        }
+        Self::new(value)
+            .map(Some)
+            .ok_or(Hidpp20Error::UnsupportedResponse)
+    }
 }
 
 /// Enhanced SmartShift status update.
@@ -87,14 +97,9 @@ impl TorquePercent {
 pub struct SmartShiftEnhancedStatusChange {
     /// Wheel mode to apply, or `None` to leave unchanged.
     pub wheel_mode: Option<WheelMode>,
-    /// Automatic disengage threshold, or `None` to leave unchanged.
-    ///
     /// HID++ encodes `0` as “do not change”, so writable values must be non-zero.
     pub auto_disengage: Option<NonZeroU8>,
     /// Tunable torque, or `None` to leave unchanged.
-    ///
-    /// HID++ encodes `0` as “do not change”, so a written level is a
-    /// [`TorquePercent`].
     pub tunable_torque: Option<TorquePercent>,
 }
 
@@ -102,13 +107,10 @@ pub struct SmartShiftEnhancedStatusChange {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x2111, version = 0)]
 pub struct SmartShiftEnhancedFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
 impl SmartShiftEnhancedFeature {
-    /// Retrieves enhanced SmartShift capabilities and defaults.
-    ///
     /// The four fields need more bytes than a short reply holds, so the
     /// reply must be long: a short one would zero-fill the maximum force.
     /// Logi Options+ also refuses fewer than four bytes (reverse-engineered
@@ -121,7 +123,7 @@ impl SmartShiftEnhancedFeature {
         Ok(SmartShiftEnhancedInfo {
             capabilities: SmartShiftEnhancedCapabilities::from_bits_retain(payload[0]),
             auto_disengage_default: payload[1],
-            default_tunable_torque: payload[2],
+            default_tunable_torque: TorquePercent::new(payload[2]),
             max_force: payload[3],
         })
     }
@@ -132,8 +134,6 @@ impl SmartShiftEnhancedFeature {
         SmartShiftEnhancedStatus::from_payload(payload)
     }
 
-    /// Sets selected enhanced SmartShift fields and returns the resulting status.
-    ///
     /// A `None` field is encoded as `0`, the documented “do not change” value.
     pub async fn set_ratchet_control_mode(
         &self,
@@ -160,27 +160,20 @@ impl SmartShiftEnhancedStatus {
         Ok(Self {
             wheel_mode: WheelMode::try_from(payload[0])
                 .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            auto_disengage: payload[1],
-            current_tunable_torque: payload[2],
+            auto_disengage: NonZeroU8::new(payload[1]).ok_or(Hidpp20Error::UnsupportedResponse)?,
+            current_tunable_torque: TorquePercent::decode(payload[2])?,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::{
         Hidpp20Error, SmartShiftEnhancedCapabilities, SmartShiftEnhancedFeature,
         SmartShiftEnhancedStatus, SmartShiftEnhancedStatusChange, TorquePercent, WheelMode,
     };
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
-    use crate::nibble::U4;
     use crate::protocol::v20::{Message, MessageHeader};
 
-    /// Runs `call` on a feature at device 3, index 6 whose device answers
-    /// `function` with `reply`, and returns the result and the request sent.
     fn exchange<T, F>(
         function: u8,
         call: impl FnOnce(SmartShiftEnhancedFeature) -> F,
@@ -189,23 +182,8 @@ mod tests {
     where
         F: Future<Output = Result<T, Hidpp20Error>>,
     {
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let mut pending = Box::pin(call(SmartShiftEnhancedFeature::new(channel, 3, 6)));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 6,
-                function_id: U4::from_lo(function),
-                software_id: U4::from_lo(1),
-            };
-            handle.send_incoming(reply(header).into()).await;
-            let result = pending.await;
-            let written = handle.written_reports();
-            let request = written.last().expect("the request was sent").clone();
-            (result, request)
-        })
+        let (result, mut written) = crate::channel::mock::feature_call(6, function, call, reply);
+        (result, written.pop().expect("the request was sent"))
     }
 
     #[test]
@@ -218,8 +196,11 @@ mod tests {
         let status = SmartShiftEnhancedStatus::from_payload(payload).unwrap();
 
         assert_eq!(status.wheel_mode, WheelMode::Ratchet);
-        assert_eq!(status.auto_disengage, 0xff);
-        assert_eq!(status.current_tunable_torque, 33);
+        assert_eq!(status.auto_disengage.get(), 0xff);
+        assert_eq!(
+            status.current_tunable_torque.map(TorquePercent::get),
+            Some(33)
+        );
     }
 
     #[test]
@@ -268,7 +249,13 @@ mod tests {
                 |header| Message::Short(header, [2, 0xff, 50]),
             );
             assert_eq!(&request[4..7], &[0, 0, byte], "torque {torque:?}");
-            assert_eq!(status.unwrap().current_tunable_torque, 50);
+            assert_eq!(
+                status
+                    .unwrap()
+                    .current_tunable_torque
+                    .map(TorquePercent::get),
+                Some(50)
+            );
         }
     }
 
@@ -292,10 +279,10 @@ mod tests {
         assert_eq!(
             (
                 info.auto_disengage_default,
-                info.default_tunable_torque,
+                info.default_tunable_torque.map(TorquePercent::get),
                 info.max_force
             ),
-            (0x1e, 50, 0x40)
+            (0x1e, Some(50), 0x40)
         );
     }
 
@@ -311,10 +298,36 @@ mod tests {
         assert_eq!(
             (
                 status.wheel_mode,
-                status.auto_disengage,
-                status.current_tunable_torque
+                status.auto_disengage.get(),
+                status.current_tunable_torque.map(TorquePercent::get)
             ),
-            (WheelMode::Freespin, 0x20, 75)
+            (WheelMode::Freespin, 0x20, Some(75))
         );
+    }
+
+    #[test]
+    fn status_decodes_optional_torque_and_rejects_invalid_levels() {
+        for (auto_disengage, torque, expected) in [
+            (1, 0, Some(None)),
+            (255, 100, Some(Some(100))),
+            (1, 101, None),
+            (0, 50, None),
+        ] {
+            let (status, _) = exchange(
+                1,
+                |feature| async move { feature.get_ratchet_control_mode().await },
+                |header| Message::Short(header, [2, auto_disengage, torque]),
+            );
+            match expected {
+                Some(torque) => assert_eq!(
+                    status
+                        .unwrap()
+                        .current_tunable_torque
+                        .map(TorquePercent::get),
+                    torque
+                ),
+                None => assert!(matches!(status, Err(Hidpp20Error::UnsupportedResponse))),
+            }
+        }
     }
 }

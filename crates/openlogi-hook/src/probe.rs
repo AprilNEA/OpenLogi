@@ -1,19 +1,20 @@
-//! Pointer and display-geometry queries for Flow's pointer thread.
-//!
-//! [`PointerProbe`] reads the cursor, the held modifier keys and the display
-//! bounds, and moves the cursor. All of them share the platform's native
-//! desktop coordinate space, in which the displays tile without overlap:
-//! global display points on macOS, root-window pixels on X11, and the
-//! virtual-screen coordinates that Win32 reports to this process on Windows.
+//! All queries share the platform's native desktop coordinate space, in which
+//! the displays tile without overlap: global display points on macOS,
+//! root-window pixels on X11, and the virtual-screen coordinates that Win32
+//! reports to this process on Windows.
 //!
 //! On Windows this space differs from [`CursorPosition`](crate::CursorPosition),
 //! which divides by each monitor's DPI scale to match GPUI. Two displays with
 //! different scale factors can overlap after that division, so edge geometry
 //! cannot use it.
 
+use std::cfg_select;
+use std::sync::Arc;
+
+use openlogi_core::config::FlowEdge;
 use thiserror::Error;
 
-use crate::KeyModifiers;
+use crate::{EdgeSegment, KeyModifiers};
 
 #[cfg(target_os = "linux")]
 use crate::linux::probe as platform;
@@ -27,7 +28,7 @@ use crate::windows::probe as platform;
 pub struct DesktopPoint {
     /// Horizontal coordinate, increasing rightward.
     pub x: f64,
-    /// Vertical coordinate, increasing downward.
+    /// Increasing downward.
     pub y: f64,
 }
 
@@ -44,114 +45,90 @@ pub struct DisplayBounds {
     pub height: f64,
 }
 
-impl DisplayBounds {
-    /// Whether `point` lies on this display. The left and top edges are
-    /// inside; the right and bottom edges belong to the next display.
-    #[must_use]
-    pub fn contains(&self, point: DesktopPoint) -> bool {
-        point.x >= self.x
-            && point.x < self.x + self.width
-            && point.y >= self.y
-            && point.y < self.y + self.height
-    }
-}
-
 /// The cursor position and the held modifier keys, read together.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointerState {
     /// Where the cursor is.
     pub position: DesktopPoint,
-    /// Which modifier keys are held.
-    pub modifiers: KeyModifiers,
+    /// `None` in a session that does not let this process read the keyboard.
+    pub modifiers: Option<KeyModifiers>,
+}
+
+/// What a session can tell about the cursor. Wayland gives no client the cursor
+/// position, so a compositor may show the cursor only on the armed edges, or
+/// tell only that it left through one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sighting {
+    /// Where the cursor is.
+    At(PointerState),
+    /// The cursor is somewhere off the armed edges.
+    OffEdges,
+    /// The window system decided that the cursor left through an armed edge.
+    /// Each crossing is told once.
+    Crossed {
+        /// The side it left through.
+        side: FlowEdge,
+        /// Where it was then.
+        state: PointerState,
+    },
 }
 
 /// Why [`PointerProbe::warp`] did not move the cursor.
 #[derive(Debug, Error)]
 pub enum WarpError {
-    /// No display contains the target, so the window system would clamp the
-    /// cursor somewhere else.
-    #[error("no display contains the warp target")]
-    OutsideDisplays,
+    /// No client can move the cursor in this session.
+    #[error("this session does not let a program move the cursor")]
+    Unsupported,
     /// The window system rejected the request.
     #[error("the window system rejected the cursor warp")]
     Rejected(#[source] std::io::Error),
 }
 
-/// Blocking pointer and display queries, owned by one thread.
+/// How one desktop session sees the cursor reach a display edge, and moves it.
 ///
 /// A call can wait for a window-server round trip. Call it from a dedicated
 /// thread, never from a [`Hook`](crate::Hook) callback or an async task.
-pub struct PointerProbe {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    inner: platform::Probe,
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    never: std::convert::Infallible,
-}
+pub trait PointerProbe {
+    /// Empty while the session shows neither its displays nor the cursor, as
+    /// when the window system does not answer or the screen is locked.
+    fn displays(&mut self) -> Vec<DisplayBounds>;
 
-impl PointerProbe {
-    /// Open the probe for the current desktop session.
-    ///
-    /// `None` when this session cannot report or move the cursor: a native
-    /// Wayland session, an X11 session whose display is unreachable, or a
-    /// platform without a backend.
-    #[must_use]
-    pub fn connect() -> Option<Self> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        {
-            platform::Probe::connect().map(|inner| Self { inner })
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        {
-            None
-        }
-    }
+    /// The edges to watch from now on, instead of the ones given before. They
+    /// come from the displays last read, and are given again when those change.
+    /// A session that sees the cursor everywhere has no use for them.
+    fn arm(&mut self, _edges: &[EdgeSegment]) {}
 
-    /// Read the cursor position and the held modifiers. `None` when the window
-    /// system does not answer.
-    pub fn state(&mut self) -> Option<PointerState> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        {
-            self.inner.state()
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        {
-            match self.never {}
-        }
-    }
+    /// `None` when the session cannot tell anything about the cursor now.
+    fn observe(&mut self) -> Option<Sighting>;
 
-    /// Read the bounds of every active display. Empty when the window system
-    /// does not answer.
-    pub fn displays(&mut self) -> Vec<DisplayBounds> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        {
-            self.inner.displays()
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        {
-            match self.never {}
-        }
-    }
-
-    /// Move the cursor to `to`, which must lie on an active display.
+    /// `to` must lie on one of the displays last read. Elsewhere the window
+    /// system decides where the cursor ends up.
     ///
     /// # Errors
     ///
-    /// [`WarpError::OutsideDisplays`] when no active display contains `to`, and
+    /// [`WarpError::Unsupported`] when this session never moves the cursor, and
     /// [`WarpError::Rejected`] when the window system refuses the move.
-    pub fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
-        if !self.displays().iter().any(|display| display.contains(to)) {
-            return Err(WarpError::OutsideDisplays);
+    fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError>;
+}
+
+/// Open this session's probe. It calls `wake`, from any thread, when there is
+/// something new to observe that no mouse motion announces, or more than the one
+/// sighting it just gave.
+///
+/// `None` when this session cannot see the cursor reach an edge: a Wayland
+/// session, an X11 session whose display is unreachable, or a platform without a
+/// backend.
+#[must_use]
+pub fn connect_pointer_probe(wake: Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn PointerProbe>> {
+    cfg_select! {
+        target_os = "linux" => { platform::connect(wake) }
+        any(target_os = "macos", target_os = "windows") => {
+            drop(wake);
+            Some(Box::new(platform::Probe))
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        {
-            self.inner.warp(to)
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        {
-            match self.never {}
+        _ => {
+            drop(wake);
+            None
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

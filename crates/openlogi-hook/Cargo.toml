@@ -9,8 +9,9 @@ authors.workspace = true
 description = "OS-level mouse-event hook for OpenLogi. macOS via CGEventTap; Linux via evdev+uinput; Windows via WH_MOUSE_LL."
 
 [dependencies]
-openlogi-core = { path = "../openlogi-core", version = "0.9.0" }
-openlogi-inject = { path = "../openlogi-inject", version = "0.9.0" }
+openlogi-core = { path = "../openlogi-core", version = "0.9.1" }
+openlogi-device-registry.workspace = true
+openlogi-inject = { path = "../openlogi-inject", version = "0.9.1" }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
@@ -41,19 +42,8 @@ libc = "0.2"
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["NSApplication", "NSEvent", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace"] }
 objc2-application-services = { workspace = true, features = ["std", "HIServices", "AXUIElement", "AXError"] }
-objc2-core-foundation = { workspace = true, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { workspace = true, features = [
-    "std",
-    "CGDirectDisplay",
-    "CGError",
-    "CGEventSource",
-    "CGEventTypes",
-    "CGRemoteOperation",
-    "CGSession",
-    "CGWindow",
-    "CGWindowLevel",
-    "libc",
-] }
+objc2-core-foundation = { workspace = true, features = ["std", "block2", "CFArray", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { workspace = true, features = ["std", "CGDirectDisplay", "CGError", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGSession", "CGWindow", "CGWindowLevel", "libc", "CGEvent"] }
 objc2-foundation = { workspace = true, features = [
     "block2",
     "NSDictionary",
@@ -61,6 +51,7 @@ objc2-foundation = { workspace = true, features = [
     "NSOperation",
     "NSString",
 ] }
+objc2-io-kit = { workspace = true, features = ["std", "hid", "libc"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = [

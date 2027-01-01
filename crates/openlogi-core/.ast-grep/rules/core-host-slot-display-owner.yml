@@ -1,0 +1,23 @@
+id: core-host-slot-display-owner
+language: rust
+severity: error
+message: Use openlogi_core::hid::HostSlot::display_number for one-based host numbers.
+files:
+  - crates/**/easy_switch.rs
+  - crates/**/host_switch.rs
+  - crates/openlogi-cli/src/cmd/api.rs
+  - crates/openlogi-cli/src/cmd/fixture/record_profile/sanitize.rs
+  - crates/openlogi-desktop/src/state/flow.rs
+  - crates/openlogi-desktop/src/windows/flow.rs
+  - crates/openlogi-desktop/src/windows/flow/**/*.rs
+ignores:
+  - crates/openlogi-core/src/hid/easy_switch.rs
+rule:
+  any:
+    - pattern: $VALUE + 1
+    - pattern: 1 + $VALUE
+    - pattern: $VALUE.get().saturating_add(1)
+    - pattern: $VALUE.get().wrapping_add(1)
+    - all:
+        - kind: macro_invocation
+        - regex: '\+\s*1\b|\b1\s*\+|\.get\(\)\.(saturating_add|wrapping_add)\(1\)'

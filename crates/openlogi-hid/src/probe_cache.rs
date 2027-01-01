@@ -1,7 +1,4 @@
 //! The file-backed [`ProbeCacheStore`] every native build uses.
-//!
-//! This is the host half of probe-cache persistence: JSON on disk under the
-//! app data dir. Nothing above it names a path.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,8 +20,8 @@ impl FileProbeCacheStore {
         Self { path }
     }
 
-    /// A store under the app data dir, or `None` when no data dir resolves —
-    /// in which case the caller stays memory-only rather than guessing a path.
+    /// `None` when no data dir resolves — in which case the caller stays
+    /// memory-only rather than guessing a path.
     #[must_use]
     pub fn in_data_dir() -> Option<Self> {
         match openlogi_core::paths::data_dir() {
@@ -54,9 +51,9 @@ impl ProbeCacheStore for FileProbeCacheStore {
         })
     }
 
-    /// Written atomically via [`AtomicWriteFile`] so a crash mid-write can't
-    /// leave a torn file — and so the replace works on Windows, where a plain
-    /// rename onto an existing file fails.
+    /// [`AtomicWriteFile`], so a crash mid-write can't leave a torn file — and so
+    /// the replace works on Windows, where a plain rename onto an existing file
+    /// fails.
     fn save(&self, snapshot: &ProbeCacheSnapshot) -> Result<(), ProbeCacheError> {
         self.write(snapshot)
             .map_err(|e| ProbeCacheError::new(format!("{}: {e}", self.path.display())))
@@ -98,8 +95,7 @@ mod tests {
         );
     }
 
-    /// Writing goes through a directory that may not exist yet — the app data
-    /// dir on a first run.
+    /// The app data dir may not exist yet on a first run.
     #[test]
     fn save_creates_the_parent_directory() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -11,10 +11,9 @@ use tokio::time::Instant;
 use super::{Deadline, Ending, InvalidTransition, Stage};
 use crate::flow::pairing::{CALL_TIMEOUT, LINGER, Link, Role, SETUP_TIMEOUT};
 
-/// How long the responder keeps the code valid here: neither the setup
-/// timeout nor the protocol default, so a deadline that kept either shows.
+/// Neither the setup timeout nor the protocol default, so a deadline that kept
+/// either shows.
 const VALID_FOR: Duration = Duration::from_secs(47);
-/// The connection every link here carries.
 const CONNECTION: u8 = 7;
 
 const INITIATOR_KEY: PublicKey = PublicKey::new([1; 32]);
@@ -39,7 +38,6 @@ fn peer(name: &str) -> FlowPairingPeer {
     }
 }
 
-/// The initiator's and the responder's ceremonies on one connection.
 fn sessions() -> (PairingSession, PairingSession) {
     let initiator_hello = HelloDigest::of(b"initiator hello");
     let responder_hello = HelloDigest::of(b"responder hello");
@@ -70,7 +68,6 @@ fn session(stage: &mut Stage<u8>) -> &mut PairingSession {
     &mut stage.live_mut().expect("a connected attempt").link.session
 }
 
-/// A dial that connected at `now`.
 fn connected(now: Instant) -> Stage<u8> {
     let mut stage = Stage::dialing(None, now);
     stage
@@ -79,7 +76,6 @@ fn connected(now: Instant) -> Stage<u8> {
     stage
 }
 
-/// A dial whose code became valid at `now`.
 fn code(now: Instant) -> Stage<u8> {
     let mut stage = connected(now);
     stage
@@ -88,7 +84,6 @@ fn code(now: Instant) -> Stage<u8> {
     stage
 }
 
-/// What a refused transition must leave as it was.
 #[derive(Debug, PartialEq)]
 struct Observed {
     deadline: Deadline,
@@ -338,8 +333,6 @@ impl Transition {
     }
 }
 
-/// A stage, reached at a given time through its transitions, and the
-/// transitions it allows.
 type Row = (
     &'static str,
     fn(Instant) -> Stage<u8>,

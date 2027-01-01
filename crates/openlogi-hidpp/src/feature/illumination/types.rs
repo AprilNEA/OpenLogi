@@ -4,16 +4,10 @@ use std::num::NonZeroU16;
 
 use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 
-use crate::protocol::v20::{ErrorType, Hidpp20Error};
-
-/// Reads a big-endian `u16` at `offset` of a payload.
-pub(super) fn be16(payload: &[u8; 16], offset: usize) -> u16 {
-    u16::from_be_bytes([payload[offset], payload[offset + 1]])
-}
+use crate::protocol::v20::{ErrorType, Hidpp20Error, be16};
 
 bitflags::bitflags! {
-    /// Capabilities of an illumination control (brightness or color
-    /// temperature), from `getBrightnessInfo` / `getColorTemperatureInfo`.
+    /// Capabilities of an illumination control (brightness or color temperature).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "serde", derive(serde::Serialize))]
     pub struct ControlCapabilities: u8 {
@@ -28,8 +22,6 @@ bitflags::bitflags! {
     }
 }
 
-/// Capabilities and range of an illumination control.
-///
 /// Values are in Lumens for brightness and Kelvin for color temperature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -44,8 +36,7 @@ pub struct ControlInfo {
     pub max: u16,
     /// Resolution: valid values satisfy `(value - min) % resolution == 0`.
     pub resolution: u16,
-    /// Maximum number of non-linear levels (`0` if non-linear levels are
-    /// unsupported).
+    /// Maximum number of non-linear levels (`0` if unsupported).
     pub max_levels: u8,
 }
 
@@ -61,8 +52,7 @@ impl ControlInfo {
     }
 }
 
-/// The answer of
-/// [`IlluminationFeature::get_brightness_effective_max`](super::IlluminationFeature::get_brightness_effective_max).
+/// The effective maximum brightness of a light.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum BrightnessEffectiveMax {
@@ -78,9 +68,6 @@ pub enum BrightnessEffectiveMax {
 }
 
 /// The level configuration of an illumination control.
-///
-/// A control exposes its selectable levels either as a linear `min/max/step`
-/// range or as an explicit list of non-linear values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum LevelConfig {
@@ -125,14 +112,12 @@ impl LevelConfig {
     }
 }
 
-/// Most level values one `set<Control>Levels` request carries.
 const LEVELS_PER_REQUEST: usize = 7;
 
 /// Most levels a non-linear table can hold: its total count is a 4-bit field.
 const MAX_NON_LINEAR_LEVELS: usize = 15;
 
-/// A level configuration to write with `setBrightnessLevels` /
-/// `setColorTemperatureLevels`.
+/// A level configuration to write.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum SetLevels {
@@ -157,12 +142,9 @@ pub enum SetLevels {
 }
 
 impl SetLevels {
-    /// Encodes this configuration into the request payloads to send, in order.
-    ///
-    /// A non-linear table is split into pages of up to seven values. Each page
-    /// names its start index and the table's full length as the level count,
-    /// as Logi Options+ writes it. Deriving every count from the one list means
-    /// no request can claim a total its values contradict.
+    /// Each page names its start index and the table's full length as the level
+    /// count, as Logi Options+ writes it. Deriving every count from the one list
+    /// means no request can claim a total its values contradict.
     pub(super) fn to_payloads(&self) -> Result<Vec<[u8; 16]>, Hidpp20Error> {
         let mut args = [0u8; 16];
         match self {
@@ -239,7 +221,6 @@ pub enum BrightnessClampedSource {
     Other(u8),
 }
 
-/// Decodes the on/off state bit shared by `getIllumination` and its event.
 pub(super) fn illumination_state(byte: u8) -> Result<IlluminationState, Hidpp20Error> {
     IlluminationState::try_from(byte & 1).map_err(|_| Hidpp20Error::UnsupportedResponse)
 }

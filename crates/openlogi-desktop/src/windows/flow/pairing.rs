@@ -30,21 +30,19 @@ use openlogi_ipc::{
     FlowPlatform,
 };
 
-use super::FlowView;
+use super::{FlowView, caption};
 use crate::state::{AppState, FlowHost, FlowPairingRefusal};
 use crate::ui::components::{control_input, localize_placeholder};
 use crate::ui::theme::{self, Palette, PressableStyle as _, Typography as _};
 
-/// What the dialog keeps while it is open: the user's own choices.
 pub(super) struct PairingForm {
-    /// The nearby computer picked in the list.
     chosen: Option<FlowPublicKey>,
     address: Entity<InputState>,
-    /// Whether the address field shows. While it shows and holds text, the
-    /// address is what Pair pairs with.
+    /// While the address field shows and holds text, the address is what Pair pairs
+    /// with.
     address_open: bool,
-    /// Whether pairing has opened since the dialog asked for it, so that no
-    /// phase means the agent closed it rather than that it is still opening.
+    /// Whether pairing has opened since the dialog asked for it, so that no phase
+    /// means the agent closed it rather than that it is still opening.
     opened: bool,
     /// Takes keyboard focus back when what had it went away with a step, so
     /// Escape still reaches the dialog.
@@ -92,7 +90,6 @@ impl PairingForm {
 }
 
 impl FlowView {
-    /// Open the Add Computer dialog and open pairing with it.
     pub(super) fn open_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pairing.is_some() {
             return;
@@ -106,9 +103,6 @@ impl FlowView {
         });
     }
 
-    /// Follow the agent's pairing phase while the dialog is open: note that
-    /// pairing opened, and once the new computer is saved, close the dialog
-    /// and select the computer, which waits for a side.
     pub(super) fn follow_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.pairing.clone() else {
             return;
@@ -124,7 +118,6 @@ impl FlowView {
         }
     }
 
-    /// Close the dialog and stop pairing.
     fn close_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pairing.is_some() {
             window.close_dialog(cx);
@@ -132,7 +125,6 @@ impl FlowView {
         }
     }
 
-    /// Stop pairing once the dialog is gone, however it went.
     pub(super) fn end_pairing(&mut self, cx: &mut App) {
         if self.pairing.take().is_some() {
             AppState::apply(cx, AppState::stop_flow_pairing);
@@ -140,38 +132,32 @@ impl FlowView {
     }
 }
 
-/// One computer in the nearby list.
 struct Nearby {
     peer: FlowPairingPeer,
-    /// Already one of this computer's peers.
     added: bool,
 }
 
-/// What the dialog shows, read from the agent's phase and the form.
 enum Step {
-    /// Pairing is open or opening: pick a computer.
     Choose {
         nearby: Vec<Nearby>,
-        /// What Pair pairs with now.
         target: Option<FlowPairTarget>,
         refusal: Option<SharedString>,
     },
-    /// The computers are connecting.
     Connecting(Option<FlowPairingPeer>),
-    /// Both computers show `code`; `confirmed` once this one said it matches.
+    /// `confirmed` once this computer said the code matches.
     Code {
         peer: FlowPairingPeer,
         code: String,
         confirmed: bool,
         refusal: Option<SharedString>,
     },
-    /// Saved; the window closes the dialog on this phase.
+    /// The window closes the dialog on this phase.
     Saved,
     Failed {
         peer: Option<FlowPairingPeer>,
         reason: FlowPairingFailure,
     },
-    /// Pairing is not open: the agent closed it or could not open it.
+    /// The agent closed pairing or could not open it.
     Closed(SharedString),
 }
 
@@ -649,8 +635,7 @@ fn footer(
     h_flex().w_full().justify_end().gap_2().children(buttons)
 }
 
-/// A line for a phase that waits on the other computer or the network, with
-/// a spinner so the wait does not read as a hang.
+/// The spinner is there so the wait does not read as a hang.
 fn busy_line(text: SharedString, pal: Palette) -> impl IntoElement {
     h_flex()
         .gap_2()
@@ -661,11 +646,6 @@ fn busy_line(text: SharedString, pal: Palette) -> impl IntoElement {
         .child(text)
 }
 
-fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
-    div().text_caption().text_color(pal.text_muted).child(text)
-}
-
-/// Why the last command did nothing, next to the controls that sent it.
 fn problem(text: SharedString, cx: &App) -> impl IntoElement {
     div()
         .debug_selector(|| "flow-pair-problem".into())
@@ -674,8 +654,8 @@ fn problem(text: SharedString, cx: &App) -> impl IntoElement {
         .child(text)
 }
 
-/// The refusal worth saying. A refusal the snapshot already explains says
-/// nothing: pairing closed, or the code it would confirm is gone.
+/// A refusal the snapshot already explains says nothing: pairing closed, or the
+/// code it would confirm is gone.
 fn refusal_text(refusal: &FlowPairingRefusal) -> Option<SharedString> {
     match refusal {
         FlowPairingRefusal::AgentUnreachable => Some(tr!("flow.pair_refused_unreachable")),
@@ -694,7 +674,6 @@ fn refusal_text(refusal: &FlowPairingRefusal) -> Option<SharedString> {
     }
 }
 
-/// The name a computer gives itself, or a stand-in when it gives none.
 fn display_name(peer: &FlowPairingPeer) -> SharedString {
     if peer.name.trim().is_empty() {
         tr!("flow.pair_unnamed")
@@ -712,7 +691,7 @@ fn platform_label(platform: FlowPlatform) -> Option<&'static str> {
     }
 }
 
-/// Six digits as two groups of three, the way both computers show them.
+/// The way both computers show the code.
 fn grouped(code: &str) -> String {
     if code.len() == 6 && code.is_ascii() {
         format!("{} {}", &code[..3], &code[3..])

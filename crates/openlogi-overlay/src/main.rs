@@ -19,6 +19,8 @@ rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
 mod backlight;
 mod ipc;
 mod lock_key;
+#[cfg(target_os = "macos")]
+mod microphone;
 mod notice;
 mod platform;
 mod ring;
@@ -56,12 +58,14 @@ fn main() -> Result<()> {
         mut backlights,
         mut notices,
         mut lock_keys,
+        #[cfg(target_os = "macos")]
+        microphone,
         commands,
     } = ipc::spawn();
 
-    // GPUI 0.3.4 never releases a window's AccessKit adapter, and the adapter
-    // keeps the window's view, renderer and Metal surfaces alive, so every
-    // ring the overlay opened stayed in memory (#1741). The ring exposes no
+    // gpui-pre 0.3.4 never released a window's AccessKit adapter, and the
+    // adapter kept the window's view, renderer and Metal surfaces alive, so
+    // every ring the overlay opened stayed in memory (#1741). The ring exposes no
     // accessibility roles, so the overlay runs without AccessKit.
     let mut app = gpui::Application::new_inaccessible(gpui_platform::current_platform(false))
         .with_assets(openlogi_ui::action_icons::ActionIcons);
@@ -80,8 +84,6 @@ fn main() -> Result<()> {
         // NSApplication before GPUI has installed its subclass.
         platform::configure_application();
         windowing::install(cx);
-        #[cfg(target_os = "macos")]
-        warm_up::warm_up(cx);
         let live_session = Arc::new(ClickAwaySession::new());
         spawn_click_away_dismissal(cx, Arc::clone(&live_session));
         let shelf = Rc::new(RefCell::new(NoticeShelf::default()));
@@ -99,7 +101,7 @@ fn main() -> Result<()> {
                 let Some(cards) = shelf.borrow_mut().observe(observed.notices) else {
                     continue;
                 };
-                cx.update(|cx| notice::present(cx, &shelf, &cards));
+                cx.update(|cx| notice::present(cx, &shelf, cards));
             }
         })
         .detach();
@@ -114,14 +116,17 @@ fn main() -> Result<()> {
                     warn!(%error, "could not connect to the display for a lock-key indicator");
                     continue;
                 }
-                cx.update(|cx| lock_key::present(cx, observed.shown));
+                lock_key::present(cx, observed.shown).await;
             }
         })
         .detach();
+        #[cfg(target_os = "macos")]
+        microphone::spawn(cx, microphone);
         cx.spawn(async move |cx| {
+            #[cfg(target_os = "macos")]
+            warm_up::warm_up(cx).await;
             while let Some(observed) = invocations.recv().await {
-                // No ring is what a dismissal looks like: close whatever is
-                // showing and open nothing. The agent has already forgotten the
+                // No ring is what a dismissal looks like. The agent has already forgotten the
                 // session, so there is nothing to acknowledge either.
                 let Some(invocation) = observed else {
                     cx.update(close_all_ring_windows);
@@ -135,14 +140,16 @@ fn main() -> Result<()> {
                     });
                     continue;
                 }
-                present_ring_invocation(cx, &invocation, &commands, &live_session);
+                // The next observation waits until this ring is open, so a
+                // dismissal always finds the windows it has to close.
+                present_ring_invocation(cx, &invocation, &commands, &live_session).await;
             }
         })
         .detach();
         cx.spawn(async move |cx| {
             while let Some(observation) = backlights.recv().await {
                 debug!(
-                    level = observation.current_level,
+                    level = %observation.current_level,
                     visible = observation.visible,
                     "backlight observation received"
                 );
@@ -152,7 +159,7 @@ fn main() -> Result<()> {
                     warn!(%error, "could not connect to the display for the backlight indicator");
                     continue;
                 }
-                cx.update(|cx| backlight::present(cx, &observation));
+                backlight::present(cx, &observation).await;
             }
         })
         .detach();
@@ -160,11 +167,10 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Present one Actions Ring invocation on macOS by reusing the parked `NSPanel`
-/// (repositioning, redrawing off screen, and ordering front outside `App::update`
-/// so GPUI's native callbacks can borrow `App` cleanly).
+/// Repositions, redraws off screen, and orders front outside `App::update` so
+/// GPUI's native callbacks can borrow `App` cleanly.
 #[cfg(target_os = "macos")]
-fn present_ring_invocation(
+async fn present_ring_invocation(
     cx: &mut gpui::AsyncApp,
     invocation: &openlogi_ipc::ActionRingInvocation,
     commands: &tokio::sync::mpsc::UnboundedSender<OverlayCommand>,
@@ -172,43 +178,38 @@ fn present_ring_invocation(
 ) {
     let session_id = invocation.session_id;
     let timeout_commands = commands.clone();
-    let prepared = cx.update(|cx| {
-        let edge = gpui::px(Geometry::of(invocation.size).window);
-        let mut placement = match RingPlacement::capture(cx, edge) {
-            Ok(placement) => placement,
-            Err(error) => {
-                close_all_ring_windows(cx);
-                warn!(%error, "could not locate Actions Ring display");
-                let _ = commands.send(OverlayCommand::Cancel { session_id });
-                return None;
-            }
-        };
-        let (Some(cocoa_frame), Some(hidden_options)) =
-            (placement.cocoa_frame(), placement.hidden_options())
-        else {
-            close_all_ring_windows(cx);
-            warn!("could not resolve macOS screen geometry for Actions Ring placement");
+    let edge = gpui::px(Geometry::of(invocation.size).window);
+    let mut placement = match cx.update(|cx| RingPlacement::capture(cx, edge)) {
+        Ok(placement) => placement,
+        Err(error) => {
+            cx.update(close_all_ring_windows);
+            warn!(%error, "could not locate Actions Ring display");
             let _ = commands.send(OverlayCommand::Cancel { session_id });
-            return None;
-        };
-        let handle =
-            match ring::present_reusable(cx, hidden_options, invocation, commands, live_session) {
-                Ok(handle) => handle,
-                Err(error) => {
-                    warn!(%error, "could not open reusable Actions Ring window");
-                    let _ = commands.send(OverlayCommand::Cancel { session_id });
-                    return None;
-                }
-            };
-        let mac_window = handle
-            .update(cx, |_, window, _| platform::mac_ring_window(window))
-            .ok()
-            .flatten();
-        Some((cocoa_frame, mac_window))
-    });
-    let Some((cocoa_frame, mac_window)) = prepared else {
+            return;
+        }
+    };
+    let (Some(cocoa_frame), Some(hidden_options)) =
+        (placement.cocoa_frame(), placement.hidden_options())
+    else {
+        cx.update(close_all_ring_windows);
+        warn!("could not resolve macOS screen geometry for Actions Ring placement");
+        let _ = commands.send(OverlayCommand::Cancel { session_id });
         return;
     };
+    let presented =
+        ring::present_reusable(cx, hidden_options, invocation, commands, live_session).await;
+    let handle = match presented {
+        Ok(handle) => handle,
+        Err(error) => {
+            warn!(%error, "could not open reusable Actions Ring window");
+            let _ = commands.send(OverlayCommand::Cancel { session_id });
+            return;
+        }
+    };
+    let mac_window = handle
+        .update(cx, |_, window, _| platform::mac_ring_window(window))
+        .ok()
+        .flatten();
     if let Some(mac_window) = mac_window {
         mac_window.place_and_show(cocoa_frame);
     }
@@ -221,67 +222,59 @@ fn present_ring_invocation(
     .detach();
 }
 
-/// Present one Actions Ring invocation on Linux or Windows by opening fresh
-/// window(s) for the session and closing any previous ring windows.
 #[cfg(not(target_os = "macos"))]
-fn present_ring_invocation(
+async fn present_ring_invocation(
     cx: &mut gpui::AsyncApp,
     invocation: &openlogi_ipc::ActionRingInvocation,
     commands: &tokio::sync::mpsc::UnboundedSender<OverlayCommand>,
     live_session: &Arc<ClickAwaySession>,
 ) {
-    cx.update(|cx| {
+    let session_id = invocation.session_id;
+    let edge = gpui::px(Geometry::of(invocation.size).window);
+    let captured = cx.update(|cx| {
         close_all_ring_windows(cx);
-        let edge = gpui::px(Geometry::of(invocation.size).window);
-        #[cfg_attr(
-            windows,
-            expect(unused_mut, reason = "only the Wayland placement drains its openings")
-        )]
-        let mut placement = match RingPlacement::capture(cx, edge) {
-            Ok(placement) => placement,
-            Err(error) => {
-                warn!(%error, "could not locate Actions Ring display");
-                let _ = commands.send(OverlayCommand::Cancel {
-                    session_id: invocation.session_id,
-                });
-                return;
-            }
-        };
-        let commands = commands.clone();
-        let timeout_commands = commands.clone();
-        let session_id = invocation.session_id;
-        let Some(primary) = ring::open_windows(
-            cx,
-            placement.openings(),
-            invocation,
-            &commands,
-            live_session,
-        ) else {
-            return;
-        };
-        if let Err(error) = primary
-            .update(cx, |_, window, cx| {
-                // Native placement resizes the window inside this
-                // update, where GPUI's own resize/move callbacks
-                // cannot borrow the app. Resync its viewport and
-                // scale, or it keeps rendering at the bootstrap size.
-                placement.show(window).map(|()| window.bounds_changed(cx))
-            })
-            .and_then(std::convert::identity)
-        {
-            warn!(%error, "could not position Actions Ring window");
-            close_ring_windows(cx, session_id);
-            let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
+        RingPlacement::capture(cx, edge)
+    });
+    #[cfg_attr(
+        windows,
+        expect(unused_mut, reason = "only the Wayland placement drains its openings")
+    )]
+    let mut placement = match captured {
+        Ok(placement) => placement,
+        Err(error) => {
+            warn!(%error, "could not locate Actions Ring display");
+            let _ = commands.send(OverlayCommand::Cancel { session_id });
             return;
         }
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(DISPLAY_LIFETIME).await;
-            if cx.update(|cx| close_ring_windows(cx, session_id)) {
-                let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
-            }
+    };
+    let Some(primary) =
+        ring::open_windows(cx, placement.openings(), invocation, commands, live_session).await
+    else {
+        return;
+    };
+    let timeout_commands = commands.clone();
+    if let Err(error) = primary
+        .update(cx, |_, window, cx| {
+            // Native placement resizes the window inside this
+            // update, where GPUI's own resize/move callbacks
+            // cannot borrow the app. Resync its viewport and
+            // scale, or it keeps rendering at the bootstrap size.
+            placement.show(window).map(|()| window.bounds_changed(cx))
         })
-        .detach();
-    });
+        .and_then(std::convert::identity)
+    {
+        warn!(%error, "could not position Actions Ring window");
+        cx.update(|cx| close_ring_windows(cx, session_id));
+        let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(DISPLAY_LIFETIME).await;
+        if cx.update(|cx| close_ring_windows(cx, session_id)) {
+            let _ = timeout_commands.send(OverlayCommand::Cancel { session_id });
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

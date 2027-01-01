@@ -1,24 +1,18 @@
-//! The report-rate row of the pointer-tuning card.
-//!
-//! One pill per rate the mouse lists for its current connection, the
-//! selected pill being the rate it reports at now. The list is the mouse's
-//! own (HID++ `0x8061` lists rates per connection type, `0x8060` lists
-//! intervals), so the row never offers a rate the mouse would refuse. A pick
-//! goes through [`AppState::commit_report_rate`], which persists it and writes
-//! the mouse; the read-back then replaces the optimistic pick.
+//! The list is the mouse's own (HID++ `0x8061` lists rates per connection type,
+//! `0x8060` lists intervals), so the row never offers a rate the mouse would
+//! refuse.
 
 use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, div};
 use gpui_kit::component::{Disableable as _, Selectable as _, h_flex, v_flex};
 use openlogi_core::hid::ReportRate;
 
-use crate::state::{AppState, DeviceKey, ReportRateLoad};
+use crate::state::{AppState, ConfigKey, ReportRateLoad};
 use crate::ui::components::Pill;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
-/// What the row needs about the selected device.
 pub(super) struct ReportRateFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: ReportRateLoad,
     reachable: bool,
     /// A G-series mouse's stored profile owns the rate.
@@ -26,8 +20,6 @@ pub(super) struct ReportRateFacts {
 }
 
 impl ReportRateFacts {
-    /// The selected device's report-rate facts, or `None` when nothing is
-    /// selected or the device reports no report-rate control.
     pub(super) fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_report_rate_supported() {
@@ -43,9 +35,8 @@ impl ReportRateFacts {
     }
 }
 
-/// The row, or `None` to hide it: no control, a mouse that turned out not to
-/// have one, or an offline mouse (the DPI row above already says it is
-/// offline, and a rate list read over another connection would mislead).
+/// Hidden for an offline mouse: the DPI row above already says it is offline,
+/// and a rate list read over another connection would mislead.
 pub(super) fn report_rate_section(
     facts: Option<ReportRateFacts>,
     pal: Palette,
@@ -104,7 +95,6 @@ pub(super) fn report_rate_section(
     )
 }
 
-/// One rate pill. Clicking it writes `rate` to the selected mouse.
 fn rate_pill(rate: ReportRate, selected: bool, locked: bool) -> impl IntoElement {
     Pill::new(
         ("report-rate", usize::from(rate.into_inner())),

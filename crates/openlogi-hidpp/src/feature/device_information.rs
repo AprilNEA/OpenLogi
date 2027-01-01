@@ -9,29 +9,22 @@ use openlogi_hidpp_derive::Feature;
 
 use crate::{feature::FeatureEndpoint, nibble::U4, protocol::v20::Hidpp20Error};
 
-/// Decodes a packed binary-coded decimal byte — two decimal digits, high
-/// nibble first. `None` when either nibble is outside `0..=9`, which means the
-/// device sent something that is not BCD at all.
+/// `None` when either nibble is outside `0..=9`, which means the device sent
+/// something that is not BCD at all.
 fn packed_bcd_u8(bcd: u8) -> Option<u8> {
     let digit_0 = U4::from_hi(bcd).to_lo();
     let digit_1 = U4::from_lo(bcd).to_lo();
     (digit_0 <= 9 && digit_1 <= 9).then_some(digit_0 * 10 + digit_1)
 }
 
-/// Decodes a packed binary-coded decimal `u16` as four decimal digits, most
-/// significant byte first.
 fn packed_bcd_u16(bcd: u16) -> Option<u16> {
     let high = u16::from(packed_bcd_u8((bcd >> 8) as u8)?);
     let low = u16::from(packed_bcd_u8((bcd & 0xff) as u8)?);
     Some(high * 100 + low)
 }
 
-/// The largest value four decimal digits hold.
 const FOUR_DIGIT_MAX: u16 = 9999;
 
-/// Decodes a four-digit version field, `getFwInfo`'s version (bytes 4 and 5)
-/// or build (bytes 6 and 7).
-///
 /// The spec sends packed BCD, but some firmware sends the number in binary: a
 /// G502 LIGHTSPEED's Softdevice reports build `0x00a9`. Logi Options+ accepts
 /// both. Its `Feature0003FirmwareInfo::convertToBCDIfNeeded` keeps a field
@@ -46,7 +39,6 @@ fn four_digit_field(field: u16) -> u16 {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x0003, version = 0)]
 pub struct DeviceInformationFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 
@@ -69,9 +61,7 @@ impl DeviceInformationFeature {
         })
     }
 
-    /// Retrieves information about the firmware of a specific entity,
-    /// identified by its index bound by the value in
-    /// [`DeviceInformation::entity_count`].
+    /// `entity_index` is bound by [`DeviceInformation::entity_count`].
     pub async fn get_fw_info(
         &self,
         entity_index: u8,
@@ -84,8 +74,6 @@ impl DeviceInformationFeature {
         DeviceEntityFirmwareInfo::from_payload(&payload)
     }
 
-    /// Retrieves the serial number of the device.
-    ///
     /// This function was added in feature version 4 and will likely result in
     /// an [`v20::ErrorType::InvalidFunctionId`](crate::protocol::v20::ErrorType::InvalidFunctionId)
     /// error for older versions, so
@@ -98,13 +86,11 @@ impl DeviceInformationFeature {
     }
 }
 
-/// Represents information about the device as reported by
-/// [`DeviceInformationFeature::get_device_info`].
+/// Device information from [`DeviceInformationFeature::get_device_info`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub struct DeviceInformation {
-    /// The amount of entities in the device from which version information can
-    /// be retrieved using [`DeviceInformationFeature::get_fw_info`].
+    /// Number of entities [`DeviceInformationFeature::get_fw_info`] can describe.
     pub entity_count: u8,
 
     /// A 4-byte random value serving as a unique identifier (among all devices
@@ -114,20 +100,13 @@ pub struct DeviceInformation {
     /// older versions.
     pub unit_id: [u8; 4],
 
-    /// A bitfield about which transport protocols the device supports.
-    ///
     /// This field was added in feature version 1 and will always be `0` for
     /// older versions.
     pub transport: DeviceTransport,
 
-    /// A 6-byte array serving as the identifier for the device model.
-    ///
-    /// This array will consist of the application PIDs of the different
-    /// transport protocols supported by the device, as stated in
-    /// [`Self::transport`].
-    /// The 16-bit PID for every supported transport protocol will be appended
-    /// into this array, limiting the total amount of supported transport
-    /// protocols to three.
+    /// The application PIDs of the different transport protocols supported by
+    /// the device, as stated in [`Self::transport`]: one 16-bit PID each,
+    /// limiting the total amount of supported transport protocols to three.
     ///
     /// This field was added in feature version 1 and will always be `0` for
     /// older versions.
@@ -141,8 +120,6 @@ pub struct DeviceInformation {
     /// older versions.
     pub extended_model_id: u8,
 
-    /// Additional capability flags of this feature.
-    ///
     /// This field was added in feature version 4 together with the serial
     /// number retrieval function. All capabilities will be flagged as
     /// unsupported for older versions.
@@ -150,9 +127,6 @@ pub struct DeviceInformation {
 }
 
 bitflags::bitflags! {
-    /// Represents the bitfield stating which transport protocols a device
-    /// supports.
-    ///
     /// One given device can only support up to three transport protocols at a
     /// time.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -174,14 +148,11 @@ bitflags::bitflags! {
     }
 }
 
-/// Represents the bitfield stating which additional capabilities this feature
-/// supports.
+/// Which additional capabilities this feature supports.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct DeviceInformationCapabilities {
-    /// Whether serial number retrieval is supported.
-    ///
     /// This field was added in feature version 4 and will always be `false` for
     /// older versions.
     pub serial_number: bool,
@@ -195,8 +166,7 @@ impl From<u8> for DeviceInformationCapabilities {
     }
 }
 
-/// Represents information about the firmware of a specific device entity as
-/// obtained via [`DeviceInformationFeature::get_fw_info`].
+/// Firmware of one entity, from [`DeviceInformationFeature::get_fw_info`].
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -207,29 +177,17 @@ pub struct DeviceEntityFirmwareInfo {
     /// A 3-letter prefix for the firmware name.
     pub firmware_prefix: String,
 
-    /// The firmware number.
-    ///
-    /// The protocol sends packed BCD, which this implementation decodes. A
-    /// field that is not BCD is read as binary instead, capped at 9999, as
-    /// Logi Options+ does.
+    /// The high two digits of the four-digit version field. The protocol sends
+    /// packed BCD, which this implementation decodes. A field that is not BCD
+    /// is read as binary instead, capped at 9999, as Logi Options+ does.
     pub firmware_number: u8,
 
-    /// The firmware revision.
-    ///
-    /// The protocol sends packed BCD, which this implementation decodes. A
-    /// field that is not BCD is read as binary instead, capped at 9999, as
-    /// Logi Options+ does.
+    /// The low two digits of the field [`Self::firmware_number`] comes from.
     pub revision: u8,
 
-    /// The firmware build.
-    ///
-    /// The protocol sends packed BCD, which this implementation decodes. A
-    /// field that is not BCD is read as binary instead, capped at 9999, as
-    /// Logi Options+ does.
+    /// The firmware build, decoded like [`Self::firmware_number`].
     pub build: u16,
 
-    /// Whether the entity is the responding and active one.
-    ///
     /// Exactly one entity will be active at any given time.
     pub active: bool,
 
@@ -244,18 +202,13 @@ pub struct DeviceEntityFirmwareInfo {
 }
 
 impl DeviceEntityFirmwareInfo {
-    /// The PID of the device on the link that carried this request, when the
-    /// transport-specific region is known to hold it.
-    ///
     /// Logitech's `0x0003` version 1 document names bytes 9 and 10 `trPid`,
     /// big-endian: the USB PID over USB, the Bluetooth PID over Bluetooth,
     /// the eQuad ID over eQuad. That document defines only entity types 0 to
     /// 2, and a wired G502 LIGHTSPEED shows the field is not universal: its
     /// running main application reports its USB PID there, but its dormant
-    /// bootloader reports a different one. So this returns a PID only for
-    /// the active [`DeviceEntityType::MainApplication`] entity, and `None`
-    /// for every other entity. [`Self::transport_specific_info`] still holds
-    /// the raw bytes.
+    /// bootloader reports a different one. So only the active
+    /// [`DeviceEntityType::MainApplication`] entity yields a PID.
     #[must_use]
     pub fn transport_pid(&self) -> Option<u16> {
         let [high, low, ..] = self.transport_specific_info;
@@ -293,8 +246,6 @@ impl DeviceEntityFirmwareInfo {
     }
 }
 
-/// Represents the type of a device entity.
-///
 /// Logitech's 2012 HID++ 2.0 draft defines 0 to 2 and groups 3 to 15 as
 /// "other". This crate names the types it knows; any other value decodes as
 /// [`Self::Other`] instead of failing the whole entity.
