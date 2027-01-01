@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "Bakgrundstjänsten startades om. Försök para
 [updates]
 check_for_updates_dialog = "Sök efter uppdateringar…"
 download_install = "Hämta och installera"
+download_zip = "Hämta ZIP"
 restart_to_update = "Starta om för att uppdatera"
 checking_for_updates = "Söker efter uppdateringar…"
 update_version_available = "Version %{version} är tillgänglig."

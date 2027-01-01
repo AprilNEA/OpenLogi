@@ -458,8 +458,8 @@ Settings → Updates displays the result as **Installation source**, separately
 from the update download source. An open window refreshes when detection
 completes or the interface language changes.
 This is an ownership snapshot, not download provenance. The updater uses it for
-one decision: a portable Windows copy, or any copy while detection is pending,
-does not install an update on quit (see
+one decision: a portable Windows copy never downloads an update, and any other
+copy waits until detection has finished (see
 [Windows: the MSI installs on quit](#windows-the-msi-installs-on-quit)).
 
 - **Homebrew:** matches the installed receipt and Caskroom app back-link to
@@ -560,8 +560,12 @@ exit, and msiexec logs to `<package>.log` beside the download. Only a normal
 quit installs. The tray's Quit terminates the GUI, and gpui-updater skips the
 install while Windows shuts down or logs off, because an interrupted upgrade
 could leave no version installed. Either way the next check downloads the
-update again. A portable copy also gets the MSI, which installs a second copy
-(#2298), so it installs only through **Restart to Update**.
+update again.
+
+A portable copy never gets the MSI, which would install a second copy and leave
+the portable one old (#2298). It still checks for updates, and Settings →
+Updates then opens the download of that release's ZIP in the browser. gpui-updater
+cannot apply a ZIP, so the user extracts it over the portable folder.
 
 The MSI has to stop the agent to replace it. After an upgrade at reduced UI (an
 in-app update, or msiexec with `/passive` or `/qn`) its `StartAgent` action

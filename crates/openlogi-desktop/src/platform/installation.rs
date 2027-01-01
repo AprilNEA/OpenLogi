@@ -101,8 +101,10 @@ pub enum Installation {
 impl Global for Installation {}
 
 impl Installation {
-    pub(crate) fn may_be_portable(self) -> bool {
-        matches!(
+    /// Until the startup probe has found the source, any copy may be a
+    /// portable one.
+    pub(crate) fn installs_updates(self) -> bool {
+        !matches!(
             self,
             Self::Detecting | Self::Detected(InstallationSource::WindowsPortable)
         )
@@ -155,14 +157,14 @@ fn same_path(left: &Path, right: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// A found update must not install on quit before the probe has ruled out
-    /// a portable copy.
+    /// A found update must not download before the probe has ruled out a
+    /// portable copy.
     #[test]
-    fn a_copy_may_be_portable_until_the_probe_says_otherwise() {
-        assert!(Installation::Detecting.may_be_portable());
-        assert!(Installation::Detected(InstallationSource::WindowsPortable).may_be_portable());
+    fn a_copy_installs_updates_once_the_probe_rules_out_a_portable_one() {
+        assert!(!Installation::Detecting.installs_updates());
+        assert!(!Installation::Detected(InstallationSource::WindowsPortable).installs_updates());
         for source in [InstallationSource::WindowsMsi, InstallationSource::Unknown] {
-            assert!(!Installation::Detected(source).may_be_portable());
+            assert!(Installation::Detected(source).installs_updates());
         }
     }
 }

@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "Bakgrunnstjenesten ble startet på nytt. Prøv
 [updates]
 check_for_updates_dialog = "Se etter oppdateringer …"
 download_install = "Last ned og installer"
+download_zip = "Last ned ZIP"
 restart_to_update = "Start på nytt for å oppdatere"
 checking_for_updates = "Ser etter oppdateringer …"
 update_version_available = "Versjon %{version} er tilgjengelig."

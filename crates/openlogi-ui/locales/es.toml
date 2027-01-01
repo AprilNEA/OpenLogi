@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "El agente en segundo plano se ha reiniciado. V
 [updates]
 check_for_updates_dialog = "Buscar actualizaciones…"
 download_install = "Descargar e instalar"
+download_zip = "Descargar ZIP"
 restart_to_update = "Reiniciar para actualizar"
 checking_for_updates = "Buscando actualizaciones…"
 update_version_available = "La versión %{version} está disponible."

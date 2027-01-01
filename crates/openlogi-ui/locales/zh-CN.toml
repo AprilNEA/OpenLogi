@@ -627,6 +627,7 @@ agent_restarted_during_pairing = "后台服务已重启，请重新尝试配对�
 [updates]
 check_for_updates_dialog = "检查更新…"
 download_install = "下载并安装"
+download_zip = "下载 ZIP"
 restart_to_update = "重启以更新"
 checking_for_updates = "正在检查更新…"
 update_version_available = "版本 %{version} 可用。"

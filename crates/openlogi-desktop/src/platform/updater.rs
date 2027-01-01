@@ -16,8 +16,8 @@
 //!   load — on the minisign-verified static `latest.json` manifest. It also
 //!   installs on quit. On Windows msiexec does that once this process has
 //!   exited, and the MSI then starts the agent it had to stop
-//!   (`packaging/windows/OpenLogi.wxs`). A portable Windows copy installs only
-//!   through "Restart to Update"; see [`download_update`].
+//!   (`packaging/windows/OpenLogi.wxs`). A portable Windows copy downloads
+//!   nothing and offers the release's ZIP instead; see [`download_update`].
 //!
 //! Neither backend polls. With [`AppSettings::check_for_updates`] on, exactly
 //! one check runs per launch and it opens no window; the result shows in
@@ -44,7 +44,7 @@
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
 use gpui_updater::{
-    EngineConfig, StaticManifestSource, UpdateStatus, Updater, Verification, Version,
+    EngineConfig, Release, StaticManifestSource, UpdateStatus, Updater, Verification, Version,
 };
 use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
@@ -102,11 +102,11 @@ pub struct SharedUpdater(pub Entity<Updater>);
 
 impl Global for SharedUpdater {}
 
-/// Dropping the [`Subscription`] would stop both the engine's background
+/// Dropping the [`Subscription`]s would stop both the engine's background
 /// download of a found update and the adoption of Sparkle's auto-install
-/// checkbox, so it lives in a global rather than a local.
+/// checkbox, so they live in a global rather than a local.
 struct UpdaterObserver(
-    #[expect(dead_code, reason = "held to keep the observer alive")] Subscription,
+    #[expect(dead_code, reason = "held to keep the observers alive")] [Subscription; 2],
 );
 
 impl Global for UpdaterObserver {}
@@ -189,22 +189,8 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         mirror_auto_install(sparkle, settings.auto_install_updates);
     });
 
-    // Reads the setting live, so toggling it at runtime — or a later manual check —
-    // is honoured.
-    let observer = cx.observe(&updater, |updater, cx| {
-        let Some(auto_install) =
-            AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
-        else {
-            return;
-        };
-        if updater.read(cx).is_driver_backed() {
-            adopt_sparkle_auto_install(&updater, auto_install, cx);
-        } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
-            // Install on quit, never mid-session. Sparkle does this on its own.
-            download_update(&updater, cx);
-        }
-    });
-    cx.set_global(UpdaterObserver(observer));
+    let observer = follow_updates(&updater, cx);
+    cx.set_global(observer);
 
     if settings.check_for_updates {
         start_background_check(&updater, settings.auto_install_updates, cx);
@@ -212,24 +198,62 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
     cx.set_global(SharedUpdater(updater));
 }
 
+/// Reads the setting live, so toggling it at runtime — or a later manual check —
+/// is honoured.
+fn follow_updates(updater: &Entity<Updater>, cx: &mut App) -> UpdaterObserver {
+    let on_status = cx.observe(updater, |updater, cx| {
+        let Some(auto_install) =
+            AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
+        else {
+            return;
+        };
+        if updater.read(cx).is_driver_backed() {
+            adopt_sparkle_auto_install(&updater, auto_install, cx);
+        } else if auto_install {
+            download_found_update(&updater, cx);
+        }
+    });
+    // A check can finish before the probe does.
+    let waiting = updater.downgrade();
+    let on_installation = cx.observe_global::<Installation>(move |cx| {
+        let auto_install =
+            AppState::try_read(cx).is_some_and(|state| state.app_settings().auto_install_updates);
+        if let Some(updater) = waiting.upgrade()
+            && auto_install
+            && !updater.read(cx).is_driver_backed()
+        {
+            download_found_update(&updater, cx);
+        }
+    });
+    UpdaterObserver([on_status, on_installation])
+}
+
+/// Installs on quit, never mid-session. Sparkle does this on its own.
+fn download_found_update(updater: &Entity<Updater>, cx: &mut App) {
+    if matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+        download_update(updater, cx);
+    }
+}
+
 /// The shared updater entity, if [`install`] has run.
 pub fn shared(cx: &App) -> Option<Entity<Updater>> {
     cx.try_global::<SharedUpdater>().map(|g| g.0.clone())
 }
 
-/// A portable Windows copy waits for "Restart to Update" instead. Its update is
-/// the MSI, which installs a second copy (#2298), and closing the window must
-/// not do that. Until the startup probe has found the installation source, any
-/// copy may be a portable one and waits too.
+/// Does nothing on a portable Windows copy. Its update is the MSI, which
+/// installs a second copy and leaves this one old (#2298), so Settings →
+/// Updates offers [`portable_zip_url`] there.
 pub(crate) fn download_update(updater: &Entity<Updater>, cx: &mut App) {
-    let wait_for_restart = cx.global::<Installation>().may_be_portable();
-    updater.update(cx, |updater, cx| {
-        if wait_for_restart {
-            updater.download_and_install(cx);
-        } else {
-            updater.download_and_install_on_quit(cx);
-        }
-    });
+    if cx.global::<Installation>().installs_updates() {
+        updater.update(cx, Updater::download_and_install_on_quit);
+    }
+}
+
+/// The engine is offered the MSI. The release workflow publishes the portable
+/// ZIP beside it, under the same name.
+pub(crate) fn portable_zip_url(release: &Release) -> Option<String> {
+    let stem = release.asset.url.strip_suffix(".msi")?;
+    Some(format!("{stem}.zip"))
 }
 
 pub(crate) fn check_in_background(cx: &mut App) {
@@ -321,12 +345,29 @@ fn adopt_sparkle_auto_install(updater: &Entity<Updater>, configured: bool, cx: &
     }
 }
 
+/// An updater whose check finds `version`, published at `url`.
+#[cfg(test)]
+pub(crate) fn offering(version: &str, url: &str, cx: &mut App) -> Entity<Updater> {
+    struct Offer(Release);
+    impl gpui_updater::UpdateSource for Offer {
+        fn fetch_latest(&self) -> gpui_updater::Result<Release> {
+            Ok(self.0.clone())
+        }
+    }
+    let name = url.rsplit('/').next().unwrap();
+    let asset = gpui_updater::Asset::new(name, url, 0);
+    let source = Offer(Release::new(Version::parse(version).unwrap(), asset));
+    let config = EngineConfig::new(Version::new(0, 0, 1)).verification(Verification::Off);
+    cx.new(|cx| Updater::new(source, config, cx))
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
     use openlogi_core::config::Config;
 
     use super::*;
+    use crate::platform::installation::InstallationSource;
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};
 
@@ -444,6 +485,78 @@ mod tests {
                 "the report names the channel the updater uses, not the pending pick"
             );
         });
+    }
+
+    const MSI: &str = "https://127.0.0.1:9/releases/v9.0.0/OpenLogi-v9.0.0-windows-x86_64.msi";
+
+    /// Opted in to automatic updates, with version 9.0.0 found.
+    fn found_update(installation: Installation, cx: &mut TestAppContext) -> Entity<Updater> {
+        let updater = cx.update(|cx| {
+            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
+            let state = cx.new(|_| {
+                AppState::new(Sources::in_memory(
+                    Config::default(),
+                    &AssetResolver::new(),
+                    commands,
+                ))
+            });
+            AppState::set_global(state, cx);
+            AppState::apply(cx, |state| state.commit_auto_install_updates(true));
+            cx.set_global(installation);
+            let updater = offering("9.0.0", MSI, cx);
+            let observer = follow_updates(&updater, cx);
+            cx.set_global(observer);
+            updater.update(cx, Updater::check);
+            updater
+        });
+        cx.run_until_parked();
+        updater
+    }
+
+    /// Its update is an MSI that installs a second copy (#2298).
+    #[gpui::test]
+    fn a_portable_copy_never_downloads_the_msi(cx: &mut TestAppContext) {
+        let portable = Installation::Detected(InstallationSource::WindowsPortable);
+        let updater = found_update(portable, cx);
+        cx.update(|cx| {
+            download_update(&updater, cx);
+            assert!(matches!(
+                updater.read(cx).status(),
+                UpdateStatus::Available(_)
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn an_update_found_before_the_probe_waits_for_it(cx: &mut TestAppContext) {
+        let updater = found_update(Installation::Detecting, cx);
+        cx.update(|cx| {
+            assert!(matches!(
+                updater.read(cx).status(),
+                UpdateStatus::Available(_)
+            ));
+            cx.set_global(Installation::Detected(InstallationSource::WindowsMsi));
+        });
+        cx.update(|cx| {
+            assert!(matches!(
+                updater.read(cx).status(),
+                UpdateStatus::Downloading { .. }
+            ));
+        });
+    }
+
+    #[test]
+    fn the_portable_zip_is_published_beside_the_msi() {
+        let release =
+            |url: &str| Release::new(Version::new(9, 0, 0), gpui_updater::Asset::new("", url, 0));
+        assert_eq!(
+            portable_zip_url(&release(MSI)).as_deref(),
+            Some("https://127.0.0.1:9/releases/v9.0.0/OpenLogi-v9.0.0-windows-x86_64.zip")
+        );
+        assert_eq!(
+            portable_zip_url(&release("https://127.0.0.1:9/a.dmg")),
+            None
+        );
     }
 
     /// The retained value is what `set_auto_install_updates` mirrors into Sparkle
