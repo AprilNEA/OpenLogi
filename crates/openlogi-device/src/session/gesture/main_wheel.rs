@@ -128,7 +128,7 @@ pub(crate) async fn undivert(
 /// resolution is not the native one. The hand-back then assumes low resolution,
 /// the mode a wheel scrolls in without host software, rather than keep the
 /// leftover.
-pub(super) fn native_resolution(current: WheelMode) -> WheelResolution {
+fn native_resolution(current: WheelMode) -> WheelResolution {
     if current.target == WheelEventTarget::Diverted {
         WheelResolution::Low
     } else {

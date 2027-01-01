@@ -164,9 +164,12 @@ async fn arm_keyboard(
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
 ) -> Result<ArmedKeys, CaptureSessionFailure> {
     let mut armed = read_until_stopped(shutdown, read_keyboard(shared, wanted)).await?;
-    armed.release_leaks(shutdown).await?;
+    // One value for both steps. A key that only a newer one drops is then
+    // captured first, so following that value hands it back.
+    let wanted = armed.take_wanted();
+    armed.release_leaks(&wanted, shutdown).await?;
     // Arming is the first change, from no key captured to the wanted set.
-    if let Err(error) = armed.retarget().await {
+    if let Err(error) = armed.follow(&wanted).await {
         let pending = armed.into_pending(shared);
         return Err(rollback_start(error, pending, registry).await);
     }
@@ -625,21 +628,37 @@ impl ArmedKeys {
     /// arming.
     async fn release_leaks(
         &self,
+        wanted: &KeyboardWanted,
         shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
     ) -> Result<(), CaptureError> {
         let Some(controls) = &self.controls else {
             return Ok(());
         };
-        let leaked: BTreeSet<ControlId> = {
-            let wanted = self.wanted.borrow();
-            wanted.bound.difference(&wanted.controls).copied().collect()
-        };
-        let unwanted = self
-            .table
-            .iter()
-            .filter(|control| leaked.contains(&control.cid));
+        let unwanted = self.table.iter().filter(|control| {
+            wanted.bound.contains(&control.cid) && !wanted.controls.contains(&control.cid)
+        });
         release_controls(self.shared.route(), controls.feature(), unwanted, shutdown).await?;
-        Ok(())
+        // A stop that came during the last release has no later read to end.
+        read_until_stopped(shutdown, async { Ok(()) }).await
+    }
+
+    /// Marks the value seen, so the session follows only a newer one.
+    fn take_wanted(&mut self) -> KeyboardWanted {
+        self.wanted.borrow_and_update().clone()
+    }
+
+    async fn follow(&mut self, wanted: &KeyboardWanted) -> Result<(), CaptureError> {
+        self.grid().follow(&wanted.grid);
+        self.follow_gaming(&wanted.gaming).await?;
+        let change = DivertChange::between(&self.keys().controls, &wanted.controls, &self.table);
+        if !change.writes_nothing() {
+            debug!(
+                hand_back = change.hand_back.len(),
+                divert = change.divert.len(),
+                "keyboard divert set changed"
+            );
+        }
+        self.apply(change).await
     }
 
     /// Recovered even if a prior holder panicked — every critical section is
@@ -843,18 +862,8 @@ impl ArmedCapture for ArmedKeys {
     }
 
     async fn retarget(&mut self) -> Result<(), CaptureError> {
-        let wanted = self.wanted.borrow_and_update().clone();
-        self.grid().follow(&wanted.grid);
-        self.follow_gaming(&wanted.gaming).await?;
-        let change = DivertChange::between(&self.keys().controls, &wanted.controls, &self.table);
-        if !change.writes_nothing() {
-            debug!(
-                hand_back = change.hand_back.len(),
-                divert = change.divert.len(),
-                "keyboard divert set changed"
-            );
-        }
-        self.apply(change).await
+        let wanted = self.take_wanted();
+        self.follow(&wanted).await
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

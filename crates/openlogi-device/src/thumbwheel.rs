@@ -11,12 +11,12 @@ use hidpp::protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The borrowed reporting mode and sign a capture session must return.
+/// The reporting mode and sign that hand the wheel back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThumbwheelReporting {
-    /// The mode found before capture.
+    /// Native, whatever mode was found.
     pub mode: ThumbwheelReportingMode,
-    /// The direction found before capture.
+    /// The sign found before capture, unless a leftover diversion chose it.
     pub invert_direction: bool,
 }
 
