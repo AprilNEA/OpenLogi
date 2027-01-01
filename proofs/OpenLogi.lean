@@ -16,4 +16,5 @@ public import OpenLogi.Leaders.Uncross
 public import OpenLogi.LightWrite
 public import OpenLogi.PairingCode
 public import OpenLogi.ReplyMatching
+public import OpenLogi.ScrollCancellation
 public import OpenLogi.WriteOrder

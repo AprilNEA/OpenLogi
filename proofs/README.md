@@ -12,6 +12,7 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 | `Leaders/Above` | A leader line passes a row of keys at least `KEY_CLEARANCE` to the side of each of them, or half of the narrowest gap between them where that is less | Always |
 | `Leaders/Spread` | Cards that would overlap move apart to the positions with the smallest sum of squared distances from where they would like to be | The cards fit |
 | `ReplyMatching` | A HID++ reply that comes late never answers another request | The device answers a request at most once, within `STALE_REPLY_GRACE` after its requester gave up |
+| `ScrollCancellation` | Cancelling a wheel's input drops only what came before, and only from that wheel, also when the queue is full | Each session sends and cancels its input in order |
 | `WriteOrder` | A setting write gets its turn once every earlier one is gone, and the device ends with the newest choice unless that write failed | A write that ended changes the device no more |
 | `WriteOrder.ConfirmedPolicy` | Disable Keys ends with the last accepted choice, also after reconnects and before that choice is saved | One keyboard on each route, and a retry after each reconnect succeeds |
 | `LightWrite` | A light's settings end with the last edit that the light accepted, and a failed edit brings back nothing older | Every command gets one answer |
