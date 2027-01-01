@@ -187,8 +187,8 @@ impl State {
             return false;
         }
         self.layout = layout;
+        self.cursor.reset();
         for surface in self.sensors.drain(..) {
-            self.cursor.forgot(surface.sensor);
             surface.layer.destroy();
             surface.wl.destroy();
             if let Some(mapped) = surface.mapped {
@@ -204,9 +204,9 @@ impl State {
 
     /// A closed sensor must not answer for the cursor until it is built again.
     fn closed(&mut self, layer: &ZwlrLayerSurfaceV1) {
-        if let Some(surface) = self.sensors.iter().find(|surface| surface.layer == *layer) {
+        if self.sensors.iter().any(|surface| surface.layer == *layer) {
             self.stale = true;
-            self.cursor.forgot(surface.sensor);
+            self.cursor.reset();
         }
     }
 
@@ -700,15 +700,8 @@ impl PointerProbe for Probe {
         if self.state.retry_at.is_some() {
             return None;
         }
-        // A new sensor or mouse makes the compositor tell which sensor the cursor
-        // is on, so after its next answer a cursor still lost is on none.
-        if self.state.cursor.is_lost() && self.state.pointer.is_some() {
-            if !self.sync_or_break_off() {
-                return None;
-            }
-            if self.state.cursor.searched() {
-                return Some(Sighting::OffEdges);
-            }
+        if self.state.pointer.is_some() && self.state.cursor.searched(Instant::now()) {
+            return Some(Sighting::OffEdges);
         }
         if self.state.cursor.take_departure() {
             if self.state.cursor.sensor().is_some() {

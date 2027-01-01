@@ -1,6 +1,8 @@
 //! What the sensors tell, without the protocol: which strips the armed edges
 //! need, where the cursor is while it is on one, and when it left them all.
 
+use std::time::{Duration, Instant};
+
 use openlogi_core::config::FlowEdge;
 
 use crate::{DesktopPoint, DisplayBounds, EdgeSegment};
@@ -63,21 +65,35 @@ pub(super) struct Hit {
     along: f64,
 }
 
+/// A compositor can take until the next motion to tell that the cursor is on a new
+/// sensor, and the mouse hook reports that motion before the compositor gets it.
+/// This is enough to apply it, and less than Flow's pointer thread waits for its
+/// last read after a motion.
+const SEARCH_TIME: Duration = Duration::from_millis(30);
+
 /// Where the cursor is among the sensors, and whether it left them all since
 /// that was last taken. `Back` is a cursor that left its sensor and came back
 /// to it before the departure was taken: it did leave the edge. `Off` remembers
 /// the sensor the cursor was on when it left while that departure is still to
-/// be reported. `Lost` is a cursor whose sensor, mouse or connection went away: it
+/// be reported. `Lost` is a cursor whose sensors, mouse or connection went away: it
 /// may rest on an edge or not.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Tracker {
-    #[default]
-    Lost,
+    Lost {
+        /// When it was first looked for.
+        since: Option<Instant>,
+    },
     Off {
         from: Option<Sensor>,
     },
     On(Hit),
     Back(Hit),
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self::Lost { since: None }
+    }
 }
 
 impl Tracker {
@@ -92,7 +108,7 @@ impl Tracker {
             // stays latched and the edge never fires again.
             Tracker::Off { from: Some(from) } if from == sensor => Tracker::Back(hit),
             // It stepped onto another edge without leaving them all.
-            Tracker::Lost | Tracker::Off { .. } | Tracker::On(_) => Tracker::On(hit),
+            Tracker::Lost { .. } | Tracker::Off { .. } | Tracker::On(_) => Tracker::On(hit),
             Tracker::Back(_) => Tracker::Back(hit),
         };
     }
@@ -113,30 +129,21 @@ impl Tracker {
         }
     }
 
-    /// The surface of `sensor` went away under the cursor, which is no departure:
-    /// the cursor may well rest on the edge. A departure it owed from before is
-    /// still owed.
-    pub(super) fn forgot(&mut self, sensor: Sensor) {
-        *self = match *self {
-            Tracker::On(_) if self.is_on(sensor) => Tracker::Lost,
-            Tracker::Back(_) if self.is_on(sensor) => Tracker::Off { from: Some(sensor) },
-            elsewhere => elsewhere,
-        };
-    }
-
-    /// Nothing is heard of the cursor for now, which is no departure either.
+    /// Nothing is known of the cursor now, not even a departure still to be reported:
+    /// a compositor that changes its displays tells a cursor at rest to leave and
+    /// enter too.
     pub(super) fn reset(&mut self) {
-        *self = Tracker::Lost;
+        *self = Self::default();
     }
 
-    pub(super) const fn is_lost(&self) -> bool {
-        matches!(self, Tracker::Lost)
-    }
-
-    /// The compositor has shown every sensor the cursor could be on. Returns
-    /// whether it is on none, which is a departure.
-    pub(super) fn searched(&mut self) -> bool {
-        let gone = self.is_lost();
+    /// Returns whether a lost cursor turned out to be on no sensor, which is a
+    /// departure.
+    pub(super) fn searched(&mut self, now: Instant) -> bool {
+        let Tracker::Lost { since } = self else {
+            return false;
+        };
+        let since = *since.get_or_insert(now);
+        let gone = now.duration_since(since) >= SEARCH_TIME;
         if gone {
             *self = Tracker::Off { from: None };
         }
@@ -187,21 +194,21 @@ impl Tracker {
                 *self = Tracker::On(hit);
                 true
             }
-            Tracker::Lost | Tracker::Off { .. } | Tracker::On(_) => false,
+            Tracker::Lost { .. } | Tracker::Off { .. } | Tracker::On(_) => false,
         }
     }
 
     fn hit(&self) -> Option<Hit> {
         match *self {
             Tracker::On(hit) | Tracker::Back(hit) => Some(hit),
-            Tracker::Lost | Tracker::Off { .. } => None,
+            Tracker::Lost { .. } | Tracker::Off { .. } => None,
         }
     }
 
     fn hit_mut(&mut self) -> Option<&mut Hit> {
         match self {
             Tracker::On(hit) | Tracker::Back(hit) => Some(hit),
-            Tracker::Lost | Tracker::Off { .. } => None,
+            Tracker::Lost { .. } | Tracker::Off { .. } => None,
         }
     }
 }
@@ -277,7 +284,9 @@ fn pixels(distance: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Margins, Sensor, Tracker, covers, margins, plan};
+    use std::time::Instant;
+
+    use super::{Margins, SEARCH_TIME, Sensor, Tracker, covers, margins, plan};
     use crate::{DisplayBounds, EdgeSegment};
     use openlogi_core::config::FlowEdge;
 
@@ -435,60 +444,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_sensor_gone_under_the_cursor_is_no_departure() {
-        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
-        let mut tracker = Tracker::default();
-        tracker.entered(sensors[0], A, 10.0);
-
-        tracker.forgot(sensors[0]);
-        assert!(tracker.position().is_none());
-        assert!(
-            !tracker.take_departure(),
-            "the cursor may well rest where the sensor was"
-        );
-
-        // A departure from before the sensor went away is still owed.
-        tracker.entered(sensors[0], A, 10.0);
-        tracker.left(sensors[0]);
-        tracker.entered(sensors[0], A, 10.0);
-        tracker.forgot(sensors[0]);
-        assert!(
-            tracker.take_departure(),
-            "the cursor left the edge before the sensor went"
-        );
-    }
-
-    /// Otherwise the detector stays latched, and the first push against an edge
-    /// after the mouse came back from a peer does nothing.
+    /// Otherwise a cursor resting where it crossed crosses again when a display
+    /// changes, or the detector stays latched when the mouse comes back from a peer.
     #[test]
     fn a_lost_cursor_departs_unless_it_is_found_on_a_sensor() {
         let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
-        let mut tracker = Tracker::default();
+        let read = Instant::now();
+        let settled = read + SEARCH_TIME;
 
-        tracker.entered(sensors[0], A, 10.0);
-        tracker.reset();
-        assert!(tracker.searched(), "it left while nothing was heard of it");
-        assert!(!tracker.searched(), "the departure is reported once");
-
-        tracker.entered(sensors[0], A, 10.0);
-        tracker.reset();
-        tracker.entered(sensors[0], A, 10.0);
-        assert!(!tracker.searched(), "it rests where it was");
-        assert!(tracker.position().is_some() && !tracker.take_departure());
-    }
-
-    #[test]
-    fn reset_learns_the_cursor_of_a_connection_that_ended() {
-        let sensors = plan(&[edge(FlowEdge::Bottom, 100.0, 0.0, 100.0)], &[A]);
         let mut tracker = Tracker::default();
         tracker.entered(sensors[0], A, 10.0);
         tracker.left(sensors[0]);
+        tracker.entered(sensors[0], A, 10.0);
+        tracker.reset();
+        assert!(tracker.position().is_none() && tracker.sensor().is_none());
+        assert!(!tracker.take_departure(), "nothing is known of the cursor");
+        assert!(
+            !tracker.searched(read),
+            "the compositor may not have applied the motion yet"
+        );
+        tracker.entered(sensors[0], A, 10.0);
+        assert!(!tracker.searched(settled), "it rests where it was");
+        assert!(tracker.position().is_some() && !tracker.take_departure());
 
         tracker.reset();
-        assert!(tracker.position().is_none());
-        assert!(tracker.sensor().is_none());
-        assert!(!tracker.take_departure(), "nothing is known of the cursor");
+        assert!(!tracker.searched(read));
+        assert!(tracker.searched(settled), "it is on no sensor");
+        assert!(!tracker.searched(settled), "the departure is reported once");
     }
 
     #[test]
