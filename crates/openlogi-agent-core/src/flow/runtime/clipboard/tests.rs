@@ -95,8 +95,12 @@ impl Link {
 
     /// Lets `sync` answer the next fetch of the peer.
     async fn serve_next(&self, sync: &ClipboardSync) {
-        let RpcEvent::Request(rpc) = self.ours.accept_rpc().await.unwrap() else {
-            panic!("the fetch was rejected");
+        let event = tokio::time::timeout(WAIT, self.ours.accept_rpc())
+            .await
+            .expect("the peer's fetch arrives in time")
+            .unwrap();
+        let RpcEvent::Request(rpc) = event else {
+            panic!("the fetch was rejected: {event:?}");
         };
         sync.serve(self.ours.peer_key(), rpc).await;
     }
@@ -211,16 +215,7 @@ async fn the_peer_fetches_the_text_it_was_offered_once() {
 
     sync.offer(&link.ours);
     let announced = link.next_announce().await;
-    let serve = async {
-        let RpcEvent::Request(rpc) = link.ours.accept_rpc().await.unwrap() else {
-            panic!("the fetch was rejected");
-        };
-        sync.serve(link.ours.peer_key(), rpc).await;
-    };
-    let fetch = async { tokio::join!(serve, fetch_text(&link.peer, &announced)) };
-    let ((), fetched) = tokio::time::timeout(WAIT, fetch)
-        .await
-        .expect("the peer gets the text in time");
+    let ((), fetched) = tokio::join!(link.serve_next(&sync), fetch_text(&link.peer, &announced));
     assert_eq!(fetched.unwrap(), "copied");
 
     sync.offer(&link.ours);
@@ -501,6 +496,59 @@ async fn a_file_that_is_gone_is_refused() {
         ),
         "got {fetched:?}"
     );
+}
+
+/// A network drive can stop answering after the files on it were listed. A fetch
+/// that waited for it would keep the peer's next requests out.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_that_does_not_open_is_refused() {
+    let here = tempfile::tempdir().unwrap();
+    let copied = here.path().join("stuck");
+    fs::write(&copied, "123").unwrap();
+    let clipboard = FakeClipboard::holding(ClipboardText::Absent);
+    clipboard.copy_files(std::slice::from_ref(&copied));
+    let (sync, link) = synced(&clipboard).await;
+
+    sync.offer(&link.ours);
+    let announced = link.next_files().await;
+    // Opening a pipe to read waits for a program that writes to it.
+    fs::remove_file(&copied).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&copied).status();
+    assert!(made.unwrap().success());
+    let mut contents = Vec::new();
+    let fetch = fetch_file(&link.peer, &announced, 0, 3, &mut contents);
+    let exchange = async { tokio::join!(link.serve_next(&sync), fetch) };
+    let ended = tokio::time::timeout(ACCESS_TIMEOUT + WAIT, exchange).await;
+    // The test cannot end while a thread still opens the pipe. That thread can
+    // wake late, so the pipe stays open for it.
+    let pipe = fs::File::options().read(true).write(true).open(copied);
+    std::mem::forget(pipe.unwrap());
+    let ((), fetched) = ended.expect("the fetch is answered in time");
+    assert!(
+        matches!(
+            fetched,
+            Err(openlogi_flow::clipboard::FetchError::Refused(_))
+        ),
+        "got {fetched:?}"
+    );
+}
+
+/// The peer does not offer its copy again once it has sent every file, so what
+/// cannot be stored here must fail before that. A full disk is the usual reason;
+/// here it is a file whose folder is not in the list.
+#[tokio::test]
+async fn no_file_is_fetched_before_all_have_a_place() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let offered = files(1, &["a", "missing/b"]);
+
+    link.announce_any(&sync, &offered.announce());
+    answer_list(link.next_fetch().await, &offered).await;
+    let fetch = tokio::time::timeout(QUIET, link.peer.accept_rpc()).await;
+    assert!(fetch.is_err(), "no file is fetched: {fetch:?}");
+    assert_kept(&clipboard, &sync, &link, "older").await;
+    wait_for_transfers(&clipboard, 0).await;
 }
 
 /// Released versions sync only text.

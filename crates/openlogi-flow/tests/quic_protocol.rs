@@ -28,7 +28,7 @@ use openlogi_flow::{
         NotificationEvent, PeerTrust, RpcEvent, SessionTrust, TransportError, message_envelope,
     },
 };
-use tokio::task::JoinSet;
+use tokio::{io::AsyncWriteExt as _, task::JoinSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn StdError + Send + Sync>>;
 
@@ -1058,6 +1058,38 @@ async fn a_file_that_is_not_as_long_as_listed_fails_the_fetch() -> TestResult {
             "{contents:?} is not 6 bytes long, got {fetched:?}"
         );
     }
+    Ok(())
+}
+
+/// A network drive can stop answering in the middle of a file.
+#[tokio::test]
+async fn a_file_that_cannot_be_read_on_ends_its_transfer() -> TestResult {
+    let pair = ConnectedPair::trusted_files().await?;
+    let offer = FilesOffer::new(1, FileList::new(vec![copied("file", 6)?])?)?;
+    let announced = announced_files(&offer)?;
+    let (mut drive, mut file) = tokio::io::duplex(6);
+    drive.write_all(b"123").await?;
+
+    let serve = async {
+        let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+            return Err("FileFetch was rejected".into());
+        };
+        let request = FileRequest::read(&rpc, Some(&offer))?.ok_or("the file is not offered")?;
+        // Only a deadline can end the wait from here on. Jump to it.
+        tokio::time::pause();
+        TestResult::Ok(serve_file(rpc, request, &mut file).await)
+    };
+    let mut received = Vec::new();
+    let fetch = fetch_file(&pair.second, &announced, 0, 6, &mut received);
+    let (served, fetched) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(serve, fetch)
+    })
+    .await?;
+    assert!(
+        matches!(served?, Err(TransportError::StreamTimeout)),
+        "the holder gives up"
+    );
+    assert!(fetched.is_err(), "the peer gets no whole file");
     Ok(())
 }
 

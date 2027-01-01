@@ -56,9 +56,9 @@ use offer::{Contents, NotOffered, Offer};
 
 /// Longest transfer of one text or one list of files, in either direction.
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
-/// Longest use of the OS clipboard, and of the disk to list what was copied. A
-/// program that renders its text on demand can hang, and so can a network drive.
-/// Neither must hold up every later crossing.
+/// Longest use of the OS clipboard, and of the disk to list what was copied or to
+/// open or create one file. A program that renders its text on demand can hang,
+/// and so can a network drive. Neither must hold up every later crossing.
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Between two tries to write to a clipboard that another program uses.
 const BUSY_PAUSE: Duration = Duration::from_millis(500);

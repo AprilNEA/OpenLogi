@@ -11,6 +11,7 @@
 //! and sequences only.
 
 use std::fmt;
+use std::io;
 use std::time::Duration;
 
 use buffa::EnumValue;
@@ -36,8 +37,9 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 /// Content bytes per `Chunk`: the frame cap minus the protobuf key (1 byte) and
 /// length prefix (3 bytes below 2^21) that frame `Chunk.data`.
 const CHUNK_DATA_LEN: usize = MAX_CHUNK_LEN - 4;
-/// Longest wait for the next part of a transfer. A large one can take long, but
-/// a peer that went away must not hold up the next one.
+/// Longest wait for the next part of a transfer, from the peer or the disk. A
+/// large one can take long, but a peer that went away or a network drive that
+/// hangs must not hold up what comes after it.
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Whether `connection` negotiated text clipboard sync: both peers listed
@@ -254,7 +256,7 @@ pub enum FetchError {
     List(#[from] files::InvalidFileList),
     /// What arrived could not be stored here.
     #[error("storing a clipboard transfer failed: {0}")]
-    Store(#[source] std::io::Error),
+    Store(#[source] io::Error),
 }
 
 /// Fetches an announced text representation and verifies it against the
@@ -331,14 +333,12 @@ async fn receive(
             .checked_sub(wire_size(chunk.data.len()))
             .ok_or(FetchError::Invalid("response carries more than announced"))?;
         hash.update(&chunk.data);
-        sink.write_all(&chunk.data)
-            .await
-            .map_err(FetchError::Store)?;
+        store(sink.write_all(&chunk.data)).await?;
     };
     if left != 0 {
         return Err(FetchError::Invalid("response carries less than announced"));
     }
-    sink.flush().await.map_err(FetchError::Store)?;
+    store(sink.flush()).await?;
     let digest = ContentDigest(hash.finalize().into());
     match end.sha256.as_deref().map(ContentDigest::from_wire) {
         Some(None) => Err(FetchError::Invalid("ChunkEnd digest is not SHA-256")),
@@ -359,10 +359,8 @@ async fn send(
     let mut hash = Sha256::new();
     loop {
         let mut data = Vec::with_capacity(CHUNK_DATA_LEN);
-        (&mut *source)
-            .take(wire_size(CHUNK_DATA_LEN))
-            .read_to_end(&mut data)
-            .await?;
+        let mut next = (&mut *source).take(wire_size(CHUNK_DATA_LEN));
+        in_time(async { Ok(next.read_to_end(&mut data).await?) }).await?;
         if data.is_empty() {
             break;
         }
@@ -386,6 +384,13 @@ async fn in_time<T>(
     tokio::time::timeout(STALL_TIMEOUT, step)
         .await
         .unwrap_or(Err(TransportError::StreamTimeout))
+}
+
+async fn store(step: impl Future<Output = io::Result<()>>) -> Result<(), FetchError> {
+    tokio::time::timeout(STALL_TIMEOUT, step)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        .map_err(FetchError::Store)
 }
 
 /// How [`serve_fetch`] answered.

@@ -20,6 +20,8 @@ use tokio::io::AsyncSeekExt as _;
 use tracing::debug;
 use walkdir::WalkDir;
 
+use super::{ACCESS_TIMEOUT, blocking};
+
 /// The files and folders copied here.
 pub(super) struct FoundFiles {
     list: FileList,
@@ -114,11 +116,11 @@ pub(super) async fn serve(
         refuse(rpc).await?;
         return Ok(None);
     };
-    let opened = async {
+    let opened = on_disk(async {
         let mut file = File::open(path).await?;
         file.seek(SeekFrom::Start(request.offset)).await?;
-        io::Result::Ok(file)
-    };
+        Ok(file)
+    });
     let mut file = match opened.await {
         Ok(file) => file,
         Err(error) => {
@@ -133,6 +135,10 @@ pub(super) async fn serve(
 
 /// Fetches all files of `announced` into `folder`. Returns where the files and
 /// folders are that were copied themselves, not those in a copied folder.
+///
+/// The peer does not offer its copy again once it has sent every file. So each
+/// file gets its place here, at its full size, before the first one is fetched: a
+/// full disk then fails a transfer that the peer repeats.
 pub(super) async fn fetch(
     connection: &FlowConnection,
     announced: &AnnouncedFiles,
@@ -140,29 +146,48 @@ pub(super) async fn fetch(
 ) -> Result<(Vec<PathBuf>, ContentDigest), FetchError> {
     let (list, digest) = fetch_list(connection, announced).await?;
     let mut copied = Vec::new();
-    for (index, entry) in list.entries().iter().enumerate() {
+    for entry in list.entries() {
         let path = entry.path().below(folder);
-        match entry {
-            Entry::Folder(_) => tokio::fs::create_dir(&path)
-                .await
-                .map_err(FetchError::Store)?,
-            Entry::File { size, modified, .. } => {
-                let mut file = File::create_new(&path).await.map_err(FetchError::Store)?;
-                fetch_file(connection, announced, index, *size, &mut file).await?;
-                if let Some(modified) = *modified {
-                    let file = file.into_std().await;
-                    let set = tokio::task::spawn_blocking(move || file.set_modified(modified));
-                    if let Ok(Err(error)) = set.await {
-                        debug!(%error, "a file from the Flow peer keeps no modification time");
-                    }
-                }
+        let created = match entry {
+            Entry::Folder(_) => on_disk(tokio::fs::create_dir(&path)).await,
+            Entry::File { size, .. } => {
+                on_disk(async { File::create_new(&path).await?.set_len(*size).await }).await
             }
-        }
+        };
+        created.map_err(FetchError::Store)?;
         if !entry.path().is_nested() {
             copied.push(path);
         }
     }
+    for (index, entry) in list.entries().iter().enumerate() {
+        let Entry::File {
+            path,
+            size,
+            modified,
+        } = entry
+        else {
+            continue;
+        };
+        let opened = on_disk(File::options().write(true).open(path.below(folder))).await;
+        let mut file = opened.map_err(FetchError::Store)?;
+        fetch_file(connection, announced, index, *size, &mut file).await?;
+        if let Some(modified) = *modified {
+            let file = file.into_std().await;
+            let set = on_disk(blocking(move || file.set_modified(modified)));
+            if let Err(error) = set.await {
+                debug!(%error, "a file from the Flow peer keeps no modification time");
+            }
+        }
+    }
     Ok((copied, digest))
+}
+
+/// One use of the disk. A network drive can hang, which must hold up neither the
+/// peer's other requests nor the next transfer.
+async fn on_disk<T>(step: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(ACCESS_TIMEOUT, step)
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
 /// How many transfers stay on disk: the one on the clipboard, and the one before

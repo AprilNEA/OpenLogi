@@ -396,8 +396,10 @@ ahead of the keyboard that pastes it; files can take longer.
   create, and no two paths may differ in case only. OpenLogi checks this on both
   ends and skips a copy that breaks a rule as a whole. It leaves out links.
 - OpenLogi announces either files or text, never both. It announces files again
-  on a later crossing until the peer has fetched all of them. A newer announce
-  ends a fetch of files.
+  on a later crossing until the peer has fetched all of them. A receiver
+  therefore creates every file at its full size before it fetches the first one,
+  so that a full disk fails the transfer while it still counts as unfinished. A
+  newer announce ends a fetch of files.
 
 ## Robustness rules
 
