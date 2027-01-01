@@ -718,7 +718,7 @@ fn thread_main(
                 ) {
                     crate::pointer::note_activity();
                 }
-                last_press.note(etype, event);
+                last_press.note_after_motion(etype, event);
                 callback_activity.enter(callback_signals.now_millis());
                 let disposition = run_tap_callback(
                     cb.as_ref(),

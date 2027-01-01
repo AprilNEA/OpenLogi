@@ -145,7 +145,7 @@ fn wheel_source(
     }
 }
 
-fn remember_attribution(sender: u64, device: &crate::EventDevice) {
+pub(super) fn remember_attribution(sender: u64, device: &crate::EventDevice) {
     LAST_ATTRIBUTION.with_borrow_mut(|slot| *slot = Some((sender, device.clone())));
 }
 
@@ -221,7 +221,7 @@ fn button_event(
 /// With no backing IOHIDEvent, a press falls back to the device the tap most
 /// recently attributed, and a release to the identity its press resolved to,
 /// rather than being dropped as unattributable.
-fn resolve_button_source(
+pub(super) fn resolve_button_source(
     attributed: Option<crate::EventDevice>,
     id: ButtonId,
     pressed: bool,
