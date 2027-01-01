@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 
 use hidpp::channel::HidppChannel;
+use openlogi_core::device::UnitId;
 
 use super::*;
 use crate::channel::scripted::{feature_error, ping_reply};
@@ -14,7 +15,7 @@ const UNSUPPORTED: u8 = 0x09;
 
 /// The scripted mouse's feature table after the root.
 const FEATURES: [u16; 6] = [0x0001, 0x0003, 0x0005, 0x2121, 0x2201, 0x6501];
-const UNIT_ID: [u8; 4] = [1, 2, 3, 4];
+const UNIT_ID: UnitId = UnitId::new([1, 2, 3, 4]);
 const SERIAL: &[u8; 12] = b"MOUSE-B-0001";
 
 /// One call the scripted mouse refuses: feature, function, error code.
@@ -56,7 +57,7 @@ fn mouse(request: &[u8], refusal: Option<Refusal>) -> Vec<u8> {
         // One entity, and a serial number to read.
         (0x0003, 0) => {
             response[4] = 1;
-            response[5..9].copy_from_slice(&UNIT_ID);
+            response[5..9].copy_from_slice(UNIT_ID.as_bytes());
             response[18] = 1;
         }
         (0x0003, 2) => response[4..16].copy_from_slice(SERIAL),
@@ -131,7 +132,7 @@ impl Bench {
             },
         )
         .await;
-        assert!(probe.verdict.is_healthy(), "the mouse answers every pass");
+        assert!(probe.result.is_healthy(), "the mouse answers every pass");
         for outcome in probe.outcomes {
             if let CacheOutcome::Fresh(key, entry) | CacheOutcome::Update(key, entry) = outcome {
                 self.cache.insert(key, entry);
@@ -230,7 +231,10 @@ async fn only_a_lost_wheel_read_forces_a_rewalk() {
 async fn a_reused_direct_node_drops_a_borrowed_serial_at_the_next_refresh() {
     let mut bench = Bench::new("reused-node").await;
     let mut left_by_a = cache_entry();
-    left_by_a.probe = probed(Some(model([9, 9, 9, 9], Some("MOUSE-A-0001"))), false);
+    left_by_a.probe = probed(
+        Some(model([9, 9, 9, 9].into(), Some("MOUSE-A-0001"))),
+        false,
+    );
     left_by_a.walked_at = None;
     left_by_a.probed_at = bench.now;
     bench.cache.insert(bench.key(), left_by_a);

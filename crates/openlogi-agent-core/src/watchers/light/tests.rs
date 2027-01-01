@@ -1,12 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_hid::replay::{
     NodePresence, OpenOutcome, RawWriterAvailability, ReplayBackend, ReplayNode, ReplayTopology,
 };
-use openlogi_hid::{
-    DeviceRoute, LITRA_GLOW_PRODUCT_ID, LitraModel, NodeId, NodeInfo, device_io_channel,
-};
+use openlogi_hid::{DeviceRoute, LITRA_GLOW_PRODUCT_ID, NodeId, NodeInfo, device_io_channel};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -33,10 +32,11 @@ impl Running {
             nodes: vec![ReplayNode {
                 info: NodeInfo {
                     id: node.clone(),
-                    vendor_id: 0x046d,
-                    product_id: LITRA_GLOW_PRODUCT_ID,
-                    usage_page: 0xff43,
-                    usage_id: 0x0202,
+                    usb: UsbId::logitech(LITRA_GLOW_PRODUCT_ID),
+                    usage: HidUsage {
+                        page: 0xff43,
+                        id: 0x0202,
+                    },
                     name: "Watched Litra Glow".to_string(),
                     manufacturer: Some("Logitech".to_string()),
                     serial_number: Some(serial.to_string()),
@@ -60,7 +60,6 @@ impl Running {
                 usage_id: 0x0202,
                 identity: format!("serial:{}", serial.to_ascii_lowercase()),
             },
-            model: LitraModel::Glow,
         };
         let (_, device_io) = device_io_channel();
         let hardware = HardwareContext::injected(backend.clone(), device_io);

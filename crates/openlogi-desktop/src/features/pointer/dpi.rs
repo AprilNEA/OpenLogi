@@ -24,7 +24,7 @@ use tracing::debug;
 
 use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_section};
 use super::report_rate::{ReportRateFacts, report_rate_section};
-use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
+use crate::state::{AppState, ConfigKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::PresetChip;
 use crate::ui::slider_row::SliderRow;
@@ -41,7 +41,7 @@ pub struct DpiPanel {
 }
 
 struct DpiSlider {
-    key: DeviceKey,
+    key: ConfigKey,
     shape: SliderShape,
     slider: CommitSlider<Dpi>,
 }
@@ -54,10 +54,10 @@ struct SliderShape {
 }
 
 struct DpiPanelSnapshot {
-    device_key: Option<DeviceKey>,
+    device_key: Option<ConfigKey>,
     dpi: Dpi,
     presets: Vec<Dpi>,
-    status: DpiLoad,
+    status: Option<DpiLoad>,
     /// An offline device sits in `Unknown` forever (discovery can't start without a
     /// route), so the UI must say "offline" rather than "reading…".
     reachable: bool,
@@ -83,7 +83,7 @@ impl DpiPanel {
 
     fn ensure_slider(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         capabilities: &DpiCapabilities,
         dpi: Dpi,
         window: &mut Window,
@@ -167,7 +167,7 @@ impl DpiPanel {
         let snapshot = dpi_panel_snapshot(cx);
         let pal = theme::palette(cx);
 
-        if let (DpiLoad::Ready(info), Some(key)) = (&snapshot.status, &snapshot.device_key) {
+        if let (Some(DpiLoad::Ready(info)), Some(key)) = (&snapshot.status, &snapshot.device_key) {
             self.ensure_slider(key, &info.capabilities, snapshot.dpi, window, cx);
         } else {
             self.slider = None;
@@ -189,18 +189,32 @@ impl DpiPanel {
             })
             .collect();
 
-        let range_label = dpi_range_label(&snapshot.status, snapshot.reachable);
-        let slider = slider_element(
-            &snapshot.status,
-            self.slider.as_ref().map(|current| current.slider.slider()),
-            snapshot.reachable,
-            snapshot.device_key.clone(),
-            pal,
-        );
+        let (range_label, slider) = if let Some(status) = &snapshot.status {
+            (
+                dpi_range_label(status, snapshot.reachable),
+                slider_element(
+                    status,
+                    self.slider.as_ref().map(|current| current.slider.slider()),
+                    snapshot.reachable,
+                    snapshot.device_key.clone(),
+                    pal,
+                ),
+            )
+        } else {
+            let message = if snapshot.device_key.is_some() {
+                tr!("pointer.adjustable_dpi_unsupported")
+            } else {
+                tr!("device.no_active_device")
+            };
+            (
+                tr!("pointer.dpi_range_unavailable", message => message).into_any_element(),
+                status_line(tr!("pointer.adjustable_dpi_unsupported"), pal).into_any_element(),
+            )
+        };
         // The column holds the device's highest DPI; until the range is read,
         // the value shown is all there is to measure.
         let widest = match &snapshot.status {
-            DpiLoad::Ready(info) => info.capabilities.max(),
+            Some(DpiLoad::Ready(info)) => info.capabilities.max(),
             _ => snapshot.dpi,
         };
 
@@ -240,11 +254,9 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
             let device_key = record.device_key();
             // A device without adjustable DPI is never read, so its load
             // stays `Unknown`, which would show "reading…" for good.
-            let status = if s.current_dpi_supported() {
-                s.dpi_load_for(&device_key)
-            } else {
-                DpiLoad::Unsupported(tr!("pointer.adjustable_dpi_unsupported").to_string())
-            };
+            let status = s
+                .current_dpi_supported()
+                .then(|| s.dpi_load_for(&device_key));
             Some(DpiPanelSnapshot {
                 status,
                 device_key: Some(device_key),
@@ -257,7 +269,7 @@ fn dpi_panel_snapshot(cx: &mut Context<DpiPanel>) -> DpiPanelSnapshot {
             device_key: None,
             dpi: crate::state::DEFAULT_DPI,
             presets: Vec::new(),
-            status: DpiLoad::Unsupported(tr!("device.no_active_device").to_string()),
+            status: None,
             reachable: false,
         })
 }
@@ -293,7 +305,7 @@ fn slider_element(
     status: &DpiLoad,
     slider_state: Option<&Entity<SliderState>>,
     reachable: bool,
-    key: Option<DeviceKey>,
+    key: Option<ConfigKey>,
     pal: Palette,
 ) -> AnyElement {
     match (status, slider_state) {

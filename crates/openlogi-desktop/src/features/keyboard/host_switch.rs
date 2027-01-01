@@ -2,6 +2,7 @@ use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
     prelude::FluentBuilder as _,
 };
+
 use gpui_kit::component::{
     Selectable as _, Sizable as _,
     table::{Table, TableBody, TableCell, TableRow},
@@ -108,10 +109,10 @@ pub(crate) fn target_table(cx: &mut App) -> impl IntoElement {
 mod tests {
     use super::*;
     use gpui::{AppContext as _, Context, Modifiers, Render, TestAppContext};
-    use openlogi_core::config::Config;
+    use openlogi_core::config::{Config, ConfigKey};
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
-        ReceiverInfo,
+        ReceiverInfo, UnitId,
     };
 
     use crate::services::assets::AssetResolver;
@@ -130,13 +131,13 @@ mod tests {
         }
     }
 
-    fn inventory(name: &str, kind: DeviceKind, unit_id: [u8; 4]) -> DeviceInventory {
+    fn inventory(name: &str, kind: DeviceKind, unit_id: UnitId) -> DeviceInventory {
         DeviceInventory {
             receiver: ReceiverInfo {
                 name: format!("{name} receiver"),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some(format!("receiver-{name}")),
+                unique_id: Some(format!("receiver-{name}").into()),
             },
             paired: vec![PairedDevice {
                 slot: 1,
@@ -168,15 +169,15 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::ui::theme::register_builtin_themes(cx);
-            let keyboard = inventory("MX Keys", DeviceKind::Keyboard, [1, 2, 3, 4]);
-            let mouse = inventory("MX Master", DeviceKind::Mouse, [5, 6, 7, 8]);
+            let keyboard = inventory("MX Keys", DeviceKind::Keyboard, [1, 2, 3, 4].into());
+            let mouse = inventory("MX Master", DeviceKind::Mouse, [5, 6, 7, 8].into());
             let inventories = if with_target {
                 vec![keyboard, mouse]
             } else {
                 vec![keyboard]
             };
-            let mut config = Config::ephemeral();
-            config.set_selected_device(Some("unit:01020304".to_string()));
+            let mut config = Config::default();
+            config.set_selected_device(Some(ConfigKey::legacy_model("unit:01020304")));
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let resolver = AssetResolver::new();
             let state = cx.new(|_| {

@@ -10,6 +10,9 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use openlogi_core::device::UnitId;
+
 use hidpp::channel::{HidppChannel, RawHidChannel};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -26,6 +29,53 @@ use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[cfg(test)]
 pub(crate) type Responder = fn(&[u8]) -> Option<Vec<u8>>;
+
+/// A long reply that preserves the request's device, feature, and software ID.
+#[cfg(test)]
+pub(crate) fn long_reply(request: &[u8], payload: [u8; 16]) -> Vec<u8> {
+    crate::replay::test_support::long(request[1], request[2], request[3], payload)
+}
+
+/// A short reply that preserves the request's device, feature, and software ID.
+#[cfg(test)]
+pub(crate) fn short_reply(request: &[u8], payload: [u8; 3]) -> Vec<u8> {
+    crate::replay::test_support::short(request[1], request[2], request[3], payload)
+}
+
+/// A single-feature device's root lookup entry.
+#[cfg(test)]
+pub(crate) struct ScriptedFeature {
+    pub(crate) id: u16,
+    pub(crate) index: u8,
+    pub(crate) version: u8,
+}
+
+/// Handle framing and root requests before dispatching a feature's own functions.
+#[cfg(test)]
+pub(crate) fn feature_reply(
+    request: &[u8],
+    feature: Option<ScriptedFeature>,
+    respond: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
+        return None;
+    }
+    if request[2] != 0 {
+        return respond();
+    }
+    let mut payload = [0; 16];
+    match request[3] >> 4 {
+        1 => payload[0] = 4,
+        0 => {
+            let id = u16::from_be_bytes([request[4], request[5]]);
+            if let Some(feature) = feature.filter(|feature| feature.id == id) {
+                payload[..3].copy_from_slice(&[feature.index, 0, feature.version]);
+            }
+        }
+        _ => return None,
+    }
+    Some(long_reply(request, payload))
+}
 
 /// Feature index `0xff`, then the addressed feature index, the
 /// function/software id, and the error code.
@@ -71,7 +121,7 @@ pub(crate) async fn scripted_channel(raw: impl RawHidChannel) -> Arc<HidppChanne
 
 #[cfg(test)]
 pub(crate) fn bolt_inventory(
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     online: bool,
 ) -> openlogi_core::device::DeviceInventory {
     use openlogi_core::device::{
@@ -262,6 +312,10 @@ pub(crate) enum ScriptedOpen {
     Fails,
     NotHidpp,
     UnresponsiveHidpp,
+    /// A failed open after a simulated connection handshake.
+    Slow(std::time::Duration),
+    /// A connected channel with caller-defined device behavior.
+    Channel(fn() -> ScriptedRawHidChannel),
 }
 
 /// Reaches the partial-failure paths (a node that will not open, one that is
@@ -303,6 +357,11 @@ impl HidBackend for ScriptedBackend {
                 let (raw, _) = ScriptedRawHidChannel::with_responder(|_| None);
                 Ok(Some(scripted_channel(raw).await))
             }
+            Some(ScriptedOpen::Slow(delay)) => {
+                tokio::time::sleep(*delay).await;
+                Err(BackendError::Disconnected)
+            }
+            Some(ScriptedOpen::Channel(open)) => Ok(Some(scripted_channel(open()).await)),
         }
     }
 
@@ -319,16 +378,11 @@ impl HidBackend for ScriptedBackend {
 
 #[cfg(test)]
 pub(crate) fn scripted_node_info(id: &str) -> NodeInfo {
-    NodeInfo {
-        id: NodeId::from(id.to_owned()),
-        vendor_id: crate::LOGITECH_VENDOR_ID,
-        product_id: 0xb35b,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
-        name: format!("scripted node {id}"),
-        manufacturer: Some("Logitech".into()),
-        serial_number: None,
-    }
+    crate::replay::test_support::node_info(
+        NodeId::from(id.to_owned()),
+        0xb35b,
+        &format!("scripted node {id}"),
+    )
 }
 
 /// One connection that [`ScriptedKeyboardBackend`] opened: what the device
@@ -363,16 +417,11 @@ impl ScriptedKeyboardBackend {
         responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
-            node: crate::backend::NodeInfo {
-                id: NodeId::from(id.to_owned()),
-                vendor_id: crate::LOGITECH_VENDOR_ID,
-                product_id: 0xb35b,
-                usage_page: 0xff00,
-                usage_id: 0x0002,
-                name: format!("scripted keyboard {id}"),
-                manufacturer: Some("Logitech".into()),
-                serial_number: None,
-            },
+            node: crate::replay::test_support::node_info(
+                NodeId::from(id.to_owned()),
+                0xb35b,
+                &format!("scripted keyboard {id}"),
+            ),
             responder: Arc::new(responder),
             opened: std::sync::Mutex::new(Vec::new()),
         })
@@ -382,8 +431,8 @@ impl ScriptedKeyboardBackend {
     #[must_use]
     pub fn route(&self) -> DeviceRoute {
         DeviceRoute::Direct {
-            vendor_id: self.node.vendor_id,
-            product_id: self.node.product_id,
+            vendor_id: self.node.usb.vendor,
+            product_id: self.node.usb.product,
         }
     }
 

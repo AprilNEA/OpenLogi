@@ -17,18 +17,43 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::{debug, warn};
 
+pub(crate) fn window_options(app_id: &str) -> gpui::WindowOptions {
+    gpui::WindowOptions {
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind: gpui::WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        app_id: Some(app_id.to_owned()),
+        ..gpui::WindowOptions::default()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum IndicatorBackend {
+    /// The compositor places the surface, so it needs the margin itself.
     #[cfg(target_os = "linux")]
-    WaylandLayerShell,
+    WaylandLayerShell {
+        bottom_margin: gpui::Pixels,
+    },
     Plain,
 }
 
 impl IndicatorBackend {
-    pub(crate) fn current() -> Self {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            unused_variables,
+            reason = "only a layer-shell surface is placed by its margin"
+        )
+    )]
+    pub(crate) fn current(bottom_margin: gpui::Pixels) -> Self {
         #[cfg(target_os = "linux")]
         if placement::on_wayland() && !layer_shell_refused() {
-            return Self::WaylandLayerShell;
+            return Self::WaylandLayerShell { bottom_margin };
         }
         Self::Plain
     }
@@ -37,9 +62,76 @@ impl IndicatorBackend {
     pub(crate) fn windows(self, plain: gpui::WindowOptions) -> Vec<gpui::WindowOptions> {
         match self {
             #[cfg(target_os = "linux")]
-            Self::WaylandLayerShell => placement::wayland_indicator_windows(plain),
+            Self::WaylandLayerShell { bottom_margin } => {
+                placement::wayland_indicator_windows(plain, bottom_margin)
+            }
             Self::Plain => vec![plain],
         }
+    }
+
+    pub(crate) async fn open<H>(
+        self,
+        options: gpui::WindowOptions,
+        open: impl AsyncFnMut(gpui::WindowOptions) -> anyhow::Result<H>,
+    ) -> Option<H> {
+        let alternatives = self
+            .windows(options)
+            .into_iter()
+            .map(|options| vec![options])
+            .collect();
+        open_first(alternatives, open).await
+    }
+}
+
+/// Await each presentation so the next observation can find every window opened here.
+pub(crate) async fn present_indicator<V: gpui::Render + Clone + 'static>(
+    cx: &mut gpui::AsyncApp,
+    shown: Option<V>,
+    options: fn(&mut gpui::App) -> gpui::WindowOptions,
+    title: String,
+) {
+    use gpui::{AnyWindowHandle, AppContext as _, WindowHandle};
+
+    let open: Vec<WindowHandle<V>> = cx.update(|cx| {
+        cx.windows()
+            .iter()
+            .filter_map(AnyWindowHandle::downcast)
+            .collect()
+    });
+    let Some(shown) = shown else {
+        for view in open {
+            let _ = view.update(cx, |_, window, _| window.remove_window());
+        }
+        return;
+    };
+    if open.is_empty() {
+        let (options, backend) = cx.update(|cx| {
+            let backend = IndicatorBackend::current(crate::notice::indicator_margin(cx));
+            (options(cx), backend)
+        });
+        backend
+            .open(options, async |options| {
+                let shown = shown.clone();
+                let title = title.clone();
+                cx.open_window(options, move |window, cx| {
+                    window.set_window_title(&title);
+                    #[cfg(target_os = "windows")]
+                    if let Err(error) = windows::configure_indicator(window) {
+                        warn!(%error, "could not configure the indicator window");
+                    }
+                    cx.new(|_| shown)
+                })
+                .await
+            })
+            .await;
+        return;
+    }
+    for view in open {
+        let _ = view.update(cx, |view, window, cx| {
+            window.set_window_title(&title);
+            *view = shown.clone();
+            cx.notify();
+        });
     }
 }
 
@@ -198,6 +290,25 @@ pub(crate) struct MacRingWindow {
 
 #[cfg(target_os = "macos")]
 impl MacRingWindow {
+    /// Place a click-through microphone badge without activating the app.
+    pub(crate) fn show_microphone_badge(&self, frame: objc2_foundation::NSRect) {
+        use objc2_app_kit::{NSStatusWindowLevel, NSWindowCollectionBehavior};
+        configure_ns_window(&self.window);
+        self.window.setIgnoresMouseEvents(true);
+        self.window.setHidesOnDeactivate(false);
+        self.window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        self.window.setLevel(NSStatusWindowLevel);
+        self.window.setFrame_display(frame, false);
+        self.view.setNeedsDisplay(true);
+        self.view.display();
+        self.window.orderFrontRegardless();
+    }
+
     /// Draws once while ordered out so Metal pipelines and SVG assets are warm
     /// before the first invocation.
     pub(crate) fn warm_up(&self) {

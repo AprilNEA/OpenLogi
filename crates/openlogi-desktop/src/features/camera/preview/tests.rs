@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, point, px, size};
 use gpui_kit::component::select::SelectEvent;
-use openlogi_camera::{Camera, CaptureError, UsbSpeed};
+use openlogi_camera::{Camera, CaptureError, UsbSpeed, VideoSize};
 use openlogi_core::config::Config;
 
 use super::*;
@@ -37,17 +37,17 @@ impl Capture for Rc<FakeCapture> {
         RELEASE_DELAY
     }
 
-    fn stream_modes(&self, _target: &str) -> Result<StreamModes, CaptureError> {
+    fn stream_modes(&self, _target: &CameraId) -> Result<StreamModes, CaptureError> {
         Ok(self.modes.borrow().clone())
     }
 
-    fn usb_link(&self, _target: &str) -> Option<UsbLink> {
+    fn usb_link(&self, _target: &CameraId) -> Option<UsbLink> {
         self.link.get()
     }
 
     fn start_stream(
         &self,
-        target: &str,
+        target: &CameraId,
         mode: Option<StreamMode>,
     ) -> Result<Box<dyn PreviewStream>, CaptureError> {
         self.opened_modes.borrow_mut().push(mode);
@@ -89,7 +89,7 @@ impl Frames {
 
 struct FakeStream {
     frames: Rc<Frames>,
-    target: String,
+    target: CameraId,
     events: Rc<RefCell<Vec<String>>>,
 }
 
@@ -119,7 +119,7 @@ fn preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCapture>) 
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
     let capture = Rc::new(FakeCapture::default());
@@ -158,9 +158,11 @@ fn draw_elsewhere(cx: &mut VisualTestContext) {
 fn permission_event_starts_the_waiting_target_exactly_once(cx: &mut TestAppContext) {
     let (view, capture) = preview(cx);
     view.update(cx, |view, cx| {
-        view.set_target(Some("a".into()), cx);
-        view.set_target(Some("a".into()), cx);
-        assert!(matches!(&view.lifecycle, PreviewLifecycle::AwaitingAccess(id) if id == "a"));
+        view.set_target(Some("a".parse().unwrap()), cx);
+        view.set_target(Some("a".parse().unwrap()), cx);
+        assert!(
+            matches!(&view.lifecycle, PreviewLifecycle::AwaitingAccess(id) if id.as_ref() == "a")
+        );
     });
     permission_event(cx);
     assert!(capture.events.borrow().is_empty());
@@ -174,9 +176,9 @@ fn permission_event_starts_the_waiting_target_exactly_once(cx: &mut TestAppConte
     );
     permission_event(cx);
     view.update(cx, |view, cx| {
-        view.set_target(Some("a".into()), cx);
+        view.set_target(Some("a".parse().unwrap()), cx);
         assert!(
-            matches!(&view.lifecycle, PreviewLifecycle::Streaming { target, .. } if target == "a")
+            matches!(&view.lifecycle, PreviewLifecycle::Streaming { target, .. } if target.as_ref() == "a")
         );
     });
     assert_eq!(*capture.events.borrow(), ["open a"]);
@@ -186,13 +188,13 @@ fn permission_event_starts_the_waiting_target_exactly_once(cx: &mut TestAppConte
 fn permission_on_render_starts_only_the_current_waiting_target(cx: &mut TestAppContext) {
     let (view, capture) = preview(cx);
     view.update(cx, |view, cx| {
-        view.set_target(Some("superseded".into()), cx);
-        view.set_target(Some("current".into()), cx);
+        view.set_target(Some("superseded".parse().unwrap()), cx);
+        view.set_target(Some("current".parse().unwrap()), cx);
     });
     capture.granted.set(true);
     view.update(cx, |view, cx| {
-        view.set_target(Some("current".into()), cx);
-        view.set_target(Some("current".into()), cx);
+        view.set_target(Some("current".parse().unwrap()), cx);
+        view.set_target(Some("current".parse().unwrap()), cx);
     });
     permission_event(cx);
     assert_eq!(*capture.events.borrow(), ["open current"]);
@@ -202,7 +204,7 @@ fn permission_on_render_starts_only_the_current_waiting_target(cx: &mut TestAppC
 fn stopping_while_waiting_does_not_open_after_a_late_grant(cx: &mut TestAppContext) {
     let (view, capture) = preview(cx);
     view.update(cx, |view, cx| {
-        view.set_target(Some("a".into()), cx);
+        view.set_target(Some("a".parse().unwrap()), cx);
         view.set_target(None, cx);
     });
     capture.granted.set(true);
@@ -222,12 +224,12 @@ fn failed_start_does_not_retry_on_same_target_renders_or_permission_events(
     capture.granted.set(true);
     *capture.failure.borrow_mut() = Some(CaptureError::Setup("test failure".into()));
     view.update(cx, |view, cx| {
-        view.set_target(Some("a".into()), cx);
+        view.set_target(Some("a".parse().unwrap()), cx);
         assert!(
-            matches!(&view.lifecycle, PreviewLifecycle::StartFailed { target, .. } if target == "a")
+            matches!(&view.lifecycle, PreviewLifecycle::StartFailed { target, .. } if target.as_ref() == "a")
         );
         for _ in 0..3 {
-            view.set_target(Some("a".into()), cx);
+            view.set_target(Some("a".parse().unwrap()), cx);
         }
     });
     permission_event(cx);
@@ -238,7 +240,7 @@ fn failed_start_does_not_retry_on_same_target_renders_or_permission_events(
     *capture.failure.borrow_mut() = None;
     view.update(cx, |view, cx| {
         view.set_target(None, cx);
-        view.set_target(Some("a".into()), cx);
+        view.set_target(Some("a".parse().unwrap()), cx);
         assert!(matches!(view.lifecycle, PreviewLifecycle::Streaming { .. }));
     });
     assert_eq!(*capture.events.borrow(), ["open a", "open a"]);
@@ -249,7 +251,9 @@ fn retries_wait_two_seconds_update_the_error_and_stop_after_success(cx: &mut Tes
     let (view, capture) = preview(cx);
     capture.granted.set(true);
     *capture.failure.borrow_mut() = Some(CaptureError::ResourcesUnavailable);
-    view.update(cx, |view, cx| view.set_target(Some("a".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("a".parse().unwrap()), cx);
+    });
     let notifies = Rc::new(Cell::new(0));
     let _observer = cx.update(|cx| {
         cx.observe(&view, {
@@ -272,7 +276,7 @@ fn retries_wait_two_seconds_update_the_error_and_stop_after_success(cx: &mut Tes
         assert!(matches!(
             &view.lifecycle,
             PreviewLifecycle::StartFailed { target, error: CaptureError::AccessDenied, .. }
-                if target == "a"
+                if target.as_ref() == "a"
         ));
     });
 
@@ -286,7 +290,7 @@ fn retries_wait_two_seconds_update_the_error_and_stop_after_success(cx: &mut Tes
     view.read_with(cx, |view, _| {
         assert!(matches!(
             &view.lifecycle,
-            PreviewLifecycle::Streaming { target, .. } if target == "a"
+            PreviewLifecycle::Streaming { target, .. } if target.as_ref() == "a"
         ));
     });
     cx.executor().advance_clock(Duration::from_secs(4));
@@ -301,10 +305,14 @@ fn retry_deadlines_belong_to_the_selected_target_and_cancel_on_stop_or_drop(
     let (view, capture) = preview(cx);
     capture.granted.set(true);
     *capture.failure.borrow_mut() = Some(CaptureError::Setup("test failure".into()));
-    view.update(cx, |view, cx| view.set_target(Some("a".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("a".parse().unwrap()), cx);
+    });
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
-    view.update(cx, |view, cx| view.set_target(Some("b".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("b".parse().unwrap()), cx);
+    });
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
@@ -321,7 +329,9 @@ fn retry_deadlines_belong_to_the_selected_target_and_cancel_on_stop_or_drop(
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(capture.events.borrow().len(), 3);
-    view.update(cx, |view, cx| view.set_target(Some("c".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("c".parse().unwrap()), cx);
+    });
     cx.run_until_parked();
     let weak = view.downgrade();
     drop(view);
@@ -340,7 +350,9 @@ fn a_retry_waits_for_revoked_access_before_opening_again(cx: &mut TestAppContext
     let (view, capture) = preview(cx);
     capture.granted.set(true);
     *capture.failure.borrow_mut() = Some(CaptureError::ResourcesUnavailable);
-    view.update(cx, |view, cx| view.set_target(Some("a".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("a".parse().unwrap()), cx);
+    });
     cx.run_until_parked();
     capture.granted.set(false);
     cx.executor().advance_clock(Duration::from_secs(2));
@@ -348,7 +360,7 @@ fn a_retry_waits_for_revoked_access_before_opening_again(cx: &mut TestAppContext
     assert_eq!(*capture.events.borrow(), ["open a"]);
     view.read_with(cx, |view, _| {
         assert!(
-            matches!(&view.lifecycle, PreviewLifecycle::AwaitingAccess(target) if target == "a")
+            matches!(&view.lifecycle, PreviewLifecycle::AwaitingAccess(target) if target.as_ref() == "a")
         );
     });
     cx.executor().advance_clock(Duration::from_secs(4));
@@ -361,7 +373,7 @@ fn a_retry_waits_for_revoked_access_before_opening_again(cx: &mut TestAppContext
     assert_eq!(*capture.events.borrow(), ["open a", "open a"]);
     view.read_with(cx, |view, _| {
         assert!(
-            matches!(&view.lifecycle, PreviewLifecycle::Streaming { target, .. } if target == "a")
+            matches!(&view.lifecycle, PreviewLifecycle::Streaming { target, .. } if target.as_ref() == "a")
         );
     });
 }
@@ -372,11 +384,15 @@ fn switching_stopping_and_dropping_release_streams_and_cancel_repaint_pumps(
 ) {
     let (view, capture) = preview(cx);
     capture.granted.set(true);
-    view.update(cx, |view, cx| view.set_target(Some("a".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("a".parse().unwrap()), cx);
+    });
     tick(cx);
     assert_eq!(capture.frames.borrow()[0].polls.get(), 1);
 
-    view.update(cx, |view, cx| view.set_target(Some("b".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("b".parse().unwrap()), cx);
+    });
     assert_eq!(*capture.events.borrow(), ["open a", "drop a", "open b"]);
     tick(cx);
     // A detached old task would poll the replacement stream too.
@@ -389,7 +405,9 @@ fn switching_stopping_and_dropping_release_streams_and_cancel_repaint_pumps(
         ["open a", "drop a", "open b", "drop b"]
     );
     tick(cx);
-    view.update(cx, |view, cx| view.set_target(Some("c".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("c".parse().unwrap()), cx);
+    });
     tick(cx);
     assert_eq!(capture.frames.borrow()[1].polls.get(), 1);
     assert_eq!(capture.frames.borrow()[2].polls.get(), 1);
@@ -414,7 +432,9 @@ fn switching_stopping_and_dropping_release_streams_and_cancel_repaint_pumps(
 fn repaint_notifies_only_for_an_unrendered_generation(cx: &mut TestAppContext) {
     let (view, capture) = preview(cx);
     capture.granted.set(true);
-    view.update(cx, |view, cx| view.set_target(Some("a".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("a".parse().unwrap()), cx);
+    });
     let notifies = Rc::new(Cell::new(0));
     let _observer = cx.update(|cx| {
         cx.observe(&view, {
@@ -444,7 +464,9 @@ fn textures_follow_frame_generation_and_are_released_without_another_render(
 ) {
     let (view, capture) = preview(cx);
     capture.granted.set(true);
-    view.update(cx, |view, cx| view.set_target(Some("a".into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some("a".parse().unwrap()), cx);
+    });
     let frames = capture.frames.borrow()[0].clone();
     let cx = cx.add_empty_window();
     draw(&view, cx);
@@ -499,7 +521,7 @@ fn textures_follow_frame_generation_and_are_released_without_another_render(
     });
 
     view.update(cx, |view, cx| {
-        view.set_target(Some("b".into()), cx);
+        view.set_target(Some("b".parse().unwrap()), cx);
         assert!(view.current_image.is_none());
         assert!(matches!(
             &view.lifecycle,
@@ -528,7 +550,10 @@ const RELEASE_DELAY: Duration = Duration::from_millis(700);
 const CAMERA_ID: &str = "cam-1";
 
 fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-    StreamMode { width, height, fps }
+    StreamMode {
+        size: VideoSize::new(width, height),
+        fps,
+    }
 }
 
 /// The one of [`streamcam_modes`] nearest 720p at 30 fps.
@@ -554,7 +579,7 @@ fn camera_preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCap
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let camera = Camera {
             name: "Logitech StreamCam".to_string(),
-            unique_id: CAMERA_ID.to_string(),
+            unique_id: CAMERA_ID.parse().unwrap(),
             serial_number: Some("SN-1".to_string()),
             vendor_id: 0x046d,
             product_id: 0x0893,
@@ -564,7 +589,7 @@ fn camera_preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCap
         let state = cx.new(|_| {
             AppState::new(Sources {
                 cameras: &[camera],
-                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                ..Sources::in_memory(Config::default(), &resolver, commands)
             })
         });
         let key = state
@@ -580,15 +605,21 @@ fn camera_preview(cx: &mut TestAppContext) -> (Entity<CameraPreview>, Rc<FakeCap
     capture.granted.set(true);
     *capture.modes.borrow_mut() = streamcam_modes();
     let view = cx.new(|cx| CameraPreview::with_capture(Box::new(capture.clone()), cx));
-    (view, capture, key)
+    (view, capture, key.to_string())
 }
 
 fn select_camera(view: &Entity<CameraPreview>, cx: &mut TestAppContext) {
-    view.update(cx, |view, cx| view.set_target(Some(CAMERA_ID.into()), cx));
+    view.update(cx, |view, cx| {
+        view.set_target(Some(CAMERA_ID.parse().unwrap()), cx);
+    });
 }
 
 fn pick(cx: &mut TestAppContext, key: &str, mode: StreamMode) {
-    cx.update(|cx| AppState::apply(cx, |state| state.commit_camera_stream_mode(key, mode)));
+    cx.update(|cx| {
+        AppState::apply(cx, |state| {
+            state.commit_camera_stream_mode(&ConfigKey::legacy_model(key), mode)
+        });
+    });
     cx.run_until_parked();
 }
 
@@ -729,7 +760,7 @@ fn a_target_that_is_not_the_selected_camera_asks_for_no_mode_and_shows_no_rows(
     pick(cx, &key, mode(1920, 1080, 60));
 
     view.update(cx, |view, cx| {
-        view.set_target(Some("another-camera".into()), cx);
+        view.set_target(Some("another-camera".parse().unwrap()), cx);
     });
 
     assert_eq!(
@@ -756,7 +787,7 @@ fn choosing_another_mode_reopens_the_stream_after_the_camera_lets_go(cx: &mut Te
         "the old stream is released at once, the new one not before the delay"
     );
     view.read_with(cx, |view, _| {
-        assert!(matches!(&view.lifecycle, PreviewLifecycle::Restarting { target, .. } if target == CAMERA_ID));
+        assert!(matches!(&view.lifecycle, PreviewLifecycle::Restarting { target, .. } if target.as_ref() == CAMERA_ID));
     });
 
     advance(cx, RELEASE_DELAY.saturating_sub(Duration::from_millis(1)));
@@ -818,7 +849,11 @@ fn an_unrelated_camera_change_does_not_reopen(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         AppState::apply(cx, |state| {
-            state.commit_camera_control(&key, openlogi_camera::CameraControl::Brightness, 10)
+            state.commit_camera_control(
+                &ConfigKey::legacy_model(&key),
+                openlogi_camera::CameraControl::Brightness,
+                10,
+            )
         });
     });
     advance(cx, RELEASE_DELAY * 2);
@@ -920,7 +955,7 @@ fn a_reopen_waits_for_revoked_access_instead_of_opening(cx: &mut TestAppContext)
 
     assert_eq!(events(&capture), ["open cam-1", "drop cam-1"]);
     view.read_with(cx, |view, _| {
-        assert!(matches!(&view.lifecycle, PreviewLifecycle::AwaitingAccess(id) if id == CAMERA_ID));
+        assert!(matches!(&view.lifecycle, PreviewLifecycle::AwaitingAccess(id) if id.as_ref() == CAMERA_ID));
     });
 }
 
@@ -995,7 +1030,11 @@ fn a_reopen_that_finds_access_gone_drops_the_frame(cx: &mut TestAppContext) {
 
 /// A window test has no `TestAppContext` left for [`pick`].
 fn cx_pick(cx: &mut VisualTestContext, key: &str, mode: StreamMode) {
-    cx.update(|_, cx| AppState::apply(cx, |state| state.commit_camera_stream_mode(key, mode)));
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_camera_stream_mode(&ConfigKey::legacy_model(key), mode)
+        });
+    });
     cx.run_until_parked();
 }
 
@@ -1025,7 +1064,7 @@ fn the_link_notice_renders_with_and_without_the_dropdowns(cx: &mut TestAppContex
     *capture.modes.borrow_mut() = StreamModes::default();
     view.update(window, |view, cx| view.set_target(None, cx));
     view.update(window, |view, cx| {
-        view.set_target(Some(CAMERA_ID.into()), cx);
+        view.set_target(Some(CAMERA_ID.parse().unwrap()), cx);
     });
     draw(&view, window);
     assert!(view.read_with(window, |view, _| view.link_notice().is_some()));
@@ -1034,7 +1073,7 @@ fn the_link_notice_renders_with_and_without_the_dropdowns(cx: &mut TestAppContex
 fn dropdowns(
     view: &Entity<CameraPreview>,
     cx: &mut VisualTestContext,
-) -> (Option<(u32, u32)>, Option<u32>) {
+) -> (Option<VideoSize>, Option<u32>) {
     let picker = view
         .read_with(cx, |view, _| view.mode_picker.clone())
         .expect("the dropdowns were drawn");
@@ -1047,14 +1086,17 @@ fn dropdowns(
 }
 
 fn saved(cx: &mut VisualTestContext, key: &str) -> Option<StreamMode> {
-    cx.update(|_, cx| AppState::try_read(cx).and_then(|state| state.camera_stream_mode(key)))
+    cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .and_then(|state| state.camera_stream_mode(&ConfigKey::legacy_model(key)))
+    })
 }
 
 /// What a click on a dropdown's row announces, without driving the popup.
 fn confirm_resolution(
     view: &Entity<CameraPreview>,
     cx: &mut VisualTestContext,
-    resolution: (u32, u32),
+    resolution: VideoSize,
 ) {
     let picker = view
         .read_with(cx, |view, _| view.mode_picker.clone())
@@ -1082,7 +1124,7 @@ fn the_dropdowns_show_the_mode_the_stream_resolves_to(cx: &mut TestAppContext) {
     draw(&view, window);
     assert_eq!(
         dropdowns(&view, window),
-        (Some((1280, 720)), Some(30)),
+        (Some(VideoSize::new(1280, 720)), Some(30)),
         "nothing saved shows the default the stream opened at"
     );
 
@@ -1090,7 +1132,7 @@ fn the_dropdowns_show_the_mode_the_stream_resolves_to(cx: &mut TestAppContext) {
     draw(&view, window);
     assert_eq!(
         dropdowns(&view, window),
-        (Some((1920, 1080)), Some(60)),
+        (Some(VideoSize::new(1920, 1080)), Some(60)),
         "a saved choice moves both dropdowns"
     );
 
@@ -1098,7 +1140,10 @@ fn the_dropdowns_show_the_mode_the_stream_resolves_to(cx: &mut TestAppContext) {
     // default, and so must what the dropdowns claim.
     cx_pick(window, &key, mode(3840, 2160, 30));
     draw(&view, window);
-    assert_eq!(dropdowns(&view, window), (Some((1280, 720)), Some(30)));
+    assert_eq!(
+        dropdowns(&view, window),
+        (Some(VideoSize::new(1280, 720)), Some(30))
+    );
 }
 
 #[gpui::test]
@@ -1109,7 +1154,7 @@ fn picking_a_size_keeps_the_rate_when_the_new_size_offers_it(cx: &mut TestAppCon
     cx_pick(window, &key, mode(1920, 1080, 60));
     draw(&view, window);
 
-    confirm_resolution(&view, window, (1280, 720));
+    confirm_resolution(&view, window, VideoSize::new(1280, 720));
 
     assert_eq!(saved(window, &key), Some(mode(1280, 720, 60)));
 }
@@ -1124,7 +1169,7 @@ fn picking_a_size_takes_the_nearest_rate_when_it_does_not_offer_the_current_one(
     cx_pick(window, &key, mode(1920, 1080, 60));
     draw(&view, window);
 
-    confirm_resolution(&view, window, (640, 360));
+    confirm_resolution(&view, window, VideoSize::new(640, 360));
 
     assert_eq!(
         saved(window, &key),
@@ -1134,7 +1179,7 @@ fn picking_a_size_takes_the_nearest_rate_when_it_does_not_offer_the_current_one(
     draw(&view, window);
     assert_eq!(
         dropdowns(&view, window),
-        (Some((640, 360)), Some(30)),
+        (Some(VideoSize::new(640, 360)), Some(30)),
         "the rate dropdown follows the size"
     );
 }
@@ -1161,7 +1206,7 @@ fn a_pick_the_camera_does_not_offer_is_not_saved(cx: &mut TestAppContext) {
 
     // 24 fps at 1280x720 is not on the StreamCam's list, and nor is 800x600.
     confirm_rate(&view, window, 24);
-    confirm_resolution(&view, window, (800, 600));
+    confirm_resolution(&view, window, VideoSize::new(800, 600));
 
     assert_eq!(saved(window, &key), None);
 }
@@ -1179,14 +1224,14 @@ fn a_dropdown_a_refused_pick_left_behind_is_put_back(cx: &mut TestAppContext) {
         .expect("drawn");
     let select = picker.read_with(window, |picker, _| picker.resolution.clone());
     select.update_in(window, |select, window, cx| {
-        select.set_selected_value(&(1920, 1080), window, cx);
+        select.set_selected_value(&VideoSize::new(1920, 1080), window, cx);
     });
     assert_eq!(saved(window, &key), None);
 
     draw(&view, window);
     assert_eq!(
         dropdowns(&view, window).0,
-        Some((1280, 720)),
+        Some(VideoSize::new(1280, 720)),
         "the dropdown shows what the stream runs at"
     );
 }

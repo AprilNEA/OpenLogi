@@ -1,10 +1,11 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::hid::Percent;
 use openlogi_device::DeviceIoSignal;
 use openlogi_device::test_support::{
     OpenedScriptedChannel, ScriptedKeyboardBackend, publish_scripted_channel_with_reports,
@@ -15,9 +16,7 @@ use openlogi_hid::{Enumerator, LightingMethod};
 use tokio::sync::watch;
 
 use super::*;
-use crate::hardware::TransportTurns;
 use crate::hardware::rgb_control::SESSION;
-use crate::receiver_access::ReceiverAccess;
 
 /// The receiver slot of the keyboard.
 const SLOT: u8 = 3;
@@ -33,9 +32,9 @@ const QUIET: Duration = Duration::from_millis(500);
 /// The index of `0x0003` in the keyboard's feature table.
 const INFO: u8 = 9;
 /// The unit ID of the keyboard.
-const UNIT: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
+const UNIT: UnitId = UnitId::new([0xa1, 0xb2, 0xc3, 0xd4]);
 /// The unit ID of another keyboard paired to the same receiver slot.
-const OTHER_UNIT: [u8; 4] = [1, 2, 3, 4];
+const OTHER_UNIT: UnitId = UnitId::new([1, 2, 3, 4]);
 /// The software-control flags the keyboard holds before the agent claims it:
 /// no `0x8071` flag, and one that no flag of the claim names.
 const FOUND_CONTROL: u8 = 0x04;
@@ -49,7 +48,7 @@ const HANDED_BACK_CONTROL: u8 = FOUND_CONTROL | 0x01;
 /// What the scripted keyboard answers, and the hooks a test sets on it.
 struct Script {
     /// The unit ID that the keyboard on a route reports now.
-    unit: Mutex<[u8; 4]>,
+    unit: Mutex<UnitId>,
     /// The next lookup of `0x8071` finds no such feature.
     hide_engine_once: AtomicBool,
     /// Runs at the next lookup of `0x8071`.
@@ -65,7 +64,7 @@ impl Script {
         })
     }
 
-    fn set_unit(&self, unit: [u8; 4]) {
+    fn set_unit(&self, unit: UnitId) {
         *self.unit.lock().unwrap_or_else(PoisonError::into_inner) = unit;
     }
 }
@@ -104,8 +103,8 @@ fn respond(script: &Script, request: &[u8]) -> Option<Vec<u8>> {
         },
         (INFO, 0) => {
             reply[4] = 1;
-            reply[5..9]
-                .copy_from_slice(&script.unit.lock().unwrap_or_else(PoisonError::into_inner)[..]);
+            let unit = *script.unit.lock().unwrap_or_else(PoisonError::into_inner);
+            reply[5..9].copy_from_slice(unit.as_bytes());
         }
         (0, 0) | (RGB, 1) => {}
         (RGB, 0) => {
@@ -249,18 +248,16 @@ fn lighting(color: [u8; 3]) -> Lighting {
     Lighting {
         enabled: true,
         color: Rgb::new(color[0], color[1], color[2]),
-        brightness: 100,
+        brightness: Percent::MAX,
     }
 }
 
 fn access_for(registry: ChannelRegistry) -> (DeviceIoSignal, DeviceAccess) {
     let (io, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: Arc::new(RwLock::new(None)),
         registry,
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     (io, access)
 }

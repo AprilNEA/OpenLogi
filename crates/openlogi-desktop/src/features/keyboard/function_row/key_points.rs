@@ -31,6 +31,7 @@
 
 use std::collections::HashSet;
 
+use openlogi_assets::Origin;
 use openlogi_core::binding::{
     ButtonId, Cid, GKey, GKeyProfile, GKeySlot, GridKey, GridSlot, KeypadPage, ModeKey,
 };
@@ -52,6 +53,11 @@ const FRONT_MARKER_Y_OFFSET_FRAC: f32 = 0.023;
 /// Fractions of image width, for when there is no metadata.
 pub(super) const EVEN_SPACING_START: f32 = 0.04;
 pub(super) const EVEN_SPACING_END: f32 = 0.96;
+/// How far, as a fraction of either side, a depot's marker canvas may differ
+/// from the render and still be that render. Logi's canvases are up to two
+/// pixels off (G915 TKL, PRO); the G513's second canvas, for the G512 render,
+/// is 30% wider.
+const CANVAS_TOLERANCE: f32 = 0.005;
 
 /// The Easy-Switch host keys live under their own entry and are deliberately
 /// not read: the host-switch session owns them.
@@ -471,7 +477,8 @@ pub(super) fn photo_key_shape(target: &KeyTarget, render_w: f32) -> KeyShape {
 )]
 fn stock_keypad_slots(asset: &ResolvedAsset) -> Option<Vec<KeySlotLayout>> {
     if asset.depot != STOCK_KEYPAD_DEPOT
-        || (asset.png_width, asset.png_height) != STOCK_KEYPAD_RENDER
+        || asset.image_size
+            != crate::services::assets::ImageSize::new(STOCK_KEYPAD_RENDER.0, STOCK_KEYPAD_RENDER.1)
     {
         return None;
     }
@@ -554,7 +561,7 @@ fn function_key_slots(points: Vec<KeyPoint>) -> Vec<KeySlotLayout> {
         .zip(points)
         .map(|(key, point)| KeySlotLayout {
             target: KeyTarget::FunctionKey(KeyTrigger {
-                keycode: key.keycode(),
+                key,
                 modifiers: KeyModifiers::default(),
             }),
             legend: key.label().to_owned(),
@@ -573,25 +580,32 @@ pub(super) fn key_x_fractions(asset: Option<&ResolvedAsset>) -> Vec<f32> {
 
 /// Legacy `metadata*.json` files mark each F-key's cap-face centre in
 /// *absolute pixels* of the authored canvas (`origin`), not percentages. The
-/// markers only apply when that canvas is the render we actually cached —
-/// the same depot also ships marker sets authored against other variants'
-/// renders (the G513's `metadata.json` belongs to the G512 banner render) —
-/// so a depot whose `origin` doesn't match the PNG is rejected rather than
-/// misplacing every callout.
+/// markers only apply when that canvas is the render we actually cached, give
+/// or take [`CANVAS_TOLERANCE`]: the same depot also ships marker sets authored
+/// against other variants' renders (the G513's `metadata.json` belongs to the
+/// G512 banner render), and those would misplace every callout.
 fn legacy_pixel_key_points(asset: &ResolvedAsset) -> Option<Vec<KeyPoint>> {
     let img = asset
         .metadata
         .images
         .iter()
         .find(|img| img.key == "device_image" && !img.assignments.is_empty())?;
-    if img.origin.width != asset.png_width || img.origin.height != asset.png_height {
-        return None;
-    }
     #[expect(
         clippy::cast_precision_loss,
         reason = "depot image dimensions are a few thousand pixels at most"
     )]
-    let (w, h) = (img.origin.width as f32, img.origin.height as f32);
+    let (png_w, png_h) = {
+        let size = asset.image_size?;
+        (size.width() as f32, size.height() as f32)
+    };
+    let Origin {
+        width: w,
+        height: h,
+    } = img.origin?;
+    if (w - png_w).abs() > png_w * CANVAS_TOLERANCE || (h - png_h).abs() > png_h * CANVAS_TOLERANCE
+    {
+        return None;
+    }
 
     let mut markers: Vec<KeyPoint> = img
         .assignments

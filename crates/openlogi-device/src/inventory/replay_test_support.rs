@@ -1,19 +1,22 @@
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
 };
-use openlogi_fixture::{
-    CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
-};
+use openlogi_fixture::{CassetteExchange, HidCassette};
+
+pub(super) use crate::replay::test_support::short;
+use crate::replay::test_support::{cassette, exact, h20, node_info, replay_channel};
 
 use crate::replay::{
-    ChannelConnection, NodePresence, OpenOutcome, RawWriterAvailability, ReceiverLinkState,
-    ReceiverSlot, ReceiverSlotState, ReplayChannel, ReplayNode,
+    NodePresence, OpenOutcome, RawWriterAvailability, ReceiverLinkState, ReceiverSlot,
+    ReceiverSlotState, ReplayChannel, ReplayNode,
 };
-use crate::{DeviceRoute, NodeId, NodeInfo};
+use crate::{DeviceRoute, NodeId};
 
 pub(super) const DIRECT_CHANNEL: &str = "scenario-direct";
 pub(super) const BOLT_CHANNEL: &str = "scenario-bolt";
 pub(super) const BOLT_UID: &str = "A1B2C3D4E5F60708";
+/// The wireless product id every scenario Bolt slot pairs and connects with.
+const BOLT_SLOT_WPID: u16 = 0xb35b;
 
 pub(super) struct DirectFixture {
     pub(super) node_id: NodeId,
@@ -300,14 +303,14 @@ pub(super) fn bolt_fixture(tag: &str, slots: &[BoltSlot], pass_count: usize) -> 
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: Some(BOLT_UID.to_string()),
+                unique_id: Some(BOLT_UID.into()),
             },
             paired: slots
                 .iter()
                 .map(|spec| PairedDevice {
                     slot: spec.slot,
                     codename: Some(slot_name(spec.slot)),
-                    wpid: None,
+                    wpid: Some(BOLT_SLOT_WPID),
                     kind: DeviceKind::Mouse,
                     online: spec.online,
                     battery: None,
@@ -411,7 +414,7 @@ fn pairing_response(spec: BoltSlot) -> Vec<u8> {
     response[..4].copy_from_slice(&[0x11, 0xff, 0x83, 0xb5]);
     response[4] = 0x50 + spec.slot;
     response[5] = 0x02 | u8::from(!spec.online) << 6;
-    response[6..8].copy_from_slice(&0xb35b_u16.to_le_bytes());
+    response[6..8].copy_from_slice(&BOLT_SLOT_WPID.to_le_bytes());
     response[8..12].copy_from_slice(&[0, 0, 0, spec.slot]);
     response
 }
@@ -471,7 +474,7 @@ pub(super) fn malformed_dpi_fixture() -> DpiFixture {
     DpiFixture {
         node_id: bolt.node_id,
         route: DeviceRoute::Bolt {
-            receiver_uid: BOLT_UID.to_string(),
+            receiver_uid: BOLT_UID.into(),
             slot: 1,
         },
         node: bolt.node,
@@ -485,61 +488,6 @@ pub(super) fn connection_notification(slot: u8) -> Vec<u8> {
     let mut report = vec![0; 20];
     report[..3].copy_from_slice(&[0x11, slot, 0x41]);
     report[4] = 0x02;
-    report[5..7].copy_from_slice(&0xb35b_u16.to_le_bytes());
+    report[5..7].copy_from_slice(&BOLT_SLOT_WPID.to_le_bytes());
     report
-}
-
-fn replay_channel(id: &str) -> ReplayChannel {
-    ReplayChannel {
-        id: id.to_string(),
-        connection: ChannelConnection::Connected,
-        report_support: ReportSupport::ShortAndLong,
-    }
-}
-
-fn node_info(id: NodeId, product_id: u16, name: &str) -> NodeInfo {
-    NodeInfo {
-        id,
-        vendor_id: 0x046d,
-        product_id,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
-        name: name.to_string(),
-        manufacturer: Some("Logitech".to_string()),
-        serial_number: None,
-    }
-}
-
-fn cassette(name: &str, channel: &str, exchanges: Vec<CassetteExchange>) -> HidCassette {
-    HidCassette {
-        schema_version: FIXTURE_SCHEMA_VERSION,
-        name: name.to_string(),
-        channel: channel.to_string(),
-        report_support: ReportSupport::ShortAndLong,
-        exchanges,
-    }
-}
-
-fn exact(request: Vec<u8>, response: Option<Vec<u8>>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Exact,
-        request,
-        response,
-        required: true,
-    }
-}
-
-fn h20(request: Vec<u8>, response: Vec<u8>) -> CassetteExchange {
-    CassetteExchange {
-        request_match: RequestMatch::Hidpp20,
-        request,
-        response: Some(response),
-        required: true,
-    }
-}
-
-pub(super) fn short(device: u8, feature: u8, function: u8, payload: [u8; 3]) -> Vec<u8> {
-    vec![
-        0x10, device, feature, function, payload[0], payload[1], payload[2],
-    ]
 }

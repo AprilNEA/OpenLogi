@@ -14,7 +14,7 @@ use openlogi_ipc::{
 use crate::services::assets::AssetResolver;
 use crate::services::ipc::Command;
 use crate::state::flow::{forgotten, placed, readiness, with_channel};
-use crate::state::tests::direct_inventory;
+use crate::state::tests::{direct_inventory, state_with_inventory};
 use crate::state::{
     AppState, ConfigPersistence, FlowDeviceRow, FlowHealth, FlowHost, FlowIssue, Sources,
 };
@@ -47,6 +47,7 @@ fn config(devices: Vec<FlowDevice>) -> FlowConfig {
     FlowConfig::try_from(FlowConfigParts {
         enabled: true,
         require_modifier: false,
+        clipboard: true,
         peers: ["work", "lab", "den"]
             .into_iter()
             .zip(1u8..)
@@ -368,7 +369,7 @@ fn a_route_needs_an_online_device_and_none_that_cannot_switch() {
 
 /// Like the MX Master 3, the mouse has no hosts list (`0x1815`).
 fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppState {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     let mouse = &mut inventory.paired[0];
     mouse.hidpp10 = hidpp10;
     mouse
@@ -381,14 +382,11 @@ fn mouse_state(hidpp10: bool, serial: Option<&str>, flow: FlowConfig) -> AppStat
         .as_mut()
         .expect("the fixture device has model info")
         .serial_number = serial.map(str::to_owned);
-    let mut config = openlogi_core::config::Config::ephemeral();
-    config.flow = flow;
-    let resolver = AssetResolver::new();
-    let (commands, _) = tokio::sync::mpsc::unbounded_channel();
-    AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(config, &resolver, commands)
-    })
+    let config = openlogi_core::config::Config {
+        flow,
+        ..openlogi_core::config::Config::default()
+    };
+    state_with_inventory(config, &[inventory]).0
 }
 
 /// Switching needs host change (`0x1814`), which every HID++ 2.0 device
@@ -464,6 +462,7 @@ fn a_computer_the_agent_paired_is_adopted_before_the_next_save() {
     saved.flow = FlowConfig::try_from(FlowConfigParts {
         enabled: false,
         require_modifier: false,
+        clipboard: true,
         peers: vec![FlowPeer {
             name: name("devbox"),
             public_key: FlowPublicKey::from_bytes([9; 32]),

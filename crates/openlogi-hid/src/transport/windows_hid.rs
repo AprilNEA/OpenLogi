@@ -10,9 +10,8 @@ use thiserror::Error;
 use tracing::debug;
 use windows_sys::Win32::{
     Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData,
-        HidD_GetAttributes, HidD_GetPreparsedData, HidD_SetFeature, HidD_SetOutputReport,
-        HidP_GetCaps, PHIDP_PREPARSED_DATA,
+        HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FreePreparsedData, HidD_GetPreparsedData,
+        HidD_SetFeature, HidD_SetOutputReport, HidP_GetCaps, PHIDP_PREPARSED_DATA,
     },
     Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
@@ -241,21 +240,6 @@ impl HidHandle {
     }
 
     fn caps(&self) -> Result<HIDP_CAPS, NativeHidError> {
-        let mut attributes = HIDD_ATTRIBUTES {
-            Size: size_of::<HIDD_ATTRIBUTES>().try_into().unwrap_or(u32::MAX),
-            VendorID: 0,
-            ProductID: 0,
-            VersionNumber: 0,
-        };
-        // SAFETY: `self.0` is a live HID handle; `attributes` is a valid,
-        // Size-initialized HIDD_ATTRIBUTES the call fills in.
-        if !unsafe { HidD_GetAttributes(self.0, &raw mut attributes) } {
-            return Err(NativeHidError::LastOsError(
-                "HidD_GetAttributes",
-                io::Error::last_os_error(),
-            ));
-        }
-
         let mut preparsed: PHIDP_PREPARSED_DATA = 0;
         // SAFETY: `self.0` is a live HID handle; `preparsed` is a valid
         // out-pointer. On success the OS allocates a blob that must be released

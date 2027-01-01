@@ -6,20 +6,20 @@
 //! CGEventTap hook and the HID++ gesture watcher read, and rebuilds them from a
 //! [`Config`] plus the latest device inventory.
 //!
-//! Unlike the GUI, the agent never runs lazy DPI-capability discovery, so
-//! [`DpiCycleState::capabilities`] stays `None` and presets cycle at their raw
-//! (still valid) values — exactly the GUI's "window never opened" behaviour.
-//!
-//! [`DpiCycleState::capabilities`]: crate::DpiCycleState::capabilities
+//! The agent cycles the configured DPI presets without probing capabilities;
+//! the hardware writer resolves each requested DPI against the sensor.
 
 use std::collections::BTreeMap;
+
 use std::sync::{Arc, Mutex};
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::binding::KeypadPage;
-use openlogi_core::config::{Config, MouseProfileTarget, canonical_device_key};
-use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
+use openlogi_core::config::{Config, ConfigKey, MouseProfileTarget, canonical_device_key};
+use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
+use openlogi_core::hid::HostSlot;
+use openlogi_device_registry::UsbId;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::LockKeyChange;
 use tracing::{debug, info};
@@ -56,12 +56,12 @@ use reload::desktop_switch;
 /// no-selection fallback agrees with the GUI carousel (see
 /// [`openlogi_core::device_order`]).
 struct AgentDevice {
-    config_key: String,
+    config_key: ConfigKey,
     model_key: String,
     route: Option<DeviceRoute>,
     slot: u8,
     serial: Option<String>,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     capabilities: Option<Capabilities>,
     /// Identity only: capability decisions come from the feature table.
     kind: DeviceKind,
@@ -74,6 +74,12 @@ struct AgentDevice {
     settings_revision: u64,
     codename: Option<String>,
     battery: Option<BatteryInfo>,
+    /// The vendor and product id the capture layer's events name as this
+    /// device's source, so software scroll inversion is keyed on it: its own for a
+    /// direct attachment, and what [`devices::PairedInput`] names for a paired one.
+    /// `None` for a standalone raw-HID device, and for a paired one whose source
+    /// cannot be named.
+    transport: Option<UsbId>,
 }
 
 impl AgentDevice {
@@ -104,7 +110,7 @@ pub struct Orchestrator {
     config: Config,
     devices: Vec<AgentDevice>,
     current: usize,
-    current_app: Option<String>,
+    current_app: Option<AppId>,
     pointer_context: openlogi_hook::PointerContext,
     inventory: Inventory,
     reapply: Reapply,
@@ -117,7 +123,7 @@ pub struct Orchestrator {
     /// Runtime state nothing persists: a fresh agent starts every keypad on page 1.
     /// Read through [`Self::keypad_page`], which clamps a page the config has since
     /// removed.
-    keypad_pages: BTreeMap<String, KeypadPage>,
+    keypad_pages: BTreeMap<ConfigKey, KeypadPage>,
     /// Back/Forward gesture motion comes from HID++, but diversion is published
     /// only while the broader mouse-remapping path is available so losing the hook
     /// leaves the side buttons native.
@@ -197,8 +203,8 @@ impl Orchestrator {
             .filter(|device| is_hidpp_device(device))
     }
 
-    fn current_key(&self) -> Option<&str> {
-        self.current_device().map(|d| d.config_key.as_str())
+    fn current_key(&self) -> Option<&ConfigKey> {
+        self.current_device().map(|d| &d.config_key)
     }
 
     /// A keyboard with linked pointing devices, or a device linked to a keyboard,
@@ -209,28 +215,28 @@ impl Orchestrator {
     /// are the selected device's, so the selected device is the one that
     /// fired. A global function key reaches the hook too, but its binding
     /// never carries these actions (`Action::needs_firing_device`).
-    pub fn switch_host_for_action(&self, device_key: Option<&str>, slot: u8) {
+    pub fn switch_host_for_action(&self, device_key: Option<&ConfigKey>, slot: HostSlot) {
         let Some(key) = device_key.or_else(|| self.current_key()) else {
-            debug!(slot, "Easy-Switch action without a device — ignored");
+            debug!(%slot, "Easy-Switch action without a device — ignored");
             return;
         };
         let Some((route, unit_id)) = self
             .devices
             .iter()
-            .find(|device| device.config_key == key && device.online)
+            .find(|device| &device.config_key == key && device.online)
             .and_then(|device| Some((device.route.clone()?, device.unit_id)))
         else {
             debug!(
-                key,
-                slot, "Easy-Switch action for an offline device — ignored"
+                %key,
+                %slot, "Easy-Switch action for an offline device — ignored"
             );
             return;
         };
         if self.shared.linked_host_switch.request(&route, slot) {
-            info!(key, slot, "Easy-Switch action → switching linked devices");
+            info!(%key, %slot, "Easy-Switch action → switching linked devices");
             return;
         }
-        debug!(key, slot, "Easy-Switch action → switching host");
+        debug!(%key, %slot, "Easy-Switch action → switching host");
         let ticket = self.shared.write_orders.host_switch.request(&route);
         crate::hardware::switch_host_in_background(
             self.shared.device(&route),
@@ -248,14 +254,9 @@ impl Orchestrator {
         }
         self.os_mouse_hook_available = available;
         self.publish_capture_plans();
-        let key = self.current_key();
-        if available {
-            self.apply_native_wheel_modes();
-            self.publish_scroll_inversion(key);
-        } else {
-            self.publish_scroll_inversion(key);
-            self.apply_native_wheel_modes();
-        }
+        // The software reversal appears or goes with the hook, and the
+        // publication rewrites the firmware bit of every mouse it moved.
+        self.publish_scroll_inversion();
     }
 
     /// Show a lock key a keyboard turned on or off, unless the user turned the
@@ -276,18 +277,18 @@ impl Orchestrator {
     #[must_use]
     pub fn action_ring_session(
         &self,
-        triggering_device: Option<&str>,
+        triggering_device: Option<&ConfigKey>,
     ) -> Option<ActionRingSessionSpec> {
         let key = triggering_device.or_else(|| self.current_key())?;
         let device = self
             .devices
             .iter()
-            .find(|device| device.config_key == key)?;
-        let ring = self.config.action_ring(key);
+            .find(|device| &device.config_key == key)?;
+        let ring = &self.config.device(key).action_ring;
         if !ring.enabled {
             return None;
         }
-        let layout = ring.effective_layout(&self.config.apps, self.current_app.as_deref());
+        let layout = ring.effective_layout(&self.config.apps, self.current_app.as_ref());
         if layout.slots.is_empty() {
             return None;
         }
@@ -326,7 +327,7 @@ impl Orchestrator {
         // Only a per-app override on either side changes what a held button
         // resolves to. Without one, keep the hold: a gesture that switches
         // desktops changes the front app and must not end its own hold (#1634).
-        let overridden = |app: Option<&str>| {
+        let overridden = |app: Option<&AppId>| {
             app.is_some_and(|app| {
                 self.config
                     .devices
@@ -334,7 +335,7 @@ impl Orchestrator {
                     .any(|key| self.config.has_app_override(key, app))
             })
         };
-        overridden(previous.as_deref()) || overridden(self.current_app.as_deref())
+        overridden(previous.as_ref()) || overridden(self.current_app.as_ref())
     }
 
     /// The target travels in the same snapshot as its effective mouse bindings.
@@ -351,6 +352,22 @@ impl Orchestrator {
         self.publish_hook_maps(self.hook_maps_for(self.current_device()));
         self.publish_capture_plans();
         previous != self.mouse_context().1
+    }
+
+    /// Whether the user enabled the persistent microphone badge, and its locale.
+    #[must_use]
+    pub fn microphone_indicator_settings(
+        &self,
+    ) -> (
+        bool,
+        openlogi_core::config::MicrophoneIndicatorAppearance,
+        Option<String>,
+    ) {
+        (
+            self.config.app_settings.microphone_mute_indicator,
+            self.config.app_settings.microphone_indicator_appearance(),
+            self.config.app_settings.language.clone(),
+        )
     }
 }
 

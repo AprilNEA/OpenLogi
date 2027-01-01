@@ -2,29 +2,27 @@
 //! diagnostics. The agent uses [`get_pointer_speed_on`] and
 //! [`set_pointer_speed_on`], which carry a bounded [`PointerSpeed`] only.
 
-use std::sync::Arc;
-
 pub use hidpp::feature::pointer_motion_scaling::PointerScaling;
 use hidpp::{
-    channel::HidppChannel, device::Device, feature::CreatableFeature,
-    feature::pointer_motion_scaling::PointerMotionScalingFeature,
+    feature::CreatableFeature, feature::pointer_motion_scaling::PointerMotionScalingFeature,
 };
 use openlogi_core::hid::PointerSpeed;
 use tracing::debug;
 
-use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
-use crate::SharedChannel;
+use super::{HidppOperation, WriteError, classify_hidpp_error, with_route};
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
+use crate::{DeviceIndex, SharedChannel};
 
 /// Read the pointer-motion scaling of the device `route` reaches.
 pub async fn get_pointer_scaling(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<PointerScaling, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        let feature = open_scaling_feature(&channel, index).await?;
+        let feature = channel
+            .open_feature::<PointerMotionScalingFeature>()
+            .await?;
         read_scaling(&feature).await
     })
     .await
@@ -38,9 +36,11 @@ pub async fn set_pointer_scaling(
     route: &DeviceRoute,
     scaling: PointerScaling,
 ) -> Result<PointerScaling, WriteError> {
-    let index = route.device_index();
+    let index = DeviceIndex::new(route.device_index());
     with_route(backend, route, move |channel| async move {
-        let feature = open_scaling_feature(&channel, index).await?;
+        let feature = channel
+            .open_feature::<PointerMotionScalingFeature>()
+            .await?;
         feature
             .set_pointer_scaling(scaling)
             .await
@@ -53,7 +53,7 @@ pub async fn set_pointer_scaling(
             })?;
         let applied = read_scaling(&feature).await?;
         debug!(
-            index,
+            index = index.get(),
             requested = scaling.raw(),
             applied = applied.raw(),
             "pointer scaling written"
@@ -67,7 +67,7 @@ pub async fn set_pointer_scaling(
 /// [`PointerSpeed`]'s range is clamped into it.
 pub async fn get_pointer_speed_on(shared: &SharedChannel) -> Result<PointerSpeed, WriteError> {
     let index = shared.device_index();
-    let feature = open_scaling_feature(shared.channel(), index).await?;
+    let feature = shared.open_feature::<PointerMotionScalingFeature>().await?;
     let scaling = read_scaling(&feature).await?;
     Ok(speed_of(index, scaling))
 }
@@ -83,7 +83,7 @@ pub async fn set_pointer_speed_on(
     let Some(scaling) = PointerScaling::from_raw(speed.into_inner()) else {
         unreachable!("a pointer speed is never zero");
     };
-    let feature = open_scaling_feature(shared.channel(), index).await?;
+    let feature = shared.open_feature::<PointerMotionScalingFeature>().await?;
     feature
         .set_pointer_scaling(scaling)
         .await
@@ -96,37 +96,27 @@ pub async fn set_pointer_speed_on(
         })?;
     match read_scaling(&feature).await {
         Ok(applied) => {
-            debug!(index, %speed, applied = applied.raw(), "pointer speed written");
+            debug!(index = index.get(), %speed, applied = applied.raw(), "pointer speed written");
             Ok(speed_of(index, applied))
         }
         Err(error) => {
-            debug!(index, %speed, %error, "pointer speed written (read-back skipped)");
+            debug!(index = index.get(), %speed, %error, "pointer speed written (read-back skipped)");
             Ok(speed)
         }
     }
 }
 
-fn speed_of(index: u8, scaling: PointerScaling) -> PointerSpeed {
+fn speed_of(index: DeviceIndex, scaling: PointerScaling) -> PointerSpeed {
     let speed = PointerSpeed::clamped(scaling.raw());
     if speed.into_inner() != scaling.raw() {
         debug!(
-            index,
+            index = index.get(),
             reported = scaling.raw(),
             %speed,
             "pointer scaling outside the supported range"
         );
     }
     speed
-}
-
-async fn open_scaling_feature(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<Arc<PointerMotionScalingFeature>, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
-    open_feature::<PointerMotionScalingFeature>(&mut device).await
 }
 
 async fn read_scaling(feature: &PointerMotionScalingFeature) -> Result<PointerScaling, WriteError> {

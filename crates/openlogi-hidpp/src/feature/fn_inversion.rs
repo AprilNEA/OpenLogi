@@ -231,7 +231,13 @@ mod tests {
         FnInversionInfo, FnInversionState, GlobalFnInversion, legacy_fn_inversion_state,
         set_multi_host_fn_inversion_args,
     };
-    use crate::{feature::hosts_info::HostIndex, protocol::v20::Hidpp20Error};
+    use crate::{
+        feature::hosts_info::HostIndex,
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Hidpp20Error},
+        },
+    };
 
     #[test]
     fn legacy_state_is_the_low_nibble_of_byte_zero() {
@@ -292,8 +298,8 @@ mod tests {
         use crate::protocol::v20::{Message, MessageHeader};
 
         let header = |function| MessageHeader {
-            device_index: 1,
-            feature_index: 9,
+            device_index: DeviceIndex::new(1),
+            feature_index: FeatureIndex::new(9),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(0),
         };
@@ -332,28 +338,7 @@ mod tests {
     where
         F: Future<Output = Result<T, crate::protocol::v20::Hidpp20Error>>,
     {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-        use crate::protocol::v20::MessageHeader;
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let mut pending =
-                Box::pin(call(super::FnInversionMultiHostFeature::new(channel, 3, 9)));
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 3,
-                feature_index: 9,
-                function_id: U4::from_lo(function),
-                software_id: U4::from_lo(1),
-            };
-            handle.send_incoming(reply(header).into()).await;
-            pending.await
-        })
+        crate::channel::mock::feature_call(9, function, call, reply).0
     }
 
     #[test]
@@ -416,12 +401,16 @@ mod tests {
 
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = FnInversionWithDefaultStateFeature::new(channel, 3, 9);
+            let feature = FnInversionWithDefaultStateFeature::new(
+                channel,
+                DeviceIndex::new(3),
+                FeatureIndex::new(9),
+            );
             let mut pending = Box::pin(feature.get_global_fn_inversion());
             assert!(futures::poll!(pending.as_mut()).is_pending());
             let header = MessageHeader {
-                device_index: 3,
-                feature_index: 9,
+                device_index: DeviceIndex::new(3),
+                feature_index: FeatureIndex::new(9),
                 function_id: U4::from_lo(0),
                 software_id: U4::from_lo(1),
             };

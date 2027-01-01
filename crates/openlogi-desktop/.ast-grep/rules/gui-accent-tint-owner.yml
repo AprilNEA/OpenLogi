@@ -1,0 +1,14 @@
+id: gui-accent-tint-owner
+language: rust
+severity: error
+message: Derive accent tints from ui::theme::accent().opacity(); accent owns the color channels.
+files:
+  - crates/openlogi-desktop/src/ui/theme.rs
+rule:
+  pattern: hsla($$$)
+  inside:
+    kind: function_item
+    stopBy: end
+    has:
+      field: name
+      regex: '^accent_tint(_hover|_active)?$'

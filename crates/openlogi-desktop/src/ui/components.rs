@@ -6,14 +6,15 @@
 use super::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    IntoElement, ParentElement, PathBuilder, Pixels, Point, RenderOnce, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, hsla, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Sizable, Size,
-    button::ButtonVariants as _,
-    dialog::{Cancel, Confirm, DialogFooter},
+    Disableable, Icon, IconName, Selectable, Sizable, WindowExt as _,
+    button::{ButtonVariant, ButtonVariants as _},
+    dialog::{Cancel, Confirm, DialogButtonProps, DialogFooter},
     h_flex,
     input::{Input, InputState},
     searchable_list::SearchableListDelegate,
@@ -24,6 +25,49 @@ use gpui_kit::component::{
 };
 
 use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography as _};
+
+/// Padding lets the final list row scroll clear of the bottom fade.
+pub(crate) const LIST_FADE_H: f32 = 24.;
+
+/// Fade a clipped list into its containing panel.
+pub(crate) fn list_fade(pal: theme::Palette) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(LIST_FADE_H))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(pal.panel.opacity(0.), 0.),
+            linear_color_stop(pal.panel, 1.),
+        ))
+}
+
+/// Paint a routed callout in canvas-local coordinates without changing its route.
+pub(crate) fn paint_leader(
+    origin: Point<Pixels>,
+    corners: &[(f32, f32)],
+    highlighted: bool,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(if highlighted { px(2.) } else { px(1.) });
+    for (i, &(x, y)) in corners.iter().enumerate() {
+        let corner = origin + point(px(x), px(y));
+        if i == 0 {
+            path.move_to(corner);
+        } else {
+            path.line_to(corner);
+        }
+    }
+    if let Ok(path) = path.build() {
+        if highlighted {
+            window.paint_path(path, rgb(theme::ACCENT_BLUE));
+        } else {
+            window.paint_path(path, hsla(0., 0., 0.55, 0.35));
+        }
+    }
+}
 
 /// gpui-component's size ladder (20/24/32/44 px) has no step at the app's 30 px
 /// control rhythm, and this rev's custom `Size::Size` is broken for heights
@@ -67,6 +111,56 @@ pub(crate) fn save_cancel_footer() -> DialogFooter {
         )
 }
 
+/// A confirmation always offers Cancel and closes after the requested action.
+pub(crate) struct Confirmation<F> {
+    content: F,
+    danger: bool,
+}
+
+impl<F: Fn() -> (SharedString, SharedString, SharedString) + 'static> Confirmation<F> {
+    /// Resolve title, description and action label on each repaint so an open
+    /// dialog follows language changes.
+    pub(crate) fn new(content: F) -> Self {
+        Self {
+            content,
+            danger: false,
+        }
+    }
+
+    pub(crate) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub(crate) fn open(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let on_confirm = std::rc::Rc::new(on_confirm);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (title, description, label) = (self.content)();
+            let mut buttons = DialogButtonProps::default()
+                .ok_text(label)
+                .cancel_text(tr!("common.cancel"))
+                .show_cancel(true);
+            if self.danger {
+                buttons = buttons.ok_variant(ButtonVariant::Danger);
+            }
+            let on_confirm = on_confirm.clone();
+            alert
+                .title(title)
+                .description(description)
+                .button_props(buttons)
+                .on_ok(move |_, window, cx| {
+                    on_confirm(window, cx);
+                    true
+                })
+        });
+    }
+}
+
 /// Placeholders are stored inside [`InputState`] at construction, so a live
 /// language switch leaves them stale — the owning view calls this from render
 /// with a fresh `tr!` string to keep them current. Guarded, because
@@ -98,7 +192,6 @@ pub(crate) struct Toggle {
     id: ElementId,
     selected: bool,
     disabled: bool,
-    size: Size,
     label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
     icon: Option<IconName>,
@@ -113,7 +206,6 @@ impl Toggle {
             id: id.into(),
             selected: false,
             disabled: false,
-            size: Size::Small,
             label: None,
             accessibility_label: None,
             icon: None,
@@ -171,13 +263,6 @@ impl Disableable for Toggle {
     }
 }
 
-impl Sizable for Toggle {
-    fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.size = size.into();
-        self
-    }
-}
-
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         // The checked fill is the theme's `primary`, the same one the Settings
@@ -185,7 +270,7 @@ impl RenderOnce for Toggle {
         let mut toggle = Switch::new(self.id)
             .checked(self.selected)
             .disabled(self.disabled)
-            .with_size(self.size);
+            .small();
         if let Some(label) = self.label {
             toggle = toggle.label(label);
         }
@@ -297,7 +382,6 @@ pub(crate) struct PanelCard {
     icon: Icon,
     content: AnyElement,
     fill: bool,
-    title_suffix: Option<AnyElement>,
 }
 
 impl PanelCard {
@@ -311,15 +395,7 @@ impl PanelCard {
             icon,
             content: content.into_any_element(),
             fill: false,
-            title_suffix: None,
         }
-    }
-
-    #[cfg(debug_assertions)]
-    #[must_use]
-    pub(crate) fn title_suffix(mut self, suffix: impl IntoElement) -> Self {
-        self.title_suffix = Some(suffix.into_any_element());
-        self
     }
 
     #[must_use]
@@ -352,8 +428,7 @@ impl RenderOnce for PanelCard {
                                 .gap_2()
                                 .text_color(pal.text_primary)
                                 .child(self.icon.size_4().text_color(pal.text_muted))
-                                .child(div().text_card_title().child(self.title))
-                                .children(self.title_suffix),
+                                .child(div().text_card_title().child(self.title)),
                         )
                     })
                     .child(self.content),
@@ -367,6 +442,8 @@ type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) struct MenuRow {
     base: BaseButton,
     selected: bool,
+    choice: bool,
+    selector: Option<String>,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
 }
@@ -376,9 +453,33 @@ impl MenuRow {
         Self {
             base: BaseButton::new(id),
             selected: false,
+            choice: false,
+            selector: None,
             children: Vec::new(),
             on_click: None,
         }
+    }
+
+    pub(crate) fn choice(id: impl Into<ElementId>, icon: Icon, label: impl IntoElement) -> Self {
+        Self {
+            choice: true,
+            ..Self::new(id)
+        }
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(icon.size_4().flex_none())
+                .child(label),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
+        let selector = selector();
+        self.base = self.base.debug_selector(|| selector.clone());
+        self.selector = Some(selector);
+        self
     }
 
     #[must_use]
@@ -443,6 +544,21 @@ impl RenderOnce for MenuRow {
             .pressable_fill(selected, pal)
             .focus_visible(move |style| style.focus_ring(pal))
             .children(self.children)
+            .when(self.choice && selected, |row| {
+                row.child(
+                    div()
+                        .when_some(self.selector, |check, selector| {
+                            check.debug_selector(|| format!("{selector}-check"))
+                        })
+                        .size_3()
+                        .flex_none()
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size_3()
+                                .text_color(theme::accent()),
+                        ),
+                )
+            })
             .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
@@ -488,7 +604,7 @@ fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseB
 pub(crate) struct ProfileTab {
     base: BaseButton,
     label: SharedString,
-    icon: Option<Icon>,
+    leading: Option<AnyElement>,
     selected: bool,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -500,7 +616,7 @@ impl ProfileTab {
         Self {
             base: BaseButton::new(id).role(Role::Tab),
             label: label.into(),
-            icon: None,
+            leading: None,
             selected: false,
             children: Vec::new(),
             on_click: None,
@@ -508,11 +624,10 @@ impl ProfileTab {
         }
     }
 
-    /// For a tab that is an action rather than a profile (the one that creates a
-    /// new profile).
+    /// An application mark or an action glyph before the profile name.
     #[must_use]
-    pub(crate) fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.icon = Some(icon.into());
+    pub(crate) fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
         self
     }
 
@@ -575,7 +690,7 @@ impl RenderOnce for ProfileTab {
             .aria_selected(self.selected)
             .accessibility_label(label.clone())
             .when(has_delete, gpui::Styled::pr_1)
-            .when_some(self.icon, |tab, icon| tab.child(icon.size_3()))
+            .children(self.leading)
             .child(label.clone())
             .children(self.children)
             .when_some(self.on_click, |tab, handler| {

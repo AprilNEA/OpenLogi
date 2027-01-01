@@ -15,6 +15,8 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
 use openlogi_core::hid::{Dpi, PointerSpeed, SidetoneLevel, SmartShiftThreshold, TunableTorque};
 
+use crate::state::ConfigKey;
+
 pub(crate) trait SliderUnit: Copy + PartialEq + 'static {
     fn to_slider(self) -> f32;
 
@@ -203,6 +205,39 @@ pub(crate) struct CommitSlider<T> {
     range: SliderRange<T>,
     thumb: Rc<Cell<Thumb<T>>>,
     _subscription: Subscription,
+}
+
+/// A device reading reuses its slider until the device or supported range changes.
+pub(crate) struct DeviceSlider<T> {
+    key: ConfigKey,
+    pub(crate) slider: CommitSlider<T>,
+}
+
+impl<T: SliderUnit> DeviceSlider<T> {
+    /// The commit callback resolves the current device on release.
+    pub(crate) fn sync_for_device<V: 'static>(
+        current: &mut Option<Self>,
+        reading: Option<(&ConfigKey, SliderRange<T>, T)>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_commit: impl Fn(&mut V, T, &mut Context<V>) + 'static,
+    ) {
+        let Some((key, range, value)) = reading else {
+            *current = None;
+            return;
+        };
+        if let Some(existing) = current
+            .as_ref()
+            .filter(|existing| existing.key == *key && existing.slider.range == range)
+        {
+            existing.slider.sync(value, window, cx);
+        } else {
+            *current = Some(Self {
+                key: key.clone(),
+                slider: CommitSlider::new(range, value, cx, on_commit),
+            });
+        }
+    }
 }
 
 impl<T: SliderUnit> CommitSlider<T> {

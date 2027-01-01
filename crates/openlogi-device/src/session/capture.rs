@@ -25,7 +25,10 @@ use hidpp::{
         root::RootFeature,
         wireless_device_status::{WirelessDeviceStatusEvent, WirelessDeviceStatusFeature},
     },
-    protocol::{determine_version, v20},
+    protocol::{
+        DeviceIndex, determine_version,
+        v20::{self, FeatureIndex},
+    },
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -85,7 +88,7 @@ pub(super) async fn open_device(shared: &SharedChannel) -> Result<Device, Captur
     let device_index = shared.device_index();
     Device::new(Arc::clone(shared.channel()), device_index)
         .await
-        .map_err(|_| CaptureError::DeviceUnreachable(device_index))
+        .map_err(|_| CaptureError::DeviceUnreachable(device_index.get()))
 }
 
 /// An answer that `read` waits for can be lost for good, and the owner of a
@@ -125,24 +128,16 @@ pub(super) enum Liveness {
 pub(super) type ReportingChangeStream =
     Pin<Box<dyn Stream<Item = CidReportingChangeEcho> + Send + Sync>>;
 
-/// The event stream does not replay a change made before the subscription.
-/// Arming therefore subscribes before its first diversion write: a change to
-/// an armed control while arming continues then waits in the stream until
-/// [`run_capture`] answers it.
-pub(super) fn subscribe_reporting_changes(controls: &ReprogControlsV4) -> ReportingChangeStream {
-    Box::pin(controls.reporting_changes())
-}
-
 pub(super) trait ArmedCapture {
     const NAME: &'static str;
     const LIVENESS: Liveness;
 
-    fn log_active(&self, device_index: u8, wake_rearm: bool);
+    fn log_active(&self, device_index: DeviceIndex, wake_rearm: bool);
 
     /// The handler runs on the channel's read thread.
     fn report_handler(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static;
 
@@ -152,7 +147,7 @@ pub(super) trait ArmedCapture {
     /// parse as messages. It runs on the channel's read thread.
     fn raw_report_handler(
         &self,
-        _device_index: u8,
+        _device_index: DeviceIndex,
         _sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&[u8]) + Send + Sync + 'static {
         |_bytes| {}
@@ -161,10 +156,9 @@ pub(super) trait ArmedCapture {
     /// Forget input state that a device power-cycle invalidated.
     fn reset_input_state(&self) {}
 
-    /// A failure the next reconnection broadcast can retry is logged. `false`
-    /// ends the session: its controls are restored and capture arms again from
-    /// scratch.
-    async fn rearm(&self) -> bool;
+    /// Return an error when any control cannot be rearmed. The session restores
+    /// its controls and capture arms again from scratch.
+    async fn rearm(&self) -> Result<(), CaptureError>;
 
     /// Waiting does not consume the request: it stays pending until
     /// [`Self::retarget`] applies it, so a request that arrives while device
@@ -245,7 +239,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
     // reconnection broadcast on `0x1d4b` is the firmware asking the host to
     // reconfigure. Re-arm on every broadcast, or the captured controls
     // silently revert to their native functions after the first nap.
-    let root = RootFeature::new(Arc::clone(&chan), device_index, 0);
+    let root = RootFeature::new(Arc::clone(&chan), device_index, FeatureIndex::ROOT);
     let wake_feature = tokio::select! {
         biased;
         requested = &mut shutdown => Err(stop_as_requested(requested, registry, &shared)),
@@ -255,7 +249,7 @@ pub(super) async fn run_capture<A: ArmedCapture>(
             // supervisor retries discovery before trusting capture again.
             warn!(
                 ?error,
-                index = device_index,
+                index = device_index.get(),
                 capture = A::NAME,
                 "wake feature discovery failed — restarting capture"
             );
@@ -308,7 +302,11 @@ pub(super) async fn run_capture<A: ArmedCapture>(
         drop_listener_after(listener, restore_after_stop(stop, pending, registry)),
     )
     .await;
-    debug!(index = device_index, capture = A::NAME, "capture stopped");
+    debug!(
+        index = device_index.get(),
+        capture = A::NAME,
+        "capture stopped"
+    );
     outcome
 }
 
@@ -330,7 +328,7 @@ fn stop_as_requested(
 
 struct CaptureMonitor<'a, A> {
     armed: &'a mut A,
-    device_index: u8,
+    device_index: DeviceIndex,
     registry: &'a ChannelRegistry,
     shared: &'a SharedChannel,
     /// Only on a [`Liveness::Watched`] session.
@@ -381,16 +379,17 @@ async fn rearm_after_wake<A: ArmedCapture>(
     if !device_io.allows_io() {
         return Ok(());
     }
-    let active = tokio::select! {
+    let result = tokio::select! {
         biased;
         stop = wait_for_channel_change(context.registry, context.shared) => return Err(stop),
         active = context.armed.rearm() => active,
     };
-    if active {
+    let Err(error) = result else {
         return Ok(());
-    }
+    };
     warn!(
-        index = context.device_index,
+        %error,
+        index = context.device_index.get(),
         capture = A::NAME,
         "re-arm after wake failed — restarting session and requesting settings replay"
     );
@@ -405,7 +404,7 @@ async fn retarget<A: ArmedCapture>(context: &mut CaptureMonitor<'_, A>) -> Resul
     context.armed.retarget().await.map_err(|error| {
         warn!(
             ?error,
-            index = context.device_index,
+            index = context.device_index.get(),
             capture = A::NAME,
             "changing the diverted controls failed — restarting capture"
         );
@@ -461,7 +460,7 @@ async fn monitor<A: ArmedCapture>(
                 context.registry,
                 context.shared,
             ) => {
-                info!(index = context.device_index, capture = A::NAME, "inventory replaced or removed capture channel — restarting session");
+                info!(index = context.device_index.get(), capture = A::NAME, "inventory replaced or removed capture channel — restarting session");
                 return transition;
             }
             requested = &mut shutdown => {
@@ -521,7 +520,7 @@ async fn monitor<A: ArmedCapture>(
                     watchdog.activity.seq(),
                     outcome,
                 ) == LivenessDecision::Restart {
-                    warn!(index = context.device_index, capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
+                    warn!(index = context.device_index.get(), capture = A::NAME, "capture channel stopped delivering — restarting session on a fresh channel");
                     return stop_for_dead_channel(context.registry, context.shared);
                 }
             }

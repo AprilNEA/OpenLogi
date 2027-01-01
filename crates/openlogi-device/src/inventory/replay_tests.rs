@@ -5,7 +5,6 @@ use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, LockKey};
 use openlogi_fixture::RequestMatch;
 use tokio::sync::mpsc;
 
-use super::Enumerator;
 use super::cache::{CACHE_MISS_GRACE, CacheKey, REFRESH_INTERVAL};
 use super::events::{HidppEventSource, event_channel, observed_event_channel};
 use super::replay_test_support::{
@@ -14,6 +13,7 @@ use super::replay_test_support::{
     direct_fixture, headset_fixture, lock_key_fixture, malformed_dpi_fixture, setting_fixture,
     short, voltage_reading,
 };
+use super::{Enumerator, ScanPass};
 use crate::replay::{ChannelConnection, NodePresence, OpenOutcome, ReplayBackend, ReplayTopology};
 use crate::{ChannelRegistry, get_dpi};
 
@@ -38,7 +38,7 @@ async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channe
     let inventory = enumerator.enumerate().await.unwrap();
     assert_eq!(inventory.len(), 1);
     assert!(inventory[0].paired.is_empty());
-    assert_eq!(inventory[0].receiver.unique_id.as_deref(), Some(BOLT_UID));
+    assert_eq!(inventory[0].receiver.unique_id, Some(BOLT_UID.into()));
     // Pairing retains identity evidence after exclusive ownership closes the
     // inventory channels. It must not need a paired-device route to do so.
     drop(enumerator);
@@ -51,7 +51,7 @@ async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channe
         &*backend,
         crate::pairing::ReceiverSelector::ReceiverUid {
             product_id: 0xc548,
-            uid: BOLT_UID.to_ascii_lowercase(),
+            uid: BOLT_UID.to_ascii_lowercase().into(),
         },
         command_rx,
         events,
@@ -119,7 +119,11 @@ async fn a_missing_receiver_uid_requests_repair_without_retiring_a_healthy_chann
         .unwrap(),
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
-    let (first, _, healthy) = enumerator.enumerate_reporting_completeness().await.unwrap();
+    let ScanPass {
+        inventories: first,
+        healthy,
+        ..
+    } = enumerator.enumerate_reporting_completeness().await.unwrap();
     assert!(healthy, "a missing UID must not suspend healthy devices");
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].receiver.unique_id, None);
@@ -127,9 +131,13 @@ async fn a_missing_receiver_uid_requests_repair_without_retiring_a_healthy_chann
         enumerator.retry_needed_last_tick(),
         "identity needs a bounded repair pass"
     );
-    let (second, _, healthy) = enumerator.enumerate_reporting_completeness().await.unwrap();
+    let ScanPass {
+        inventories: second,
+        healthy,
+        ..
+    } = enumerator.enumerate_reporting_completeness().await.unwrap();
     assert!(healthy);
-    assert_eq!(second[0].receiver.unique_id.as_deref(), Some(BOLT_UID));
+    assert_eq!(second[0].receiver.unique_id, Some(BOLT_UID.into()));
     assert!(!enumerator.retry_needed_last_tick());
     assert_eq!(backend.open_count(&node_id).unwrap(), 1);
     backend.require_complete().unwrap();
@@ -246,7 +254,11 @@ async fn transient_open_failure_requests_one_bounded_repair() {
     );
     let mut enumerator = Enumerator::with_backend(backend.clone());
 
-    let (failed, complete, healthy) = enumerator
+    let ScanPass {
+        inventories: failed,
+        complete,
+        healthy,
+    } = enumerator
         .enumerate_reporting_completeness()
         .await
         .expect("a per-node open error is not a fatal enumeration error");
@@ -259,7 +271,11 @@ async fn transient_open_failure_requests_one_bounded_repair() {
     backend
         .set_open_outcome(&node_id, OpenOutcome::Hidpp)
         .expect("known node");
-    let (repaired, complete, healthy) = enumerator
+    let ScanPass {
+        inventories: repaired,
+        complete,
+        healthy,
+    } = enumerator
         .enumerate_reporting_completeness()
         .await
         .expect("repair succeeds");
@@ -292,7 +308,7 @@ async fn disconnected_stale_channel_replays_last_good_then_opens_a_replacement()
     );
     let expected = fixture.inventory.clone();
     let route = crate::DeviceRoute::Bolt {
-        receiver_uid: BOLT_UID.to_string(),
+        receiver_uid: BOLT_UID.into(),
         slot: 1,
     };
     let node_id = fixture.node_id.clone();
@@ -777,7 +793,7 @@ async fn a_receiver_slot_capture_report_leaves_the_receiver_channel_published() 
         1,
     );
     let route = crate::DeviceRoute::Bolt {
-        receiver_uid: BOLT_UID.to_string(),
+        receiver_uid: BOLT_UID.into(),
         slot: 1,
     };
     let backend = Arc::new(

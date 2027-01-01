@@ -94,15 +94,15 @@ fn listener_can_remove_another_listener_during_dispatch() {
         let removing_listener_calls = Arc::new(AtomicUsize::new(0));
 
         let removed_listener_calls_for_listener = Arc::clone(&removed_listener_calls);
-        let removed_hdl = channel.add_msg_listener(move |_, _| {
+        let removed_guard = channel.add_msg_listener_guarded(move |_, _| {
             removed_listener_calls_for_listener.fetch_add(1, Ordering::SeqCst);
         });
 
-        let channel_for_listener = Arc::clone(&channel);
+        let removed_guard = Mutex::new(Some(removed_guard));
         let removing_listener_calls_for_listener = Arc::clone(&removing_listener_calls);
         channel.add_msg_listener(move |_, _| {
             removing_listener_calls_for_listener.fetch_add(1, Ordering::SeqCst);
-            channel_for_listener.remove_msg_listener(removed_hdl);
+            removed_guard.lock().unwrap().take();
         });
 
         handle.send_incoming(short_msg(0x20)).await;

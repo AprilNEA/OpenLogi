@@ -2,7 +2,7 @@
 //! and raw-XY reporting, the mechanism behind MX-line reprogrammable controls.
 //!
 //! The full protocol wrapper lives in `openlogi-hidpp`; this module keeps the
-//! raw-CID accessor the capture and host-switch sessions drive: `getCount` /
+//! typed accessor the capture and host-switch sessions drive: `getCount` /
 //! `getCtrlIdInfo` (walk the control table and confirm a control can divert or
 //! report raw XY), `getCidReporting` (snapshot a control before arming it) and
 //! `setCidReporting` (turn diversion on or off, and hand the control back).
@@ -24,7 +24,10 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
     channel::HidppChannel,
     feature::{CreatableFeature, EmittingFeature as _, reprog_controls as hidpp_reprog},
-    protocol::v20::Hidpp20Error,
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
 };
 
 mod event;
@@ -92,80 +95,21 @@ pub const BACK_CIDS: [u16; 4] = [0x0053, 0x00BD, 0x00CE, 0x00DB];
 /// - `0x00CF` — Multiplatform Forward
 pub const FORWARD_CIDS: [u16; 2] = [0x0056, 0x00CF];
 
-/// One reprogrammable control, as returned by `getCtrlIdInfo`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CtrlIdInfo {
-    /// Control ID — stable across firmware (e.g. [`GESTURE_BUTTON_CID`]).
-    pub cid: u16,
-    /// Task ID — the control's default on-device action.
-    pub task_id: u16,
-    /// `KeyFlag` capability bitfield (response bytes 4 and 8 combined).
-    pub flags: u16,
-}
-
-impl CtrlIdInfo {
-    /// Typed view of the legacy raw [`Self::flags`] field.
-    #[must_use]
-    pub fn typed_flags(self) -> CidFlags {
-        CidFlags::from_bits_retain(self.flags)
-    }
-
-    /// Whether the control can be temporarily diverted to HID++ events.
-    #[must_use]
-    pub fn is_divertable(self) -> bool {
-        self.typed_flags().is_divertable()
-    }
-
-    /// Whether the control can report raw XY movement while held — required to
-    /// decode a swipe into a direction.
-    #[must_use]
-    pub fn supports_raw_xy(self) -> bool {
-        self.typed_flags().supports_raw_xy()
-    }
-
-    /// Whether the control can report raw XY movement whenever it is
-    /// diverted, not only while held — the bit that, left set, takes the
-    /// pointer with it.
-    #[must_use]
-    pub fn supports_force_raw_xy(self) -> bool {
-        self.typed_flags().supports_force_raw_xy()
-    }
-
-    /// Whether the control can report the main wheel's movement while held,
-    /// in place of scrolling — required for a wheel-hold button.
-    #[must_use]
-    pub fn supports_raw_wheel(self) -> bool {
-        self.typed_flags().supports_raw_wheel()
-    }
-
-    /// Whether the control can report analytics key events.
-    #[must_use]
-    pub fn supports_analytics_events(self) -> bool {
-        self.typed_flags().supports_analytics_key_events()
-    }
-}
-
-impl From<CidInfo> for CtrlIdInfo {
-    fn from(info: CidInfo) -> Self {
-        Self {
-            cid: info.cid.into(),
-            task_id: info.task_id.0,
-            flags: info.flags.raw(),
-        }
-    }
-}
-
 /// `ReprogControlsV4` accessor bound to one device + resolved feature index.
 #[derive(Clone)]
 pub struct ReprogControlsV4 {
     inner: Arc<hidpp_reprog::ReprogControlsFeature>,
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl ReprogControlsV4 {
     /// Bind the feature to `(device_index, feature_index)` on `chan`.
     #[must_use]
-    pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         Self {
             inner: Arc::new(hidpp_reprog::ReprogControlsFeature::new(
                 chan,
@@ -178,7 +122,7 @@ impl ReprogControlsV4 {
 
     /// The feature index this accessor talks to.
     #[must_use]
-    pub fn feature_index(&self) -> u8 {
+    pub fn feature_index(&self) -> FeatureIndex {
         self.feature_index
     }
 
@@ -192,38 +136,18 @@ impl ReprogControlsV4 {
         self.inner.get_cid_info(index).await
     }
 
-    /// Compatibility projection of [`Self::get_cid_info`].
-    pub async fn get_ctrl_id_info(&self, index: u8) -> Result<CtrlIdInfo, Hidpp20Error> {
-        Ok(self.get_cid_info(index).await?.into())
-    }
-
     /// Current reporting/remapping state for `cid`.
-    pub async fn get_cid_reporting(&self, cid: u16) -> Result<CidReporting, Hidpp20Error> {
-        self.inner.get_cid_reporting(ControlId(cid)).await
+    pub async fn get_cid_reporting(&self, cid: ControlId) -> Result<CidReporting, Hidpp20Error> {
+        self.inner.get_cid_reporting(cid).await
     }
 
     /// Apply the full `setCidReporting` packet.
-    pub async fn set_cid_reporting_full(
+    pub async fn set_cid_reporting(
         &self,
-        cid: u16,
+        cid: ControlId,
         change: CidReportingChange,
     ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
-        self.inner.set_cid_reporting(ControlId(cid), change).await
-    }
-
-    /// Divert `cid`'s reports to software, with raw XY off and the remap
-    /// untouched.
-    pub async fn divert_cid(&self, cid: u16) -> Result<(), Hidpp20Error> {
-        self.set_cid_reporting_full(
-            cid,
-            hidpp_reprog::CidReportingChange {
-                diverted: Some(true),
-                raw_xy: Some(false),
-                ..Default::default()
-            },
-        )
-        .await?;
-        Ok(())
+        self.inner.set_cid_reporting(cid, change).await
     }
 
     /// The reporting changes that other clients make on this feature. Another

@@ -2,6 +2,8 @@
 
 use std::{any::Any, sync::Arc};
 
+use num_enum::{IntoPrimitive, TryFromPrimitive};
+
 use crate::{
     channel::{
         AbandonedReply, HidppChannel, HidppMessage, LONG_REPORT_LENGTH, MessageListenerGuard,
@@ -9,7 +11,10 @@ use crate::{
     },
     emitter::EventEmitter,
     nibble::U4,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 
 pub mod adc_measurement;
@@ -67,6 +72,54 @@ pub mod unified_battery;
 pub mod vertical_scrolling;
 pub mod wireless_device_status;
 
+/// An 8-bit-per-channel RGB color shared by lighting features.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct Rgb {
+    /// Red channel.
+    pub red: u8,
+    /// Green channel.
+    pub green: u8,
+    /// Blue channel.
+    pub blue: u8,
+}
+
+/// Selects the LED bin parameter addressed by lighting features.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum LedBinIndex {
+    /// Bin value: brightness.
+    BinValueBrightness = 0,
+    /// Bin value: color.
+    BinValueColor = 1,
+    /// Calibration factors.
+    CalibrationFactors = 2,
+    /// Brightness.
+    Brightness = 3,
+    /// Colorimetric X.
+    ColorimetricX = 4,
+    /// Colorimetric Y.
+    ColorimetricY = 5,
+}
+
+/// The position of a touch surface's coordinate origin, viewed from above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum Origin {
+    /// Lower-left corner.
+    LowerLeft = 1,
+    /// Lower-right corner.
+    LowerRight = 2,
+    /// Upper-left corner.
+    UpperLeft = 3,
+    /// Upper-right corner.
+    UpperRight = 4,
+}
+
 /// Represents a concrete implementation of a HID++2.0 device feature.
 pub trait Feature: Any + Send + Sync {}
 
@@ -79,7 +132,8 @@ pub trait CreatableFeature: Feature {
     const STARTING_VERSION: u8;
 
     /// Creates a new instance of the feature implementation.
-    fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self;
+    fn new(chan: Arc<HidppChannel>, device_index: DeviceIndex, feature_index: FeatureIndex)
+    -> Self;
 }
 
 /// Represents a [`Feature`] that emits events of type `T`.
@@ -132,7 +186,11 @@ pub(crate) struct EventSource<E: DecodeEvent> {
 }
 
 impl<E: DecodeEvent> EventSource<E> {
-    pub(crate) fn attach(chan: &Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub(crate) fn attach(
+        chan: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         let emitter = Arc::new(EventEmitter::new());
         // Read once. Only `set_sw_id_policy` changes the policy, and it needs
         // `&mut HidppChannel`: a feature that decodes foreign responses keeps
@@ -171,13 +229,17 @@ impl<E: DecodeEvent> EventSource<E> {
 pub(crate) struct FeatureEndpoint {
     chan: Arc<HidppChannel>,
 
-    device_index: u8,
+    device_index: DeviceIndex,
 
-    feature_index: u8,
+    feature_index: FeatureIndex,
 }
 
 impl FeatureEndpoint {
-    pub(crate) fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub(crate) fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         Self {
             chan,
             device_index,
@@ -185,20 +247,14 @@ impl FeatureEndpoint {
         }
     }
 
-    /// `function` is a HID++2.0 function id, which is 4-bit; only the low nibble
-    /// is sent. The assert keeps a stray out-of-range id from silently routing
-    /// to a different function in debug builds.
-    fn header(&self, function: u8) -> v20::MessageHeader {
-        debug_assert!(
-            function < 16,
-            "HID++2.0 function id {function} exceeds 4 bits"
-        );
-        v20::MessageHeader {
+    fn header(&self, function: u8) -> Result<v20::MessageHeader, Hidpp20Error> {
+        Ok(v20::MessageHeader {
             device_index: self.device_index,
             feature_index: self.feature_index,
-            function_id: U4::from_lo(function),
+            function_id: U4::new(function)
+                .ok_or(Hidpp20Error::Feature(v20::ErrorType::InvalidFunctionId))?,
             software_id: self.chan.get_sw_id(),
-        }
+        })
     }
 
     pub(crate) async fn call(
@@ -210,6 +266,20 @@ impl FeatureEndpoint {
             .await
     }
 
+    pub(crate) async fn call_with_completion(
+        &self,
+        function: u8,
+        args: [u8; 3],
+        completion: crate::protocol::WriteCompletion,
+    ) -> Result<v20::Message, Hidpp20Error> {
+        match completion {
+            crate::protocol::WriteCompletion::Bounded => self.call(function, args).await,
+            crate::protocol::WriteCompletion::Drain => {
+                self.call_write_through(function, args).await
+            }
+        }
+    }
+
     /// Short-report call that drains its native write before the response
     /// deadline. The owner must drive it to completion after cancellation.
     /// Unlike RGB ownership commands, it does not require a payload echo.
@@ -219,7 +289,7 @@ impl FeatureEndpoint {
         args: [u8; 3],
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(v20::Message::Short(self.header(function), args), |_| true)
+            .send_v20_write_through(v20::Message::Short(self.header(function)?, args), |_| true)
             .await
     }
 
@@ -232,7 +302,7 @@ impl FeatureEndpoint {
         abandoned: AbandonedReply,
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_with(v20::Message::Short(self.header(function), args), abandoned)
+            .send_v20_with(v20::Message::Short(self.header(function)?, args), abandoned)
             .await
     }
 
@@ -242,7 +312,7 @@ impl FeatureEndpoint {
         args: [u8; 16],
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20(v20::Message::Long(self.header(function), args))
+            .send_v20(v20::Message::Long(self.header(function)?, args))
             .await
     }
 
@@ -258,7 +328,7 @@ impl FeatureEndpoint {
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
             .send_v20_write_through(
-                v20::Message::Short(self.header(function), args),
+                v20::Message::Short(self.header(function)?, args),
                 move |response| response.extend_payload()[..3] == args,
             )
             .await
@@ -272,7 +342,7 @@ impl FeatureEndpoint {
         args: [u8; 16],
     ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(v20::Message::Long(self.header(function), args), |_| true)
+            .send_v20_write_through(v20::Message::Long(self.header(function)?, args), |_| true)
             .await
     }
 
@@ -280,7 +350,7 @@ impl FeatureEndpoint {
     /// the device) prevents a response from ever arriving.
     pub(crate) async fn notify(&self, function: u8, args: [u8; 3]) -> Result<(), Hidpp20Error> {
         self.chan
-            .send_and_forget(v20::Message::Short(self.header(function), args).into())
+            .send_and_forget(v20::Message::Short(self.header(function)?, args).into())
             .await?;
         Ok(())
     }
@@ -304,8 +374,8 @@ pub(crate) enum InboundReport {
 pub(crate) fn inbound_report(
     raw: HidppMessage,
     matched: bool,
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
     own: RequestSwIds,
 ) -> Option<InboundReport> {
     if matched {
@@ -384,7 +454,10 @@ mod tests {
     use crate::{
         channel::{HidppMessage, RequestSwIds, SwIdPolicy},
         nibble::U4,
-        protocol::v20::{Message, MessageHeader},
+        protocol::{
+            DeviceIndex,
+            v20::{FeatureIndex, Message, MessageHeader},
+        },
     };
 
     /// The default policy's set: id `1` only.
@@ -402,8 +475,8 @@ mod tests {
 
     fn header(device_index: u8, feature_index: u8, function: u8, software: u8) -> MessageHeader {
         MessageHeader {
-            device_index,
-            feature_index,
+            device_index: DeviceIndex::new(device_index),
+            feature_index: FeatureIndex::new(feature_index),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(software),
         }
@@ -422,9 +495,13 @@ mod tests {
 
     #[test]
     fn accepts_matching_broadcast_and_returns_sub_id() {
-        let Some(InboundReport::Broadcast(msg)) =
-            inbound_report(report(2, 5, 1, 0), false, 2, 5, own())
-        else {
+        let Some(InboundReport::Broadcast(msg)) = inbound_report(
+            report(2, 5, 1, 0),
+            false,
+            DeviceIndex::new(2),
+            FeatureIndex::new(5),
+            own(),
+        ) else {
             panic!("broadcast should pass");
         };
         assert_eq!(msg.header().function_id.to_lo(), 1);
@@ -435,15 +512,51 @@ mod tests {
     fn rejects_request_matched_report() {
         // A report already matched to an outgoing request is a response, not an
         // event, whatever software id it carries.
-        assert!(inbound_report(report(2, 5, 0, 0), true, 2, 5, own()).is_none());
-        assert!(inbound_report(report(2, 5, 3, 9), true, 2, 5, own()).is_none());
+        assert!(
+            inbound_report(
+                report(2, 5, 0, 0),
+                true,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            )
+            .is_none()
+        );
+        assert!(
+            inbound_report(
+                report(2, 5, 3, 9),
+                true,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn rejects_other_device_or_feature() {
         for software in [0, 9] {
-            assert!(inbound_report(report(9, 5, 3, software), false, 2, 5, own()).is_none());
-            assert!(inbound_report(report(2, 9, 3, software), false, 2, 5, own()).is_none());
+            assert!(
+                inbound_report(
+                    report(9, 5, 3, software),
+                    false,
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(5),
+                    own()
+                )
+                .is_none()
+            );
+            assert!(
+                inbound_report(
+                    report(2, 9, 3, software),
+                    false,
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(5),
+                    own()
+                )
+                .is_none()
+            );
         }
     }
 
@@ -453,7 +566,13 @@ mod tests {
         // function id is a valid event sub-id the caller dispatches on and
         // must still pass as a broadcast.
         assert!(matches!(
-            inbound_report(report(2, 5, 7, 0), false, 2, 5, own()),
+            inbound_report(
+                report(2, 5, 7, 0),
+                false,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            ),
             Some(InboundReport::Broadcast(..))
         ));
     }
@@ -462,14 +581,29 @@ mod tests {
     fn drops_an_unmatched_response_this_channel_may_have_asked_for() {
         // A late or abandoned reply to this channel's own request matches
         // nothing, but it reports no change made by anyone else.
-        assert!(inbound_report(report(2, 5, 3, 1), false, 2, 5, own()).is_none());
+        assert!(
+            inbound_report(
+                report(2, 5, 3, 1),
+                false,
+                DeviceIndex::new(2),
+                FeatureIndex::new(5),
+                own()
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn keeps_another_clients_response_whole() {
         for software in [2, 9, 15] {
             assert_eq!(
-                inbound_report(report(2, 5, 3, software), false, 2, 5, own()),
+                inbound_report(
+                    report(2, 5, 3, software),
+                    false,
+                    DeviceIndex::new(2),
+                    FeatureIndex::new(5),
+                    own()
+                ),
                 Some(InboundReport::ForeignResponse(message(2, 5, 3, software))),
                 "software id {software}"
             );

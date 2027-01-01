@@ -8,17 +8,17 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::{MomentumParams, VerticalScrollSensitivity};
+use openlogi_core::config::{ConfigKey, MomentumParams, VerticalScrollSensitivity};
 use openlogi_core::scroll::ScrollDelta;
 use tracing::warn;
 
 use super::{HidppWheel, ScrollEngine, ScrollFrame, ScrollSource, WheelDelta};
-use crate::runtime::{HidppSessionId, receive_command};
+use crate::runtime::{
+    CaptureEpoch, HidppSessionId, SHUTDOWN_TIMEOUT, ShutdownRequest, receive_command, stop_worker,
+};
 
 /// OS-hook callbacks must fail open rather than wait for the worker.
 const INPUT_QUEUE_CAPACITY: usize = 128;
-/// Bounds graceful process shutdown if platform injection stops returning.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const SMOOTH_SCROLL_FLAG: u8 = 0x80;
 const SENSITIVITY_MASK: u8 = !SMOOTH_SCROLL_FLAG;
 
@@ -167,10 +167,6 @@ enum ScrollCommand {
     Wake,
 }
 
-struct ShutdownRequest {
-    done: mpsc::SyncSender<()>,
-}
-
 /// Lossless fallback for overflow cancellation and graceful shutdown.
 enum ScrollControl {
     CancelOverflowSession {
@@ -180,15 +176,26 @@ enum ScrollControl {
     Shutdown(ShutdownRequest),
 }
 
-/// Highest overflow-cancelled HID++ session epoch per device in this worker
-/// generation. A successor may emit while late input from its predecessor
-/// remains rejected, and repeated session restarts replace one watermark.
-struct OverflowCancellations {
+/// Which queued input was cancelled after it was accepted.
+///
+/// The generation moves when hook motion is cancelled, and only hook input is
+/// bound to it: the OS interrupting the hook says nothing about a wheel that
+/// reports over HID++.
+struct Cancellations {
     generation: u64,
-    sessions: HashMap<String, u64>,
+    /// The latest overflow-cancelled `(epoch, generation)` per device. A
+    /// successor may emit while late input from its predecessor remains
+    /// rejected, and repeated session restarts replace one watermark.
+    sessions: HashMap<ConfigKey, CancelledThrough>,
 }
 
-impl OverflowCancellations {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CancelledThrough {
+    epoch: CaptureEpoch,
+    generation: u64,
+}
+
+impl Cancellations {
     fn new(generation: u64) -> Self {
         Self {
             generation,
@@ -196,15 +203,15 @@ impl OverflowCancellations {
         }
     }
 
-    fn cancel(&mut self, session: &HidppSessionId, generation: u64) -> bool {
-        if generation != self.generation {
-            return false;
-        }
+    fn cancel(&mut self, session: &HidppSessionId, generation: u64) {
+        let cancelled = CancelledThrough {
+            epoch: session.epoch(),
+            generation,
+        };
         self.sessions
             .entry(session.device_key().to_owned())
-            .and_modify(|epoch| *epoch = (*epoch).max(session.epoch()))
-            .or_insert_with(|| session.epoch());
-        true
+            .and_modify(|latest| *latest = (*latest).max(cancelled))
+            .or_insert(cancelled);
     }
 
     fn advance_to(&mut self, generation: u64) -> bool {
@@ -212,19 +219,23 @@ impl OverflowCancellations {
             return false;
         }
         self.generation = generation;
-        self.sessions.clear();
         true
     }
 
     fn accepts(&self, input: &ScrollInput) -> bool {
-        input.generation == self.generation
-            && match &input.source {
-                ScrollSource::OsHook(_) => true,
-                ScrollSource::Hidpp(session, _) => self
-                    .sessions
+        match &input.source {
+            ScrollSource::OsHook(_) => input.generation == self.generation,
+            ScrollSource::Hidpp(session, _) => {
+                self.sessions
                     .get(session.device_key())
-                    .is_none_or(|cancelled_epoch| session.epoch() > *cancelled_epoch),
+                    .is_none_or(|cancelled| {
+                        CancelledThrough {
+                            epoch: session.epoch(),
+                            generation: input.generation,
+                        } > *cancelled
+                    })
             }
+        }
     }
 }
 
@@ -359,7 +370,8 @@ impl ScrollInputHandle {
 
     /// Invalidate every accepted OS-hook animation without blocking.
     pub fn cancel_hooks(&self) {
-        self.cancel_all();
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.wake();
     }
 
     pub(crate) fn cancel_hidpp_session(&self, session: &HidppSessionId) {
@@ -382,11 +394,6 @@ impl ScrollInputHandle {
                 }
             }
         }
-    }
-
-    fn cancel_all(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.wake();
     }
 
     fn wake(&self) {
@@ -458,31 +465,14 @@ impl ScrollRuntime {
     }
 
     fn shutdown_with_timeout(&mut self, timeout: Duration) -> bool {
-        let Some(worker) = self.worker.take() else {
-            return true;
-        };
         self.input.stop_accepting();
-        let (done, wait) = mpsc::sync_channel(0);
-        if self
-            .controls
-            .send(ScrollControl::Shutdown(ShutdownRequest { done }))
-            .is_err()
-        {
-            let _ = worker.join();
-            return false;
-        }
-        // Send the wake only after the shutdown request is visible. Otherwise
-        // an idle worker could consume it first and block again on `commands`.
-        self.input.wake();
-        if wait.recv_timeout(timeout).is_err() {
-            warn!("smooth-scroll worker did not shut down before the deadline");
-            return false;
-        }
-        if worker.join().is_err() {
-            warn!("smooth-scroll worker panicked during shutdown");
-            return false;
-        }
-        true
+        stop_worker(
+            &mut self.worker,
+            timeout,
+            "smooth-scroll",
+            |request| self.controls.send(ScrollControl::Shutdown(request)).is_ok(),
+            || self.input.wake(),
+        )
     }
 }
 
@@ -507,25 +497,16 @@ fn run_worker(
     let mut observed_smoothing = preferences.smooth_scroll_enabled();
     // An overflow-cancelled incarnation stays tombstoned so accepted input that
     // was already queued when control overtook the saturated queue is ignored.
-    let mut cancellations = OverflowCancellations::new(shared_generation.load(Ordering::Acquire));
+    let mut cancellations = Cancellations::new(shared_generation.load(Ordering::Acquire));
     loop {
         while let Ok(control) = controls.try_recv() {
             match control {
                 ScrollControl::CancelOverflowSession {
                     session,
-                    generation: cancelled_generation,
+                    generation,
                 } => {
-                    // A control from a generation this worker has not observed
-                    // yet is not stale: catch up first, or it is dropped and
-                    // the cancelled session's queued input is accepted below.
-                    if cancelled_generation > cancellations.generation
-                        && cancellations.advance_to(shared_generation.load(Ordering::Acquire))
-                    {
-                        engine.cancel_all(emit_smooth);
-                    }
-                    if cancellations.cancel(&session, cancelled_generation) {
-                        engine.cancel_session(&session, emit_smooth);
-                    }
+                    cancellations.cancel(&session, generation);
+                    engine.cancel_session(&session, emit_smooth);
                 }
                 ScrollControl::Shutdown(request) => {
                     engine.cancel_all(emit_smooth);
@@ -544,12 +525,9 @@ fn run_worker(
         let toggled = smoothing != observed_smoothing;
         observed_smoothing = smoothing;
         if cancellations.advance_to(shared_generation.load(Ordering::Acquire)) {
-            // Every accepted command from before the transition carries the
-            // old generation and is rejected below, so its source tombstone
-            // can no longer protect anything. A delayed old-generation control
-            // is also ignored above instead of recreating it.
-            engine.cancel_all(emit_smooth);
-        } else if toggled {
+            engine.cancel_hooks(emit_smooth);
+        }
+        if toggled {
             engine.cancel_all(emit_smooth);
         }
 
@@ -684,7 +662,7 @@ mod tests {
     #[test]
     fn hidpp_smoothing_does_not_apply_main_wheel_sensitivity() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)));
 
         let queued = queued_input(&receiver);
@@ -695,7 +673,7 @@ mod tests {
     #[test]
     fn hidpp_without_smoothing_phases_only_horizontal_ticks() {
         let (input, receiver, _controls) = standalone_input(3, preferences(false, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(2.0, 0.0)));
         assert!(
             !input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)),
@@ -715,7 +693,7 @@ mod tests {
     fn a_diverted_main_wheel_is_eased_and_scaled_whatever_the_app_setting() {
         for smoothing in [false, true] {
             let (input, receiver, _controls) = standalone_input(1, preferences(smoothing, 7));
-            let session = HidppSessionId::with_epoch("mouse-a", 7);
+            let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
             assert_eq!(
                 input.try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0), None),
                 Ok(())
@@ -737,7 +715,7 @@ mod tests {
     #[test]
     fn a_diverted_main_wheel_carries_its_devices_momentum_settings() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         let on = openlogi_core::config::MomentumScrolling {
             enabled: true,
             ..Default::default()
@@ -759,7 +737,7 @@ mod tests {
     #[test]
     fn a_diverted_main_wheel_hands_back_what_it_cannot_take() {
         let (input, receiver, _controls) = standalone_input(1, preferences(true, 7));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         let pixels = ScrollDelta::pixels(0.0, 1.0);
         assert_eq!(
             input.try_hidpp_wheel_scroll(&session, pixels, None),
@@ -802,7 +780,7 @@ mod tests {
         )
         .expect("spawn scroll worker");
         let input = runtime.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
 
@@ -836,7 +814,7 @@ mod tests {
             |_| {},
         )
         .expect("spawn scroll worker");
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(
             runtime
                 .input()
@@ -875,7 +853,7 @@ mod tests {
         )
         .expect("spawn scroll worker");
         let input = runtime.input();
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         assert_eq!(
             received
@@ -934,7 +912,7 @@ mod tests {
             .expect("worker reaches its idle receive before the setting changes");
         preferences.publish(!initial_smoothing, sensitivity(14));
         resume.send(()).expect("worker resumes its receive");
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
 
         let mut output = Vec::new();
@@ -985,7 +963,7 @@ mod tests {
         let preferences = preferences(initial_smoothing, 14);
         let (input, commands, controls) = standalone_input(1, Arc::clone(&preferences));
         let generation = Arc::clone(&input.generation);
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         preferences.publish(!initial_smoothing, sensitivity(14));
 
@@ -1053,8 +1031,10 @@ mod tests {
     #[test]
     fn stale_input_is_reclassified_as_if_submitted_now() {
         let at = Instant::now();
-        let hidpp =
-            ScrollSource::Hidpp(HidppSessionId::with_epoch("mouse-a", 1), HidppWheel::Thumb);
+        let hidpp = ScrollSource::Hidpp(
+            HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1),
+            HidppWheel::Thumb,
+        );
         let hook = ScrollSource::current_hook();
         let input = |source: &ScrollSource, x, y, output| ScrollInput {
             generation: 0,
@@ -1106,7 +1086,7 @@ mod tests {
         let preferences = preferences(true, 14);
         let (input, commands, controls) = standalone_input(2, Arc::clone(&preferences));
         let generation = Arc::clone(&input.generation);
-        let session = HidppSessionId::with_epoch("mouse-a", 1);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
         assert!(input.try_hook_scroll(ScrollDelta::wheel_ticks(0.0, 1.0)));
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 2.0)));
         preferences.publish(false, sensitivity(14));
@@ -1157,7 +1137,7 @@ mod tests {
     #[test]
     fn the_main_and_thumb_wheels_are_separate_sources_of_one_session() {
         let (input, commands, _controls) = standalone_input(2, preferences(true, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(1.0, 0.0)));
         input
             .try_hidpp_wheel_scroll(&session, ScrollDelta::wheel_ticks(0.0, 1.0), None)
@@ -1175,7 +1155,7 @@ mod tests {
     #[test]
     fn hidpp_cancellation_targets_its_session() {
         let (input, commands, _controls) = standalone_input(1, preferences(true, 14));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
         input.cancel_hidpp_session(&session);
 
         let ScrollCommand::CancelSession(cancelled) = commands.recv().expect("queued cancellation")
@@ -1190,8 +1170,8 @@ mod tests {
     fn cancellation_overtakes_a_full_queue_without_discarding_another_source() {
         let preferences = preferences(true, 14);
         let (input, commands, controls) = standalone_input(2, Arc::clone(&preferences));
-        let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
-        let survivor = HidppSessionId::with_epoch("mouse-b", 3);
+        let cancelled = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let survivor = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-b"), 3);
         assert!(input.try_hidpp_scroll(&cancelled, ScrollDelta::wheel_ticks(1.0, 0.0)));
         assert!(input.try_hidpp_scroll(&survivor, ScrollDelta::wheel_ticks(0.0, 1.0)));
 
@@ -1251,23 +1231,27 @@ mod tests {
     }
 
     #[test]
-    fn generation_transition_retires_overflow_tombstone_without_reviving_late_input() {
-        let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
-        let successor = HidppSessionId::with_epoch("mouse-a", 8);
-        let input = |session: &HidppSessionId, generation| ScrollInput {
+    fn a_generation_change_rejects_queued_hook_input_and_no_late_hidpp_input_revives() {
+        let cancelled = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let successor = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 8);
+        let other = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-b"), 3);
+        let queued = |source, generation| ScrollInput {
             generation,
-            source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
+            source,
             impulse: WheelDelta { x: 0.0, y: 1.0 },
             output: ScrollOutputMode::Direct,
         };
-        let mut cancellations = OverflowCancellations::new(0);
+        let input = |session: &HidppSessionId, generation| {
+            queued(
+                ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
+                generation,
+            )
+        };
+        let hook = |generation| queued(ScrollSource::current_hook(), generation);
+        let mut cancellations = Cancellations::new(0);
         cancellations.cancel(&cancelled, 0);
         assert!(!cancellations.accepts(&input(&cancelled, 0)));
         assert!(cancellations.accepts(&input(&successor, 0)));
-        assert!(
-            !cancellations.accepts(&input(&cancelled, 0)),
-            "a newer session must not resurrect late accepted input from its predecessor"
-        );
 
         cancellations.cancel(&successor, 0);
         assert_eq!(
@@ -1276,92 +1260,29 @@ mod tests {
             "new session epochs replace rather than accumulate tombstones"
         );
 
+        assert!(cancellations.accepts(&hook(0)));
         assert!(cancellations.advance_to(1));
-        assert!(cancellations.sessions.is_empty());
+        assert!(!cancellations.accepts(&hook(0)));
+        assert!(cancellations.accepts(&hook(1)));
+        assert!(
+            cancellations.accepts(&input(&other, 0)),
+            "cancelling hooks must not reject queued HID++ input"
+        );
         assert!(!cancellations.accepts(&input(&successor, 0)));
         assert!(cancellations.accepts(&input(&successor, 1)));
 
-        assert!(!cancellations.cancel(&successor, 0));
+        cancellations.cancel(&cancelled, 1);
         assert!(
-            cancellations.accepts(&input(&successor, 1)),
-            "a delayed old-generation control must not recreate its tombstone"
+            !cancellations.accepts(&input(&cancelled, 1))
+                && cancellations.accepts(&input(&successor, 1)),
+            "a late cancellation of the predecessor must not reach its successor"
         );
-    }
-
-    #[test]
-    fn stale_overflow_control_does_not_cancel_current_generation_motion() {
-        let preferences = preferences(true, 14);
-        let (commands, command_rx) = mpsc::sync_channel(2);
-        let (controls, control_rx) = mpsc::channel();
-        let generation = Arc::new(AtomicU64::new(1));
-        let session = HidppSessionId::with_epoch("mouse-a", 7);
-        let (emitted, frames) = mpsc::channel();
-        let worker_generation = Arc::clone(&generation);
-        let worker = thread::spawn(move || {
-            run_worker(
-                |deadline| receive_command(&command_rx, deadline),
-                &control_rx,
-                &worker_generation,
-                &preferences,
-                &mut |frame| emitted.send(frame).expect("frame receiver remains open"),
-                &mut |_| {},
-            );
-        });
-
-        commands
-            .send(ScrollCommand::Input(ScrollInput {
-                generation: 1,
-                source: ScrollSource::Hidpp(session.clone(), HidppWheel::Thumb),
-                impulse: WheelDelta { x: 0.0, y: 1.0 },
-                output: ScrollOutputMode::Smooth { at: Instant::now() },
-            }))
-            .expect("worker command channel remains open");
-        assert_eq!(
-            frames
-                .recv_timeout(Duration::from_secs(1))
-                .expect("current-generation motion begins")
-                .phase,
-            openlogi_inject::SmoothScrollPhase::Began
-        );
-
-        controls
-            .send(ScrollControl::CancelOverflowSession {
-                session,
-                generation: 0,
-            })
-            .expect("worker control channel remains open");
-        commands
-            .send(ScrollCommand::Wake)
-            .expect("wake reaches the worker");
-
-        let terminal = loop {
-            let phase = frames
-                .recv_timeout(Duration::from_secs(1))
-                .expect("current-generation motion reaches a terminal phase")
-                .phase;
-            if matches!(
-                phase,
-                openlogi_inject::SmoothScrollPhase::Ended
-                    | openlogi_inject::SmoothScrollPhase::Cancelled
-            ) {
-                break phase;
-            }
-        };
-        assert_eq!(
-            terminal,
-            openlogi_inject::SmoothScrollPhase::Ended,
-            "a stale control must not cancel current-generation engine state"
-        );
-
-        drop(commands);
-        drop(controls);
-        worker.join().expect("worker exits cleanly");
     }
 
     #[test]
     fn overflow_control_from_an_unobserved_generation_still_cancels_its_session() {
-        let cancelled = HidppSessionId::with_epoch("mouse-a", 7);
-        let survivor = HidppSessionId::with_epoch("mouse-b", 3);
+        let cancelled = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7);
+        let survivor = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-b"), 3);
         let direct = |session: &HidppSessionId, generation, y| {
             Ok(ScrollCommand::Input(ScrollInput {
                 generation,
@@ -1489,6 +1410,42 @@ mod tests {
             }
             assert_eq!(phase, openlogi_inject::SmoothScrollPhase::Changed);
         }
+        runtime.shutdown();
+    }
+
+    /// macOS disables the event tap whenever a callback runs late, while a
+    /// diverted wheel keeps reporting over HID++.
+    #[test]
+    fn cancelling_hooks_lets_a_hidpp_scroll_finish() {
+        let (frames, received) = mpsc::channel();
+        let mut runtime = ScrollRuntime::spawn_with(
+            preferences(true, 14),
+            move |frame| {
+                frames
+                    .send(frame)
+                    .expect("test frame receiver remains open");
+            },
+            |_| {},
+        )
+        .expect("spawn scroll worker");
+        let input = runtime.input();
+        let session = HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 1);
+        assert!(input.try_hidpp_scroll(&session, ScrollDelta::wheel_ticks(0.0, 10.0)));
+
+        let mut moved = 0.0;
+        let last = loop {
+            let frame = received
+                .recv_timeout(Duration::from_secs(1))
+                .expect("the scroll reaches a terminal phase");
+            moved += frame.delta.y;
+            match frame.phase {
+                openlogi_inject::SmoothScrollPhase::Began => input.cancel_hooks(),
+                openlogi_inject::SmoothScrollPhase::Changed => {}
+                terminal => break terminal,
+            }
+        };
+        assert_eq!(last, openlogi_inject::SmoothScrollPhase::Ended);
+        assert!((moved - 10.0).abs() < 1.0e-9, "moved {moved} of 10 ticks");
         runtime.shutdown();
     }
 }

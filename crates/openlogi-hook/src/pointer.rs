@@ -102,7 +102,7 @@ pub enum PointerTarget {
     /// A window identified by both its owner and native window-server handle.
     Window {
         /// Native process identifier.
-        process_id: i32,
+        process_id: openlogi_core::app::ProcessId,
         /// CGWindowID, HWND, or X11 client-window XID. Not durable across restarts.
         window_id: u64,
     },

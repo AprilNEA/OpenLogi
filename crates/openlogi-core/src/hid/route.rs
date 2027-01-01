@@ -19,15 +19,15 @@
 
 use std::fmt;
 
-pub use openlogi_device_registry::LOGITECH_VENDOR_ID;
 pub use openlogi_device_registry::keypad::KeypadDescriptor;
 use openlogi_device_registry::keypad::find_keypad;
 pub use openlogi_device_registry::receiver::{
     RECEIVERS, ReceiverBrand, ReceiverDescriptor, ReceiverProtocol, find_receiver,
 };
+pub use openlogi_device_registry::{LOGITECH_VENDOR_ID, UsbId};
 use serde::{Deserialize, Serialize};
 
-use crate::device::{DeviceInventory, RawDeviceAddress};
+use crate::device::{DeviceInventory, PairedDevice, RawDeviceAddress, ReceiverUid};
 
 /// HID++ self-index that addresses a directly-attached device's own features.
 pub const DIRECT_DEVICE_INDEX: u8 = 0xff;
@@ -40,14 +40,14 @@ pub enum DeviceRoute {
     /// Paired to a Logi Bolt receiver. `slot` is the pairing slot (1..=6).
     Bolt {
         /// Receiver unique ID used to select the physical Bolt receiver.
-        receiver_uid: String,
+        receiver_uid: ReceiverUid,
         /// Pairing slot of the target device on that receiver.
         slot: u8,
     },
     /// Paired to a Logi Unifying receiver, which speaks HID++ 1.0.
     Unifying {
         /// Receiver unique ID used to select the physical Unifying receiver.
-        receiver_uid: String,
+        receiver_uid: ReceiverUid,
         /// Pairing slot of the target device on that receiver.
         slot: u8,
     },
@@ -81,21 +81,21 @@ pub enum DeviceRoute {
 /// addressed with [`DeviceRoute::Unifying`] too.
 #[must_use]
 pub fn speaks_unifying_protocol(product_id: u16) -> bool {
-    find_receiver(LOGITECH_VENDOR_ID, product_id)
+    find_receiver(UsbId::logitech(product_id))
         .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Unifying)
 }
 
 /// Whether `product_id` is a known Logitech receiver dongle of any family.
 #[must_use]
 pub fn is_receiver_pid(product_id: u16) -> bool {
-    find_receiver(LOGITECH_VENDOR_ID, product_id).is_some()
+    find_receiver(UsbId::logitech(product_id)).is_some()
 }
 
 /// Lightspeed receivers share the Unifying protocol path but are surfaced under
 /// their own name.
 #[must_use]
 pub fn receiver_display_name(product_id: u16) -> &'static str {
-    match find_receiver(LOGITECH_VENDOR_ID, product_id).map(|receiver| receiver.brand) {
+    match find_receiver(UsbId::logitech(product_id)).map(|receiver| receiver.brand) {
         Some(ReceiverBrand::Bolt) => "Logi Bolt Receiver",
         Some(ReceiverBrand::Nano) => "Nano Receiver",
         Some(ReceiverBrand::Lightspeed) => "Lightspeed Receiver",
@@ -117,6 +117,17 @@ impl From<&RawDeviceAddress> for DeviceRoute {
 }
 
 impl DeviceRoute {
+    /// Find the paired device addressed by this route in an inventory snapshot.
+    #[must_use]
+    pub fn find_in<'a>(&self, inventories: &'a [DeviceInventory]) -> Option<&'a PairedDevice> {
+        inventories.iter().find_map(|inventory| {
+            inventory
+                .paired
+                .iter()
+                .find(|device| Self::for_slot(inventory, device.slot).as_ref() == Some(self))
+        })
+    }
+
     /// Direct routes cannot prove identity because they carry only VID/PID.
     #[must_use]
     pub fn shares_transport(&self, other: &Self) -> bool {
@@ -138,7 +149,7 @@ impl DeviceRoute {
                     receiver_uid: right,
                     ..
                 },
-            ) => left.eq_ignore_ascii_case(right),
+            ) => left.same_receiver(right),
             _ => false,
         }
     }
@@ -164,7 +175,10 @@ impl DeviceRoute {
         else {
             return None;
         };
-        find_keypad(*vendor_id, *product_id)
+        find_keypad(UsbId {
+            vendor: *vendor_id,
+            product: *product_id,
+        })
     }
 
     /// Any receiver that does not speak the Unifying protocol — including future
@@ -182,7 +196,7 @@ impl DeviceRoute {
                 })
             }
             Some(uid) => {
-                if find_receiver(LOGITECH_VENDOR_ID, inv.receiver.product_id)
+                if find_receiver(UsbId::logitech(inv.receiver.product_id))
                     .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Bolt)
                 {
                     tracing::debug!(
@@ -244,7 +258,7 @@ mod tests {
                 name: "test".into(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: unique_id.map(str::to_string),
+                unique_id: unique_id.map(Into::into),
             },
             paired: vec![],
         }
@@ -253,15 +267,15 @@ mod tests {
     #[test]
     fn for_slot_follows_a_known_receivers_protocol() {
         for receiver in RECEIVERS {
-            let route = DeviceRoute::for_slot(&inv(receiver.product_id, Some("A1B2")), 2);
+            let route = DeviceRoute::for_slot(&inv(receiver.usb.product, Some("A1B2")), 2);
             match receiver.protocol {
                 ReceiverProtocol::Bolt => assert_matches!(
                     route,
-                    Some(DeviceRoute::Bolt { ref receiver_uid, slot: 2 }) if receiver_uid == "A1B2"
+                    Some(DeviceRoute::Bolt { ref receiver_uid, slot: 2 }) if receiver_uid.as_str() == "A1B2"
                 ),
                 ReceiverProtocol::Unifying => assert_matches!(
                     route,
-                    Some(DeviceRoute::Unifying { ref receiver_uid, slot: 2 }) if receiver_uid == "A1B2"
+                    Some(DeviceRoute::Unifying { ref receiver_uid, slot: 2 }) if receiver_uid.as_str() == "A1B2"
                 ),
             }
         }
@@ -289,7 +303,7 @@ mod tests {
         let route = DeviceRoute::for_slot(&inv(0xc5ff, Some("UID")), 1);
         assert_matches!(
             route,
-            Some(DeviceRoute::Bolt { ref receiver_uid, slot: 1 }) if receiver_uid == "UID"
+            Some(DeviceRoute::Bolt { ref receiver_uid, slot: 1 }) if receiver_uid.as_str() == "UID"
         );
     }
 

@@ -6,6 +6,7 @@
 
 mod foreground;
 mod grant;
+mod hid_watch;
 pub(crate) mod pointer;
 pub(crate) mod probe;
 mod secure_input;
@@ -30,6 +31,7 @@ use core_graphics::event::{
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::NSWorkspace;
 use objc2_application_services::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions};
+use objc2_core_graphics::{CGError, CGEventTapInformation, CGGetEventTapList};
 use tracing::{debug, error, warn};
 
 use crate::{
@@ -158,6 +160,13 @@ impl HookBackend for Backend {
         }
     }
 
+    /// The tap thread exits on its own when it gives the tap up — the grant
+    /// was revoked, or the OS kept disabling the tap — and the tap goes with
+    /// it, so a finished thread is a hook that no longer captures anything.
+    fn is_running(inner: &HookInner) -> bool {
+        !inner.thread.is_finished()
+    }
+
     /// `AXIsProcessTrusted()` alone is not the answer: it keeps returning `true`
     /// after the user *deletes* the app's row from System Settings → Privacy &
     /// Security → Accessibility, so a hook that believes it would never learn it
@@ -196,7 +205,7 @@ impl HookBackend for Backend {
         // SAFETY: a null `tap_list` with `max == 0` is the documented count-probe
         // form; it only writes `count`.
         let err = unsafe { CGGetEventTapList(0, std::ptr::null_mut(), &raw mut count) };
-        if err != 0 || count == 0 {
+        if err != CGError::Success || count == 0 {
             return Vec::new();
         }
 
@@ -210,27 +219,32 @@ impl HookBackend for Backend {
         // in, so the C side cannot write past the allocation; the out-parameter
         // points at a live local it may only overwrite.
         let err = unsafe { CGGetEventTapList(count, taps.as_mut_ptr(), &raw mut count) };
-        if err != 0 {
+        if err != CGError::Success {
             return Vec::new();
         }
         // The second call may report fewer taps than the probe; never read past it.
         taps.truncate(count as usize);
 
         taps.into_iter()
-            .map(|t| EventTapInfo {
-                tap_id: t.event_tap_id,
-                location: match t.tap_point {
-                    0 => TapLocation::Hid,
-                    1 => TapLocation::Session,
-                    2 => TapLocation::AnnotatedSession,
-                    other => TapLocation::Other(other),
-                },
-                // kCGEventTapOptionDefault == 0 (active); kCGEventTapOptionListenOnly == 1.
-                active: t.options == 0,
-                enabled: t.enabled,
-                owner_pid: t.tapping_process,
-                owner_name: process_name(t.tapping_process),
-                target_pid: (t.process_being_tapped != 0).then_some(t.process_being_tapped),
+            .filter_map(|t| {
+                Some(EventTapInfo {
+                    tap_id: t.eventTapID,
+                    location: match t.tapPoint {
+                        objc2_core_graphics::CGEventTapLocation::HIDEventTap => TapLocation::Hid,
+                        objc2_core_graphics::CGEventTapLocation::SessionEventTap => {
+                            TapLocation::Session
+                        }
+                        objc2_core_graphics::CGEventTapLocation::AnnotatedSessionEventTap => {
+                            TapLocation::AnnotatedSession
+                        }
+                        other => TapLocation::Other(other.0),
+                    },
+                    active: t.options == objc2_core_graphics::CGEventTapOptions::Default,
+                    enabled: t.enabled,
+                    owner_pid: openlogi_core::app::ProcessId::try_from(t.tappingProcess).ok()?,
+                    owner_name: process_name(t.tappingProcess),
+                    target_pid: openlogi_core::app::ProcessId::try_from(t.processBeingTapped).ok(),
+                })
             })
             .collect()
     }
@@ -254,7 +268,7 @@ impl HookBackend for Backend {
     fn cursor_position() -> Option<CursorPosition> {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()?;
         let point = CGEvent::new(source).ok()?.location();
-        Some(CursorPosition {
+        Some(CursorPosition::Logical {
             x: point.x,
             y: point.y,
         })
@@ -282,10 +296,11 @@ fn hooked_event_types() -> Vec<CGEventType> {
     ]
 }
 
-/// Trackpad scrolling is excluded by contract — the setting reverses one mouse,
-/// not the system direction — and so is any source the hook would not remap
-/// buttons for, so a second vendor's mouse is left alone.
-fn wheel_scroll_to_invert(event: &HookEvent) -> bool {
+/// Only a source the published [`crate::ScrollInversion`] names is reversed,
+/// so the setting follows the mouse that scrolled. Trackpad scrolling is
+/// excluded by contract — the setting reverses one mouse, not the system
+/// direction — and so is any source the hook would not remap buttons for.
+fn wheel_scroll_to_invert(event: &HookEvent, native: &CGEvent) -> bool {
     matches!(
         event,
         HookEvent::Mouse(MouseEvent::Scroll {
@@ -295,9 +310,11 @@ fn wheel_scroll_to_invert(event: &HookEvent) -> bool {
             ..
         }) if delta.y() != 0.0
             && crate::source_is_remappable(device.as_ref())
+            && crate::inverts_scroll_from(device.as_ref())
             // A wheel the zoom gesture takes zooms the screen; reversing it
-            // here would reverse the zoom too, which Options+ never does.
-            && !openlogi_inject::zoom_gesture_engaged()
+            // here would reverse the zoom too, which Options+ never does. The
+            // event's own modifiers are the ones the zoom is judged by.
+            && !openlogi_inject::zoom_gesture_engaged_by(native.get_flags().bits())
     )
 }
 
@@ -345,7 +362,7 @@ fn run_tap_callback(
             return CallbackResult::Keep;
         };
         // Decided before the callback consumes the event.
-        let invert = crate::scroll_inversion() && wheel_scroll_to_invert(&hook_event);
+        let invert = wheel_scroll_to_invert(&hook_event, event);
         dispatch(cb, hook_event, invert, event)
     }));
     if let Ok(disposition) = result {
@@ -774,52 +791,15 @@ fn disable_tap(tap: &CGEventTap<'_>) {
     unsafe { CGEventTapEnable(tap.mach_port().as_concrete_TypeRef(), false) };
 }
 
-/// `#[repr(C)]` reproduces the header layout (including the padding before
-/// `events_of_interest` and `min_usec_latency`) so `CGGetEventTapList` writes
-/// into the right offsets.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct CGEventTapInformation {
-    event_tap_id: u32,
-    tap_point: u32,
-    options: u32,
-    events_of_interest: u64,
-    tapping_process: i32,
-    process_being_tapped: i32,
-    enabled: bool,
-    min_usec_latency: f32,
-    avg_usec_latency: f32,
-    max_usec_latency: f32,
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    // `core-graphics` doesn't bind the enumeration side (it ships the tap
-    // *create/enable* path only), so we declare it ourselves.
-    fn CGGetEventTapList(
-        max_number_of_taps: u32,
-        tap_list: *mut CGEventTapInformation,
-        event_tap_count: *mut u32,
-    ) -> i32;
-}
-
-#[link(name = "System", kind = "dylib")]
-unsafe extern "C" {
-    // libproc; returns the byte length written, or <= 0 on failure (e.g. the
-    // process exited, or it's out of the caller's permission scope).
-    fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
-}
-
 fn process_name(pid: i32) -> Option<String> {
-    // PROC_PIDPATHINFO_MAXSIZE is 4 * MAXPATHLEN (4 * 1024).
-    const BUF_LEN: u32 = 4096;
+    const BUF_LEN: u32 = libc::PROC_PIDPATHINFO_MAXSIZE.cast_unsigned();
     if pid <= 0 {
         return None;
     }
     let mut buf = vec![0u8; BUF_LEN as usize];
     // SAFETY: `buf` is a live, writable buffer of `BUF_LEN` bytes; the C side
     // writes at most that many and returns the length actually written.
-    let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), BUF_LEN) };
+    let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), BUF_LEN) };
     if len <= 0 {
         return None;
     }

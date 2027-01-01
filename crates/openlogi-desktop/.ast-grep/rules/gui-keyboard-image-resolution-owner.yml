@@ -1,0 +1,15 @@
+id: gui-keyboard-image-resolution-owner
+language: rust
+severity: error
+message: AssetResolver validates image paths before publishing ResolvedAsset; image_or_fallback must not probe the filesystem during rendering.
+files:
+  - crates/openlogi-desktop/src/features/keyboard/function_row.rs
+rule:
+  all:
+    - pattern: $PATH.exists()
+    - inside:
+        kind: function_item
+        stopBy: end
+        has:
+          field: name
+          regex: '^image_or_fallback$'

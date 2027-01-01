@@ -5,7 +5,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{App, Bounds, DevicePixels, DisplayId, Pixels, Point, Size, Window, point, size};
-use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tracing::{debug, warn};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -19,8 +19,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_EX_NOACTIVATE,
-    WS_POPUP, WS_THICKFRAME,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos, WS_CAPTION,
+    WS_EX_NOACTIVATE, WS_POPUP, WS_THICKFRAME,
 };
 
 use super::{NoticePlacement, RingPlacement};
@@ -133,18 +133,9 @@ fn device_bounds(rect: RECT) -> Bounds<DevicePixels> {
     )
 }
 
-#[expect(
-    unsafe_code,
-    reason = "borrow the live GPUI HWND on its owning UI thread"
-)]
-fn place(
-    window: &mut Window,
-    display_id: DisplayId,
-    display: Bounds<DevicePixels>,
-    bounds: impl FnOnce(u32) -> Bounds<DevicePixels>,
-) -> Result<()> {
-    let RawWindowHandle::Win32(handle) = window
-        .window_handle()
+fn configure_window(window: &Window) -> Result<HWND> {
+    // GPUI's inherent `Window::window_handle` returns its own handle type.
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window)
         .map_err(|error| anyhow::anyhow!("get overlay HWND: {error}"))?
         .as_raw()
     else {
@@ -160,6 +151,30 @@ fn place(
     if let Err(error) = make_nonactivating(hwnd) {
         warn!(%error, "could not keep the overlay window from taking the foreground");
     }
+    Ok(hwnd)
+}
+
+/// Apply the same native popup policy without changing the indicator's bounds.
+pub(crate) fn configure_indicator(window: &Window) -> Result<()> {
+    let hwnd = configure_window(window)?;
+    set_bounds(
+        hwnd,
+        Bounds::default(),
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    )
+}
+
+#[expect(
+    unsafe_code,
+    reason = "read DPI and monitor identity from the live GPUI HWND"
+)]
+fn place(
+    window: &mut Window,
+    display_id: DisplayId,
+    display: Bounds<DevicePixels>,
+    bounds: impl FnOnce(u32) -> Bounds<DevicePixels>,
+) -> Result<()> {
+    let hwnd = configure_window(window)?;
     // Pin the 1px bootstrap well inside the selected monitor (GPUI should
     // already have opened it there). If that crosses a DPI boundary,
     // SetWindowPos synchronously delivers WM_DPICHANGED; GPUI applies its

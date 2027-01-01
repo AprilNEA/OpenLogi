@@ -39,8 +39,6 @@
 //! `resourceClass` is the same string X11 reports as `WM_CLASS`, so per-app
 //! profile keys stay consistent across X11, XWayland and Plasma Wayland.
 
-use std::env;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -138,36 +136,10 @@ impl Shared {
     }
 
     fn set_publish(&self, publish: Option<PublishAppId>) {
-        self.register_observer(publish, || {});
-    }
-
-    /// `interleave` runs after the callback is installed and after a snapshot
-    /// is read, before that snapshot is announced. A push in the gap publishes
-    /// the new class itself. This function must not announce the snapshot it
-    /// read: the hub numbers publishes in call order, so a stale snapshot
-    /// announced afterwards would replace the newer class.
-    fn register_observer(&self, publish: Option<PublishAppId>, interleave: impl FnOnce()) {
-        {
-            let mut state = self.lock();
-            state.publish.clone_from(&publish);
-        }
-        let Some(publish) = publish else {
-            return;
-        };
-        let mut interleave = Some(interleave);
-        loop {
-            let snapshot = self.app_id();
-            if let Some(gap) = interleave.take() {
-                gap();
-            }
-            let current = self.app_id();
-            if current != snapshot {
-                continue;
-            }
-            publish(current.clone());
-            if self.app_id() == current {
-                return;
-            }
+        let mut state = self.lock();
+        state.publish = publish;
+        if let Some(publish) = &state.publish {
+            publish(state.focus.app_id());
         }
     }
 }
@@ -325,24 +297,6 @@ impl FrontmostSource for KWinScriptSource {
     }
 }
 
-/// Most specific first, so a per-user install shadows a system-wide one,
-/// matching KWin.
-fn data_dirs() -> Vec<PathBuf> {
-    let home = env::var_os("XDG_DATA_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-
-    let shared = env::var_os("XDG_DATA_DIRS")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| OsString::from("/usr/local/share:/usr/share"));
-
-    home.into_iter()
-        .chain(env::split_paths(&shared))
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .collect()
-}
-
 /// `exists` is injected so the search order can be tested without touching the
 /// filesystem.
 fn find_script(dirs: &[PathBuf], exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -438,52 +392,22 @@ impl Pace for LivePace {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FirstPush {
-    Heard,
-    Waiting,
-    TimedOut,
-}
-
-struct FirstPushWait {
-    deadline: Instant,
-}
-
-impl FirstPushWait {
-    fn start(now: Instant) -> Self {
-        Self {
-            deadline: now + FIRST_PUSH_TIMEOUT,
-        }
-    }
-
-    fn poll(&self, now: Instant, heard: bool) -> FirstPush {
-        if heard {
-            FirstPush::Heard
-        } else if now >= self.deadline {
-            FirstPush::TimedOut
-        } else {
-            FirstPush::Waiting
-        }
-    }
-}
-
 /// This is what keeps a broken or absent companion from capturing the backend
 /// slot: without proof that pushes arrive, the candidate must decline so that
 /// selection falls through to X11/XWayland.
 fn await_first_push(cached: &Cached, pace: &impl Pace) -> Result<(), ReloadError> {
-    let wait = FirstPushWait::start(pace.now());
-    loop {
-        let heard = cached.lock().focus != Focus::Silent;
-        match wait.poll(pace.now(), heard) {
-            FirstPush::Heard => return Ok(()),
-            FirstPush::TimedOut => return Err(ReloadError::Silent),
-            FirstPush::Waiting => pace.wait(FIRST_PUSH_POLL),
+    let deadline = pace.now() + FIRST_PUSH_TIMEOUT;
+    while cached.lock().focus == Focus::Silent {
+        if pace.now() >= deadline {
+            return Err(ReloadError::Silent);
         }
+        pace.wait(FIRST_PUSH_POLL);
     }
+    Ok(())
 }
 
 pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
-    let path = find_script(&data_dirs(), Path::exists).or_else(|| {
+    let path = find_script(&openlogi_core::paths::xdg_data_dirs(), Path::exists).or_else(|| {
         debug!("kwin-script: no companion script installed under any XDG data directory");
         None
     })?;
@@ -524,7 +448,6 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -616,51 +539,6 @@ mod tests {
             vec![Some("org.kde.konsole".to_owned()), None]
         );
         assert_eq!(frontmost(&cached), None);
-    }
-
-    /// The hub versions each publish in call order. The interleave is the gap
-    /// after the callback is installed and after Konsole is read, before that
-    /// snapshot is announced. The push publishes KCalc while the callback is
-    /// already live. Announcing the pre-gap snapshot afterwards would give
-    /// Konsole the higher version and leave it as the frontmost app. Running
-    /// the gap before the callback is installed would not publish KCalc at all.
-    #[test]
-    fn observer_start_vs_focus_push() {
-        let (_receiver, cached) = receiver();
-        cached.set_focus(Focus::Window("org.kde.konsole".to_owned()));
-        let seen: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&seen);
-        let published_during_gap = Arc::new(AtomicBool::new(false));
-        let gap_flag = Arc::clone(&published_during_gap);
-        let during = Arc::clone(&cached);
-        let gap_seen = Arc::clone(&seen);
-        cached.register_observer(
-            Some(Arc::new(move |app| sink.lock().unwrap().push(app))),
-            || {
-                Receiver {
-                    cached: Arc::clone(&during),
-                }
-                .set_focused_window_class("org.kde.kcalc");
-                gap_flag.store(
-                    gap_seen
-                        .lock()
-                        .unwrap()
-                        .last()
-                        .is_some_and(|app| app.as_deref() == Some("org.kde.kcalc")),
-                    Ordering::Relaxed,
-                );
-            },
-        );
-
-        assert!(
-            published_during_gap.load(Ordering::Relaxed),
-            "the focus push in the gap must publish through the installed callback"
-        );
-        assert_eq!(
-            seen.lock().unwrap().last().cloned(),
-            Some(Some("org.kde.kcalc".to_owned()))
-        );
-        assert_eq!(frontmost(&cached), Some("org.kde.kcalc".to_owned()));
     }
 
     /// Skipping `set_focus(Focus::Silent)` in [`recover_companion`] leaves
@@ -757,20 +635,14 @@ mod tests {
         assert!(matches!(error, ReloadError::Silent));
     }
 
-    /// The deadline is the first instant silence counts as failure. One
-    /// nanosecond earlier the wait is still open, and a push that has arrived
-    /// ends it.
     #[test]
     fn first_push_deadline() {
         let start = Instant::now();
-        let wait = FirstPushWait::start(start);
-        let just_before = wait
-            .deadline
-            .checked_sub(Duration::from_nanos(1))
-            .expect("the first-push deadline is at least 1ns");
-        assert_eq!(wait.poll(just_before, false), FirstPush::Waiting);
-        assert_eq!(wait.poll(wait.deadline, false), FirstPush::TimedOut);
-        assert_eq!(wait.poll(just_before, true), FirstPush::Heard);
+        let pace = ManualPace::new(start);
+        let (_, cached) = receiver();
+        let error = await_first_push(&cached, &pace).expect_err("silence must expire");
+        assert!(matches!(error, ReloadError::Silent));
+        assert_eq!(pace.now() - start, FIRST_PUSH_TIMEOUT);
     }
 
     /// Not finding the script is the signal that this is not a KWin session

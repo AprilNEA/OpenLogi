@@ -10,14 +10,14 @@ use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElem
 use gpui_kit::component::slider::Slider;
 use openlogi_core::hid::PointerSpeed;
 
-use crate::state::{AppState, DeviceKey, PointerSpeedLoad};
-use crate::ui::commit_slider::{CommitSlider, SliderRange};
+use crate::state::{AppState, ConfigKey, PointerSpeedLoad};
+use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::Palette;
 
 pub(super) struct PointerSpeedFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: PointerSpeedLoad,
     /// The saved one, else the reading.
     speed: Option<PointerSpeed>,
@@ -48,10 +48,7 @@ impl PointerSpeedFacts {
     }
 }
 
-pub(super) struct PointerSpeedSlider {
-    key: DeviceKey,
-    slider: CommitSlider<PointerSpeed>,
-}
+pub(super) type PointerSpeedSlider = DeviceSlider<PointerSpeed>;
 
 impl PointerSpeedSlider {
     pub(super) fn sync<V: 'static>(
@@ -60,30 +57,19 @@ impl PointerSpeedSlider {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let Some(speed) = facts.slider_speed() else {
-            *current = None;
-            return;
-        };
-        if let Some(existing) = current
-            .as_ref()
-            .filter(|existing| existing.key == facts.key)
-        {
-            existing.slider.sync(speed, window, cx);
-            return;
-        }
-        let slider = CommitSlider::new(
-            SliderRange::new(PointerSpeed::MIN, PointerSpeed::MAX),
-            speed,
+        Self::sync_for_device(
+            current,
+            facts.slider_speed().map(|speed| {
+                (
+                    &facts.key,
+                    SliderRange::new(PointerSpeed::MIN, PointerSpeed::MAX),
+                    speed,
+                )
+            }),
+            window,
             cx,
-            // `commit_pointer_speed` resolves the mouse when the thumb is
-            // released, so a device switch mid-drag writes the mouse now on
-            // screen.
             |_, speed, cx| AppState::apply(cx, |state| state.commit_pointer_speed(speed)),
         );
-        *current = Some(Self {
-            key: facts.key.clone(),
-            slider,
-        });
     }
 }
 

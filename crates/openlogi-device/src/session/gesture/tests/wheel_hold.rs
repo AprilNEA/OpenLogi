@@ -3,6 +3,7 @@
 
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
@@ -67,7 +68,7 @@ fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8
 
 fn wheel_hold_spec() -> CaptureSpec {
     CaptureSpec {
-        divert_wheel_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![captured(BACK, ButtonId::Back, CaptureRole::WheelHold)],
         ..CaptureSpec::default()
     }
 }
@@ -94,7 +95,9 @@ async fn arm_spec(
 ) {
     let (raw, handle) = wheel_hold_device(flags, hires, 0);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, spec, &mut armed)
         .await
@@ -112,8 +115,10 @@ async fn a_raw_wheel_control_arms_raw_wheel_and_reads_the_multiplier() {
             [(BACK, 0x23, 0x0c)],
             "hires {hires}"
         );
-        assert_eq!(armed.wheel_button_cids, [(BACK, ButtonId::Back)]);
-        assert!(armed.button_cids.is_empty());
+        assert_eq!(
+            armed.controls,
+            [captured(BACK, ButtonId::Back, CaptureRole::WheelHold)]
+        );
         assert_eq!(
             armed.hires_per_notch,
             if hires { NonZeroU8::new(8) } else { None }
@@ -125,8 +130,10 @@ async fn a_raw_wheel_control_arms_raw_wheel_and_reads_the_multiplier() {
 async fn a_control_without_raw_wheel_holds_as_a_plain_click() {
     let (armed, _channel, handle) = arm(DIVERTABLE, true).await;
     assert_eq!(reporting_writes(&handle), [(BACK, 0x23, 0x00)]);
-    assert_eq!(armed.button_cids, [(BACK, ButtonId::Back)]);
-    assert!(armed.wheel_button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        [captured(BACK, ButtonId::Back, CaptureRole::Press)]
+    );
     assert_eq!(armed.hires_per_notch, None);
     assert!(
         handle
@@ -141,7 +148,7 @@ async fn a_control_without_raw_wheel_holds_as_a_plain_click() {
 async fn a_non_divertable_control_is_left_alone() {
     let (armed, _channel, handle) = arm(0x0800, true).await;
     assert_eq!(reporting_writes(&handle), []);
-    assert!(armed.wheel_button_cids.is_empty() && armed.button_cids.is_empty());
+    assert!(armed.controls.is_empty());
 }
 
 /// Arming it again would overwrite its reporting and record a second restore
@@ -149,13 +156,18 @@ async fn a_non_divertable_control_is_left_alone() {
 #[tokio::test]
 async fn a_control_armed_for_its_click_is_not_armed_again_for_the_wheel() {
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![
+            captured(BACK, ButtonId::Back, CaptureRole::Press),
+            captured(BACK, ButtonId::Back, CaptureRole::WheelHold),
+        ],
         ..wheel_hold_spec()
     };
     let (armed, _channel, handle) = arm_spec(DIVERTABLE_RAW_WHEEL, true, &spec).await;
     assert_eq!(reporting_writes(&handle), [(BACK, 0x23, 0x00)]);
-    assert_eq!(armed.button_cids, [(BACK, ButtonId::Back)]);
-    assert!(armed.wheel_button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        [captured(BACK, ButtonId::Back, CaptureRole::Press)]
+    );
 }
 
 fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
@@ -163,8 +175,8 @@ fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
     payload[..payload_head.len()].copy_from_slice(payload_head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: REPROG,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(REPROG),
             function_id: U4::from_lo(event),
             software_id: U4::from_lo(0),
         },
@@ -177,7 +189,7 @@ async fn raw_wheel_while_back_is_held_reaches_the_dispatcher_in_order() {
     let (armed, _channel, _handle) = arm(DIVERTABLE_RAW_WHEEL, true).await;
     let capture = GestureCapture::new(armed);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&reprog_event(0, &BACK.to_be_bytes()));
     let [high, low] = (-16i16).to_be_bytes();
     // divertedRawWheel: high resolution (bit 4), one period, delta -16.
@@ -242,9 +254,11 @@ async fn arm_kernel_diverted_m650_back() -> (
 ) {
     let (raw, handle) = wheel_hold_device(DIVERTABLE, false, 0x01);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![captured(BACK, ButtonId::Back, CaptureRole::Press)],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
@@ -291,7 +305,7 @@ async fn teardown_keeps_the_kernels_m650_back_diversion() {
 async fn handoff_clears_the_m650_back_diversion_on_the_successor_route() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;
     let successor = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();

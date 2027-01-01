@@ -16,7 +16,7 @@ use openlogi_core::binding::ButtonId;
 use openlogi_hid::DeviceRoute;
 use openlogi_hook::EventDevice;
 
-use crate::runtime::HidppSessionId;
+use crate::runtime::{CaptureEpoch, HidppSessionId};
 
 /// The vendor and product ids a directly connected device reports both on its
 /// HID++ route and as an OS input source.
@@ -59,7 +59,7 @@ struct Diversion {
 /// Keyed by capture epoch. A session reports what arming wrote
 /// ([`CapturedInput::ButtonDiverted`](openlogi_hid::CapturedInput::ButtonDiverted)).
 #[derive(Debug, Default)]
-pub(crate) struct DivertedButtons(HashMap<u64, Diversion>);
+pub(crate) struct DivertedButtons(HashMap<CaptureEpoch, Diversion>);
 
 impl DivertedButtons {
     /// Only an OS-hook button can reach the hook at all, so any other diversion

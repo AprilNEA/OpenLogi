@@ -15,7 +15,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, h_flex};
-use openlogi_core::binding::{Action, ButtonId, default_binding};
+use openlogi_core::binding::{Action, ButtonId, HeldDrag, default_binding};
 
 use super::{ModelRect, MouseModelView, SIDE_GAP, set_control_hovered};
 
@@ -164,9 +164,7 @@ pub(super) fn label_control(
 
 pub(super) struct BindingLabel {
     pub(super) text: SharedString,
-    /// Every constructor currently supplies one; the `Option` is the seam for
-    /// icon-less bindings.
-    icon: Option<&'static str>,
+    icon: &'static str,
 }
 
 impl BindingLabel {
@@ -180,15 +178,13 @@ impl BindingLabel {
         h_flex()
             .items_center()
             .gap(rems(VALUE_GAP))
-            .when_some(self.icon, |row, path| {
-                row.child(
-                    svg()
-                        .path(path)
-                        .size(rems(VALUE_ICON))
-                        .flex_none()
-                        .text_color(color),
-                )
-            })
+            .child(
+                svg()
+                    .path(self.icon)
+                    .size(rems(VALUE_ICON))
+                    .flex_none()
+                    .text_color(color),
+            )
             .child(
                 // Shrink so a value too long for the card keeps the chevron
                 // inside it.
@@ -294,10 +290,65 @@ impl RenderOnce for LabelTrigger {
     }
 }
 
+fn drag_hold_label(drag: HeldDrag) -> BindingLabel {
+    BindingLabel {
+        text: drag_hold_text(drag),
+        icon: drag_hold_icon(drag),
+    }
+}
+
+/// Names what the drag does.
+pub(in crate::features::mouse) fn drag_hold_text(drag: HeldDrag) -> SharedString {
+    match drag {
+        HeldDrag::TwoFingerSwipe => tr!("actions.drag_swipe_pages"),
+        HeldDrag::ThreeFingerSwipe => tr!("actions.drag_swipe_spaces"),
+    }
+}
+
+/// The trackpad fingers a drag-hold swipe stands for, its choice's hint.
+pub(in crate::features::mouse) fn drag_hold_fingers(drag: HeldDrag) -> SharedString {
+    match drag {
+        HeldDrag::TwoFingerSwipe => tr!("actions.two_finger_swipe"),
+        HeldDrag::ThreeFingerSwipe => tr!("actions.three_finger_swipe"),
+    }
+}
+
+/// Scrolling for two fingers, the Spaces grid for three.
+pub(in crate::features::mouse) const fn drag_hold_icon(drag: HeldDrag) -> &'static str {
+    match drag {
+        HeldDrag::TwoFingerSwipe => "action-icons/scroll-text.svg",
+        HeldDrag::ThreeFingerSwipe => "action-icons/layout-grid.svg",
+    }
+}
+
+/// In an app profile a button the app overrides runs the app's action, so its
+/// global held mode is left out.
+pub(super) fn callout_held_modes<G>(
+    gesture_maps: &std::collections::BTreeMap<ButtonId, G>,
+    drag_holds: &std::collections::BTreeMap<ButtonId, HeldDrag>,
+    editing_app: bool,
+    overridden: Option<&std::collections::BTreeMap<ButtonId, Action>>,
+) -> (
+    Vec<ButtonId>,
+    std::collections::BTreeMap<ButtonId, HeldDrag>,
+) {
+    let shown = |button: &ButtonId| {
+        !editing_app || !overridden.is_some_and(|overrides| overrides.contains_key(button))
+    };
+    let gesture_buttons = gesture_maps.keys().copied().filter(shown).collect();
+    let drags = drag_holds
+        .iter()
+        .filter(|(button, _)| shown(button))
+        .map(|(button, drag)| (*button, *drag))
+        .collect();
+    (gesture_buttons, drags)
+}
+
 pub(super) fn binding_label_for_control(
     control: MouseControlId,
     bindings: &std::collections::BTreeMap<ButtonId, Action>,
     gesture_buttons: &[ButtonId],
+    drag_holds: &std::collections::BTreeMap<ButtonId, HeldDrag>,
 ) -> BindingLabel {
     if control
         .button()
@@ -305,8 +356,13 @@ pub(super) fn binding_label_for_control(
     {
         return BindingLabel {
             text: tr!("actions.five_directions"),
-            icon: Some(GESTURE_BUTTON_ICON),
+            icon: GESTURE_BUTTON_ICON,
         };
+    }
+    // A drag-hold button reads as its swipe, as a gesture button reads as
+    // its directions: the swipe is what holding it does.
+    if let Some(drag) = control.button().and_then(|button| drag_holds.get(&button)) {
+        return drag_hold_label(*drag);
     }
 
     match control {
@@ -317,7 +373,7 @@ pub(super) fn binding_label_for_control(
                 .unwrap_or_else(|| default_binding(button));
             BindingLabel {
                 text: localized_action_label(&action),
-                icon: Some(action_icon_path(&action)),
+                icon: action_icon_path(&action),
             }
         }
         MouseControlId::ThumbwheelRotation => {
@@ -332,12 +388,12 @@ pub(super) fn binding_label_for_control(
             if let Some(preset) = ThumbwheelPreset::recognize(&backward, &forward) {
                 BindingLabel {
                     text: tr!(preset.translation_key()),
-                    icon: Some(preset.icon()),
+                    icon: preset.icon(),
                 }
             } else {
                 BindingLabel {
                     text: custom_pair_label(&backward, &forward),
-                    icon: Some("action-icons/chevrons-right.svg"),
+                    icon: "action-icons/chevrons-right.svg",
                 }
             }
         }

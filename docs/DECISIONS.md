@@ -4,6 +4,19 @@ Durable "why we did it this way" records that are not obvious from the code.
 Add a dated entry when a non-obvious architectural or dependency decision is
 made or revisited.
 
+## 2026-12: The macOS injector posts its own events through one type
+
+Each helper that posted a key, click, or scroll used to create, tag, and post
+its `CGEvent` by hand, so a call site could miss the tag the hook skips our
+events by, or the autorelease pool (#2893). `SyntheticEvent` now does all of it.
+
+- **A press goes out only with its release.** Clicks and system hotkeys are
+  built as a pair. If macOS cannot create one of the two events, the whole
+  action is dropped: a lost click does less harm than a button or key that
+  stays down.
+- **Not covered: Space switches and media keys.** They need `objc2` types that
+  the `core-graphics` crate cannot express, and they already post inside a pool.
+
 ## 2026-12: The MSI restarts the agent it stopped
 
 On Windows a downloaded update used to install only through **Restart to

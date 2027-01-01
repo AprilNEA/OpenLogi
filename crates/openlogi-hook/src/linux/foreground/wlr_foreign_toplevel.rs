@@ -117,6 +117,7 @@ impl State {
             .values()
             .find(|toplevel| toplevel.activated)
             .and_then(|toplevel| toplevel.app_id.clone())
+            .filter(|app_id| !app_id.is_empty())
     }
 }
 
@@ -241,46 +242,11 @@ fn is_activated(states: &[u8]) -> bool {
     })
 }
 
-fn millis_until(deadline: Instant) -> i32 {
-    i32::try_from(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .min(i32::MAX as u128),
-    )
-    .unwrap_or(i32::MAX)
-}
-
 fn poll_fd(fd: libc::c_int, deadline: Instant) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN | libc::POLLERR,
-        revents: 0,
-    };
-    loop {
-        let timeout_ms = millis_until(deadline);
-        if timeout_ms == 0 {
-            return false;
-        }
-        // SAFETY: `pfd` is a live, correctly aligned single `pollfd` we own for
-        // the whole call and the length argument matches that one element;
-        // `poll` only writes `revents` back into it.
-        let r = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
-        if r > 0 {
-            return true;
-        }
-        if r == 0 {
-            return false;
-        }
-        // SAFETY: `__errno_location` always returns a valid, aligned pointer to
-        // this thread's own errno slot, live for the thread's lifetime, and it
-        // is read here on the same thread that made the failing `poll` call.
-        let e = unsafe { *libc::__errno_location() };
-        if e != libc::EINTR {
-            return false;
-        }
-        // EINTR: retry with remaining deadline
-    }
+    matches!(
+        poll_source_or_stop(fd, None, Some(deadline)),
+        PollResult::SourceReady | PollResult::SourceClosed
+    )
 }
 
 fn timed_roundtrip(
@@ -303,7 +269,7 @@ fn timed_roundtrip(
         if state.sync_done {
             return true;
         }
-        if millis_until(deadline) == 0 {
+        if Instant::now() >= deadline {
             return false;
         }
 
@@ -421,8 +387,8 @@ impl Session {
                 continue;
             };
             let source_fd = guard.connection_fd().as_raw_fd();
-            match poll_source_or_stop(Some(source_fd), stop.wake_fd(), None) {
-                PollResult::SourceReady => {
+            match poll_source_or_stop(source_fd, Some(stop.wake_fd()), None) {
+                PollResult::SourceReady | PollResult::SourceClosed => {
                     if guard.read().is_err() {
                         return SessionOutcome::Disconnected;
                     }
@@ -518,9 +484,26 @@ pub(super) fn candidate() -> Option<Box<dyn FrontmostSource>> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use super::{State, Toplevel};
 
-    use super::{Toplevel, millis_until};
+    #[test]
+    fn activated_toplevel_requires_a_nonempty_app_id() {
+        let mut state = State::default();
+        let id = wayland_client::backend::ObjectId::null();
+        state.toplevels.insert(
+            id.clone(),
+            Toplevel {
+                activated: true,
+                app_id: Some(String::new()),
+                ..Toplevel::default()
+            },
+        );
+        assert_eq!(state.frontmost_app_id(), None);
+        state.toplevels.get_mut(&id).unwrap().app_id = Some("org.example.App".into());
+        assert_eq!(state.frontmost_app_id().as_deref(), Some("org.example.App"));
+        state.toplevels.get_mut(&id).unwrap().activated = false;
+        assert_eq!(state.frontmost_app_id(), None);
+    }
 
     #[test]
     fn done_reuses_latest_values_for_omitted_properties() {
@@ -562,21 +545,5 @@ mod tests {
         );
         toplevel.commit_latest();
         assert!(!toplevel.activated);
-    }
-
-    #[test]
-    fn millis_until_elapsed_deadline_is_zero() {
-        // `deadline` is captured before the call; by the time `millis_until`
-        // reads `Instant::now()` the deadline is at or before now, so
-        // `saturating_duration_since` returns `Duration::ZERO` → 0 ms.
-        let deadline = Instant::now();
-        assert_eq!(millis_until(deadline), 0);
-    }
-
-    #[test]
-    fn millis_until_future_deadline_is_positive() {
-        let future = Instant::now() + Duration::from_secs(10);
-        let ms = millis_until(future);
-        assert!(ms > 0 && ms <= 10_000);
     }
 }

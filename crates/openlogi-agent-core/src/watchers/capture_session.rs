@@ -7,6 +7,7 @@
 //! authoritative until its asynchronous teardown reports completion, and a
 //! running epoch is mutually exclusive with post-session recovery.
 
+use openlogi_core::config::ConfigKey;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -213,7 +214,7 @@ impl<Target, Dispatch, Stop> CaptureSession<Target, Dispatch, Stop> {
 
     /// The task's queued events keep their original ID but remain attributable
     /// through [`Self::owns`]'s epoch comparison.
-    pub(super) fn rekey(&mut self, device_key: &str) {
+    pub(super) fn rekey(&mut self, device_key: &ConfigKey) {
         self.id.rekey(device_key);
     }
 
@@ -264,7 +265,12 @@ mod tests {
 
     fn session() -> CaptureSession<u8, &'static str> {
         let (stop, _stop_rx) = oneshot::channel();
-        CaptureSession::active(HidppSessionId::with_epoch("mouse-a", 7), 1, "old", stop)
+        CaptureSession::active(
+            HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
+            1,
+            "old",
+            stop,
+        )
     }
 
     #[tokio::test]
@@ -311,7 +317,10 @@ mod tests {
     fn completion_distinguishes_active_draining_and_stale_epochs() {
         let mut session = session();
         assert_eq!(
-            session.completion(&HidppSessionId::with_epoch("mouse-a", 7)),
+            session.completion(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                7
+            )),
             CompletionAction::Remove { unexpected: true }
         );
         assert_eq!(
@@ -319,11 +328,17 @@ mod tests {
             ReconcileAction::Retiring
         );
         assert_eq!(
-            session.completion(&HidppSessionId::with_epoch("mouse-a", 7)),
+            session.completion(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                7
+            )),
             CompletionAction::Remove { unexpected: false }
         );
         assert_eq!(
-            session.completion(&HidppSessionId::with_epoch("mouse-a", 6)),
+            session.completion(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                6
+            )),
             CompletionAction::Ignore
         );
     }
@@ -331,11 +346,11 @@ mod tests {
     #[test]
     fn config_rekey_preserves_hardware_epoch_ownership() {
         let mut session = session();
-        let queued = HidppSessionId::with_epoch("legacy-key", 7);
+        let queued = HidppSessionId::with_epoch(&ConfigKey::legacy_model("legacy-key"), 7);
 
-        session.rekey("unit:00000001");
+        session.rekey(&ConfigKey::legacy_model("unit:00000001"));
 
-        assert_eq!(session.id().device_key(), "unit:00000001");
+        assert_eq!(session.id().device_key().as_str(), "unit:00000001");
         assert!(
             session.owns(&queued),
             "queued task events remain attributable after a hot config rekey"
@@ -349,7 +364,7 @@ mod tests {
 
         let (_, unexpected) = slot
             .complete(
-                &HidppSessionId::with_epoch("mouse-a", 7),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
                 Some(()),
                 Some(restart_at),
             )
@@ -380,7 +395,7 @@ mod tests {
         let restart_at = start + Duration::from_secs(1);
         let mut slot = CaptureSlot::running(session());
         slot.complete(
-            &HidppSessionId::with_epoch("mouse-a", 7),
+            &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
             Some(restart_at),
             Some(restart_at),
         )
@@ -444,7 +459,7 @@ mod tests {
         let restart_at = start + Duration::from_secs(5);
         let mut slot = CaptureSlot::running(session());
         slot.complete(
-            &HidppSessionId::with_epoch("mouse-a", 7),
+            &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
             Some(start + Duration::from_secs(2)),
             Some(restart_at),
         )
@@ -502,7 +517,7 @@ mod tests {
 
         assert!(
             slot.complete(
-                &HidppSessionId::with_epoch("mouse-a", 6),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 6),
                 Some("stale"),
                 Some(Instant::now()),
             )
@@ -510,12 +525,15 @@ mod tests {
         );
         assert_eq!(
             slot.session().map(CaptureSession::id),
-            Some(&HidppSessionId::with_epoch("mouse-a", 7))
+            Some(&HidppSessionId::with_epoch(
+                &ConfigKey::legacy_model("mouse-a"),
+                7
+            ))
         );
 
         assert!(
             slot.complete(
-                &HidppSessionId::with_epoch("mouse-a", 7),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
                 Some("current"),
                 None,
             )
@@ -523,7 +541,7 @@ mod tests {
         );
         assert!(
             slot.complete(
-                &HidppSessionId::with_epoch("mouse-a", 7),
+                &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), 7),
                 Some("duplicate"),
                 Some(Instant::now()),
             )

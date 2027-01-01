@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::hid::HostSlot;
+
 use super::application_target::ApplicationTarget;
 use super::category::Category;
 use super::key_combo::KeyCombo;
@@ -223,6 +225,18 @@ pub enum Action {
     EasySwitchChannel2,
     /// Move the device to its third Easy-Switch channel.
     EasySwitchChannel3,
+    /// Toggle mute on the default microphone.
+    MuteMicrophone,
+    /// Emitted as the real button event for apps that bind it (CAD, games,
+    /// Blender). macOS and Linux only: Windows `SendInput` has no flag for a
+    /// button past 5, so the picker hides these there.
+    MouseButton6,
+    /// Extra mouse button 7; see [`Action::MouseButton6`].
+    MouseButton7,
+    /// Extra mouse button 8; see [`Action::MouseButton6`].
+    MouseButton8,
+    /// Extra mouse button 9; see [`Action::MouseButton6`].
+    MouseButton9,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -254,7 +268,8 @@ pub enum WorkflowStep {
 }
 
 /// Each row is `Variant "Label" "i18n.key" Category Icon`, optionally followed
-/// by `not_pickable` for a row [`Action::catalog`] must omit.
+/// by `not_pickable` for a row [`Action::catalog`] must omit, or
+/// `not_on_windows` for a row it omits on Windows only.
 ///
 /// `macro_rules!` can only emit items into the module it is invoked from, so
 /// this table doesn't generate code itself — it forwards its rows verbatim to
@@ -269,6 +284,10 @@ macro_rules! for_each_unit_action {
             MiddleClick "Middle Click" "actions.middle_click" Mouse Mouse,
             MouseBack "Back (Button 4)" "actions.back_button_4" Mouse MouseBack,
             MouseForward "Forward (Button 5)" "actions.forward_button_5" Mouse MouseForward,
+            MouseButton6 "Button 6" "actions.button_6" Mouse Mouse not_on_windows,
+            MouseButton7 "Button 7" "actions.button_7" Mouse Mouse not_on_windows,
+            MouseButton8 "Button 8" "actions.button_8" Mouse Mouse not_on_windows,
+            MouseButton9 "Button 9" "actions.button_9" Mouse Mouse not_on_windows,
             GShift "G-Shift (Hold)" "actions.g_shift_hold" Mouse Layers not_pickable,
             Copy "Copy" "common.copy" Editing Copy,
             Paste "Paste" "common.paste" Editing Paste,
@@ -309,6 +328,7 @@ macro_rules! for_each_unit_action {
             VolumeUp "Volume Up" "actions.volume_up" Media Volume,
             VolumeDown "Volume Down" "actions.volume_down" Media VolumeDown,
             MuteVolume "Mute" "actions.mute" Media Mute,
+            MuteMicrophone "Microphone Mute" "actions.mute_microphone" Media Mute,
             CycleDpiPresets "Cycle DPI Presets" "pointer.cycle_dpi_presets" Dpi Gauge,
             NextDpiPreset "Next DPI Preset" "pointer.next_dpi_preset" Dpi ArrowUp,
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
@@ -423,6 +443,9 @@ macro_rules! derive_action_core {
     (@item $variant:ident not_pickable) => {
         None
     };
+    (@item $variant:ident not_on_windows) => {
+        (!cfg!(target_os = "windows")).then_some(Action::$variant)
+    };
 }
 
 for_each_unit_action!(derive_action_core);
@@ -430,11 +453,11 @@ for_each_unit_action!(derive_action_core);
 impl Action {
     /// The zero-based Easy-Switch channel this action moves its device to.
     #[must_use]
-    pub fn easy_switch_host(&self) -> Option<u8> {
+    pub fn easy_switch_host(&self) -> Option<HostSlot> {
         match self {
-            Self::EasySwitchChannel1 => Some(0),
-            Self::EasySwitchChannel2 => Some(1),
-            Self::EasySwitchChannel3 => Some(2),
+            Self::EasySwitchChannel1 => HostSlot::new(0),
+            Self::EasySwitchChannel2 => HostSlot::new(1),
+            Self::EasySwitchChannel3 => HostSlot::new(2),
             _ => None,
         }
     }

@@ -3,17 +3,19 @@
 //! [`RgbEffectsEvent::PowerModeSetElsewhere`] is no numbered event: it is a
 //! `setRgbPowerMode` response that answers no request of this channel.
 
+use super::POWER_TARGET_SHIFT;
 use super::types::{
     ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, GetOrSet, PowerModeTarget, RgbPersistence,
-    RgbPowerMode, be16,
+    RgbPowerMode,
 };
-use crate::{feature::DecodeEvent, protocol::v20};
+use crate::{
+    feature::DecodeEvent,
+    protocol::v20::{self, be16},
+};
 
 /// Function id of `manageRgbPowerMode`, in requests and their responses.
 pub(super) const MANAGE_POWER_MODE: u8 = 8;
 
-/// Bit offset of the power-mode target in the cluster-effect flags byte.
-const POWER_TARGET_SHIFT: u8 = 2;
 /// Mask of the 2-bit fields packed into the cluster-effect flags byte.
 const FLAGS_FIELD_MASK: u8 = 0b11;
 

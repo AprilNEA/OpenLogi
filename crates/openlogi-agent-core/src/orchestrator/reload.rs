@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use openlogi_core::config::{AppSettings, Config, ConfigRevision, Lighting};
+use openlogi_core::config::{AppSettings, Config, ConfigKey, ConfigRevision, Lighting};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::DeviceRoute;
 #[cfg(test)]
@@ -14,7 +14,7 @@ use crate::pointer_speed::ReloadChange;
 use super::Orchestrator;
 use super::devices::{
     assignments_changed, changed_follower_cookies, changed_force_sensing, config_keeps_os_layout,
-    configured_dpi, newly_kept_os_layouts, pick_current, stable_id,
+    configured_dpi, configured_fn_lock, newly_kept_os_layouts, pick_current, stable_id,
 };
 use super::lights::{ConfigSource, LightWrite};
 
@@ -79,10 +79,10 @@ impl Orchestrator {
         for dev in &self.devices {
             let was_enabled = dev
                 .resolve_config_key(&previous)
-                .is_some_and(|key| previous.device_enabled(key.as_str()));
+                .is_some_and(|key| previous.device(key.as_ref()).enabled);
             let enabled = dev
                 .resolve_config_key(&self.config)
-                .is_some_and(|key| self.config.device_enabled(key.as_str()));
+                .is_some_and(|key| self.config.device(key.as_ref()).enabled);
             if was_enabled
                 && !enabled
                 && let Some(route) = &dev.route
@@ -127,14 +127,11 @@ impl Orchestrator {
                 let key = dev
                     .resolve_config_key(&self.config)
                     .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
-                let route_key = stable_id(dev).route_key();
-                let lighting = self
-                    .config
-                    .devices
-                    .get(key.as_str())
-                    .and_then(|device| device.effective_lighting(&route_key))
+                let device = self.config.device(key.as_ref());
+                let lighting = device
+                    .effective_lighting(&stable_id(dev).route_key())
                     .cloned();
-                Some((route, lighting, self.config.device_enabled(key.as_str())))
+                Some((route, lighting, device.enabled))
             })
             .collect()
     }
@@ -160,8 +157,8 @@ impl Orchestrator {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
-            let fn_lock = self.config.fn_lock(&dev.config_key);
-            if fn_lock == previous.fn_lock(&dev.config_key) {
+            let fn_lock = configured_fn_lock(&self.config, dev);
+            if fn_lock == configured_fn_lock(previous, dev) {
                 continue;
             }
             if let Some(fn_lock) = fn_lock {
@@ -185,14 +182,14 @@ impl Orchestrator {
     fn apply_changed_pointer_speeds(&self, previous: &Config) {
         // A DPI is saved per link, so it is compared for the link each known
         // mouse is on.
-        let dpi_changed: HashSet<&str> = self
+        let dpi_changed: HashSet<&ConfigKey> = self
             .devices
             .iter()
             .filter(|dev| configured_dpi(previous, dev) != configured_dpi(&self.config, dev))
-            .map(|dev| dev.config_key.as_str())
+            .map(|dev| &dev.config_key)
             .collect();
-        let change = |key: &str| ReloadChange {
-            speed: self.config.pointer_speed(key) != previous.pointer_speed(key)
+        let change = |key: &ConfigKey| ReloadChange {
+            speed: self.config.device(key).pointer_speed != previous.device(key).pointer_speed
                 || dpi_changed.contains(key),
             assignments: assignments_changed(previous, &self.config, key),
         };

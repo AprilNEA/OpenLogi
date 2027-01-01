@@ -10,6 +10,7 @@ use hidpp::channel::{
 use hidpp::nibble::U4;
 use openlogi_device::backend::{NodeId, NodeInfo};
 use openlogi_device::replay::ReplayRawHidChannel;
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{HidCassette, ReportSupport, RequestMatch};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
@@ -736,7 +737,7 @@ async fn record_fire_and_forget(report: Vec<u8>) -> RecordedChannel {
 
 async fn replay_with_different_lease(cassette: HidCassette) {
     let exchanges = cassette.exchanges.clone();
-    let (raw, handle) = ReplayRawHidChannel::new(cassette, 0x046d, 0xc548).unwrap();
+    let (raw, handle) = ReplayRawHidChannel::new(cassette, UsbId::logitech(0xc548)).unwrap();
     let mut channel = HidppChannel::from_raw_channel(raw).await.unwrap();
     channel.set_sw_id_policy(SwIdPolicy::Leased {
         id: RequestSwId::new(U4::from_lo(REPLAY_SW_ID)).unwrap(),
@@ -810,10 +811,11 @@ fn metadata() -> HidCassetteMetadata {
 fn test_node() -> NodeInfo {
     NodeInfo {
         id: NodeId::from("/private/native/path".to_owned()),
-        vendor_id: 0x046d,
-        product_id: 0xc548,
-        usage_page: 0xff00,
-        usage_id: 0x0002,
+        usb: UsbId::logitech(0xc548),
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
         name: "Private Host Node".to_owned(),
         manufacturer: Some("Logitech".to_owned()),
         serial_number: Some("HOST-SERIAL-PRIVATE".to_owned()),
@@ -949,11 +951,12 @@ impl RawHidChannel for FakeRawHidChannel {
         Ok(report.len())
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((
-            self.report_support.supports_short_reports(),
-            self.report_support.supports_long_reports(),
-        ))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(match self.report_support {
+            ReportSupport::ShortAndLong => HidppReportSupport::ShortAndLong,
+            ReportSupport::LongOnly => HidppReportSupport::Long,
+        })
     }
 
     async fn get_report_descriptor(

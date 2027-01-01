@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::device_order::PhysicalDeviceKey;
+use crate::hid::HostSlot;
 
 const KEY: &str = "ed25519:0f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c4b5a6978";
 const OTHER_KEY: &str = "ed25519:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -12,6 +13,7 @@ const VALID: &str = r#"
 [flow]
 enabled = true
 require_modifier = false
+clipboard = false
 
 [[flow.peers]]
 name = "work-laptop"
@@ -41,6 +43,7 @@ fn full_flow_section_roundtrips() {
     let flow = &config.flow;
     assert!(flow.enabled);
     assert!(!flow.require_modifier);
+    assert!(!flow.clipboard);
 
     let [peer] = flow.peers() else {
         panic!("expected one peer, got {:?}", flow.peers());
@@ -100,6 +103,23 @@ fn empty_flow_section_uses_defaults() {
 }
 
 #[test]
+fn clipboard_sync_defaults_on_and_is_written_only_when_off() {
+    let mut config = parse("[flow]\nenabled = true\n").expect("the clipboard key is optional");
+    assert!(config.flow.clipboard, "clipboard sync must default to on");
+    let written = |config: &Config| toml::to_string_pretty(config).expect("serialize Flow config");
+    assert!(
+        !written(&config).contains("clipboard"),
+        "the default clipboard setting should be omitted"
+    );
+
+    config.flow.clipboard = false;
+    assert!(
+        written(&config).contains("clipboard = false"),
+        "a disabled clipboard setting must be written"
+    );
+}
+
+#[test]
 fn parts_build_a_config_and_refuse_a_broken_edit() {
     let name = FlowPeerName::new("desk").unwrap();
     let peer = FlowPeer {
@@ -137,6 +157,37 @@ fn parts_build_a_config_and_refuse_a_broken_edit() {
     );
 }
 
+/// Only who this computer connects to, and what the two agree on as they
+/// connect, needs a new connection.
+#[test]
+fn only_what_two_computers_agree_on_changes_the_connections() {
+    let before = parse(VALID).unwrap().flow;
+    let edited = |edit: fn(&mut FlowConfigParts)| {
+        let mut parts = before.clone().into_parts();
+        edit(&mut parts);
+        FlowConfig::try_from(parts).unwrap()
+    };
+
+    let same: [fn(&mut FlowConfigParts); 4] = [
+        |_| {},
+        |parts| parts.require_modifier = true,
+        |parts| parts.layout[0].edge = FlowEdge::Left,
+        |parts| parts.devices.clear(),
+    ];
+    for edit in same {
+        assert!(edited(edit).has_same_connections(&before));
+    }
+    let different: [fn(&mut FlowConfigParts); 4] = [
+        |parts| parts.enabled = false,
+        |parts| parts.clipboard = true,
+        |parts| parts.peers[0].addresses.clear(),
+        |parts| parts.peers[0].public_key = OTHER_KEY.parse().unwrap(),
+    ];
+    for edit in different {
+        assert!(!edited(edit).has_same_connections(&before));
+    }
+}
+
 #[test]
 fn value_constructors_reject_invalid_input() {
     for name in ["", "self", " padded", "padded ", "line\nbreak"] {
@@ -157,7 +208,9 @@ fn value_constructors_reject_invalid_input() {
             Err(FlowConfigError::InvalidPublicKey(key.clone()))
         );
     }
-    assert_eq!(FlowHostSlot::new(2).map(FlowHostSlot::get), Ok(2));
+    let slot = FlowHostSlot::new(2).unwrap();
+    assert_eq!(slot.get(), 2);
+    assert_eq!(HostSlot::from(slot).get(), 2);
     for slot in [3, 255] {
         assert_eq!(
             FlowHostSlot::new(slot),

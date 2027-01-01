@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::HostSlot;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::transport::{
@@ -19,6 +20,7 @@ use super::{
 };
 use crate::flow::devices::LocalDevices;
 use crate::flow::follow_up::{FollowUp, Validity};
+use crate::flow::runtime::clipboard::ClipboardSync;
 use crate::flow::runtime::hello;
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, no_hardware, peer, record, unit_identity,
@@ -57,14 +59,14 @@ async fn pair() -> Pair {
         loopback,
         local,
         PeerTrust::pinned([remote_key]),
-        hello(local_key),
+        hello(local_key, &[]),
     )
     .expect("bind the sender");
     let peer = FlowEndpoint::bind(
         loopback,
         remote,
         PeerTrust::pinned([local_key]),
-        hello(remote_key),
+        hello(remote_key, &[]),
     )
     .expect("bind the peer");
     let address = peer.local_addr().expect("peer address");
@@ -116,7 +118,7 @@ fn start_following(
     entry.velocity.get_or_insert_default().x = -1.0;
     let negotiation = Negotiation {
         connection: Arc::clone(&pair.sender),
-        transfer_id,
+        transfer_id: crate::flow::handoff::TransferId::new(transfer_id).unwrap(),
         entry,
         switches: vec![
             (unit_identity(0x0a), switch()),
@@ -124,6 +126,7 @@ fn start_following(
         ],
         result: result_rx,
         follows,
+        clipboard: ClipboardSync::default(),
         stop: stop_rx,
         device_io,
     };
@@ -441,7 +444,9 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
             Ok(Some(switch()))
         } else {
             Err(PrepareHostSwitchError::CannotSwitch(
-                HostSwitchError::HostSlotEmpty { host: 1 },
+                HostSwitchError::HostSlotEmpty {
+                    host: HostSlot::new(1).unwrap(),
+                },
             ))
         };
         std::future::ready(prepared)
@@ -524,7 +529,7 @@ async fn a_claimed_device_goes_along_only_when_it_answers() {
 
 #[test]
 fn transfer_ids_are_distinct_and_never_zero() {
-    let ids: std::collections::HashSet<u64> = (0..1_000).map(|_| new_transfer_id()).collect();
+    let ids: std::collections::HashSet<u64> = (0..1_000).map(|_| new_transfer_id().get()).collect();
     assert_eq!(ids.len(), 1_000);
     assert!(!ids.contains(&0));
 }

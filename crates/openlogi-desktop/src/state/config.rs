@@ -1,6 +1,6 @@
 use std::ops::Deref;
 
-use openlogi_core::config::{Config, ConfigFile, ConfigRevision};
+use openlogi_core::config::{Config, ConfigError, ConfigFile, ConfigRevision};
 use tracing::warn;
 
 /// Tests opt into [`Self::MemoryOnly`] so realistic device fixtures can never
@@ -17,6 +17,14 @@ pub enum ConfigPersistence {
         expect(dead_code, reason = "test-only persistence boundary")
     )]
     MemoryOnly,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ConfigStateError {
+    #[error(transparent)]
+    File(#[from] ConfigError),
+    #[error("{0}")]
+    ReadOnly(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,21 +123,10 @@ impl ConfigState {
     }
 
     pub(super) fn persist(&mut self, what: &str) -> bool {
-        let result = match &mut self.persistence {
-            ConfigPersistence::UserFile(file) => file.save(&self.current),
-            ConfigPersistence::ReadOnly(_) => {
-                self.restore();
-                return false;
-            }
-            ConfigPersistence::MemoryOnly => Ok(()),
-        };
-        if let Err(error) = result {
-            warn!(error = %error, what, "could not persist to config.toml");
+        if let Err(error) = self.try_persist(what) {
             self.issue = Some(ConfigIssue::Persistence(error.to_string()));
-            self.restore();
             return false;
         }
-        self.persisted.clone_from(&self.current);
         if matches!(&self.issue, Some(ConfigIssue::Persistence(_))) {
             self.issue = None;
         }
@@ -138,35 +135,33 @@ impl ConfigState {
 
     /// A failure does not replace the whole window with [`ConfigIssue`]: the caller
     /// retains its recovery token.
-    pub(super) fn persist_feature(&mut self, what: &str) -> Result<(), String> {
+    pub(super) fn try_persist(&mut self, what: &str) -> Result<(), ConfigStateError> {
         let result = match &mut self.persistence {
-            ConfigPersistence::UserFile(file) => file.save(&self.current),
-            ConfigPersistence::ReadOnly(error) => {
-                let error = error.clone();
-                self.restore();
-                return Err(error);
+            ConfigPersistence::UserFile(file) => {
+                file.save(&self.current).map_err(ConfigStateError::from)
             }
+            ConfigPersistence::ReadOnly(error) => Err(ConfigStateError::ReadOnly(error.clone())),
             ConfigPersistence::MemoryOnly => Ok(()),
         };
         if let Err(error) = result {
-            warn!(error = %error, what, "could not persist feature transaction");
+            warn!(%error, what, "could not persist to config.toml");
             self.restore();
-            return Err(error.to_string());
+            return Err(error);
         }
         self.persisted.clone_from(&self.current);
         Ok(())
     }
 
-    pub(super) fn refresh_feature(&mut self) -> Result<(), String> {
+    pub(super) fn refresh_feature(&mut self) -> Result<(), ConfigStateError> {
         match &self.persistence {
             ConfigPersistence::UserFile(file) => {
-                let (config, file) = file.reload().map_err(|error| error.to_string())?;
+                let (config, file) = file.reload()?;
                 self.current = config.clone();
                 self.persisted = config;
                 self.persistence = ConfigPersistence::UserFile(file);
                 Ok(())
             }
-            ConfigPersistence::ReadOnly(error) => Err(error.clone()),
+            ConfigPersistence::ReadOnly(error) => Err(ConfigStateError::ReadOnly(error.clone())),
             ConfigPersistence::MemoryOnly => {
                 self.current.clone_from(&self.persisted);
                 Ok(())

@@ -107,9 +107,7 @@ fn initialize_window_and_state(
     windows::main_window::open(cx);
     // The update check defaults to off, so offer to opt in. Marked seen either way
     // so it shows just once.
-    if AppState::try_global(cx)
-        .is_some_and(|state| !state.read(cx).app_settings().update_prompt_seen)
-    {
+    if AppState::try_read(cx).is_some_and(|state| !state.app_settings().update_prompt_seen) {
         windows::update_consent::open(cx);
     }
     swr
@@ -374,26 +372,35 @@ impl Runtime {
                     });
                 });
             }
-            ipc::GuiUpdate::FnLockWritten { key, result } => {
+            ipc::GuiUpdate::FnLockWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_fn_lock_written(&key, result));
+                    AppState::apply(cx, |state| state.apply_fn_lock_written(&key, write, result));
                 });
             }
-            ipc::GuiUpdate::ReportRateWritten { key, route, result } => {
+            ipc::GuiUpdate::ReportRateWritten {
+                key,
+                route,
+                write,
+                result,
+            } => {
                 cx.update(|cx| {
                     AppState::apply(cx, |state| {
-                        state.apply_report_rate_written(&key, &route, result)
+                        state.apply_report_rate_written(&key, &route, write, result)
                     });
                 });
             }
-            ipc::GuiUpdate::PointerSpeedWritten { key, result } => {
+            ipc::GuiUpdate::PointerSpeedWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_pointer_speed_written(&key, result));
+                    AppState::apply(cx, |state| {
+                        state.apply_pointer_speed_written(&key, write, result)
+                    });
                 });
             }
-            ipc::GuiUpdate::SidetoneWritten { key, result } => {
+            ipc::GuiUpdate::SidetoneWritten { key, write, result } => {
                 cx.update(|cx| {
-                    AppState::apply(cx, |state| state.apply_sidetone_written(&key, result));
+                    AppState::apply(cx, |state| {
+                        state.apply_sidetone_written(&key, write, result)
+                    });
                 });
             }
             ipc::GuiUpdate::ForceSensingWritten {
@@ -492,11 +499,7 @@ impl Runtime {
         // device set so persisted identities are covered when a live probe
         // temporarily lacks model info.
         if auto_download && self.auto_sync {
-            let targets: Vec<_> = models
-                .into_iter()
-                .chain(camera_targets(&self.cams))
-                .collect();
-            self.ensure_assets(asset_source, targets.into_iter(), cx);
+            self.ensure_assets(asset_source, models.into_iter(), cx);
         }
     }
 
@@ -540,11 +543,7 @@ impl Runtime {
                 )
             });
             if auto_download && (!models.is_empty() || !self.cams.is_empty()) {
-                let targets: Vec<_> = models
-                    .into_iter()
-                    .chain(camera_targets(&self.cams))
-                    .collect();
-                self.ensure_assets(asset_source, targets.into_iter(), cx);
+                self.ensure_assets(asset_source, models.into_iter(), cx);
             }
         }
     }
@@ -576,11 +575,7 @@ impl Runtime {
             ResolverReload::Keep
         };
         assets::queries::invalidate_all(&self.swr);
-        let targets: Vec<_> = models
-            .into_iter()
-            .chain(camera_targets(&self.cams))
-            .collect();
-        self.ensure_assets(asset_source, targets.into_iter(), cx);
+        self.ensure_assets(asset_source, models.into_iter(), cx);
         reload
     }
 
@@ -622,7 +617,11 @@ impl Runtime {
         let (swr, tx) = (&self.swr, &self.sync_tx);
         // Nothing has a device behind the registry, so it is named here.
         let wanted = std::iter::once(AssetWatch::Index)
-            .chain(targets.map(AssetWatch::Model))
+            .chain(
+                targets
+                    .chain(camera_targets(&self.cams))
+                    .map(AssetWatch::Model),
+            )
             .map(|watch| (watch_key(source, &watch), watch));
         self.asset_subs.reconcile(wanted, |watch| match watch {
             AssetWatch::Index => assets::queries::watch_index(swr, source, tx.clone(), cx),
@@ -783,7 +782,7 @@ mod tests {
     fn camera(product_id: u16, unique_id: &str) -> Camera {
         Camera {
             name: "MX Brio".into(),
-            unique_id: unique_id.into(),
+            unique_id: unique_id.parse().unwrap(),
             serial_number: None,
             vendor_id: 0x046d,
             product_id,

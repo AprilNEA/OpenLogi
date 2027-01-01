@@ -20,24 +20,21 @@ use super::function_row::{
     EditorOutcome, EditorState, EditorTransition, FunctionRowView, KeyTarget, bound_action,
     commit_key_action,
 };
-use crate::features::binding_editor::{
-    PickFn, application_editor, compact_panel, divider, editor_scroll_list, title,
-};
+use crate::features::binding_editor::{PickFn, application_editor, compact_panel, divider, title};
 use crate::state::AppState;
-use crate::ui::components::{MenuRow, control_input};
-use crate::ui::theme::{self, Palette, Typography as _};
+use crate::ui::components::control_input;
+use crate::ui::theme::{Palette, Typography as _};
 use gpui::{
-    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_kit::component::{
-    Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants},
     h_flex,
     input::InputState,
     v_flex,
 };
-use openlogi_core::binding::{Action, KeyCombo, WorkflowStep};
+use openlogi_core::binding::Action;
 
 /// Which power-user editor is showing for the selected key.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -50,7 +47,48 @@ pub enum PowerUserKind {
     Workflow,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextEditorKind {
+    TypeText,
+    RunAppleScript,
+    RunShellCommand,
+}
+
+impl TextEditorKind {
+    pub(crate) const fn power_user_kind(self) -> PowerUserKind {
+        match self {
+            Self::TypeText => PowerUserKind::TypeText,
+            Self::RunAppleScript => PowerUserKind::RunAppleScript,
+            Self::RunShellCommand => PowerUserKind::RunShellCommand,
+        }
+    }
+
+    /// The keyboard editor commits text directly, including empty text.
+    pub(crate) fn action(self, text: String) -> Action {
+        match self {
+            Self::TypeText => Action::TypeText(text),
+            Self::RunAppleScript => Action::RunAppleScript(text),
+            Self::RunShellCommand => Action::RunShellCommand(text),
+        }
+    }
+
+    /// Add-field editors require content; a command must contain more than whitespace.
+    pub(crate) fn parse(self, text: String) -> Option<Action> {
+        let empty = if self == Self::RunShellCommand {
+            text.trim().is_empty()
+        } else {
+            text.is_empty()
+        };
+        (!empty).then(|| self.action(text))
+    }
+}
+
 impl PowerUserKind {
+    /// AppleScript is executable only by the macOS injector.
+    pub(crate) fn is_available(self) -> bool {
+        self != Self::RunAppleScript || cfg!(target_os = "macos")
+    }
+
     pub(crate) fn heading_key(self) -> &'static str {
         match self {
             Self::CustomShortcut => "action_ring.custom_shortcut",
@@ -89,13 +127,6 @@ pub(crate) fn text_editor_seed(action: Option<&Action>, kind: PowerUserKind) -> 
     }
 }
 
-pub(crate) fn workflow_editor_seed(action: Option<&Action>) -> Vec<WorkflowStep> {
-    match action {
-        Some(Action::Workflow(steps)) => steps.clone(),
-        _ => Vec::new(),
-    }
-}
-
 pub(super) fn editor_card(
     target: KeyTarget,
     editor: &EditorState,
@@ -106,36 +137,33 @@ pub(super) fn editor_card(
         EditorState::Closed => compact_panel(pal)
             .w(px(300.))
             .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        EditorState::Workflow { steps, .. } => {
-            workflow_editor_card(target, steps.clone(), view, pal)
-        }
-        EditorState::Application { input, invalid, .. } => match input.clone() {
-            Some(state) => application_editor_card(target, state, *invalid, view, pal),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
-        EditorState::CustomShortcut { input, invalid, .. } => match input.clone() {
-            Some(state) => text_editor_card(
-                target,
-                PowerUserKind::CustomShortcut,
-                state,
-                *invalid,
-                view,
+        EditorState::Workflow { editor, .. } => compact_panel(pal)
+            .w(px(320.))
+            .child(title(
+                tr!("actions.workflow_key_summary", key => target.label()),
                 pal,
-            ),
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
-        EditorState::Text { kind, input, .. } => match input.clone() {
-            Some(state) => {
-                text_editor_card(target, kind.power_user_kind(), state, false, view, pal)
-            }
-            None => compact_panel(pal)
-                .w(px(300.))
-                .child(title(tr!("keyboard.editor_unavailable"), pal)),
-        },
+            ))
+            .child(divider(pal))
+            .child(div().p_2().child(editor.clone())),
+        EditorState::Application { input, invalid, .. } => {
+            application_editor_card(target, input.clone(), *invalid, view, pal)
+        }
+        EditorState::CustomShortcut { input, invalid, .. } => text_editor_card(
+            target,
+            PowerUserKind::CustomShortcut,
+            input.clone(),
+            *invalid,
+            view,
+            pal,
+        ),
+        EditorState::Text { kind, input, .. } => text_editor_card(
+            target,
+            kind.power_user_kind(),
+            input.clone(),
+            false,
+            view,
+            pal,
+        ),
     }
 }
 
@@ -307,189 +335,10 @@ fn editor_action_row(target: KeyTarget, view: &Entity<FunctionRowView>) -> impl 
         )
 }
 
-fn workflow_editor_card(
-    target: KeyTarget,
-    steps: Vec<WorkflowStep>,
-    view: &Entity<FunctionRowView>,
-    pal: Palette,
-) -> gpui::Div {
-    let key_name = target.label();
-
-    let rows = steps
-        .into_iter()
-        .enumerate()
-        .map(|(idx, step)| WorkflowStepRow {
-            idx,
-            step,
-            view: view.clone(),
-        });
-
-    compact_panel(pal)
-        .w(px(320.))
-        .child(title(
-            tr!("actions.workflow_key_summary", key => key_name),
-            pal,
-        ))
-        .child(divider(pal))
-        .child(editor_scroll_list("workflow-steps", rows))
-        .child(
-            h_flex()
-                .p_2()
-                .gap_2()
-                .justify_between()
-                .child(
-                    Button::new("wf-add-step")
-                        .ghost()
-                        .small()
-                        .label(tr!("actions.add_workflow_step"))
-                        .on_click({
-                            let v = view.clone();
-                            move |_e, _w, cx| {
-                                v.update(cx, |v, vcx| {
-                                    v.push_workflow_step(
-                                        WorkflowStep::TypeText(String::new()),
-                                        vcx,
-                                    );
-                                });
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("wf-save")
-                        .primary()
-                        .label(tr!("actions.save_workflow"))
-                        .on_click({
-                            let v = view.clone();
-                            move |_e, _window, cx| {
-                                let outcome = v.update(cx, |v, vcx| {
-                                    let out =
-                                        v.transition_editor(EditorTransition::CommitWorkflow {
-                                            expected_target: &target,
-                                        });
-                                    vcx.notify();
-                                    out
-                                });
-                                if let EditorOutcome::Commit {
-                                    target: committed,
-                                    action,
-                                } = outcome
-                                {
-                                    AppState::apply(cx, |state| {
-                                        commit_key_action(state, &committed, Some(action))
-                                    });
-                                }
-                            }
-                        }),
-                ),
-        )
-}
-
-#[derive(IntoElement)]
-struct WorkflowStepRow {
-    idx: usize,
-    step: WorkflowStep,
-    view: Entity<FunctionRowView>,
-}
-
-impl RenderOnce for WorkflowStepRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (type_label, glyph): (gpui::SharedString, &'static str) = match &self.step {
-            WorkflowStep::TypeText(_) => (
-                tr!("actions.workflow_step_type_text"),
-                "action-icons/keyboard.svg",
-            ),
-            WorkflowStep::PressKey(_) => (
-                tr!("actions.workflow_step_press_key"),
-                "action-icons/keyboard.svg",
-            ),
-            WorkflowStep::Delay { .. } => (
-                tr!("actions.workflow_step_delay"),
-                "action-icons/chevrons-right.svg",
-            ),
-            WorkflowStep::RunAppleScript(_) => (
-                tr!("actions.workflow_step_applescript"),
-                "action-icons/terminal.svg",
-            ),
-            WorkflowStep::RunShellCommand(_) => (
-                tr!("actions.workflow_step_shell"),
-                "action-icons/terminal.svg",
-            ),
-        };
-        let pal = theme::palette(cx);
-        let view_remove = self.view;
-        let aria_label = format!("{type_label}: {}", step_preview_text(&self.step));
-
-        MenuRow::new(("wf-step", self.idx))
-            .aria_label(aria_label)
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        svg()
-                            .path(glyph)
-                            .size_4()
-                            .flex_none()
-                            .text_color(pal.text_muted),
-                    )
-                    .child(
-                        div()
-                            .text_caption()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_muted)
-                            .child(type_label),
-                    )
-                    .child(div().flex_1().child(step_preview(&self.step, pal))),
-            )
-            .child(
-                Icon::new(IconName::Close)
-                    .size_3()
-                    .text_color(pal.text_muted),
-            )
-            .on_click(move |_e, _w, cx| {
-                view_remove.update(cx, |v, vcx| v.remove_workflow_step(self.idx, vcx));
-            })
-    }
-}
-
-/// Shared by [`step_preview`] (sighted) and [`WorkflowStepRow`]'s accessible
-/// name (screen readers), so both stay in sync.
-fn step_preview_text(step: &WorkflowStep) -> String {
-    match step {
-        WorkflowStep::TypeText(s) => {
-            if s.is_empty() {
-                "…".to_string()
-            } else {
-                format!("“{s}”")
-            }
-        }
-        WorkflowStep::PressKey(k) => key_combo_preview(k),
-        WorkflowStep::Delay { millis } => format!("{millis} ms"),
-        WorkflowStep::RunAppleScript(s) | WorkflowStep::RunShellCommand(s) => {
-            if s.is_empty() {
-                "…".to_string()
-            } else {
-                s.clone()
-            }
-        }
-    }
-}
-
-fn step_preview(step: &WorkflowStep, pal: Palette) -> impl IntoElement {
-    div()
-        .text_caption()
-        .text_color(pal.text_primary)
-        .child(step_preview_text(step))
-}
-
-fn key_combo_preview(combo: &KeyCombo) -> String {
-    combo.rendered_label()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openlogi_core::binding::KeyCombo;
 
     #[test]
     fn text_editor_seed_only_uses_matching_power_user_action() {
@@ -522,21 +371,6 @@ mod tests {
         assert_eq!(
             text_editor_seed(Some(&Action::Copy), PowerUserKind::CustomShortcut),
             ""
-        );
-    }
-
-    #[test]
-    fn workflow_editor_seed_only_uses_workflow_action() {
-        let steps = vec![WorkflowStep::TypeText("hello".into())];
-        assert_eq!(
-            workflow_editor_seed(Some(&Action::Workflow(steps.clone()))),
-            steps
-        );
-        assert!(
-            workflow_editor_seed(Some(&Action::RunAppleScript(
-                "display dialog \"Hello\"".into()
-            )))
-            .is_empty()
         );
     }
 }

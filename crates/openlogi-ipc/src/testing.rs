@@ -13,6 +13,33 @@ use tarpc::server::{BaseChannel, Channel as _};
 
 use crate::{AgentClient, AgentRequest, AgentResponse};
 
+/// Empty, ready agent state for scripted client tests.
+#[must_use]
+pub fn snapshot() -> crate::AgentSnapshot {
+    crate::AgentSnapshot {
+        status: crate::AgentStatus {
+            accessibility_granted: false,
+            hook_installed: false,
+            launch_at_login: false,
+            inventory: crate::InventoryHealth::Ready,
+            protocol_version: crate::PROTOCOL_VERSION,
+            agent_version: "test-agent".into(),
+            input_monitoring_granted: true,
+            hid_open_failures: false,
+            secure_input: crate::SecureInput::Off,
+            virtual_keyboard: crate::VirtualKeyboardStatus::Unsupported,
+        },
+        inventory: Vec::new(),
+        standalone: Vec::new(),
+        camera_active: false,
+        pairing: None,
+        foreground: crate::ForegroundApps::default(),
+        lights: Vec::new(),
+        flow: crate::FlowStatus::default(),
+        config_revision: openlogi_core::config::ConfigRevision::default(),
+    }
+}
+
 /// Boxed so a scripted handler can branch freely — and hold a request open
 /// forever, as a quiet agent holds `observe`.
 pub type Answer = Pin<Box<dyn Future<Output = Result<AgentResponse, ServerError>> + Send>>;

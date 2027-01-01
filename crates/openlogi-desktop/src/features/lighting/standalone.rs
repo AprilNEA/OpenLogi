@@ -1,6 +1,6 @@
 //! Controls for standalone lights.
 
-use crate::state::{AppState, DeviceKey, DeviceRecord, LightCommandStatus, StateEvent};
+use crate::state::{AppState, ConfigKey, DeviceRecord, LightCommandStatus, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::Toggle;
 #[cfg(target_os = "macos")]
@@ -23,7 +23,7 @@ use openlogi_core::{
 /// even though Litra is the first driver.
 pub struct LightPanel {
     /// The device the sliders below were shaped for.
-    device_key: Option<DeviceKey>,
+    device_key: Option<ConfigKey>,
     brightness: Option<LightSlider>,
     temperature: Option<LightSlider>,
     _state_obs: Subscription,
@@ -55,7 +55,7 @@ impl LightPanel {
 
     fn ensure_sliders(
         &mut self,
-        key: Option<DeviceKey>,
+        key: Option<ConfigKey>,
         capabilities: Option<LightCapabilities>,
         settings: LightSettings,
         cx: &mut Context<Self>,
@@ -118,9 +118,7 @@ fn slider_range(range: LightValueRange) -> SliderRange<u16> {
 }
 
 fn brightness_native(range: LightValueRange, settings: LightSettings) -> u16 {
-    range
-        .native_for_percent(settings.brightness_percent)
-        .unwrap_or_else(|| range.min())
+    range.native_for_percent(settings.brightness_percent)
 }
 
 fn temperature_native(range: LightValueRange, settings: LightSettings) -> u16 {

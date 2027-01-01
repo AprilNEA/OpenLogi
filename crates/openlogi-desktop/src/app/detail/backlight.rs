@@ -13,16 +13,17 @@ use gpui::{
 };
 use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, h_flex, v_flex};
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightState, BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightState,
+    BacklightStatus,
 };
 
-use crate::state::{AppState, BacklightLoad, DeviceKey, DurationSteps};
+use crate::state::{AppState, BacklightLoad, ConfigKey, DurationSteps};
 use crate::ui::components::{PanelCard, Pill, Toggle, divided_rows, toggle_row};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
 pub(super) struct BacklightFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: BacklightLoad,
     reachable: bool,
     /// Not a keyboard setting.
@@ -154,10 +155,10 @@ fn level_row(state: BacklightState, pal: Palette) -> impl IntoElement {
                 .flex_wrap()
                 .children((0..state.nb_levels).map(|level| {
                     Pill::new(("backlight-level", usize::from(level)), level.to_string())
-                        .selected(level == state.current_level)
+                        .selected(BacklightLevel::new(level) == state.current_level)
                         .disabled(!state.enabled)
                         .on_click(move |_event, _window, cx| {
-                            commit(cx, BacklightChange::Level(level));
+                            commit(cx, BacklightChange::Level(BacklightLevel::new(level)));
                         })
                 })),
         )
@@ -291,7 +292,7 @@ mod tests {
 
     use super::{BacklightFacts, backlight_card, duration_caption, lit_caption};
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::{DeviceKey, DurationSteps, Load};
+    use crate::state::{ConfigKey, DurationSteps, Load};
     use crate::ui::theme;
 
     const ROWS: [&str; 6] = [
@@ -308,7 +309,7 @@ mod tests {
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 2,
+            current_level: 2.into(),
             nb_levels: 5,
             power_save: true,
             duration: Some(duration(30)),
@@ -322,7 +323,7 @@ mod tests {
     impl Render for CardHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = BacklightFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(self.0)),
                 reachable: true,
                 steps: match self.0.duration {

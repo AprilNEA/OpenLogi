@@ -190,6 +190,7 @@ fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
     let mut presence = presence(true, false);
     let now = Instant::now();
     let request = proto::HandoffRequest {
+        transfer_id: 1,
         devices: vec![unit_identity(KEYBOARD_UNIT)],
         ..Default::default()
     };
@@ -201,6 +202,13 @@ fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
     assert_eq!(place(now), Some(Place::Here));
     // It never came, so the desk still has it.
     assert_eq!(place(now + LATE_ARRIVAL), Some(Place::Peer(DESK)));
+
+    for cancelled in [0, 2] {
+        presence.peer_keeps(DESK, cancelled);
+        assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Here));
+    }
+    presence.peer_keeps(DESK, 1);
+    assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Peer(DESK)));
 }
 
 /// Two hosts whose inventories both list the mouse, hearing of each other in
@@ -225,4 +233,22 @@ fn two_hosts_that_both_list_a_device_stop_exchanging_reports() {
     });
 
     assert!(settled);
+}
+
+/// Nobody watches a keyboard that is not part of Flow. Where it was before says
+/// nothing once it is back.
+#[test]
+fn a_device_taken_out_of_flow_is_not_known_to_be_anywhere_after() {
+    let mut presence = presence(true, true);
+    let place = |presence: &Presence, device| presence.place(&key(device), Instant::now());
+    assert_eq!(place(&presence, KEYBOARD), Some(Place::Here));
+
+    let both = Arc::clone(&presence.config);
+    let mouse_only = config(vec![configured(MOUSE, Some(1))]);
+    for edited in [Arc::new(mouse_only), both] {
+        presence.set_config(edited);
+        presence.inventory_changed(&inventory(false, false));
+    }
+    assert_eq!(place(&presence, KEYBOARD), None);
+    assert_eq!(place(&presence, MOUSE), Some(Place::Here));
 }

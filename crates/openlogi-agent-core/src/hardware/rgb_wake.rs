@@ -2,6 +2,7 @@
 //! press after the firmware dimmed it for inactivity, and paint it again, also
 //! when another client sets the power mode after the wake.
 
+use openlogi_core::device::UnitId;
 use openlogi_hid::lighting::LightingJob;
 use openlogi_hid::write::{
     RgbControlLease, RgbWake, RgbWakeListener, WAKE_BUDGET, release_power_control, wake_rgb,
@@ -226,7 +227,7 @@ async fn wake_up(
     route: &DeviceRoute,
     channel: &SharedChannel,
     access: &DeviceAccess,
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     painted: &watch::Receiver<WakePaint>,
 ) -> bool {
     // The budget starts before the job waits for the route lock, so the whole wake ends in time.
@@ -278,7 +279,7 @@ async fn wake_up(
 async fn repaint(
     route: &DeviceRoute,
     access: &DeviceAccess,
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     painted: &watch::Receiver<WakePaint>,
 ) {
     let result = match access.op(route).repaint_lighting(painted.clone(), unit) {

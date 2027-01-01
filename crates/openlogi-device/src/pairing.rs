@@ -26,6 +26,8 @@ use hidpp::{
     channel::{HidppChannel, HidppMessage},
     receiver::{self, NotificationFlags},
 };
+use openlogi_core::device::ReceiverUid;
+use openlogi_device_registry::UsbId;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
@@ -36,6 +38,7 @@ pub use openlogi_core::hid::pairing::{Click, PairingError, PasskeyMethod, Receiv
 
 use openlogi_core::hid::DeviceRoute;
 
+use crate::ReceiverProtocol;
 use crate::backend::{HidBackend, NodeId};
 use crate::host_lock::{RECEIVER_REGISTER_TIMEOUT, ReceiverRegisterPhase, lock_receiver_registers};
 
@@ -51,17 +54,6 @@ use registers::{
     write_long_register, write_notification_flags, write_register,
 };
 
-const RECEIVER_INDEX: u8 = 0xff;
-
-/// Receiver pairing family. Each uses a different register flow.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ReceiverFamily {
-    /// Logi Bolt receiver.
-    Bolt,
-    /// Logitech Unifying receiver.
-    Unifying,
-}
-
 enum SessionState {
     BoltDiscovery(BoltDiscovery),
     BoltPairing(BoltPairing),
@@ -71,11 +63,11 @@ enum SessionState {
     UnifyingPairing,
 }
 
-impl From<ReceiverFamily> for SessionState {
-    fn from(family: ReceiverFamily) -> Self {
+impl From<ReceiverProtocol> for SessionState {
+    fn from(family: ReceiverProtocol) -> Self {
         match family {
-            ReceiverFamily::Bolt => Self::BoltDiscovery(BoltDiscovery::default()),
-            ReceiverFamily::Unifying => Self::UnifyingOpening,
+            ReceiverProtocol::Bolt => Self::BoltDiscovery(BoltDiscovery::default()),
+            ReceiverProtocol::Unifying => Self::UnifyingOpening,
         }
     }
 }
@@ -134,22 +126,15 @@ struct BoltPairing {
     authentication: u8,
 }
 
-fn family_for(product_id: u16) -> Option<ReceiverFamily> {
-    match crate::find_receiver(crate::LOGITECH_VENDOR_ID, product_id)?.protocol {
-        crate::ReceiverProtocol::Bolt => Some(ReceiverFamily::Bolt),
-        crate::ReceiverProtocol::Unifying => Some(ReceiverFamily::Unifying),
-    }
-}
-
 /// A pairing-capable receiver currently connected to the host.
 #[derive(Clone, Debug)]
 pub struct PairingReceiver {
     /// The Bolt unique ID or the Unifying serial number, in the form
     /// [`ReceiverSelector::ReceiverUid`] matches. `None` when the read fails or
     /// another OpenLogi process holds the receiver's register phase.
-    pub uid: Option<String>,
+    pub uid: Option<ReceiverUid>,
     /// Receiver protocol family.
-    pub family: ReceiverFamily,
+    pub family: ReceiverProtocol,
     /// USB product ID of the receiver.
     pub product_id: u16,
 }
@@ -168,12 +153,6 @@ pub struct DiscoveredDevice {
 }
 
 impl DiscoveredDevice {
-    /// Whether authentication is by typing a passkey on a keyboard.
-    #[must_use]
-    pub fn passkey_on_keyboard(&self) -> bool {
-        self.authentication & 0x01 != 0
-    }
-
     /// In bits.
     fn entropy(&self) -> u8 {
         if self.kind == BoltDeviceKind::Keyboard {
@@ -230,38 +209,38 @@ pub async fn list_pairing_receivers(
 ) -> Result<Vec<PairingReceiver>, PairingError> {
     let mut out = Vec::new();
     for node in backend.enumerate_hidpp().await? {
-        let Some(channel) = backend.open_hidpp(&node).await? else {
+        let Some(receiver) = crate::find_receiver(node.usb) else {
             continue;
         };
-        let Some(family) = family_for(channel.product_id) else {
+        let Some(channel) = backend.open_hidpp(&node).await? else {
             continue;
         };
         out.push(PairingReceiver {
             uid: read_receiver_uid(&channel, &node.id).await,
-            family,
+            family: receiver.protocol,
             product_id: channel.product_id,
         });
     }
     Ok(out)
 }
 
-async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<String> {
+async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<ReceiverUid> {
     let receiver = receiver::detect(Arc::clone(channel))?;
     let _registers = lock_receiver_registers(node, RECEIVER_REGISTER_TIMEOUT).await?;
-    receiver.get_unique_id().await.ok()
+    receiver.get_unique_id().await.ok().map(Into::into)
 }
 
 enum ReceiverTarget<'a> {
     Selector(&'a ReceiverSelector),
     Route {
-        family: ReceiverFamily,
-        uid: &'a str,
+        family: ReceiverProtocol,
+        uid: &'a ReceiverUid,
     },
 }
 
 struct OpenReceiver {
     channel: Arc<HidppChannel>,
-    family: ReceiverFamily,
+    family: ReceiverProtocol,
     /// Held for the whole session: every register write in the flow — the
     /// notification flags, discovery, pairing — is receiver register I/O,
     /// and the flow waits on the user between them, so the phase is taken
@@ -279,21 +258,31 @@ async fn open_receiver(
 }
 
 impl ReceiverTarget<'_> {
-    fn matches_identity(&self, product_id: u16, uid: &str) -> bool {
+    fn matches_product(&self, product_id: u16) -> bool {
         match self {
             Self::Selector(ReceiverSelector::First) => true,
-            Self::Selector(ReceiverSelector::BoltUid(want)) => {
-                family_for(product_id) == Some(ReceiverFamily::Bolt)
-                    && uid.eq_ignore_ascii_case(want)
+            Self::Selector(ReceiverSelector::BoltUid(_)) => {
+                crate::find_receiver(UsbId::logitech(product_id))
+                    .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Bolt)
             }
             Self::Selector(ReceiverSelector::ReceiverUid {
                 product_id: wanted,
-                uid: want,
-            }) => product_id == *wanted && !want.is_empty() && uid.eq_ignore_ascii_case(want),
-            Self::Route { family, uid: want } => {
-                family_for(product_id) == Some(*family) && uid.eq_ignore_ascii_case(want)
-            }
+                uid,
+            }) => product_id == *wanted && !uid.is_empty(),
+            Self::Route { family, .. } => crate::find_receiver(UsbId::logitech(product_id))
+                .is_some_and(|receiver| receiver.protocol == *family),
         }
+    }
+
+    fn matches_identity(&self, product_id: u16, uid: &ReceiverUid) -> bool {
+        let wanted = match self {
+            Self::Selector(ReceiverSelector::First) => return true,
+            Self::Selector(
+                ReceiverSelector::ReceiverUid { uid, .. } | ReceiverSelector::BoltUid(uid),
+            ) => uid,
+            Self::Route { uid, .. } => uid,
+        };
+        self.matches_product(product_id) && uid.same_receiver(wanted)
     }
 }
 
@@ -303,10 +292,13 @@ async fn open_receiver_with_inventory(
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
     for node in backend.enumerate_hidpp().await? {
+        if crate::find_receiver(node.usb).is_none() {
+            continue;
+        }
         // Do not open unrelated devices before reaching an explicitly chosen
         // receiver: a failed open on one must not prevent pairing on another.
         if let ReceiverTarget::Selector(ReceiverSelector::ReceiverUid { product_id, .. }) = target
-            && node.product_id != *product_id
+            && node.usb.product != *product_id
         {
             continue;
         }
@@ -327,8 +319,8 @@ async fn open_receiver_with_inventory(
                 if identities
                     .and_then(|cache| cache.identity(&node.id))
                     .is_some_and(|(product_id, uid)| {
-                        node.vendor_id == crate::LOGITECH_VENDOR_ID
-                            && node.product_id == product_id
+                        node.usb.vendor == crate::LOGITECH_VENDOR_ID
+                            && node.usb.product == product_id
                             && target.matches_identity(product_id, &uid)
                     })
                 {
@@ -342,34 +334,16 @@ async fn open_receiver_with_inventory(
             }
             Err(error) => return Err(error.into()),
         };
-        let Some(family) = family_for(channel.product_id) else {
+        let Some(receiver) = crate::find_receiver(channel.usb_id()) else {
             continue;
         };
-        let matched = match target {
-            ReceiverTarget::Selector(ReceiverSelector::First) => true,
-            ReceiverTarget::Selector(ReceiverSelector::BoltUid(want)) => {
-                family == ReceiverFamily::Bolt
-                    && read_receiver_uid(&channel, &node.id)
-                        .await
-                        .is_some_and(|uid| uid.eq_ignore_ascii_case(want))
-            }
-            ReceiverTarget::Selector(ReceiverSelector::ReceiverUid { product_id, uid }) => {
-                channel.product_id == *product_id
-                    && !uid.is_empty()
-                    && read_receiver_uid(&channel, &node.id)
-                        .await
-                        .is_some_and(|actual| actual.eq_ignore_ascii_case(uid))
-            }
-            ReceiverTarget::Route {
-                family: wanted,
-                uid,
-            } => {
-                family == *wanted
-                    && read_receiver_uid(&channel, &node.id)
-                        .await
-                        .is_some_and(|actual| actual.eq_ignore_ascii_case(uid))
-            }
-        };
+        if !target.matches_product(channel.product_id) {
+            continue;
+        }
+        let matched = matches!(target, ReceiverTarget::Selector(ReceiverSelector::First))
+            || read_receiver_uid(&channel, &node.id)
+                .await
+                .is_some_and(|uid| target.matches_identity(channel.product_id, &uid));
         if !matched {
             continue;
         }
@@ -381,7 +355,7 @@ async fn open_receiver_with_inventory(
         };
         return Ok(OpenReceiver {
             channel,
-            family,
+            family: receiver.protocol,
             _registers: registers,
         });
     }
@@ -471,7 +445,7 @@ pub async fn run_pairing_with_inventory(
 /// caller restores it.
 async fn run_session(
     channel: &HidppChannel,
-    family: ReceiverFamily,
+    family: ReceiverProtocol,
     notifications_found: NotificationFlags,
     commands: &mut mpsc::UnboundedReceiver<PairingCommand>,
     notifications: &mut mpsc::UnboundedReceiver<HidppMessage>,
@@ -586,14 +560,14 @@ async fn drive(
                         return Err(PairingError::MalformedNotification("passkey digits"));
                     }
                     Notification::PairingSucceeded { slot } => {
-                        let _ = events.send(PairingEvent::Paired { slot });
+                        let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                         return Ok(());
                     }
                     Notification::PairingError(code) => return Err(PairingError::Device(code)),
                     Notification::Connected { slot, established }
                         if matches!(state, SessionState::UnifyingPairing) => {
                         if established {
-                            let _ = events.send(PairingEvent::Paired { slot });
+                            let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                             return Ok(());
                         }
                     }
@@ -682,9 +656,9 @@ async fn cancel(channel: &HidppChannel, state: &SessionState) {
 /// only once it is paired again.
 pub async fn unpair(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<(), PairingError> {
     let (family, uid, slot) = match route {
-        DeviceRoute::Bolt { receiver_uid, slot } => (ReceiverFamily::Bolt, receiver_uid, *slot),
+        DeviceRoute::Bolt { receiver_uid, slot } => (ReceiverProtocol::Bolt, receiver_uid, *slot),
         DeviceRoute::Unifying { receiver_uid, slot } => {
-            (ReceiverFamily::Unifying, receiver_uid, *slot)
+            (ReceiverProtocol::Unifying, receiver_uid, *slot)
         }
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => {
             return Err(PairingError::ReceiverNotFound);
@@ -693,13 +667,13 @@ pub async fn unpair(backend: &dyn HidBackend, route: &DeviceRoute) -> Result<(),
     let receiver = open_receiver(backend, &ReceiverTarget::Route { family, uid }).await?;
     let channel = &receiver.channel;
     match receiver.family {
-        ReceiverFamily::Bolt => {
+        ReceiverProtocol::Bolt => {
             let mut payload = [0u8; 16];
             payload[0] = 0x03; // action: unpair
             payload[1] = slot;
             write_long_register(channel, BOLT_PAIRING, payload).await
         }
-        ReceiverFamily::Unifying => {
+        ReceiverProtocol::Unifying => {
             write_register(channel, UNIFYING_PAIRING, [0x03, slot, 0x00]).await
         }
     }

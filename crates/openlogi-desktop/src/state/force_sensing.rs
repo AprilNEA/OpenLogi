@@ -3,11 +3,11 @@
 use openlogi_core::hid::{ForceSensingInfo, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::load::ForceSensingLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active device has a force-sensing button whose force
@@ -20,10 +20,7 @@ impl AppState {
     /// What is known of the active device's press-force reading.
     #[must_use]
     pub fn current_force_sensing_load(&self) -> ForceSensingLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.force_sensing_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The active device's press-force reading when software may change the
@@ -79,18 +76,14 @@ impl AppState {
         };
         let force = info.clamp(force);
         self.pointer.refused_force_sensing.remove(&key);
-        self.pointer.reads.set_force_sensing_ready(
+        self.pointer.reads.set_ready(
             &key,
             ForceSensingInfo {
                 current: force,
                 ..info
             },
         );
-        let write = self.pointer.next_force_sensing_write;
-        self.pointer.next_force_sensing_write = write.saturating_add(1);
-        self.pointer
-            .pending_force_sensing_writes
-            .insert(key.clone(), write);
+        let write = self.begin_device_write::<ForceSensingInfo>(&key);
         self.send_ipc(crate::services::ipc::SetForceSensing {
             route,
             force,
@@ -127,20 +120,19 @@ impl AppState {
     /// value does not stand in for its own.
     pub fn apply_force_sensing_written(
         &mut self,
-        key: &DeviceKey,
-        write: u64,
+        key: &ConfigKey,
+        write: super::WriteId,
         force: u16,
         result: Result<ForceSensingInfo, WriteError>,
     ) -> StateEvents {
-        if self.pointer.pending_force_sensing_writes.get(key) != Some(&write) {
-            debug!(key = %key, write, force, "a newer press-force write is pending — ignoring this answer");
+        if !self.finish_device_write::<ForceSensingInfo>(key, write) {
+            debug!(key = %key, ?write, force, "a newer press-force write is pending — ignoring this answer");
             return StateEvents::none();
         }
-        self.pointer.pending_force_sensing_writes.remove(key);
         match result {
             Ok(info) => {
                 self.pointer.refused_force_sensing.remove(key);
-                self.pointer.reads.set_force_sensing_ready(key, info);
+                self.pointer.reads.set_ready(key, info);
                 if info.current == force {
                     self.save_force_sensing(key, force);
                 } else {
@@ -150,55 +142,41 @@ impl AppState {
             Err(error) => {
                 warn!(%error, key = %key, "press-force write did not land — re-reading the device");
                 self.pointer.refused_force_sensing.insert(key.clone());
-                self.pointer.reads.refresh_force_sensing(key);
+                self.pointer.reads.refresh::<ForceSensingInfo>(key);
             }
         }
         StateEvent::ForceSensingChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_force_sensing_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_force_sensing(key);
-        StateEvent::ForceSensingChanged(key.clone()).into()
+    pub(crate) fn retry_force_sensing_read(&mut self, key: &ConfigKey) -> StateEvents {
+        self.retry_read::<ForceSensingInfo>(key)
     }
 
     /// The agent writes the saved force again when a device connects, so a refused
     /// write no longer stands, and the device is read again so the slider follows
     /// it.
-    pub(super) fn force_sensing_reconnected(&mut self, key: &DeviceKey) {
+    pub(super) fn force_sensing_reconnected(&mut self, key: &ConfigKey) {
         self.pointer.refused_force_sensing.remove(key);
-        self.pointer.reads.refresh_force_sensing(key);
+        self.pointer.reads.refresh::<ForceSensingInfo>(key);
     }
 
-    pub(super) fn load_current_force_sensing(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| senses_force(record))
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        debug!(key = %key, "reading the device's press force");
-        self.pointer
-            .reads
-            .ensure_force_sensing(key, route, self.ipc_sender(), cx);
-    }
-
-    fn save_force_sensing(&mut self, key: &DeviceKey, force: u16) {
+    fn save_force_sensing(&mut self, key: &ConfigKey, force: u16) {
         let Some(persistent_key) = self
             .devices
             .records
             .iter()
-            .find(|record| record.config_key == key.as_str())
+            .find(|record| &record.config_key == key)
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return;
         };
-        if self.config.force_sensing(&persistent_key) == Some(force) {
+        if self.config.device(&persistent_key).force_sensing == Some(force) {
             return;
         }
-        self.config
-            .edit(|config| config.set_force_sensing(&persistent_key, force));
+        self.config.edit(|config| {
+            config.edit_device(&persistent_key, |device| device.force_sensing = Some(force));
+        });
         self.persist_and_reload("press force");
     }
 }

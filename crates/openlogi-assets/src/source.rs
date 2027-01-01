@@ -58,12 +58,28 @@ fn jsdelivr_catalog_base(version: &str) -> String {
     format!("{JSDELIVR_PACKAGE_ROOT}/{CATALOG_PACKAGE}@{version}")
 }
 
-fn asset_line_patch(version: &str) -> Option<u64> {
-    let patch = version
-        .strip_prefix(ASSET_LINE)?
-        .strip_prefix('.')
-        .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))?;
-    patch.parse().ok()
+#[derive(Debug, PartialEq, Eq)]
+struct NpmVersion {
+    exact: String,
+    patch: u64,
+}
+
+impl NpmVersion {
+    fn parse(exact: String) -> Option<Self> {
+        let patch = exact
+            .strip_prefix(ASSET_LINE)?
+            .strip_prefix('.')
+            .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))?
+            .parse()
+            .ok()?;
+        Some(Self { exact, patch })
+    }
+}
+
+impl fmt::Display for NpmVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.exact)
+    }
 }
 
 /// Asset endpoint selected for one synchronization run.
@@ -167,8 +183,7 @@ struct NpmRoutes {
 /// Only [`TryFrom<NpmRoutes>`] builds it, so its version is a validated
 /// `<line>.<patch>` that is safe to put in a URL.
 struct NpmRelease {
-    version: String,
-    patch: u64,
+    version: NpmVersion,
     devices: HashMap<String, String>,
 }
 
@@ -182,15 +197,14 @@ impl TryFrom<NpmRoutes> for NpmRelease {
                 found: routes.schema_version,
             });
         }
-        let Some(patch) = asset_line_patch(&routes.package_version) else {
-            return Err(AssetError::NpmRoutesVersionMismatch {
+        let version = NpmVersion::parse(routes.package_version.clone()).ok_or_else(|| {
+            AssetError::NpmRoutesVersionMismatch {
                 expected: format!("{ASSET_LINE}.x"),
                 found: routes.package_version,
-            });
-        };
+            }
+        })?;
         Ok(Self {
-            version: routes.package_version,
-            patch,
+            version,
             devices: routes.devices,
         })
     }
@@ -198,11 +212,11 @@ impl TryFrom<NpmRoutes> for NpmRelease {
 
 impl NpmRelease {
     fn catalog_base(&self) -> String {
-        jsdelivr_catalog_base(&self.version)
+        jsdelivr_catalog_base(&self.version.exact)
     }
 
-    fn is_older_than(&self, version: &str) -> bool {
-        asset_line_patch(version).is_some_and(|patch| patch > self.patch)
+    fn is_older_than(&self, version: &NpmVersion) -> bool {
+        version.patch > self.version.patch
     }
 
     fn client(&self, index: &Index) -> Result<AssetClient, AssetError> {
@@ -222,7 +236,7 @@ impl NpmRelease {
         Ok(AssetClient::new_jsdelivr(
             &self.catalog_base(),
             JSDELIVR_PACKAGE_ROOT,
-            &self.version,
+            &self.version.exact,
             package_by_asset_path,
         ))
     }
@@ -346,7 +360,7 @@ fn probe_jsdelivr() -> Result<ProbeSuccess, AssetError> {
     if let Ok(Some(version)) = newest.recv_timeout(JSDELIVR_RESOLVE_WAIT)
         && range.is_older_than(&version)
     {
-        match fetch_npm_release(&jsdelivr_catalog_base(&version))
+        match fetch_npm_release(&jsdelivr_catalog_base(&version.exact))
             .and_then(|newer| probe_npm_release(&newer))
         {
             Ok(probe) => return Ok(probe),
@@ -380,7 +394,7 @@ fn fetch_npm_release(catalog_base: &str) -> Result<NpmRelease, AssetError> {
     NpmRelease::try_from(routes)
 }
 
-fn resolve_newest_release() -> Option<String> {
+fn resolve_newest_release() -> Option<NpmVersion> {
     let url = format!("{JSDELIVR_DATA_ROOT}/{CATALOG_PACKAGE}/resolved?specifier={ASSET_LINE}");
     match AssetClient::new(JSDELIVR_DATA_ROOT).get_bytes(&url) {
         Ok(bytes) => newest_release_in(&bytes),
@@ -397,11 +411,11 @@ struct ResolvedVersion {
     version: Option<String>,
 }
 
-fn newest_release_in(body: &[u8]) -> Option<String> {
+fn newest_release_in(body: &[u8]) -> Option<NpmVersion> {
     let version = serde_json::from_slice::<ResolvedVersion>(body)
         .ok()?
         .version?;
-    asset_line_patch(&version).map(|_| version)
+    NpmVersion::parse(version)
 }
 
 #[cfg(test)]
@@ -534,8 +548,8 @@ mod tests {
 
         assert_eq!(
             answer(r#"{"type":"npm","name":"@logi-assets/catalog","version":"0.1.4","links":{}}"#)
-                .as_deref(),
-            Some("0.1.4")
+                .map(|version| version.to_string()),
+            Some("0.1.4".to_owned())
         );
         assert_eq!(answer(r#"{"version":null}"#), None);
         assert_eq!(answer(r#"{"version":"0.2.0"}"#), None);
@@ -549,7 +563,8 @@ mod tests {
         let replaces = |version: &str| {
             release
                 .as_ref()
-                .is_some_and(|release| release.is_older_than(version))
+                .zip(super::NpmVersion::parse(version.to_owned()))
+                .is_some_and(|(release, version)| release.is_older_than(&version))
         };
 
         assert!(replaces("0.1.10"));

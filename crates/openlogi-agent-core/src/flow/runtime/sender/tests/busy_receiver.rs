@@ -1,4 +1,3 @@
-use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 
 use openlogi_core::hid::Dpi;
@@ -9,8 +8,7 @@ use super::*;
 use crate::flow::devices::OutgoingDevice;
 use crate::flow::runtime::sender::FlowHardware;
 use crate::hardware::{
-    DeviceAccess, TransportTurns, VolatileMouseSettings, WriteOrder,
-    reapply_mouse_volatile_in_background,
+    DeviceAccess, VolatileMouseSettings, WriteOrder, reapply_mouse_volatile_in_background,
 };
 
 const MOVING: u8 = 1;
@@ -84,11 +82,10 @@ async fn start_unanswered_replay(
     wire: &ScriptedRawHidHandle,
 ) {
     let access = DeviceAccess {
-        channel: Arc::new(RwLock::new(None)),
         registry: hardware.registry.clone(),
         receiver_access: hardware.receiver_access.clone(),
         device_io: hardware.device_io.clone(),
-        transport_turns: TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     reapply_mouse_volatile_in_background(
         &access.op(route),
@@ -96,6 +93,7 @@ async fn start_unanswered_replay(
             dpi: Some(Dpi::new(DPI)),
             ..VolatileMouseSettings::default()
         },
+        &WriteOrder::default(),
         &WriteOrder::default(),
         &watch::channel(Arc::default()).1,
     );

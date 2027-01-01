@@ -1,10 +1,11 @@
 //! The handles the orchestrator hands to the hook, the watchers and the IPC
 //! server, and the device reads and writes made through them.
 
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use openlogi_core::config::Config;
+use openlogi_core::device::UnitId;
+use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
     DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
@@ -17,7 +18,7 @@ use crate::capture_plan::SharedCapturePlans;
 use crate::flow::FlowController;
 use crate::hardware::{DeviceAccess, DeviceOp, HardwareContext, WriteOrder, show_precision_led};
 use crate::observable::ObservableState;
-use crate::pointer_speed::{AppWrite, SavedSpeed};
+use crate::pointer_speed::{SavedSpeed, SpeedPlace};
 use crate::receiver_access::ReceiverAccess;
 use crate::runtime::hook::SharedHookMaps;
 use crate::runtime::scroll::ScrollPreferences;
@@ -65,10 +66,6 @@ pub struct SharedHandles {
     /// What every online keypad's LCD keys should show; empty while no
     /// keypad with display keys is present.
     pub key_display_specs: SharedKeyDisplaySpecs,
-    /// Incremented when a device reconnects or the system wakes, so capture
-    /// sessions re-arm volatile HID++ control diversion even when route and
-    /// online flags look unchanged.
-    pub capture_rearm_generation: Arc<AtomicU64>,
     /// Pairing/host transitions are exclusive; capture sessions share under read
     /// leases.
     pub receiver_access: ReceiverAccess,
@@ -90,7 +87,7 @@ pub struct SharedHandles {
     inventory_refresh: Arc<RwLock<Option<InventoryRefresh>>>,
     /// The `0x0003` unit ID of the one device these handles reach; `None` for the
     /// agent's own handles, which reach whichever device is on a route.
-    reaching: Option<[u8; 4]>,
+    reaching: Option<UnitId>,
 }
 
 /// Each order numbers the writes of one setting per device, so a later request
@@ -99,6 +96,9 @@ pub struct SharedHandles {
 pub(super) struct WriteOrders {
     pub(super) fn_lock: WriteOrder,
     pub(super) report_rate: WriteOrder,
+    /// Shared by the reconnect reapply and the pushes after a config reload or a
+    /// change to the published software reversal.
+    pub(super) wheel: WriteOrder,
     force_sensing: WriteOrder,
     sidetone: WriteOrder,
     backlight: WriteOrder,
@@ -145,7 +145,6 @@ impl SharedHandles {
             keyboard_specs: publications.keyboard_specs.subscribe(),
             keyboard_channel: Arc::default(),
             key_display_specs: publications.key_display_specs.subscribe(),
-            capture_rearm_generation: Arc::default(),
             receiver_access,
             flow,
             transport_turns: crate::hardware::TransportTurns::default(),
@@ -197,9 +196,9 @@ impl SharedHandles {
     /// `unit`, which a device never probed has, names no device: the operations
     /// then reach whichever device is on the route.
     #[must_use]
-    pub fn reaching(&self, unit: [u8; 4]) -> Self {
+    pub fn reaching(&self, unit: UnitId) -> Self {
         Self {
-            reaching: crate::hardware::known_unit(unit),
+            reaching: unit.known(),
             ..self.clone()
         }
     }
@@ -331,7 +330,9 @@ impl SharedHandles {
         route: &DeviceRoute,
         speed: PointerSpeed,
     ) -> Result<PointerSpeed, WriteError> {
-        let AppWrite { ticket, restore } = self
+        let SpeedPlace {
+            ticket, precision, ..
+        } = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Scaled(Some(speed)));
         let speeds = Arc::clone(&self.pointer_speeds);
@@ -342,10 +343,10 @@ impl SharedHandles {
                 |c| async move {
                     let started = tokio::time::Instant::now();
                     let applied = openlogi_hid::set_pointer_speed_on(&c, speed).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
                     }
+                    precision.applied(&speeds);
                     Ok(applied)
                 },
                 |c| async move { openlogi_hid::get_pointer_speed_on(&c).await },
@@ -397,7 +398,9 @@ impl SharedHandles {
     /// writes nothing and answers [`WriteError::WriteSuperseded`], so its caller
     /// saves nothing: the newer write decides the DPI.
     pub async fn set_dpi(&self, route: &DeviceRoute, dpi: Dpi) -> Result<(), WriteError> {
-        let AppWrite { ticket, restore } = self
+        let SpeedPlace {
+            ticket, precision, ..
+        } = self
             .pointer_speeds
             .app_write(route, SavedSpeed::Dpi(Some(dpi)));
         // A DPI shift returns here, not to the last preset picked. Recorded
@@ -415,10 +418,10 @@ impl SharedHandles {
                 |c| async move {
                     let started = tokio::time::Instant::now();
                     openlogi_hid::set_dpi_on(&c, dpi).await?;
-                    if let Some(restore) = restore {
-                        show_precision_led(&c, false, started).await;
-                        speeds.restored(&restore);
+                    if let Some(on) = precision.led() {
+                        show_precision_led(&c, on, started).await;
                     }
+                    precision.applied(&speeds);
                     Ok(())
                 },
                 |_| async {
@@ -482,7 +485,7 @@ impl SharedHandles {
     pub async fn rename_easy_switch_host(
         &self,
         route: &DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         let ticket = self.write_orders.host_name.request(route);

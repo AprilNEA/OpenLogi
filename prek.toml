@@ -6,7 +6,7 @@ repo = "builtin"
 hooks = [
     { id = "trailing-whitespace" },
     { id = "end-of-file-fixer" },
-    { id = "check-yaml" },
+    { id = "check-yaml", args = ["--allow-multiple-documents"] },
     { id = "check-toml" },
     { id = "check-merge-conflict" },
     # Design masters are hand-authored sources, not build output: a 1024² icon
@@ -17,7 +17,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/crate-ci/typos"
-rev = "v1.49.0"
+rev = "v1.53.0"
 hooks = [
     { id = "typos", args = ["--config", ".config/typos.toml", "--write-changes", "--force-exclude"] },
 ]
@@ -63,7 +63,7 @@ stages = ["pre-push"]
 [[repos.hooks]]
 id = "cargo-rustdoc"
 name = "cargo doc"
-entry = "sh -c 'RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay --exclude openlogi-agent'"
+entry = "sh -c 'RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps --document-private-items --exclude openlogi-ui --exclude openlogi-desktop --exclude openlogi-overlay'"
 language = "system"
 types = ["rust"]
 pass_filenames = false

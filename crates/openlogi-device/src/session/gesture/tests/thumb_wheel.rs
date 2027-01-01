@@ -1,7 +1,7 @@
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
-use thumbwheel::RotationStatus;
 
 /// The resolutions an MX Master 4 reports: 20 ratchets natively, 120
 /// increments diverted, so one increment is a sixth of a native scroll unit.
@@ -14,14 +14,15 @@ fn thumb_event(
     rotation: i16,
     rotation_status: RotationStatus,
     single_tap: bool,
-) -> thumbwheel::ThumbwheelEvent {
-    thumbwheel::ThumbwheelEvent {
-        rotation,
-        rotation_status,
-        single_tap,
-        touch: true,
-        proxy: true,
-    }
+) -> ThumbwheelStatusUpdate {
+    let Some(ThumbwheelEvent::StatusUpdate(event)) = thumbwheel_feature::decode_event(
+        &wheel_report(rotation, rotation_status.into(), single_tap),
+        DeviceIndex::DIRECT,
+        FeatureIndex::new(3),
+    ) else {
+        panic!("a thumbwheel event is decoded");
+    };
+    event
 }
 
 /// The wheel's touch sensor flags a tap on the same contact that rolled it, so
@@ -152,7 +153,9 @@ fn an_unrecognised_status_still_scrolls() {
 async fn armed_thumbwheel_capture() -> GestureCapture {
     let (raw, _handle) = super::session::thumbwheel_device([0x00, 0x00]);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
         capture_thumbwheel: true,
         ..CaptureSpec::default()
@@ -172,8 +175,8 @@ fn wheel_report(rotation: i16, status: u8, single_tap: bool) -> v20::Message {
     payload[5] = if single_tap { 0x0a } else { 0x02 };
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: 3,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(3),
             function_id: U4::from_lo(0),
             software_id: U4::from_lo(0),
         },
@@ -196,7 +199,7 @@ fn scroll(increments: i16) -> CapturedInput {
 async fn a_roll_that_never_reports_its_stop_ends_without_a_tap() {
     let capture = armed_thumbwheel_capture().await;
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&wheel_report(2, 1, true));
     handler(&wheel_report(3, 2, true));
     // The release, reported as `Inactive` in place of the dropped `Stop`.
@@ -216,7 +219,7 @@ async fn a_roll_that_never_reports_its_stop_ends_without_a_tap() {
 async fn a_reconnect_forgets_a_roll_left_open() {
     let capture = armed_thumbwheel_capture().await;
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&wheel_report(3, 2, true));
     capture.reset_input_state();
     handler(&wheel_report(0, 0, true));
@@ -230,7 +233,7 @@ async fn a_reconnect_forgets_a_roll_left_open() {
 async fn an_unknown_status_byte_with_a_tap_is_not_a_click() {
     let capture = armed_thumbwheel_capture().await;
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&wheel_report(0, 0x04, true));
     handler(&wheel_report(0, 0xff, true));
     assert_eq!(received(&mut inputs), Vec::new());

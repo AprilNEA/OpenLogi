@@ -17,7 +17,12 @@ fn versions(short: &str, build: &str) -> BundleVersions {
 
 #[test]
 fn feed_points_each_architecture_at_its_own_appcast() {
-    let feed = Feed::new(PUBLIC_KEY, "https://updates.openlogi.org/", MacArch::X86_64).unwrap();
+    let feed = Feed::new(
+        PUBLIC_KEY,
+        &"https://updates.openlogi.org/".into(),
+        MacArch::X86_64,
+    )
+    .unwrap();
     assert_eq!(
         feed.url,
         "https://updates.openlogi.org/channels/stable/appcast-x86_64.xml"
@@ -25,7 +30,7 @@ fn feed_points_each_architecture_at_its_own_appcast() {
     // Surrounding whitespace from a pasted secret is not part of the key.
     let feed = Feed::new(
         &format!(" {PUBLIC_KEY}\n"),
-        "https://u.example",
+        &"https://u.example".into(),
         MacArch::Arm64,
     )
     .unwrap();
@@ -40,18 +45,18 @@ fn feed_points_each_architecture_at_its_own_appcast() {
 fn feed_rejects_keys_that_are_not_an_ed25519_public_key() {
     for key in ["not base64!", "AAAA", ""] {
         assert!(
-            Feed::new(key, "https://u.example", MacArch::Arm64).is_err(),
+            Feed::new(key, &"https://u.example".into(), MacArch::Arm64).is_err(),
             "{key:?}"
         );
     }
     // A legacy 96-byte private key export is not a public key either.
     let legacy = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0_u8; 96]);
-    Feed::new(&legacy, "https://u.example", MacArch::Arm64).unwrap_err();
+    Feed::new(&legacy, &"https://u.example".into(), MacArch::Arm64).unwrap_err();
 }
 
 #[test]
 fn info_plist_keeps_sparkle_from_polling_and_verifies_before_extracting() {
-    let feed = Feed::new(PUBLIC_KEY, "https://u.example", MacArch::Arm64).unwrap();
+    let feed = Feed::new(PUBLIC_KEY, &"https://u.example".into(), MacArch::Arm64).unwrap();
     let entries: Dictionary = feed
         .info_plist_entries()
         .into_iter()
@@ -86,7 +91,7 @@ fn configure_stamps_the_keys_beside_what_the_bundle_already_declares() {
         .to_file_xml(&info_plist)
         .unwrap();
 
-    let feed = Feed::new(PUBLIC_KEY, "https://u.example", MacArch::Arm64).unwrap();
+    let feed = Feed::new(PUBLIC_KEY, &"https://u.example".into(), MacArch::Arm64).unwrap();
     configure(&info_plist, &feed, &versions("0.8.14", "0.8.14")).unwrap();
 
     let plist = Value::from_file(&info_plist).unwrap();
@@ -106,7 +111,7 @@ fn configure_stamps_the_keys_beside_what_the_bundle_already_declares() {
 fn configure_refuses_a_bundle_version_sparkle_would_rank_above_every_release() {
     let dir = tempfile::tempdir().unwrap();
     let info_plist = dir.path().join("Info.plist");
-    let feed = Feed::new(PUBLIC_KEY, "https://u.example", MacArch::Arm64).unwrap();
+    let feed = Feed::new(PUBLIC_KEY, &"https://u.example".into(), MacArch::Arm64).unwrap();
     // cargo-bundle's own `CFBundleVersion` is the build's UTC timestamp; a
     // missing one is refused as well.
     for bundle_version in [Some("20261012.120227"), None] {
@@ -129,7 +134,7 @@ fn configure_refuses_a_bundle_version_sparkle_would_rank_above_every_release() {
 fn configure_takes_a_beta_whose_bundle_version_is_its_build_version() {
     let dir = tempfile::tempdir().unwrap();
     let info_plist = dir.path().join("Info.plist");
-    let feed = Feed::new(PUBLIC_KEY, "https://u.example", MacArch::Arm64).unwrap();
+    let feed = Feed::new(PUBLIC_KEY, &"https://u.example".into(), MacArch::Arm64).unwrap();
     let beta = versions("0.8.17-beta.12", "0.8.16.12");
     // A beta bundle stamped with its release version where its build version
     // belongs is refused; the build version itself is taken.

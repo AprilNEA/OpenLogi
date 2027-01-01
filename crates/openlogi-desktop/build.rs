@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+#[path = "../windows_resources.rs"]
+mod resources;
+
 fn main() {
     println!("cargo:rerun-if-env-changed=OPENLOGI_UPDATE_BASE_URL");
     println!("cargo:rerun-if-env-changed=OPENLOGI_THEMES_DIR");
@@ -23,7 +26,7 @@ fn main() {
     // unrelated change happens to recompile this crate.
     println!("cargo:rerun-if-changed=../openlogi-ui/locales");
 
-    embed_windows_resources();
+    resources::embed("OpenLogi", "OpenLogi.exe");
 
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let src_dir = locate_themes_dir();
@@ -48,74 +51,6 @@ fn main() {
     }
     generated.push_str("];\n");
     fs::write(out.join("builtin_themes.rs"), generated).expect("write builtin_themes.rs");
-}
-
-/// Without these, Explorer, the taskbar, and Task Manager show the generic
-/// blank binary. The `.rc` is generated here rather than committed so the
-/// version block tracks `CARGO_PKG_VERSION` (a literal would go stale the
-/// moment release-plz bumps).
-///
-/// Kept in sync with the twin in `crates/openlogi-agent/build.rs` — only the
-/// description/filename strings differ.
-fn embed_windows_resources() {
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    // rc.exe treats `\` in string literals as escapes; forward slashes are
-    // accepted by every resource compiler embed-resource can drive.
-    let icon = manifest_dir
-        .join("../../design/icon/openlogi.ico")
-        .display()
-        .to_string()
-        .replace('\\', "/");
-    println!("cargo:rerun-if-changed={icon}");
-
-    let (major, minor, patch) = (
-        env::var("CARGO_PKG_VERSION_MAJOR").expect("CARGO_PKG_VERSION_MAJOR"),
-        env::var("CARGO_PKG_VERSION_MINOR").expect("CARGO_PKG_VERSION_MINOR"),
-        env::var("CARGO_PKG_VERSION_PATCH").expect("CARGO_PKG_VERSION_PATCH"),
-    );
-    let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
-    let rc = format!(
-        r#"1 ICON "{icon}"
-
-1 VERSIONINFO
-FILEVERSION {major},{minor},{patch},0
-PRODUCTVERSION {major},{minor},{patch},0
-FILEOS 0x40004L
-FILETYPE 0x1L
-BEGIN
-    BLOCK "StringFileInfo"
-    BEGIN
-        BLOCK "040904B0"
-        BEGIN
-            VALUE "CompanyName", "AprilNEA"
-            VALUE "FileDescription", "OpenLogi"
-            VALUE "FileVersion", "{version}"
-            VALUE "InternalName", "openlogi-desktop"
-            VALUE "OriginalFilename", "OpenLogi.exe"
-            VALUE "ProductName", "OpenLogi"
-            VALUE "ProductVersion", "{version}"
-        END
-    END
-    BLOCK "VarFileInfo"
-    BEGIN
-        VALUE "Translation", 0x409, 1200
-    END
-END
-"#
-    );
-    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let rc_path = out.join("openlogi-desktop.rc");
-    fs::write(&rc_path, rc).expect("write generated .rc into OUT_DIR");
-    // manifest_optional: a missing resource compiler downgrades to a cargo
-    // warning (icon-less but working exe) instead of failing dev builds on
-    // machines without the Windows SDK; release builds run on CI runners that
-    // always carry rc.exe.
-    embed_resource::compile(&rc_path, embed_resource::NONE)
-        .manifest_optional()
-        .expect("compile Windows resources");
 }
 
 /// Sorted so the embedded order (and therefore the registry's) is stable across

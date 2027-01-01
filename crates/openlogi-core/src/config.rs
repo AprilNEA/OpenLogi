@@ -8,11 +8,13 @@
 //! [`Config::schema_version`].
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
 mod button_map;
 mod device;
+mod drag_hold;
 #[cfg(feature = "fs")]
 mod edit;
 #[cfg(feature = "fs")]
@@ -55,16 +57,30 @@ pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{
     AppIcon, AppSettings, Appearance, AssetSourcePreference, CameraControls, CameraStreamMode,
-    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MomentumParams,
-    MomentumScrolling, MouseProfileTarget, OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT,
-    SMARTSHIFT_MIN_AUTO_DISENGAGE, ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale,
-    VerticalScrollSensitivity, WheelMode,
+    DeviceViewMode, GKeyOwner, GamingKeyMode, GlideShape, Lighting, MicrophoneIndicatorAppearance,
+    MicrophoneIndicatorPosition, MomentumParams, MomentumScrolling, MouseProfileTarget,
+    OnboardMemory, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SMARTSHIFT_MIN_AUTO_DISENGAGE,
+    ScrollResolution, SmartShift, ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
+    WheelMode,
 };
 
 use crate::app::AppAliases;
 use crate::binding::Action;
 #[cfg(all(test, feature = "fs"))]
 use crate::binding::{Binding, ButtonId, GestureDirection};
+
+pub(crate) const fn default_true() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The schema version the current build produces. Bumped whenever the
 /// persisted shape or enum vocabulary changes; readers inspect this value
 /// before consuming the rest of the file. An added field needs the bump too: an
@@ -75,9 +91,74 @@ use crate::binding::{Binding, ButtonId, GestureDirection};
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v11 adds the `[flow]` section for cross-machine device handoff. A file
-/// without it loads as disabled Flow.
-pub const SCHEMA_VERSION: u32 = 11;
+/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
+/// bindings.
+pub const SCHEMA_VERSION: u32 = 13;
+
+/// An exact configuration entry key, distinct from a model or live inventory identifier.
+/// Deserialization preserves every released spelling, including legacy keys.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConfigKey(pub(crate) String);
+
+impl ConfigKey {
+    /// Retain a released legacy or camera key without interpreting its spelling.
+    #[must_use]
+    pub fn legacy_model(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    /// Name a transient runtime record, including a serial-less camera's capture alias.
+    /// This constructor does not prove that a record may persist hardware settings.
+    #[must_use]
+    pub fn transient_runtime(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    /// Borrow the exact persisted spelling without normalization.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Return the exact spelling at an untyped external boundary.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ConfigKey {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for ConfigKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::ops::Deref for ConfigKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<ConfigKey> for ConfigKey {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
+impl From<crate::device_order::PhysicalDeviceKey> for ConfigKey {
+    fn from(key: crate::device_order::PhysicalDeviceKey) -> Self {
+        key.into_config_key()
+    }
+}
 
 /// Top-level config document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,24 +174,16 @@ pub struct Config {
     /// than always landing on the first paired device. `None` means "fall back to
     /// the first device".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected_device: Option<String>,
+    pub selected_device: Option<ConfigKey>,
     /// Cross-machine Flow handoff configuration.
     #[serde(default, skip_serializing_if = "FlowConfig::is_default")]
     pub flow: FlowConfig,
-    #[serde(skip)]
-    // The field stays in every build: `Config::ephemeral()` is public API, and a
-    // field that exists conditionally is a struct whose shape depends on a feature.
-    #[cfg_attr(
-        not(feature = "fs"),
-        expect(dead_code, reason = "only the `fs` half suppresses a save")
-    )]
-    ephemeral: bool,
     /// Normally keyed by the device's own identity such as `"unit:6be9d300"` — or,
     /// for a device that reports none, by the route it was reached on, such as
     /// `"receiver:abc123:slot:2"`. A serial-less camera's custom name instead uses
     /// its OS capture id so same-model cameras remain distinguishable.
     #[serde(default)]
-    pub devices: BTreeMap<String, DeviceConfig>,
+    pub devices: BTreeMap<ConfigKey, DeviceConfig>,
     /// Independent of device. `#[serde(default)]` keeps older configs without a
     /// `[keyboard]` section loading unchanged.
     #[serde(default)]
@@ -130,7 +203,6 @@ impl Default for Config {
             selected_device: None,
             flow: FlowConfig::default(),
             devices: BTreeMap::new(),
-            ephemeral: false,
             keyboard: KeyboardConfig::default(),
             apps: AppAliases::default(),
         }
@@ -138,15 +210,27 @@ impl Default for Config {
 }
 
 impl Config {
-    /// [`Self::save_atomic`] is a no-op. For tests that drive the state layer's
-    /// persistence paths — with a default config those would overwrite the
-    /// developer's real `config.toml` with test fixtures.
+    /// Borrow the stored settings, or an immutable default without creating an entry.
     #[must_use]
-    pub fn ephemeral() -> Self {
-        Self {
-            ephemeral: true,
-            ..Self::default()
+    pub fn device(&self, key: &ConfigKey) -> &DeviceConfig {
+        static DEFAULT: LazyLock<DeviceConfig> = LazyLock::new(DeviceConfig::default);
+        self.devices.get(key).unwrap_or(&DEFAULT)
+    }
+
+    /// Edit one device without retaining a newly created entry that stays at its default.
+    /// Existing empty entries remain untouched unless the edit changes them.
+    pub fn edit_device<R>(
+        &mut self,
+        key: &ConfigKey,
+        edit: impl FnOnce(&mut DeviceConfig) -> R,
+    ) -> R {
+        let new = !self.devices.contains_key(key);
+        let device = self.devices.entry(key.to_owned()).or_default();
+        let result = edit(device);
+        if new && *device == DeviceConfig::default() {
+            self.devices.remove(key);
         }
+        result
     }
 
     /// Keyboard bindings are device-agnostic: one map applies across all keyboards.
@@ -169,12 +253,12 @@ impl Config {
 
     /// HID++ config key of the active device, if any.
     #[must_use]
-    pub fn selected_device(&self) -> Option<&str> {
-        self.selected_device.as_deref()
+    pub fn selected_device(&self) -> Option<&ConfigKey> {
+        self.selected_device.as_ref()
     }
 
     /// Update the active device.
-    pub fn set_selected_device(&mut self, key: Option<String>) {
+    pub fn set_selected_device(&mut self, key: Option<ConfigKey>) {
         self.selected_device = key;
     }
 }

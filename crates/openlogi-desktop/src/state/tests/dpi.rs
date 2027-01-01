@@ -4,7 +4,7 @@
 //! only after the mouse took it. Only a device with adjustable DPI is read.
 
 use super::fn_lock::{drain, keyboard_inventory};
-use super::pointer_speed::install as install_reads;
+use super::install as install_reads;
 use super::*;
 use crate::services::ipc::{Command, ReadDpi, SetDpi};
 use crate::state::{DEFAULT_DPI, DpiLoad};
@@ -40,7 +40,7 @@ fn the_configured_value_is_used_while_the_live_read_is_pending() {
 
 #[test]
 fn the_configured_value_is_used_when_the_live_read_failed() {
-    let failed = Load::Failed("device unreachable".to_string());
+    let failed = Load::Failed(WriteError::AgentUnavailable);
     assert_eq!(
         resolve_dpi(Some(&failed), Some(Dpi::new(400))),
         Dpi::new(400)
@@ -56,9 +56,11 @@ fn the_hardcoded_default_is_used_with_neither_a_live_read_nor_a_configured_value
 #[test]
 fn the_persisted_config_value_is_shown_before_the_live_read_resolves() {
     let mut state = state_with_a_known_mouse();
-    state
-        .config
-        .edit(|config| config.set_dpi(KNOWN_MOUSE_KEY, Dpi::new(400)));
+    state.config.edit(|config| {
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.dpi = Some(Dpi::new(400));
+        });
+    });
 
     assert_eq!(
         state.dpi_for_current(),
@@ -78,14 +80,12 @@ fn the_hardcoded_default_is_shown_with_neither_a_live_read_nor_a_configured_valu
 const SAVED: Dpi = Dpi::new(800);
 
 fn mouse_with_a_saved_dpi() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut config = Config::ephemeral();
-    config.set_dpi(KNOWN_MOUSE_KEY, SAVED);
-    let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(config, &resolver, commands)
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.dpi = Some(SAVED);
     });
+    let (state, mut receiver) =
+        state_with_inventory(config, &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())]);
     drain(&mut receiver);
     (state, receiver)
 }
@@ -96,7 +96,7 @@ fn commit(
     state: &mut AppState,
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     dpi: Dpi,
-) -> u64 {
+) -> crate::state::WriteId {
     let record = state.current_record().expect("the mouse is selected");
     let key = record.device_key();
     let route = record.route.clone().expect("a direct route");
@@ -125,7 +125,7 @@ fn commit(
     *write
 }
 
-fn mouse_key(state: &AppState) -> DeviceKey {
+fn mouse_key(state: &AppState) -> ConfigKey {
     state
         .current_record()
         .expect("the mouse is selected")
@@ -139,7 +139,13 @@ fn a_commit_writes_the_mouse_and_saves_nothing_before_it_answers() {
     commit(&mut state, &mut receiver, Dpi::new(1600));
 
     assert_eq!(state.dpi(), Dpi::new(1600), "the editor shows the request");
-    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(SAVED));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(SAVED)
+    );
 }
 
 #[test]
@@ -151,7 +157,13 @@ fn a_dpi_the_mouse_took_is_saved_and_the_agent_reloads() {
     let events = state.apply_dpi_written(&key, write, Dpi::new(1600), Ok(()));
 
     assert_eq!(events, [StateEvent::DpiChanged(key)]);
-    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(Dpi::new(1600)));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(Dpi::new(1600))
+    );
     assert_eq!(state.dpi(), Dpi::new(1600));
     assert!(matches!(
         drain(&mut receiver).as_slice(),
@@ -175,8 +187,20 @@ fn a_dpi_the_mouse_did_not_apply_is_not_saved() {
         Err(WriteError::DpiNotApplied { requested, actual }),
     );
 
-    assert_ne!(state.config.dpi(KNOWN_MOUSE_KEY), Some(requested));
-    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(SAVED));
+    assert_ne!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(requested)
+    );
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(SAVED)
+    );
     assert_eq!(
         state.dpi(),
         actual,
@@ -199,7 +223,13 @@ fn a_dpi_the_mouse_refused_is_not_saved() {
         Err(WriteError::DpiUnsupported { requested }),
     );
 
-    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(SAVED));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(SAVED)
+    );
     assert_eq!(
         state.dpi(),
         SAVED,
@@ -221,7 +251,13 @@ fn a_write_that_did_not_reach_the_mouse_is_not_saved() {
         Err(WriteError::DeviceUnreachable { index: 0xff }),
     );
 
-    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(SAVED));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(SAVED)
+    );
     assert_eq!(state.dpi(), SAVED);
 }
 
@@ -236,7 +272,13 @@ fn an_older_answer_leaves_the_newer_request_on_screen() {
     let _ = state.apply_dpi_written(&key, first, Dpi::new(1600), Ok(()));
 
     assert_eq!(state.dpi(), Dpi::new(2400));
-    assert_eq!(state.config.dpi(KNOWN_MOUSE_KEY), Some(Dpi::new(1600)));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(Dpi::new(1600))
+    );
 
     let _ = state.apply_dpi_written(
         &key,
@@ -248,11 +290,32 @@ fn an_older_answer_leaves_the_newer_request_on_screen() {
     );
 
     assert_eq!(
-        state.config.dpi(KNOWN_MOUSE_KEY),
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
         Some(Dpi::new(1600)),
         "the mouse took the first write and refused the second"
     );
     assert_eq!(state.dpi(), Dpi::new(1600));
+}
+
+#[test]
+fn a_late_older_answer_cannot_replace_a_newer_saved_dpi() {
+    let (mut state, mut receiver) = mouse_with_a_saved_dpi();
+    let key = mouse_key(&state);
+    let first = commit(&mut state, &mut receiver, Dpi::new(1600));
+    let second = commit(&mut state, &mut receiver, Dpi::new(2400));
+    let _ = state.apply_dpi_written(&key, second, Dpi::new(2400), Ok(()));
+    let _ = state.apply_dpi_written(&key, first, Dpi::new(1600), Ok(()));
+    assert_eq!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .dpi,
+        Some(Dpi::new(2400))
+    );
+    assert_eq!(state.dpi(), Dpi::new(2400));
 }
 
 fn answer_dpi_read(
@@ -318,7 +381,10 @@ fn shown_and_saved(cx: &gpui::TestAppContext) -> (Dpi, Dpi, Option<Dpi>) {
         (
             state.dpi(),
             state.dpi_for_current(),
-            state.config.dpi(KNOWN_MOUSE_KEY),
+            state
+                .config
+                .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+                .dpi,
         )
     })
 }
@@ -389,7 +455,7 @@ fn selected(
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     drain(&mut receiver);
     assert!(
@@ -439,7 +505,7 @@ fn a_keyboard_is_not_asked_for_its_dpi(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 fn an_unprobed_mouse_is_asked_for_its_dpi(cx: &mut gpui::TestAppContext) {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0].capabilities = None;
     let (state, receiver) = selected(inventory);
     assert!(state.current_dpi_supported());
@@ -456,7 +522,7 @@ fn an_unprobed_mouse_is_asked_for_its_dpi(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_probed_mouse_without_adjustable_dpi_is_not_read(cx: &mut gpui::TestAppContext) {
     assert!(state_with_a_known_mouse().current_dpi_supported());
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0].capabilities = Some(Capabilities::from_feature_ids(&[0x1b04, 0x2121]));
     let (state, receiver) = selected(inventory);
     assert!(!state.current_dpi_supported());

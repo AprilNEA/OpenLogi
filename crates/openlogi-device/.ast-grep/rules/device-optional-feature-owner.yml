@@ -1,0 +1,14 @@
+id: device-optional-feature-owner
+language: rust
+severity: error
+message: Use write::find_feature for optional features; only LightingWrite's policy maps an unusable engine to the next lighting method.
+files:
+  - crates/openlogi-device/src/write/**/*.rs
+ignores:
+  - '**/tests.rs'
+  - '**/tests/**'
+  - crates/openlogi-device/src/write/lighting.rs
+rule:
+  pattern:
+    context: 'match result { Err(WriteError::FeatureUnsupported { $$$FIELDS }) => {} }'
+    selector: tuple_struct_pattern

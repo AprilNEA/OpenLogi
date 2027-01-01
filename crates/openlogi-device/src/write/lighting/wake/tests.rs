@@ -20,9 +20,9 @@ const RGB: u8 = 8;
 /// The index of `0x0003` in the feature table of a keyboard that has it.
 const INFO: u8 = 9;
 /// The unit ID of the keyboard in [`keyboard_with`].
-const UNIT: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
+const UNIT: UnitId = UnitId::new([0xa1, 0xb2, 0xc3, 0xd4]);
 /// The unit ID of another keyboard paired to the same receiver slot.
-const OTHER_UNIT: [u8; 4] = [1, 2, 3, 4];
+const OTHER_UNIT: UnitId = UnitId::new([1, 2, 3, 4]);
 
 /// A keyboard with `0x8071` and no other feature, and the sender of its
 /// unsolicited reports.
@@ -37,7 +37,7 @@ async fn keyboard() -> (
 /// [`keyboard`] that reports `unit` through `0x0003`, or has no `0x0003` with
 /// `None`, and answers the full-power write only when `answers_power`.
 async fn keyboard_with(
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     answers_power: bool,
 ) -> (
     SharedChannel,
@@ -55,7 +55,7 @@ async fn keyboard_with(
             (0, 0) => {}
             (INFO, 0) => {
                 reply[4] = 1;
-                reply[5..9].copy_from_slice(&unit?);
+                reply[5..9].copy_from_slice(unit?.as_bytes());
             }
             (RGB, 8) if answers_power => reply[4..7].copy_from_slice(&request[4..7]),
             _ => return None,

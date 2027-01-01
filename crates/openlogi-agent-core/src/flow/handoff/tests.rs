@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use openlogi_core::config::FlowEdge;
 use openlogi_core::device::DeviceKind;
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
@@ -10,7 +11,7 @@ use super::{
     LATE_ARRIVAL, SwitchOutcome, SwitchSchedule, after_switch, entry_point,
 };
 use crate::flow::devices::{LocalDevices, Presence};
-use crate::flow::edge::{EdgeCrossing, EdgeSide, Velocity};
+use crate::flow::edge::{EdgeCrossing, Velocity};
 use crate::flow::test_support::{KEYBOARD, MOUSE, config, configured, key, record, unit_identity};
 
 const SENDER: PublicKey = PublicKey::new([1; 32]);
@@ -118,7 +119,7 @@ fn transfer_places_the_cursor_on_the_first_pointing_arrival_and_completes_on_the
 
     let first = ledger.observe(&devices(true, false), t0 + ms(100));
     let entry = first.entry.expect("the mouse arrival places the cursor");
-    assert_eq!(entry.side.as_known(), Some(proto::Side::Left));
+    assert_eq!(entry.side(), FlowEdge::Left);
     assert!(first.completed.is_none());
 
     let again = ledger.observe(&devices(true, false), t0 + ms(200));
@@ -175,7 +176,7 @@ fn a_mouse_that_misses_the_window_still_places_the_cursor() {
 
     let late = ledger.observe(&devices(true, false), t0 + ms(9000));
     let entry = late.entry.expect("the late mouse places the cursor");
-    assert_eq!(entry.side.as_known(), Some(proto::Side::Left));
+    assert_eq!(entry.side(), FlowEdge::Left);
     assert!(late.completed.is_none(), "the result was sent already");
     let keyboard = ledger.observe(&devices(true, true), t0 + ms(9500));
     assert!(keyboard.entry.is_none(), "the cursor is placed once");
@@ -358,10 +359,12 @@ fn unacceptable_requests_are_rejected_without_arming() {
     bad_entries.push(request(0, &[0x0a]));
     bad_entries.push(request(1, &[]));
     for bad in &bad_entries {
-        cases.push((
-            ledger.arm(SENDER, bad, &offline, true, now),
-            proto::HandoffRejectReason::NotReady,
-        ));
+        let decision = ledger.arm(SENDER, bad, &offline, true, now);
+        let ArmDecision::Rejected(rejected) = &decision else {
+            panic!("invalid handoff must be rejected");
+        };
+        assert_eq!(rejected.transfer_id, bad.transfer_id);
+        cases.push((decision, proto::HandoffRejectReason::NotReady));
     }
 
     cases.push((
@@ -442,10 +445,10 @@ fn sender_cancels_only_when_no_write_started() {
 #[test]
 fn entry_point_enters_the_receiver_through_the_opposite_side() {
     let cases = [
-        (EdgeSide::Left, proto::Side::Right),
-        (EdgeSide::Right, proto::Side::Left),
-        (EdgeSide::Top, proto::Side::Bottom),
-        (EdgeSide::Bottom, proto::Side::Top),
+        (FlowEdge::Left, proto::Side::Right),
+        (FlowEdge::Right, proto::Side::Left),
+        (FlowEdge::Top, proto::Side::Bottom),
+        (FlowEdge::Bottom, proto::Side::Top),
     ];
     for (exit, enter) in cases {
         let entry = entry_point(&EdgeCrossing {

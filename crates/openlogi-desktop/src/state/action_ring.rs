@@ -1,9 +1,10 @@
+use openlogi_core::app::AppProfileKey;
 use openlogi_core::binding::{
     ActionRingConfig, ActionRingIcon, ActionRingLayout, ActionRingSize, ActionRingSlot, RingAction,
 };
 
 use super::events::StateEvents;
-use super::{AppState, DeviceKey, DeviceRecord, StateEvent};
+use super::{AppState, ConfigKey, DeviceRecord, StateEvent};
 
 impl AppState {
     /// Actions Ring settings for the active device, including its implicit
@@ -12,26 +13,28 @@ impl AppState {
     pub fn current_action_ring(&self) -> ActionRingConfig {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map_or_else(Default::default, |key| self.config.action_ring(key))
+            .map_or_else(Default::default, |key| {
+                self.config.device(key).action_ring.clone()
+            })
     }
 
     /// Application profile open in the Actions Ring editor, or `None` for the
     /// default layout.
     #[must_use]
-    pub fn editing_action_ring_app(&self) -> Option<&str> {
+    pub fn editing_action_ring_app(&self) -> Option<&AppProfileKey> {
         let key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?;
-        self.action_ring_editing_apps.get(key).map(String::as_str)
+        self.action_ring_editing_apps.get(key)
     }
 
     /// This window-local choice is not persisted.
-    pub fn set_editing_action_ring_app(&mut self, app: Option<String>) -> StateEvents {
+    pub fn set_editing_action_ring_app(&mut self, app: Option<AppProfileKey>) -> StateEvents {
         let events = self.for_current_device(StateEvent::BindingsChanged);
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
@@ -83,11 +86,11 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
-        let app = self.editing_action_ring_app().map(str::to_string);
+        let app = self.editing_action_ring_app().cloned();
         self.config.edit(|config| {
             let ring = &mut config.devices.entry(key).or_default().action_ring;
             let layout = match app {
@@ -105,14 +108,22 @@ impl AppState {
 
     /// Restores live default inheritance while keeping the application's editor
     /// open.
-    pub fn reset_action_ring_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
-        self.clear_action_ring_profile(key.as_str(), app);
+    pub fn reset_action_ring_profile(
+        &mut self,
+        key: &ConfigKey,
+        app: &AppProfileKey,
+    ) -> StateEvents {
+        self.clear_action_ring_profile(key, app);
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
     /// Failed saves preserve the open editor.
-    pub fn remove_action_ring_profile(&mut self, key: &DeviceKey, app: &str) -> StateEvents {
-        if self.clear_action_ring_profile(key.as_str(), app)
+    pub fn remove_action_ring_profile(
+        &mut self,
+        key: &ConfigKey,
+        app: &AppProfileKey,
+    ) -> StateEvents {
+        if self.clear_action_ring_profile(key, app)
             && self
                 .action_ring_editing_apps
                 .get(key.as_str())
@@ -123,7 +134,7 @@ impl AppState {
         StateEvent::BindingsChanged(key.clone()).into()
     }
 
-    fn clear_action_ring_profile(&mut self, key: &str, app: &str) -> bool {
+    fn clear_action_ring_profile(&mut self, key: &ConfigKey, app: &AppProfileKey) -> bool {
         if !self
             .config
             .devices
@@ -146,12 +157,12 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
         self.config
-            .edit(|config| config.set_action_ring_enabled(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.action_ring.enabled = enabled));
         self.persist_and_reload("Actions Ring enabled state");
         events
     }
@@ -162,12 +173,12 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
         self.config
-            .edit(|config| config.set_action_ring_haptics(&key, enabled));
+            .edit(|config| config.edit_device(&key, |device| device.action_ring.haptics = enabled));
         self.persist_and_reload("Actions Ring haptics");
         events
     }
@@ -178,12 +189,12 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return events;
         };
         self.config
-            .edit(|config| config.set_action_ring_size(&key, size));
+            .edit(|config| config.edit_device(&key, |device| device.action_ring.size = size));
         self.persist_and_reload("Actions Ring size");
         events
     }

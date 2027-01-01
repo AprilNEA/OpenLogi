@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, Weak};
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 
 use route::DeviceRoute;
 
@@ -49,8 +49,14 @@ impl SharedChannel {
         &self.channel
     }
 
-    pub(crate) fn device_index(&self) -> u8 {
-        self.route.device_index()
+    pub(crate) fn device_index(&self) -> DeviceIndex {
+        DeviceIndex::new(self.route.device_index())
+    }
+
+    /// Whether the connection addresses the device directly rather than a receiver slot.
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        matches!(self.route, DeviceRoute::Direct { .. })
     }
 
     /// The physical route this channel addresses, used to serialize complete
@@ -79,6 +85,12 @@ pub struct WeakSharedChannel {
 }
 
 impl WeakSharedChannel {
+    /// Whether this handle names the live connection and route in `shared`.
+    #[must_use]
+    pub fn is(&self, shared: &SharedChannel) -> bool {
+        self.route == shared.route && self.channel.ptr_eq(&Arc::downgrade(&shared.channel))
+    }
+
     /// The channel, while its connection is still open.
     #[must_use]
     pub fn upgrade(&self) -> Option<SharedChannel> {

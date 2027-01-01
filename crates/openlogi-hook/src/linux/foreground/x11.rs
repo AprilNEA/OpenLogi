@@ -225,8 +225,8 @@ impl X11Source {
             // socket once a drain found nothing to act on.
             let deadline = changed.then(Instant::now);
             match poll_source_or_stop(
-                Some(self.conn.stream().as_raw_fd()),
-                stop.wake_fd(),
+                self.conn.stream().as_raw_fd(),
+                Some(stop.wake_fd()),
                 deadline,
             ) {
                 PollResult::StopRequested => {
@@ -234,7 +234,9 @@ impl X11Source {
                     self.unsubscribe();
                     return true;
                 }
-                PollResult::SourceReady | PollResult::DeadlineReached => {}
+                PollResult::SourceReady
+                | PollResult::SourceClosed
+                | PollResult::DeadlineReached => {}
                 PollResult::Error => return false,
             }
         }

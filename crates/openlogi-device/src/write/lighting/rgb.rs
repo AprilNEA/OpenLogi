@@ -4,20 +4,20 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::{ChannelError, HidppChannel};
-use hidpp::device::Device;
 use hidpp::feature::rgb_effects::{
     CLUSTER_EFFECT_PARAM_COUNT, EventsNotificationFlags, PowerModeTarget, RgbEffectsFeature,
     RgbPersistence, SwControlFlags,
 };
-use hidpp::protocol::v20::Hidpp20Error;
+use hidpp::protocol::{DeviceIndex, v20::Hidpp20Error};
 use openlogi_core::color::Rgb;
+use openlogi_core::device::UnitId;
 use tracing::{debug, warn};
 
 use super::{
-    FRAME_GAP, HidppOperation, LightingClaim, WriteError, WriteScope, classify_hidpp_error,
-    open_feature,
+    EffectTarget, FRAME_GAP, HidppOperation, LightingClaim, WriteError, WriteScope,
+    classify_hidpp_error, open_feature,
 };
+use crate::SharedChannel;
 use crate::write::unit_id::unit_id;
 
 const FEATURE: u16 = 0x8071;
@@ -42,7 +42,7 @@ mod tests;
 pub struct RgbControlLease {
     control: SwControlFlags,
     events: EventsNotificationFlags,
-    device: Option<[u8; 4]>,
+    device: Option<UnitId>,
 }
 
 impl RgbControlLease {
@@ -58,15 +58,15 @@ impl RgbControlLease {
     /// The unit ID the claimed device reported (`0x0003`), or `None` when it
     /// has no `DeviceInformation` feature.
     #[must_use]
-    pub fn unit(&self) -> Option<[u8; 4]> {
+    pub fn unit(&self) -> Option<UnitId> {
         self.device
     }
 }
 
 pub(super) struct RgbEngine {
     feature: Arc<RgbEffectsFeature>,
-    unit: Option<[u8; 4]>,
-    statics: Vec<(u8, u8)>,
+    unit: Option<UnitId>,
+    statics: Vec<EffectTarget>,
     complete: bool,
 }
 
@@ -76,23 +76,18 @@ pub(super) struct RgbEngine {
 /// must name it. The read is part of the read-only preflight, so a failure
 /// leaves nothing to roll back.
 pub(super) async fn probe(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<Option<RgbEngine>, WriteError> {
     let opened = scope
         .read(async {
-            let mut device = device(channel, index).await?;
-            let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
+            let mut device = shared.open().await?;
+            let feature = crate::write::find_feature::<RgbEffectsFeature>(&mut device).await?;
             Ok((device, feature))
         })
-        .await;
-    let (mut device, feature) = match opened {
-        Ok(opened) => opened,
-        Err(WriteError::FeatureUnsupported {
-            feature_hex: FEATURE,
-        }) => return Ok(None),
-        Err(error) => return Err(error),
+        .await?;
+    let (mut device, Some(feature)) = opened else {
+        return Ok(None);
     };
     let unit = scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
@@ -107,7 +102,7 @@ pub(super) async fn probe(
 }
 
 impl RgbEngine {
-    pub(super) fn unit(&self) -> Option<[u8; 4]> {
+    pub(super) fn unit(&self) -> Option<UnitId> {
         self.unit
     }
 
@@ -121,7 +116,7 @@ impl RgbEngine {
     /// the device by itself and must fall back before claiming.
     pub(super) async fn apply(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
@@ -140,7 +135,7 @@ impl RgbEngine {
     /// replayed once. Solaar's per-key setting follows the same order.
     pub(super) async fn apply_per_key(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
@@ -162,7 +157,7 @@ impl RgbEngine {
     /// caller's to hand back with [`release`].
     pub(super) async fn under_per_key_control(
         &self,
-        index: u8,
+        index: DeviceIndex,
         base: Rgb,
         claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
@@ -183,12 +178,12 @@ impl RgbEngine {
         let (r, g, b) = color.components();
         let mut params = [0; CLUSTER_EFFECT_PARAM_COUNT];
         params[..3].copy_from_slice(&[r, g, b]);
-        for &(cluster, effect) in &self.statics {
+        for target in &self.statics {
             scope.check()?;
             self.feature
                 .set_rgb_cluster_effect(
-                    cluster,
-                    effect,
+                    target.area,
+                    target.effect,
                     params,
                     RgbPersistence::VOLATILE,
                     PowerModeTarget::FullPower,
@@ -204,7 +199,7 @@ impl RgbEngine {
     /// than finding it already held.
     async fn under_control(
         &self,
-        index: u8,
+        index: DeviceIndex,
         mode: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce(bool) -> Result<(), WriteError>,
@@ -256,7 +251,7 @@ impl RgbEngine {
             .await;
             if let Err(restore_error) = restored {
                 warn!(
-                    index,
+                    index = index.get(),
                     ?error,
                     ?restore_error,
                     "RGB control restoration incomplete"
@@ -286,12 +281,11 @@ impl RgbEngine {
 /// [`WriteError::DeviceNotFound`]. A lease from a device without `0x0003`
 /// goes to a device that still has none.
 pub(super) async fn release(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     lease: RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
-    give_back(channel, index, lease, Handback::Everything, scope).await
+    give_back(shared, lease, Handback::Everything, scope).await
 }
 
 /// Return only power-mode control and the activity events to the firmware,
@@ -300,12 +294,11 @@ pub(super) async fn release(
 /// and always without [`SwControlFlags::POWER_MODES`]. The firmware then dims
 /// and wakes the lights by itself. The unit-ID check of [`release`] applies.
 pub(super) async fn release_power_control(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     lease: RgbControlLease,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
-    give_back(channel, index, lease, Handback::PowerOnly, scope).await
+    give_back(shared, lease, Handback::PowerOnly, scope).await
 }
 
 /// What a hand-back returns to the firmware.
@@ -316,20 +309,20 @@ enum Handback {
 }
 
 async fn give_back(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+    shared: &SharedChannel,
     lease: RgbControlLease,
     handback: Handback,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
-    let mut device = scope.read(device(channel, index)).await?;
+    let index = shared.device_index();
+    let mut device = scope.read(shared.open()).await?;
     if scope
         .read(unit_id(&mut device, HidppOperation::Lighting))
         .await?
         != lease.device
     {
         debug!(
-            index,
+            index = index.get(),
             "another device answers on the route; leaving its RGB control"
         );
         return Err(WriteError::DeviceNotFound);
@@ -352,22 +345,19 @@ async fn give_back(
         .set_sw_control(control, lease.events)
         .await
         .map_err(classify)?;
-    debug!(index, "returned 0x8071 lighting control to the firmware");
+    debug!(
+        index = index.get(),
+        "returned 0x8071 lighting control to the firmware"
+    );
     Ok(())
 }
 
-pub(super) async fn device(channel: &Arc<HidppChannel>, index: u8) -> Result<Device, WriteError> {
-    Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })
-}
-
-/// `(cluster, effect index)` pairs, and whether every cluster has one. A device
+/// Static effect targets, and whether every cluster has one. A device
 /// that reports no clusters is never complete.
 async fn discover(
     feature: &RgbEffectsFeature,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
-) -> Result<(Vec<(u8, u8)>, bool), WriteError> {
+) -> Result<(Vec<EffectTarget>, bool), WriteError> {
     let info = scope
         .read(async { feature.get_device_info().await.map_err(classify) })
         .await?;
@@ -393,7 +383,10 @@ async fn discover(
             }
         }
         match found {
-            Some(effect) => statics.push((cluster, effect)),
+            Some(effect) => statics.push(EffectTarget {
+                area: cluster,
+                effect,
+            }),
             None => complete = false,
         }
     }
@@ -401,10 +394,5 @@ async fn discover(
 }
 
 pub(super) fn classify(error: Hidpp20Error) -> WriteError {
-    match error {
-        Hidpp20Error::Channel(ChannelError::Timeout) => WriteError::RequestTimedOut {
-            operation: HidppOperation::Lighting,
-        },
-        other => classify_hidpp_error(other, HidppOperation::Lighting, FEATURE),
-    }
+    classify_hidpp_error(error, HidppOperation::Lighting, FEATURE)
 }

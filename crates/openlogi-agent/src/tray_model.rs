@@ -7,14 +7,15 @@
 //! in memory.
 
 use std::borrow::Cow;
+
 use std::collections::BTreeMap;
 
-use openlogi_core::app::ForegroundApp;
+use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::brand::{DeeplinkCommand, DeviceLink};
-use openlogi_core::config::{Config, canonical_device_key};
+use openlogi_core::config::{Config, ConfigKey, canonical_device_key};
 use openlogi_core::device::{
-    BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceKind,
-    LightCapabilities, StandaloneDevice, prettify_codename,
+    BatteryAttention, BatteryInfo, BatteryLevel, Capabilities, DeviceKind, LightCapabilities,
+    StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 use openlogi_core::diagnostics::ConnectionKind;
@@ -172,7 +173,7 @@ pub struct DeviceRow {
     pub controls: Controls,
     /// The HID++ `0x0003` unit ID it reported, which tells it from another
     /// device later on its route.
-    unit: [u8; 4],
+    unit: UnitId,
 }
 
 /// What a device row reports.
@@ -194,7 +195,7 @@ pub struct LightReading {
     /// Whether it is on.
     pub on: bool,
     /// In percent of its range.
-    pub brightness_percent: Option<u8>,
+    pub brightness_percent: Option<openlogi_core::hid::Percent>,
     /// Its colour temperature in Kelvin.
     pub temperature_kelvin: Option<u16>,
 }
@@ -345,37 +346,24 @@ impl BatteryFill {
     }
 }
 
-/// Whether `battery` is taking a charge, which its glyph shows with a bolt.
-#[must_use]
-pub const fn is_charging(battery: &BatteryInfo) -> bool {
-    matches!(
-        battery.status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    )
-}
-
 /// A battery reading in a few characters: "62%", or the coarse level when the
 /// device reports no percentage.
 #[must_use]
 pub fn battery_text(battery: &BatteryInfo) -> String {
-    match (battery.percentage, battery.level) {
+    match (battery.percentage, battery.level.label_key()) {
         (Some(percent), _) => t!("tray.percent", percent => percent).into_owned(),
-        (None, BatteryLevel::Full) => t!("device.full").into_owned(),
-        (None, BatteryLevel::Good) => t!("device.battery_good").into_owned(),
-        (None, BatteryLevel::Low | BatteryLevel::Critical) => t!("device.low_battery").into_owned(),
-        (None, BatteryLevel::Unknown) if is_charging(battery) => t!("device.charging").into_owned(),
-        (None, BatteryLevel::Unknown) => "—".to_owned(),
+        (None, Some(key)) => t!(key).into_owned(),
+        (None, None) if battery.status.is_charging() => t!("device.charging").into_owned(),
+        (None, None) => "—".to_owned(),
     }
 }
 
 fn battery_line(battery: &BatteryInfo) -> String {
     let level = battery_text(battery);
-    let status = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => t!("device.charging"),
-        BatteryStatus::Full => t!("device.full"),
-        BatteryStatus::Error => t!("device.battery_error"),
-        BatteryStatus::Discharging | BatteryStatus::Unknown => return level,
+    let Some(key) = battery.status.label_key() else {
+        return level;
     };
+    let status = t!(key);
     if status == level {
         level
     } else {
@@ -394,13 +382,12 @@ fn light_text(light: LightReading) -> String {
 fn devices(snapshot: &AgentSnapshot, config: &Config) -> Vec<DeviceRow> {
     let mut rows: Vec<(DeviceStableId, DeviceRow)> = Vec::new();
     for inventory in &snapshot.inventory {
-        let brand = find_receiver(inventory.receiver.vendor_id, inventory.receiver.product_id)
-            .map(|receiver| receiver.brand);
+        let brand = find_receiver(inventory.receiver.usb_id()).map(|receiver| receiver.brand);
         for device in &inventory.paired {
             let route = DeviceRoute::for_slot(inventory, device.slot);
             let model = device.model_info.as_ref();
             let serial = model.and_then(|model| model.serial_number.as_deref());
-            let unit_id = model.map_or([0; 4], |model| model.unit_id);
+            let unit_id = model.map_or(UnitId::UNKNOWN, |model| model.unit_id);
             let stable = DeviceStableId::from_parts(route.as_ref(), device.slot, serial, unit_id);
             let identity = DeviceIdentity::from_parts(serial, unit_id);
             let known = Known::of(config, &stable, device.online.then_some(&identity));
@@ -513,7 +500,7 @@ impl Known {
         let key = config.resolve_device_key(stable, identity);
         let name = key
             .as_ref()
-            .and_then(|key| config.device_custom_name(key.as_str()))
+            .and_then(|key| config.device(key.as_ref()).custom_name.as_deref())
             .map(str::to_owned);
         let key = key.or_else(|| canonical_device_key(stable, identity));
         let settings = key
@@ -536,12 +523,12 @@ impl Known {
         capabilities: Capabilities,
         stable: &DeviceStableId,
     ) -> Controls {
-        let key = self.key.as_ref().map(PhysicalDeviceKey::as_str);
+        let key: Option<&ConfigKey> = self.key.as_ref().map(AsRef::as_ref);
         let device = key.and_then(|key| config.devices.get(key));
         let route_key = stable.route_key();
         Controls {
             dpi: capabilities.pointer.then(|| DpiControl {
-                presets: key.map_or_else(Vec::new, |key| config.dpi_presets(key)),
+                presets: key.map_or_else(Vec::new, |key| config.device(key).dpi_presets.clone()),
                 saved: device.and_then(|device| device.effective_dpi(&route_key)),
             }),
             wheel: capabilities.pointer,
@@ -550,9 +537,9 @@ impl Known {
                 .map(Into::into),
             managed: (matches!(kind, DeviceKind::Mouse | DeviceKind::Trackball)
                 || kind.is_keyboard_family())
-            .then(|| key.is_none_or(|key| config.device_enabled(key))),
+            .then(|| key.is_none_or(|key| config.device(key).enabled)),
             fn_lock: capabilities.fn_lock,
-            saved_fn_lock: key.and_then(|key| config.fn_lock(key)),
+            saved_fn_lock: key.and_then(|key| config.device(key).fn_lock),
             backlight: capabilities.backlight,
             disable_keys: capabilities.disable_keys,
             sidetone: capabilities.sidetone,
@@ -567,7 +554,7 @@ pub struct SeenCamera {
     /// The name it reports.
     pub name: String,
     /// The key its settings live under (`camera:…`).
-    pub key: String,
+    pub key: ConfigKey,
     /// Whether an application is capturing from it.
     pub in_use: bool,
 }
@@ -593,11 +580,13 @@ impl CameraRow {
             .iter()
             .map(|camera| Self {
                 name: config
-                    .device_custom_name(&camera.key)
+                    .device(&camera.key)
+                    .custom_name
+                    .as_deref()
                     .map_or_else(|| camera.name.clone(), str::to_owned),
                 in_use: camera.in_use,
-                preview: DeeplinkCommand::PreviewCamera(camera.key.clone()),
-                settings: DeeplinkCommand::OpenCamera(camera.key.clone()),
+                preview: DeeplinkCommand::PreviewCamera(camera.key.to_string()),
+                settings: DeeplinkCommand::OpenCamera(camera.key.to_string()),
             })
             .collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));
@@ -630,13 +619,13 @@ impl AppButtons {
     /// exact key, `exe:` key, or `app:` alias.
     ///
     /// [`ForegroundApp::id`]: openlogi_core::app::ForegroundApp::id
-    fn of(config: &Config, app: &str) -> Self {
+    fn of(config: &Config, app: &AppId) -> Self {
         let buttons: usize = config
             .devices
             .keys()
             .filter_map(|device| {
                 let profile = config.app_profile_for(device, app)?;
-                config.per_app_overrides(device, profile)
+                config.device(device).per_app_overrides(profile)
             })
             .map(BTreeMap::len)
             .sum();

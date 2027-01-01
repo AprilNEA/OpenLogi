@@ -161,7 +161,11 @@ fn hid_slide_frames_carry_the_flipped_progress_and_an_exit_velocity_on_end() {
                 for ((at, event), frame) in events.iter().zip(&frames) {
                     assert_eq!(*at, frame.at);
                     let reading = read_hid_swipe(copy_hid, event);
-                    assert_eq!(reading.phase, slide_phase(frame.phase), "{frame:?}");
+                    assert_eq!(
+                        reading.phase,
+                        DockPhase::from(frame.phase).bits(),
+                        "{frame:?}"
+                    );
                     // The attached event may round the progress it stores.
                     let expected = flip * frame.progress;
                     assert!(
@@ -269,7 +273,7 @@ fn an_animated_switch_prepares_every_slide_frame_with_its_time() {
             }
             assert_eq!(
                 CGEvent::integer_value_field(Some(event), CGEventField(132)),
-                i64::from(slide_phase(frame.phase))
+                i64::from(DockPhase::from(frame.phase).bits())
             );
             // The event keeps its progress at f32 precision, as the Dock reads it.
             let progress = CGEvent::double_value_field(Some(event), CGEventField(124));

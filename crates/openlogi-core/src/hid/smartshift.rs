@@ -228,6 +228,7 @@ impl<'de> Deserialize<'de> for SmartShiftAutoDisengage {
         PartialOrd,
         Ord,
         TryFrom,
+        FromStr,
         Into,
         Display,
         Serialize,

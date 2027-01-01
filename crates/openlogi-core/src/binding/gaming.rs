@@ -2,6 +2,7 @@
 //! Slot `n` is spy bit `n` and asset slot `g{n + 1}`.
 
 use super::action::Action;
+
 use super::button::ButtonId;
 use crate::device::Capabilities;
 
@@ -173,13 +174,6 @@ impl GamingLayout {
             .find(|layout| layout.model_keys.contains(&model_key))
     }
 
-    /// The slot of `button`.
-    #[must_use]
-    pub fn slot_of(&self, button: ButtonId) -> Option<u8> {
-        let slot = self.slots.iter().position(|slot| slot.button == button)?;
-        u8::try_from(slot).ok()
-    }
-
     /// The button printed `G{number}`.
     #[must_use]
     pub fn button_for_g_number(&self, number: u8) -> Option<ButtonId> {
@@ -218,6 +212,7 @@ impl GamingLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::UnitId;
 
     #[test]
     fn gaming_buttons_name_the_dumped_layout_or_the_standard_buttons() {
@@ -240,8 +235,11 @@ mod tests {
     #[test]
     fn g502_lightspeed_slots_match_the_hardware_dump() {
         let layout = GamingLayout::for_model_key("0407f").unwrap();
-        assert_eq!(layout.slot_of(ButtonId::G9), Some(8));
-        assert_eq!(layout.slot_of(ButtonId::WheelTiltLeft), Some(10));
+        assert_eq!(layout.button_for_g_number(9), Some(ButtonId::G9));
+        assert_eq!(
+            layout.button_for_g_number(11),
+            Some(ButtonId::WheelTiltLeft)
+        );
         assert_eq!(layout.button_for_g_number(4), Some(ButtonId::Back));
         assert_eq!(
             layout.button_for_g_number(10),
@@ -265,7 +263,7 @@ mod tests {
             let model = DeviceModelInfo {
                 entity_count: 3,
                 serial_number: None,
-                unit_id: [0; 4],
+                unit_id: UnitId::UNKNOWN,
                 transports: DeviceTransports {
                     usb: true,
                     equad: true,

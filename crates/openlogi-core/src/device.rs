@@ -6,10 +6,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::hid::DeviceRoute;
+use crate::hid::{DeviceRoute, UsbId};
 
+mod identity;
 mod light;
 
+pub use identity::{ReceiverUid, UnitId};
 pub use light::{
     ChangedOnLight, LightCapabilities, LightState, LightValueRange, LightValueRangeError,
     LightValueUnit,
@@ -64,6 +66,19 @@ impl DeviceKind {
     #[must_use]
     pub const fn is_keyboard_family(self) -> bool {
         matches!(self, Self::Keyboard | Self::Numpad)
+    }
+
+    /// Whether the kind identifies a pointer, independently of measured features.
+    #[must_use]
+    pub const fn is_pointing(self) -> bool {
+        matches!(self, Self::Mouse | Self::Trackball | Self::Touchpad)
+    }
+
+    /// Whether software wheel inversion applies when capabilities are available.
+    /// An unclassified device may have a wheel; a touchpad does not.
+    #[must_use]
+    pub const fn has_scroll_wheel(self) -> bool {
+        matches!(self, Self::Mouse | Self::Trackball | Self::Unknown)
     }
 
     /// The registry field is free-form and case-inconsistent (both `"mouse"` and
@@ -211,6 +226,12 @@ pub struct Capabilities {
     /// the slots' names.
     #[serde(default)]
     pub change_host: bool,
+    /// Back or Forward in the device's `0x1b04` control table can be diverted
+    /// with raw-XY reporting, so a drag-hold binding can play a trackpad
+    /// swipe from the hand's motion while the pointer stays put. Appended:
+    /// crosses the IPC and the persisted identity.
+    #[serde(default)]
+    pub drag_hold: bool,
 }
 
 impl Capabilities {
@@ -268,6 +289,8 @@ impl Capabilities {
             m_keys: ids.contains(&0x8020),
             macro_record: ids.contains(&0x8030),
             change_host: ids.contains(&0x1814),
+            // Measured from the control table, not a feature ID.
+            drag_hold: false,
         }
     }
 
@@ -325,6 +348,19 @@ pub enum BatteryLevel {
     Unknown,
 }
 
+impl BatteryLevel {
+    /// Catalog key for a coarse reading, or no label when firmware reports no level.
+    #[must_use]
+    pub const fn label_key(self) -> Option<&'static str> {
+        match self {
+            Self::Full => Some("device.full"),
+            Self::Good => Some("device.battery_good"),
+            Self::Low | Self::Critical => Some("device.low_battery"),
+            Self::Unknown => None,
+        }
+    }
+}
+
 /// Mirrors `hidpp 0.2`'s `BatteryStatus` plus `Unknown` for values added in
 /// future protocol versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -344,13 +380,35 @@ pub enum BatteryStatus {
     Unknown,
 }
 
+impl BatteryStatus {
+    /// Whether the device is taking a charge, excluding a completed charge.
+    #[must_use]
+    pub const fn is_charging(self) -> bool {
+        matches!(self, Self::Charging | Self::ChargingSlow)
+    }
+
+    /// Catalog key for a charging state worth displaying beside the reading.
+    #[must_use]
+    pub const fn label_key(self) -> Option<&'static str> {
+        if self.is_charging() {
+            return Some("device.charging");
+        }
+        match self {
+            Self::Full => Some("device.full"),
+            Self::Error => Some("device.battery_error"),
+            _ => None,
+        }
+    }
+}
+
 /// Battery snapshot for one paired device, as last polled over HID++.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatteryInfo {
     /// In `0..=100`. `None` is not an empty battery. Some devices only report a
     /// coarse [`level`](Self::level), such as a `0x1004` device without the
     /// state-of-charge capability. Others have no reading yet, such as a device
-    /// first seen while it charges. Read `level` in that case.
+    /// first seen while it charges. Read `level` in that case. A reported zero
+    /// remains a reading while the device charges.
     pub percentage: Option<u8>,
     /// Coarse bucket for UI that doesn't want the raw percentage.
     pub level: BatteryLevel,
@@ -376,10 +434,7 @@ impl BatteryInfo {
     /// levels stand in. Every battery cue asks this one rule.
     #[must_use]
     pub fn attention(&self) -> Option<BatteryAttention> {
-        if matches!(
-            self.status,
-            BatteryStatus::Charging | BatteryStatus::ChargingSlow | BatteryStatus::Full
-        ) {
+        if self.status.is_charging() || self.status == BatteryStatus::Full {
             return None;
         }
         match (self.percentage, self.level) {
@@ -461,7 +516,18 @@ pub struct ReceiverInfo {
     pub product_id: u16,
     /// Deliberately excluded from diagnostics (see
     /// [`crate::diagnostics::ReceiverDiag`]).
-    pub unique_id: Option<String>,
+    pub unique_id: Option<ReceiverUid>,
+}
+
+impl ReceiverInfo {
+    /// The receiver's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
+    }
 }
 
 /// HID++ `DeviceInformation` (feature 0x0003) snapshot.
@@ -478,7 +544,7 @@ pub struct DeviceModelInfo {
     /// `None` when the device lacks the optional serial-number function.
     pub serial_number: Option<String>,
     /// Unique to the physical unit, unlike the model-level fields around it.
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// Defines the slot order of [`Self::model_ids`].
     pub transports: DeviceTransports,
     /// Per-transport PIDs for the transports enabled in [`Self::transports`],
@@ -501,7 +567,7 @@ impl DeviceModelInfo {
     /// The string the depot `manifest.json` uses for its `modelId` field: an MX
     /// Master 4 with `extended_model_id = 0x02` and `model_ids[0] = 0xb042`
     /// resolves to `"2b042"`. Per-device configuration is keyed by
-    /// [`crate::device_order::DeviceIdentity::config_key`], not by this.
+    /// [`crate::device_order::DeviceIdentity::physical_key`], not by this.
     #[must_use]
     pub fn model_key(&self) -> String {
         format!("{:x}{:04x}", self.extended_model_id, self.model_ids[0])
@@ -568,7 +634,7 @@ pub struct PairedDevice {
     pub slot: u8,
     /// Firmware codename (e.g. `"MX Master 3S"`), when reported.
     pub codename: Option<String>,
-    /// Wireless product ID. `None` for offline / unreachable devices on hidpp 0.2.
+    /// Wireless product ID. `None` for a device that is not on a receiver.
     pub wpid: Option<u16>,
     /// Best-guess identity; panel gating uses [`Self::capabilities`] instead.
     pub kind: DeviceKind,
@@ -632,7 +698,7 @@ pub struct StandaloneDevice {
     /// Device serial, when the HID backend exposes one.
     pub serial_number: Option<String>,
     /// Raw HID drivers may use zeroes when no such field exists.
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// Identity classification. Capability fields gate controls.
     pub kind: DeviceKind,
     /// Whether this interface was present in the latest completed scan.
@@ -676,7 +742,7 @@ mod tests {
     use super::{
         BatteryAttention, BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory,
         DeviceKind, DeviceModelInfo, DeviceTransports, LightValueRange, LightValueUnit, LockKey,
-        ModelTransport, PairedDevice, ReceiverInfo, prettify_codename,
+        ModelTransport, PairedDevice, ReceiverInfo, UnitId, prettify_codename,
     };
 
     #[test]
@@ -773,7 +839,7 @@ mod tests {
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("receiver-1".to_string()),
+                unique_id: Some("receiver-1".into()),
             },
             paired: vec![PairedDevice {
                 slot,
@@ -789,7 +855,7 @@ mod tests {
                 model_info: Some(DeviceModelInfo {
                     entity_count: 1,
                     serial_number: Some("serial-1".to_string()),
-                    unit_id: [1, 2, 3, 4],
+                    unit_id: [1, 2, 3, 4].into(),
                     transports: DeviceTransports {
                         usb: true,
                         equad: true,
@@ -802,29 +868,7 @@ mod tests {
                 capabilities: Some(Capabilities {
                     buttons: true,
                     pointer: true,
-                    lighting: false,
-                    scroll_inversion: false,
-                    hires_wheel: false,
-                    thumbwheel: false,
-                    haptic_feedback: false,
-                    haptic_panel: false,
-                    dpi_gestures: false,
-                    fn_lock: false,
-                    os_layout: false,
-                    report_rate: false,
-                    backlight: false,
-                    easy_switch: false,
-                    virtual_thumbwheel: false,
-                    pointer_scaling: false,
-                    force_sensing: false,
-                    disable_keys: false,
-                    onboard_profiles: false,
-                    button_spy: false,
-                    sidetone: false,
-                    g_keys: false,
-                    m_keys: false,
-                    macro_record: false,
-                    change_host: false,
+                    ..Capabilities::default()
                 }),
                 settings_revision: 0,
                 hidpp10: false,
@@ -862,7 +906,7 @@ mod tests {
         let model = DeviceModelInfo {
             entity_count: 3,
             serial_number: None,
-            unit_id: [0, 0, 0, 0],
+            unit_id: UnitId::UNKNOWN,
             transports: DeviceTransports {
                 usb: true,
                 equad: true,
@@ -930,29 +974,9 @@ mod tests {
             Capabilities {
                 buttons: true,
                 pointer: true,
-                lighting: false,
-                scroll_inversion: false,
                 hires_wheel: true,
                 thumbwheel: true,
-                haptic_feedback: false,
-                haptic_panel: false,
-                dpi_gestures: false,
-                fn_lock: false,
-                os_layout: false,
-                report_rate: false,
-                backlight: false,
-                easy_switch: false,
-                virtual_thumbwheel: false,
-                pointer_scaling: false,
-                force_sensing: false,
-                disable_keys: false,
-                onboard_profiles: false,
-                button_spy: false,
-                sidetone: false,
-                g_keys: false,
-                m_keys: false,
-                macro_record: false,
-                change_host: false,
+                ..Capabilities::default()
             }
         );
         assert!(!Capabilities::from_feature_ids(&[0x0003, 0x1b04]).thumbwheel);
@@ -961,31 +985,8 @@ mod tests {
         assert_eq!(
             keyboard,
             Capabilities {
-                buttons: false,
-                pointer: false,
                 lighting: true,
-                scroll_inversion: false,
-                hires_wheel: false,
-                thumbwheel: false,
-                haptic_feedback: false,
-                haptic_panel: false,
-                dpi_gestures: false,
-                fn_lock: false,
-                os_layout: false,
-                report_rate: false,
-                backlight: false,
-                easy_switch: false,
-                virtual_thumbwheel: false,
-                pointer_scaling: false,
-                force_sensing: false,
-                disable_keys: false,
-                onboard_profiles: false,
-                button_spy: false,
-                sidetone: false,
-                g_keys: false,
-                m_keys: false,
-                macro_record: false,
-                change_host: false,
+                ..Capabilities::default()
             }
         );
         // A G713: the gaming-key features and onboard profiles, no
@@ -1148,12 +1149,14 @@ mod tests {
 
     #[test]
     fn light_ranges_quantize_without_leaving_the_advertised_grid() {
+        use crate::hid::Percent;
+
         let range = LightValueRange::new(20, 250, 10, LightValueUnit::Lumens).expect("valid range");
-        assert_eq!(range.native_for_percent(0), Some(20));
-        assert_eq!(range.native_for_percent(50), Some(140));
-        assert_eq!(range.native_for_percent(100), Some(250));
+        assert_eq!(range.native_for_percent(Percent::ZERO), 20);
+        assert_eq!(range.native_for_percent(Percent::clamped(50)), 140);
+        assert_eq!(range.native_for_percent(Percent::MAX), 250);
         assert_eq!(range.quantize(249), 250);
-        assert!(range.contains(range.native_for_percent(65).expect("mapped value")));
+        assert_eq!(range.native_for_percent(Percent::clamped(65)), 170);
     }
 
     #[test]
@@ -1186,6 +1189,29 @@ mod tests {
             DeviceKind::Unknown,
         ] {
             assert!(!kind.is_keyboard_family(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn pointing_and_wheel_families_keep_touchpad_and_unknown_distinct() {
+        for (kind, pointing, wheel) in [
+            (DeviceKind::Mouse, true, true),
+            (DeviceKind::Trackball, true, true),
+            (DeviceKind::Touchpad, true, false),
+            (DeviceKind::Unknown, false, true),
+            (DeviceKind::Keyboard, false, false),
+            (DeviceKind::Numpad, false, false),
+            (DeviceKind::Presenter, false, false),
+            (DeviceKind::Remote, false, false),
+            (DeviceKind::Tablet, false, false),
+            (DeviceKind::Gamepad, false, false),
+            (DeviceKind::Joystick, false, false),
+            (DeviceKind::Headset, false, false),
+            (DeviceKind::Camera, false, false),
+            (DeviceKind::Light, false, false),
+        ] {
+            assert_eq!(kind.is_pointing(), pointing, "{kind:?}");
+            assert_eq!(kind.has_scroll_wheel(), wheel, "{kind:?}");
         }
     }
 }

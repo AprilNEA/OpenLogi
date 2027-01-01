@@ -16,5 +16,6 @@ ignores:
 rule:
   any:
     - pattern: $E.text_color($T.danger)
+    - pattern: let $COLOR = $T.danger;
     - pattern: $E.text_color(rgb(0x00ef_4444))
     - pattern: $E.text_color(rgb(theme::STATUS_DISABLED))

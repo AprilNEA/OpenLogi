@@ -14,15 +14,17 @@ use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
-use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
+use openlogi_core::config::{
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, Lighting, MicrophoneIndicatorAppearance,
+};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
 };
 use openlogi_core::hid::{
-    BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    BacklightChange, BacklightLevel, BacklightState, DeviceRoute, DisableKeysMask,
+    DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot,
+    LightCommand, OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector,
+    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -36,9 +38,10 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
-///      pointer off a screen edge cannot switch from this computer.
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
+///      swipe while held and dragged.
+///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
+pub const PROTOCOL_VERSION: u32 = 49;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -368,11 +371,11 @@ pub enum FlowPairingCommandError {
 
 /// The user set these controls in the GUI without a write to the light. A
 /// change made on the light to one of them gives way to the saved value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenLight {
     /// The `[lights.<key>]` config key, which names the light whether it is
     /// online or not.
-    pub device: String,
+    pub device: ConfigKey,
     /// The user set the power.
     pub power: bool,
     /// The user set the brightness.
@@ -620,11 +623,30 @@ pub struct ActionRingPresentation {
     pub icon: ActionRingIcon,
 }
 
+/// Opaque Actions Ring identity, distinct from pairing and input sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ActionRingSessionId(u64);
+
+impl ActionRingSessionId {
+    /// Wrap the agent's session counter without changing its wire representation.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Read the counter at an atomic-storage boundary.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// One request for the overlay helper to display an Actions Ring.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionRingInvocation {
     /// Opaque session identity used by hover/activate/cancel commands.
-    pub session_id: u64,
+    pub session_id: ActionRingSessionId,
     /// Executable actions never cross into the overlay helper and remain in the
     /// agent-owned session.
     pub slots: BTreeMap<ActionRingSlot, ActionRingPresentation>,
@@ -653,11 +675,34 @@ pub struct BacklightObservation {
     /// Generation of this observation on the backlight channel.
     pub generation: Generation,
     /// Zero is off.
-    pub current_level: u8,
+    pub current_level: BacklightLevel,
     /// Includes level zero.
     pub levels: u8,
     /// Whether the firmware reports a visible backlight state.
     pub visible: bool,
+}
+
+/// Observed mute state of the default microphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MicrophoneMuteState {
+    /// The indicator is disabled or the input mute state cannot be read.
+    #[default]
+    Unavailable,
+    /// The default input reports that it is not muted.
+    Unmuted,
+    /// The default input reports that it is muted.
+    Muted,
+}
+
+/// The mute state and presentation the overlay should currently show.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicrophoneIndicatorObservation {
+    /// Current input state.
+    pub state: MicrophoneMuteState,
+    /// Configured locale, or the system locale.
+    pub language: Option<String>,
+    /// Display options.
+    pub appearance: MicrophoneIndicatorAppearance,
 }
 
 /// The agent owns how long the indicator shows.
@@ -811,16 +856,16 @@ pub trait Agent {
     /// Releasing the held trigger chooses the slot last reported here; a changed
     /// slot also plays optional haptic feedback.
     async fn action_ring_hover(
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError>;
     /// Executes the snapshotted action and consumes the session.
     async fn action_ring_activate(
-        session_id: u64,
+        session_id: ActionRingSessionId,
         slot: ActionRingSlot,
     ) -> Result<(), ActionRingCommandError>;
     /// Close a ring without executing an action.
-    async fn action_ring_cancel(session_id: u64);
+    async fn action_ring_cancel(session_id: ActionRingSessionId);
     /// The Actions Ring overlay latches this identity of the agent *run* and exits
     /// when it changes, so a helper orphaned by an agent restart yields the
     /// `overlay.lock` role instead of wedging its replacement out of it (#621,
@@ -898,7 +943,7 @@ pub trait Agent {
     /// nothing is persisted or replayed.
     async fn rename_easy_switch_host(
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError>;
     /// Reloads as [`Agent::reload_config`] does, except for changes made on
@@ -968,7 +1013,7 @@ pub trait Agent {
     /// then. `Ok` means the device already used `host` or the fire-and-forget
     /// write was issued. It does not mean the device arrived: once the write
     /// takes effect, its radio link has left this computer.
-    async fn switch_host(route: DeviceRoute, host: u8) -> Result<(), WriteError>;
+    async fn switch_host(route: DeviceRoute, host: HostSlot) -> Result<(), WriteError>;
 
     /// HID++ `0x8300`.
     async fn read_sidetone(route: DeviceRoute) -> Result<SidetoneLevel, WriteError>;
@@ -999,5 +1044,14 @@ pub trait Agent {
     async fn stop_flow_pairing();
     /// Releasing the held trigger then cancels instead of choosing the slot last
     /// reported by [`Agent::action_ring_hover`].
-    async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
+    async fn action_ring_unhover(
+        session_id: ActionRingSessionId,
+    ) -> Result<(), ActionRingCommandError>;
+
+    /// Wait for the microphone state or presentation to differ from `previous`.
+    /// Returns the current observation after a bounded reconciliation interval.
+    /// `Unavailable` means disabled or unreadable and must hide the badge.
+    async fn microphone_indicator(
+        previous: MicrophoneIndicatorObservation,
+    ) -> MicrophoneIndicatorObservation;
 }

@@ -23,6 +23,7 @@ use futures_lite::{Stream, StreamExt as _};
 use hidpp::async_trait;
 use hidpp::channel::{ChannelObserver, HidppChannel, RawHidChannel, RequestSwId, SwIdPolicy};
 use hidpp::nibble::U4;
+use openlogi_device_registry::{HidUsage, UsbId};
 #[cfg(not(target_os = "windows"))]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -117,17 +118,27 @@ fn node_id(info: &DeviceInfo) -> NodeId {
 }
 
 fn node_info(info: &DeviceInfo) -> NodeInfo {
-    {
-        NodeInfo {
-            id: node_id(info),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
-            usage_page: info.usage_page,
-            usage_id: info.usage_id,
-            name: info.name.clone(),
-            manufacturer: info.manufacturer.clone(),
-            serial_number: info.serial_number.clone(),
-        }
+    NodeInfo {
+        id: node_id(info),
+        usb: usb_id(info),
+        usage: hid_usage(info),
+        name: info.name.clone(),
+        manufacturer: info.manufacturer.clone(),
+        serial_number: info.serial_number.clone(),
+    }
+}
+
+fn usb_id(info: &DeviceInfo) -> UsbId {
+    UsbId {
+        vendor: info.vendor_id,
+        product: info.product_id,
+    }
+}
+
+fn hid_usage(info: &DeviceInfo) -> HidUsage {
+    HidUsage {
+        page: info.usage_page,
+        id: info.usage_id,
     }
 }
 
@@ -220,7 +231,12 @@ use windows::WindowsHidppChannel;
 #[cfg(test)]
 use windows::normalize_collection_path;
 
-/// HID++ long-report vendor collections, as `(usage_page, usage_id, long_only)`.
+struct HidppCollection {
+    usage: HidUsage,
+    long_only: bool,
+}
+
+/// HID++ long-report vendor collections and their report-width policy.
 ///
 /// Logitech exposes its HID++ long-report (report id `0x11`) under a
 /// vendor-defined HID collection, but the page differs by transport:
@@ -244,10 +260,28 @@ use windows::normalize_collection_path;
 /// Filtering on these pairs gives us one HID node per physical HID++ device on
 /// every supported OS, without reading report descriptors (which `async-hid`
 /// does not expose).
-const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
-    (0xff00, 0x0002, false),
-    (0xff43, 0x0202, true),
-    (0xff43, 0x0602, false),
+const HIDPP_LONG_COLLECTIONS: [HidppCollection; 4] = [
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff00,
+            id: 0x0002,
+        },
+        long_only: false,
+    },
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0202,
+        },
+        long_only: true,
+    },
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x0602,
+        },
+        long_only: false,
+    },
     // Wired MX Creative Keypad. Only this vendor pair is listed so the device
     // enumerates as one HID++ node. On macOS its five collections share one
     // registry entry and accept standard short/long framing on any handle
@@ -255,19 +289,25 @@ const HIDPP_LONG_COLLECTIONS: [(u16, u16, bool); 4] = [
     // image output 0x14 — ride this node too. Windows gives them the sibling
     // collections 0x1a08 and 0x1a10, which `windows::WindowsHidppChannel`
     // pairs by usage (#2281).
-    (0xff43, 0x1a02, false),
+    HidppCollection {
+        usage: HidUsage {
+            page: 0xff43,
+            id: 0x1a02,
+        },
+        long_only: false,
+    },
 ];
 
-fn is_hidpp_long_collection(usage_page: u16, usage_id: u16) -> bool {
+fn is_hidpp_long_collection(usage: HidUsage) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, _)| (page, usage) == (usage_page, usage_id))
+        .any(|collection| collection.usage == usage)
 }
 
-fn is_long_only_collection(usage_page: u16, usage_id: u16) -> bool {
+fn is_long_only_collection(usage: HidUsage) -> bool {
     HIDPP_LONG_COLLECTIONS
         .iter()
-        .any(|&(page, usage, long_only)| long_only && (page, usage) == (usage_page, usage_id))
+        .any(|collection| collection.long_only && collection.usage == usage)
 }
 
 /// async-hid's macOS backend wraps an `IOHIDManager`; `HidBackend::default()`
@@ -331,7 +371,7 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
             pid = format_args!("{:04x}", d.product_id),
             usage_page = format_args!("{:#06x}", d.usage_page),
             usage_id = format_args!("{:#06x}", d.usage_id),
-            matched = is_hidpp_long_collection(d.usage_page, d.usage_id),
+            matched = is_hidpp_long_collection(hid_usage(d)),
             "logitech HID node"
         );
     }
@@ -343,10 +383,8 @@ pub(crate) async fn enumerate_devices() -> Result<Vec<async_hid::Device>, Backen
 /// the platform node id needed to recognise a `hid-logitech-dj` child node.
 pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
     is_hidpp_candidate(
-        device.vendor_id,
-        device.product_id,
-        device.usage_page,
-        device.usage_id,
+        usb_id(device),
+        hid_usage(device),
         is_receiver_child_node(&device.id),
     )
 }
@@ -355,16 +393,10 @@ pub(crate) fn is_hidpp_node(device: &async_hid::Device) -> bool {
 /// Litra Glow intentionally uses the same BLE usage collection as Logitech
 /// HID++ peripherals, so the full product/usage tuple must be excluded here;
 /// the collection itself remains a valid HID++ candidate for other products.
-fn is_hidpp_candidate(
-    vendor_id: u16,
-    product_id: u16,
-    usage_page: u16,
-    usage_id: u16,
-    receiver_child: bool,
-) -> bool {
-    vendor_id == LOGITECH_VENDOR_ID
-        && is_hidpp_long_collection(usage_page, usage_id)
-        && !matches_litra(vendor_id, product_id, usage_page, usage_id)
+fn is_hidpp_candidate(usb: UsbId, usage: HidUsage, receiver_child: bool) -> bool {
+    usb.vendor == LOGITECH_VENDOR_ID
+        && is_hidpp_long_collection(usage)
+        && !matches_litra(usb, usage)
         && !receiver_child
 }
 
@@ -402,7 +434,7 @@ fn is_receiver_child_sysfs_path(path: &str) -> bool {
     // adding a new receiver identity only needs to be done in one place.
     // The kernel HID device name format is "BUS:VID:PID.IFACE" with uppercase hex.
     crate::RECEIVERS.iter().any(|receiver| {
-        let marker = format!(":{:04X}:{:04X}.", receiver.vendor_id, receiver.product_id);
+        let marker = format!(":{:04X}:{:04X}.", receiver.usb.vendor, receiver.usb.product);
         // A parent component contains the marker followed by at least one
         // more "/" — it is not the terminal component of the path.
         path.find(&marker)
@@ -476,23 +508,8 @@ fn configure_channel_sw_ids(channel: &mut HidppChannel, node: &NodeId) -> Result
     Ok(())
 }
 
-pub(crate) async fn open_hidpp_channel(
-    dev: &async_hid::Device,
-    device_io: DeviceIoGate,
-) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-    open_hidpp_channel_inner(dev, device_io, None).await
-}
-
 /// `observer` is installed before the channel's reader thread starts.
-pub(crate) async fn open_hidpp_channel_with_observer(
-    dev: &async_hid::Device,
-    device_io: DeviceIoGate,
-    observer: Arc<dyn ChannelObserver>,
-) -> Result<Option<Arc<HidppChannel>>, BackendError> {
-    open_hidpp_channel_inner(dev, device_io, Some(observer)).await
-}
-
-async fn open_hidpp_channel_inner(
+pub(crate) async fn open_hidpp_channel(
     dev: &async_hid::Device,
     device_io: DeviceIoGate,
     observer: Option<Arc<dyn ChannelObserver>>,
@@ -506,45 +523,28 @@ async fn open_hidpp_channel_inner(
     // route by report id (see WindowsHidppChannel). Elsewhere one node carries
     // both reports (or is long-only), handled by AsyncHidChannel.
     #[cfg(target_os = "windows")]
-    {
-        let raw = WindowsHidppChannel::open(dev, info.clone(), device_io)
-            .await
-            .map_err(backend_error)?;
-        let channel = match hidpp_channel_from_raw(raw, observer).await {
-            Ok(mut c) => {
-                configure_channel_sw_ids(&mut c, &node_id(&info))?;
-                Arc::new(c)
-            }
-            Err(e) => {
-                debug!(name = %info.name, error = ?e, "not a HID++ channel");
-                return Ok(None);
-            }
-        };
-        Ok(Some(channel))
-    }
+    let raw = WindowsHidppChannel::open(dev, info.clone(), device_io)
+        .await
+        .map_err(backend_error)?;
 
     #[cfg(not(target_os = "windows"))]
-    {
+    let raw = {
         let (reader, writer) = dev.open().await.map_err(open_error)?;
         device_io.ensure_allowed()?;
-        let long_only = is_long_only_collection(info.usage_page, info.usage_id);
-        let raw = AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io);
-        let channel = match hidpp_channel_from_raw(raw, observer).await {
-            Ok(mut c) => {
-                configure_channel_sw_ids(&mut c, &node_id(&info))?;
-                Arc::new(c)
-            }
-            Err(e) => {
-                debug!(name = %info.name, error = ?e, "not a HID++ channel");
-                return Ok(None);
-            }
-        };
-        // Logged once per actual open. The inventory watcher reuses channels across
-        // reconciliations, so a steadily-connected device should log this on first
-        // sight (and on reconnect) only — not every pass.
-        debug!(name = %info.name, vid = format_args!("{:04x}", info.vendor_id), "opened HID++ channel");
-        Ok(Some(channel))
-    }
+        let long_only = is_long_only_collection(hid_usage(&info));
+        AsyncHidChannel::new(reader, writer, info.clone(), long_only, device_io)
+    };
+    let mut channel = match hidpp_channel_from_raw(raw, observer).await {
+        Ok(channel) => channel,
+        Err(error) => {
+            debug!(name = %info.name, ?error, "not a HID++ channel");
+            return Ok(None);
+        }
+    };
+    configure_channel_sw_ids(&mut channel, &node_id(&info))?;
+    // The inventory watcher reuses channels, so log actual opens only.
+    debug!(name = %info.name, vid = format_args!("{:04x}", info.vendor_id), "opened HID++ channel");
+    Ok(Some(Arc::new(channel)))
 }
 
 pub(crate) async fn hidpp_channel_from_raw(
@@ -753,8 +753,13 @@ impl RawHidChannel for AsyncHidChannel {
         self.connected.load(Ordering::Acquire)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
-        Some((!self.long_only, true))
+    fn supports_short_long_hidpp(&self) -> Option<hidpp::channel::HidppReportSupport> {
+        use hidpp::channel::HidppReportSupport;
+        Some(if self.long_only {
+            HidppReportSupport::Long
+        } else {
+            HidppReportSupport::ShortAndLong
+        })
     }
 
     async fn get_report_descriptor(

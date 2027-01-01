@@ -15,18 +15,23 @@ use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, Binding, ButtonId, LONG_PRESS_THRESHOLD};
+use openlogi_core::config::{ConfigKey, FunctionKey};
 use openlogi_hook::EventDevice;
 use tracing::warn;
 
-use super::ActionDispatchTarget;
+use super::{ActionDispatchTarget, SHUTDOWN_TIMEOUT, ShutdownRequest, stop_worker};
 
 /// OS-hook callbacks must fail open rather than block.
 const EVENT_QUEUE_CAPACITY: usize = 128;
-/// Bounds how long graceful process exit waits for terminal handlers.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct CaptureEpoch(u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct CaptureEpoch(u64);
+
+impl std::fmt::Display for CaptureEpoch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 mod worker;
 use worker::run_worker;
@@ -37,7 +42,7 @@ use worker::{emit_canceled, emit_selected_long_presses, process_input, settle_du
 /// input identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HidppSessionId {
-    device_key: Arc<str>,
+    device_key: Arc<ConfigKey>,
     epoch: CaptureEpoch,
 }
 
@@ -48,28 +53,28 @@ impl HidppSessionId {
     /// uniqueness holds by construction: the gesture and keyboard managers both
     /// run a session for an online bound keyboard, and manager-local counters
     /// would deterministically collide on its first sessions.
-    pub(crate) fn new(device_key: &str) -> Self {
+    pub(crate) fn new(device_key: &ConfigKey) -> Self {
         Self {
-            device_key: Arc::from(device_key),
+            device_key: Arc::new(device_key.clone()),
             epoch: CaptureEpoch(NEXT_SESSION_EPOCH.fetch_add(1, Ordering::Relaxed)),
         }
     }
 
     /// Makes stale-vs-current cases constructible regardless of minting order.
     #[cfg(test)]
-    pub(crate) fn with_epoch(device_key: &str, epoch: u64) -> Self {
+    pub(crate) fn with_epoch(device_key: &ConfigKey, epoch: u64) -> Self {
         Self {
-            device_key: Arc::from(device_key),
+            device_key: Arc::new(device_key.clone()),
             epoch: CaptureEpoch(epoch),
         }
     }
 
-    pub(crate) fn device_key(&self) -> &str {
+    pub(crate) fn device_key(&self) -> &ConfigKey {
         &self.device_key
     }
 
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch.0
+    pub(crate) fn epoch(&self) -> CaptureEpoch {
+        self.epoch
     }
 
     pub(crate) fn same_epoch(&self, other: &Self) -> bool {
@@ -77,8 +82,8 @@ impl HidppSessionId {
     }
 
     /// Managers cancel the old action lifecycle before calling this.
-    pub(crate) fn rekey(&mut self, device_key: &str) {
-        self.device_key = Arc::from(device_key);
+    pub(crate) fn rekey(&mut self, device_key: &ConfigKey) {
+        self.device_key = Arc::new(device_key.clone());
     }
 }
 
@@ -100,7 +105,7 @@ impl ButtonSource {
         Self::OsHook(thread::current().id(), device.cloned())
     }
 
-    fn device_key(&self) -> Option<&str> {
+    fn device_key(&self) -> Option<&ConfigKey> {
         match self {
             Self::OsHook(..) => None,
             Self::Hidpp(session) => Some(session.device_key()),
@@ -111,8 +116,7 @@ impl ButtonSource {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PressControl {
     Button(ButtonId),
-    /// Platform-neutral macOS keycode.
-    Key(u16),
+    Key(FunctionKey),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -129,10 +133,10 @@ impl PressKey {
         }
     }
 
-    fn for_key(source: ButtonSource, keycode: u16) -> Self {
+    fn for_key(source: ButtonSource, key: FunctionKey) -> Self {
         Self {
             source,
-            control: PressControl::Key(keycode),
+            control: PressControl::Key(key),
         }
     }
 }
@@ -181,12 +185,13 @@ enum PressBehavior {
     },
     /// Release must not also fire the short action.
     LongPressFired,
-    WheelHoldPending {
+    /// A wheel-hold or drag-hold press that has not been used yet.
+    HoldPending {
         click: Action,
     },
-    /// The wheel moved during the press, which made it a virtual thumb wheel;
+    /// The hold was used, as a virtual thumb wheel or a trackpad drag, so
     /// release fires nothing.
-    WheelHoldScrolled,
+    HoldUsed,
 }
 
 impl PressBehavior {
@@ -200,7 +205,10 @@ impl PressBehavior {
                 long: binding.long().clone(),
                 deadline: pressed_at + LONG_PRESS_THRESHOLD,
             },
-            Some(Binding::WheelHold(binding)) => Self::WheelHoldPending {
+            Some(Binding::WheelHold(binding)) => Self::HoldPending {
+                click: binding.click().clone(),
+            },
+            Some(Binding::DragHold(binding)) => Self::HoldPending {
                 click: binding.click().clone(),
             },
         }
@@ -212,8 +220,8 @@ impl PressBehavior {
             Self::LifecycleOnly
             | Self::Immediate(_)
             | Self::LongPressFired
-            | Self::WheelHoldPending { .. }
-            | Self::WheelHoldScrolled => None,
+            | Self::HoldPending { .. }
+            | Self::HoldUsed => None,
         }
     }
 
@@ -223,25 +231,24 @@ impl PressBehavior {
             Self::LifecycleOnly
             | Self::LongPressPending { .. }
             | Self::LongPressFired
-            | Self::WheelHoldPending { .. }
-            | Self::WheelHoldScrolled => None,
+            | Self::HoldPending { .. }
+            | Self::HoldUsed => None,
         }
     }
 
     fn release_action(&self) -> Option<&Action> {
         match self {
             Self::LongPressPending { short, .. } => Some(short),
-            Self::WheelHoldPending { click } => Some(click),
-            Self::LifecycleOnly
-            | Self::Immediate(_)
-            | Self::LongPressFired
-            | Self::WheelHoldScrolled => None,
+            Self::HoldPending { click } => Some(click),
+            Self::LifecycleOnly | Self::Immediate(_) | Self::LongPressFired | Self::HoldUsed => {
+                None
+            }
         }
     }
 
-    fn wheel_moved(&mut self) {
-        if matches!(self, Self::WheelHoldPending { .. }) {
-            *self = Self::WheelHoldScrolled;
+    fn hold_used(&mut self) {
+        if matches!(self, Self::HoldPending { .. }) {
+            *self = Self::HoldUsed;
         }
     }
 
@@ -267,7 +274,7 @@ impl ActivePress {
         &self.token.key.control
     }
 
-    pub(crate) fn device_key(&self) -> Option<&str> {
+    pub(crate) fn device_key(&self) -> Option<&ConfigKey> {
         self.token.key.source.device_key()
     }
 
@@ -329,7 +336,7 @@ enum ButtonInput {
     Up { key: PressKey, released_at: Instant },
     Pulse(ActivePress),
     TriggerWhilePressed { token: PressToken, action: Action },
-    WheelWhilePressed { token: PressToken },
+    HoldUsedWhilePressed { token: PressToken },
 }
 
 enum ButtonCommand {
@@ -341,10 +348,6 @@ enum ButtonCommand {
     CancelHooks,
     CancelPointerExcept(openlogi_hook::PointerTarget),
     Wake,
-}
-
-struct ShutdownRequest {
-    done: mpsc::SyncSender<()>,
 }
 
 #[derive(Default)]
@@ -372,11 +375,11 @@ impl ButtonState {
         self.active.remove(&token.key)
     }
 
-    fn wheel_moved(&mut self, token: &PressToken) {
+    fn hold_used(&mut self, token: &PressToken) {
         if let Some(press) = self.active.get_mut(&token.key)
             && press.token == *token
         {
-            press.behavior.wheel_moved();
+            press.behavior.hold_used();
         }
     }
 
@@ -410,10 +413,14 @@ impl ButtonState {
         // A lifecycle-only press (a gesture hold) holds no output, and its own
         // swipe may be what changed the hovered window (Next Desktop). Follow
         // the pointer instead of canceling, so one hold can chain swipes; the
-        // press-time focus fallback stays with it.
+        // press-time focus fallback stays with it. A hold already used (a
+        // drag hold mid-swipe, a wheel hold that scrolled) owes no output
+        // either, and a drag through Spaces moves the window under it.
         for press in self.active.values_mut() {
-            if press.behavior == PressBehavior::LifecycleOnly
-                && let ActionDispatchTarget::Pointer { target, .. } = &mut press.target
+            if matches!(
+                press.behavior,
+                PressBehavior::LifecycleOnly | PressBehavior::HoldUsed
+            ) && let ActionDispatchTarget::Pointer { target, .. } = &mut press.target
             {
                 *target = current;
             }
@@ -504,40 +511,34 @@ impl ButtonInputHandle {
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        self.try_down(ButtonSource::hook_device(device), button, binding, target)
+        self.try_press(
+            PressKey::new(ButtonSource::hook_device(device), button),
+            PressBehavior::new(binding, Instant::now()),
+            target,
+            ButtonInput::Down,
+        )
     }
 
     pub(crate) fn try_hook_up(&self, device: Option<&EventDevice>, button: ButtonId) -> bool {
-        self.try_up(ButtonSource::hook_device(device), button)
+        self.try_up(PressKey::new(ButtonSource::hook_device(device), button))
     }
 
     pub(crate) fn try_hook_key_down(
         &self,
-        keycode: u16,
+        key: FunctionKey,
         action: &Action,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
-            PressKey::for_key(ButtonSource::current_hook(), keycode),
+        self.try_press(
+            PressKey::for_key(ButtonSource::current_hook(), key),
             PressBehavior::Immediate(action.clone()),
-            generation,
             target,
-        );
-        let token = press.token.clone();
-        self.try_input(generation, ButtonInput::Down(press))
-            .then_some(token)
+            ButtonInput::Down,
+        )
     }
 
-    pub(crate) fn try_hook_key_up(&self, keycode: u16) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
-        self.try_input(
-            generation,
-            ButtonInput::Up {
-                key: PressKey::for_key(ButtonSource::current_hook(), keycode),
-                released_at: Instant::now(),
-            },
-        )
+    pub(crate) fn try_hook_key_up(&self, key: FunctionKey) -> bool {
+        self.try_up(PressKey::for_key(ButtonSource::current_hook(), key))
     }
 
     pub(crate) fn cancel_hook_thread(&self) {
@@ -559,16 +560,16 @@ impl ButtonInputHandle {
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> Option<PressToken> {
-        self.try_down(
-            ButtonSource::Hidpp(session.clone()),
-            button,
-            binding,
+        self.try_press(
+            PressKey::new(ButtonSource::Hidpp(session.clone()), button),
+            PressBehavior::new(binding, Instant::now()),
             target,
+            ButtonInput::Down,
         )
     }
 
     pub(crate) fn try_hidpp_up(&self, session: &HidppSessionId, button: ButtonId) -> bool {
-        self.try_up(ButtonSource::Hidpp(session.clone()), button)
+        self.try_up(PressKey::new(ButtonSource::Hidpp(session.clone()), button))
     }
 
     pub(crate) fn try_hidpp_pulse(
@@ -578,14 +579,13 @@ impl ButtonInputHandle {
         binding: Option<&Binding>,
         target: ActionDispatchTarget,
     ) -> bool {
-        let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
+        self.try_press(
             PressKey::new(ButtonSource::Hidpp(session.clone()), button),
             PressBehavior::new(binding, Instant::now()),
-            generation,
             target,
-        );
-        self.try_input(generation, ButtonInput::Pulse(press))
+            ButtonInput::Pulse,
+        )
+        .is_some()
     }
 
     pub(crate) fn try_trigger_while_pressed(&self, token: &PressToken, action: &Action) -> bool {
@@ -602,14 +602,20 @@ impl ButtonInputHandle {
         )
     }
 
-    pub(crate) fn try_wheel_while_pressed(&self, token: &PressToken) -> bool {
+    /// A binding, profile or capture-owner change since the press ends its
+    /// generation.
+    pub(crate) fn is_current(&self, token: &PressToken) -> bool {
+        token.generation == self.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn try_hold_used_while_pressed(&self, token: &PressToken) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         if token.generation != generation {
             return false;
         }
         self.try_input(
             generation,
-            ButtonInput::WheelWhilePressed {
+            ButtonInput::HoldUsedWhilePressed {
                 token: token.clone(),
             },
         )
@@ -642,31 +648,25 @@ impl ButtonInputHandle {
         let _ = self.events.try_send(ButtonCommand::Wake);
     }
 
-    fn try_down(
+    fn try_press(
         &self,
-        source: ButtonSource,
-        button: ButtonId,
-        binding: Option<&Binding>,
+        key: PressKey,
+        behavior: PressBehavior,
         target: ActionDispatchTarget,
+        input: fn(ActivePress) -> ButtonInput,
     ) -> Option<PressToken> {
         let generation = self.generation.load(Ordering::Acquire);
-        let press = self.new_press(
-            PressKey::new(source, button),
-            PressBehavior::new(binding, Instant::now()),
-            generation,
-            target,
-        );
+        let press = self.new_press(key, behavior, generation, target);
         let token = press.token.clone();
-        self.try_input(generation, ButtonInput::Down(press))
-            .then_some(token)
+        self.try_input(generation, input(press)).then_some(token)
     }
 
-    fn try_up(&self, source: ButtonSource, button: ButtonId) -> bool {
+    fn try_up(&self, key: PressKey) -> bool {
         let generation = self.generation.load(Ordering::Acquire);
         self.try_input(
             generation,
             ButtonInput::Up {
-                key: PressKey::new(source, button),
+                key,
                 released_at: Instant::now(),
             },
         )
@@ -763,29 +763,14 @@ impl ButtonRuntimeOwner {
     }
 
     fn shutdown_with_timeout(&mut self, timeout: Duration) -> bool {
-        let Some(worker) = self.worker.take() else {
-            return true;
-        };
         self.input.stop_accepting();
-        let (done, wait) = mpsc::sync_channel(0);
-        if self.shutdown.send(ShutdownRequest { done }).is_err() {
-            let _ = worker.join();
-            return false;
-        }
-        // Send the wake only after the shutdown request is visible. Otherwise
-        // an idle worker could consume it first and block again on `events`.
-        self.input.wake();
-        if wait.recv_timeout(timeout).is_err() {
-            warn!("button lifecycle worker did not shut down before the deadline");
-            // Dropping a JoinHandle detaches the worker; the queued request
-            // still makes it exit if the current terminal handler returns.
-            return false;
-        }
-        if worker.join().is_err() {
-            warn!("button lifecycle worker panicked during shutdown");
-            return false;
-        }
-        true
+        stop_worker(
+            &mut self.worker,
+            timeout,
+            "button lifecycle",
+            |request| self.shutdown.send(request).is_ok(),
+            || self.input.wake(),
+        )
     }
 }
 

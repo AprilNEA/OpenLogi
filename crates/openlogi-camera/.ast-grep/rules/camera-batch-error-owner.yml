@@ -1,0 +1,9 @@
+id: camera-batch-error-owner
+language: rust
+severity: error
+message: Use controls::run_batch to attempt every write and preserve the first failure.
+files:
+  - crates/openlogi-camera/src/uvc_macos.rs
+  - crates/openlogi-camera/src/uvc_windows.rs
+rule:
+  pattern: $FIRST.get_or_insert($ERROR)

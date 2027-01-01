@@ -95,6 +95,7 @@ impl DualPlatformFeature {
 #[cfg(test)]
 mod tests {
     use super::DualPlatformSelection;
+    use crate::protocol::{DeviceIndex, v20::FeatureIndex};
 
     #[test]
     fn maps_platform_wire_values() {
@@ -125,10 +126,11 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = DualPlatformFeature::new(channel, 3, 8);
+            let feature =
+                DualPlatformFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
             let header = MessageHeader {
-                device_index: 3,
-                feature_index: 8,
+                device_index: DeviceIndex::new(3),
+                feature_index: FeatureIndex::new(8),
                 function_id: U4::from_lo(FN_GET_PLATFORM),
                 software_id: U4::from_lo(1),
             };

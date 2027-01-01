@@ -8,10 +8,10 @@
 use openlogi_core::hid::{DeviceRoute, ReportRate, ReportRateInfo, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::ReportRateLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 impl AppState {
     /// Whether the active device reports a report-rate control (HID++
@@ -26,10 +26,7 @@ impl AppState {
     /// What is known of the active mouse's report rate.
     #[must_use]
     pub fn current_report_rate_load(&self) -> ReportRateLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.report_rate_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// The panel only offers listed rates, so a `rate` that [`pick_target`] finds
@@ -59,11 +56,12 @@ impl AppState {
             return events;
         };
         let device_key = record.device_key();
-        let persistent_key = record.persistent_config_key().map(str::to_string);
+        let persistent_key = record.persistent_config_key().cloned();
         let route = record.route.clone();
         if let Some(persistent_key) = persistent_key {
-            self.config
-                .edit(|config| config.set_report_rate(&persistent_key, rate));
+            self.config.edit(|config| {
+                config.edit_device(&persistent_key, |device| device.report_rate = Some(rate));
+            });
             if !self.persist_and_reload("report rate") {
                 return events;
             }
@@ -79,10 +77,12 @@ impl AppState {
                 supported,
             },
         );
+        let write = self.begin_device_write::<ReportRateInfo>(&device_key);
         self.send_ipc(crate::services::ipc::SetReportRate {
             route,
             rate,
             key: device_key,
+            write,
         });
         events
     }
@@ -96,10 +96,14 @@ impl AppState {
     /// otherwise it is dropped and the new connection's own read stands.
     pub fn apply_report_rate_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
+        write: super::WriteId,
         result: Result<ReportRateInfo, WriteError>,
     ) -> StateEvents {
+        if !self.finish_device_write::<ReportRateInfo>(key, write) {
+            return StateEvents::none();
+        }
         let landed = match result {
             Ok(info) => self.pointer.reads.set_report_rate_ready(key, route, info),
             Err(error) => {
@@ -117,26 +121,8 @@ impl AppState {
         StateEvent::ReportRateChanged(key.clone()).into()
     }
 
-    pub(crate) fn retry_report_rate_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_report_rate(key);
-        StateEvent::ReportRateChanged(key.clone()).into()
-    }
-
-    pub(super) fn load_current_report_rate(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.report_rate)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_report_rate(key, route, self.ipc_sender(), cx);
+    pub(crate) fn retry_report_rate_read(&mut self, key: &ConfigKey) -> StateEvents {
+        self.retry_read::<ReportRateInfo>(key)
     }
 }
 

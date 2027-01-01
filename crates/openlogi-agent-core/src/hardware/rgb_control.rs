@@ -57,12 +57,11 @@ pub(crate) struct Leases<B, L, P> {
 }
 
 struct State<B, L, P> {
-    held: HashMap<String, Held<B, L, P>>,
-    desired: HashMap<String, P>,
+    held: HashMap<DeviceRoute, Held<B, L, P>>,
+    desired: HashMap<DeviceRoute, P>,
 }
 
 struct Held<B, L, P> {
-    route: DeviceRoute,
     binding: B,
     lease: L,
     /// Dropped with the lease, which closes the wake listener's receiver.
@@ -123,7 +122,7 @@ impl<B, L, P> Leases<B, L, P> {
         self.lock()
             .held
             .drain()
-            .map(|(_, held)| (held.route, held.binding, held.lease))
+            .map(|(route, held)| (route, held.binding, held.lease))
             .collect()
     }
 
@@ -135,11 +134,10 @@ impl<B, L, P> Leases<B, L, P> {
         P: Default + Clone,
     {
         let mut state = self.lock();
-        let key = route.to_string();
-        let desired = state.desired.entry(key.clone()).or_default();
+        let desired = state.desired.entry(route.clone()).or_default();
         edit(desired);
         let desired = desired.clone();
-        if let Some(held) = state.held.get(&key) {
+        if let Some(held) = state.held.get(route) {
             held.painted.send_replace(desired);
         }
     }
@@ -149,7 +147,7 @@ impl<B, L, P> Leases<B, L, P> {
     #[cfg(test)]
     pub(crate) async fn forget(&self, route: &DeviceRoute) {
         self.settled().await;
-        self.lock().held.remove(&route.to_string());
+        self.lock().held.remove(route);
     }
 
     /// Wait until no admitted write is running.
@@ -165,7 +163,7 @@ impl<B, L, P> Leases<B, L, P> {
     where
         P: Clone,
     {
-        self.lock().desired.get(&route.to_string()).cloned()
+        self.lock().desired.get(route).cloned()
     }
 }
 
@@ -215,9 +213,8 @@ impl<B: PartialEq, L: Claim, P: Default + Clone> WriteTicket<'_, B, L, P> {
         lease: L,
     ) -> Option<(watch::Receiver<P>, L)> {
         let mut state = self.leases.lock();
-        let key = route.to_string();
-        let desired = state.desired.entry(key.clone()).or_default().clone();
-        if let Some(held) = state.held.get_mut(&key)
+        let desired = state.desired.entry(route.clone()).or_default().clone();
+        if let Some(held) = state.held.get(route)
             && held.binding == binding
             && lease.continues(&held.lease)
         {
@@ -230,9 +227,8 @@ impl<B: PartialEq, L: Claim, P: Default + Clone> WriteTicket<'_, B, L, P> {
         }
         let (painted, listener) = watch::channel(desired);
         state.held.insert(
-            key,
+            route.clone(),
             Held {
-                route: route.clone(),
                 binding,
                 lease: lease.clone(),
                 painted,

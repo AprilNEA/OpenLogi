@@ -16,6 +16,31 @@ const SHORT_REPORT_USAGE: u16 = 0x0001;
 
 const LONG_REPORT_USAGE: u16 = 0x0002;
 
+/// The HID++ report widths a channel supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HidppReportSupport {
+    /// Short reports only.
+    Short,
+    /// Long reports only.
+    Long,
+    /// Both short and long reports.
+    ShortAndLong,
+}
+
+impl HidppReportSupport {
+    /// Whether the channel accepts short reports.
+    #[must_use]
+    pub const fn supports_short(self) -> bool {
+        matches!(self, Self::Short | Self::ShortAndLong)
+    }
+
+    /// Whether the channel accepts long reports.
+    #[must_use]
+    pub const fn supports_long(self) -> bool {
+        matches!(self, Self::Long | Self::ShortAndLong)
+    }
+}
+
 /// A readable and writable HID communication channel with async I/O.
 #[async_trait]
 pub trait RawHidChannel: Sync + Send + 'static {
@@ -50,11 +75,10 @@ pub trait RawHidChannel: Sync + Send + 'static {
     }
 
     /// If the implementation already knows whether the underlying HID channel
-    /// supports HID++ messages, it should return `Some((supports_short,
-    /// supports_long))` from this method.
+    /// supports HID++ messages, return the supported report widths.
     ///
     /// In this case, the report descriptor will not be read and parsed.
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)>;
+    fn supports_short_long_hidpp(&self) -> Option<HidppReportSupport>;
 
     /// Reads the raw HID report descriptor and returns its exact size.
     async fn get_report_descriptor(
@@ -65,9 +89,9 @@ pub trait RawHidChannel: Sync + Send + 'static {
 
 pub(super) async fn supports_short_long_hidpp(
     chan: &impl RawHidChannel,
-) -> Result<(bool, bool), ChannelError> {
-    if let Some((supports_short, supports_long)) = chan.supports_short_long_hidpp() {
-        return Ok((supports_short, supports_long));
+) -> Result<HidppReportSupport, ChannelError> {
+    if let Some(support) = chan.supports_short_long_hidpp() {
+        return Ok(support);
     }
 
     let mut raw_descriptor = vec![0u8; MAX_REPORT_DESCRIPTOR_LENGTH];
@@ -76,10 +100,15 @@ pub(super) async fn supports_short_long_hidpp(
     let descriptor = ReportDescriptor::try_from(&raw_descriptor[..descriptor_size])
         .map_err(ChannelError::ReportDescriptor)?;
 
-    Ok((
+    match (
         declares_report(&descriptor, SHORT_REPORT_ID, SHORT_REPORT_USAGE),
         declares_report(&descriptor, LONG_REPORT_ID, LONG_REPORT_USAGE),
-    ))
+    ) {
+        (true, true) => Ok(HidppReportSupport::ShortAndLong),
+        (true, false) => Ok(HidppReportSupport::Short),
+        (false, true) => Ok(HidppReportSupport::Long),
+        (false, false) => Err(ChannelError::HidppNotSupported),
+    }
 }
 
 /// A device that reports the ID without the matching usage is not speaking

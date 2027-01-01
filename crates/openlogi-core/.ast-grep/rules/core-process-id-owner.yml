@@ -1,0 +1,9 @@
+id: core-process-id-owner
+language: rust
+severity: error
+message: Use openlogi_core::app::ProcessId for stored process identities; validate native integers at API boundaries.
+files:
+  - crates/**/*.rs
+rule:
+  kind: field_declaration
+  regex: '\b(?:owner_pid|target_pid|fallback_safari_pid|process_id)\s*:\s*(?:Option\s*<\s*)?(?:i32|u32)\b'

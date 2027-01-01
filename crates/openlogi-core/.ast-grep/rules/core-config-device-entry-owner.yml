@@ -1,0 +1,38 @@
+id: core-config-device-entry-owner
+language: rust
+severity: error
+message: Use Config::edit_device in config.rs to create a device entry.
+files:
+  - crates/openlogi-core/src/config/**/*.rs
+rule:
+  pattern: self.devices.entry($KEY).or_default()
+---
+id: core-config-key-owner
+language: rust
+severity: error
+message: Use openlogi_core::config::ConfigKey for configuration identities instead of a string or a second DeviceKey type.
+files:
+  - crates/**/*.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  all:
+    - any:
+        - all:
+            - any:
+                - kind: field_declaration
+                - kind: parameter
+            - regex: '\b(config_key|device_key)\s*:\s*(String|&str)\b'
+        - all:
+            - kind: struct_item
+            - has:
+                field: name
+                regex: '^DeviceKey$'
+    - not:
+        inside:
+          kind: mod_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^tests$'

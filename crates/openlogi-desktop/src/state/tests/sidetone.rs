@@ -1,5 +1,4 @@
 use super::fn_lock::drain;
-use super::pointer_speed::install;
 use super::*;
 use crate::services::ipc::{Command, ReadSidetone, SetSidetone};
 use crate::state::SidetoneLoad;
@@ -11,7 +10,7 @@ fn level(raw: u8) -> SidetoneLevel {
 
 /// The G535's capabilities: sidetone only.
 fn headset_inventory(sidetone: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].capabilities = Some(Capabilities {
         sidetone,
@@ -21,13 +20,7 @@ fn headset_inventory(sidetone: bool) -> DeviceInventory {
 }
 
 fn headset_state(sidetone: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let resolver = AssetResolver::new();
-    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[headset_inventory(sidetone)],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
-    (state, receiver)
+    state_with_inventory(Config::default(), &[headset_inventory(sidetone)])
 }
 
 fn answer_read(
@@ -70,6 +63,7 @@ fn a_release_writes_the_headset_and_saves_nothing() {
             route: written_route,
             level: written,
             key: written_key,
+            ..
         }),
     ] = commands.as_slice()
     else {
@@ -93,7 +87,7 @@ fn a_release_is_inert_on_a_device_without_sidetone() {
 
 #[test]
 fn an_offline_headset_is_not_written() {
-    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01]);
+    let mut inventory = direct_inventory([0x0a, 0xc4, 0x00, 0x01].into());
     inventory.paired[0].kind = DeviceKind::Headset;
     inventory.paired[0].online = false;
     inventory.paired[0].capabilities = Some(Capabilities {
@@ -104,7 +98,7 @@ fn an_offline_headset_is_not_written() {
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     drain(&mut receiver);
     let record = state.current_record().expect("the headset is selected");
@@ -128,7 +122,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Ok(level(25)))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Ok(level(25)))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key.clone())]);
@@ -136,7 +131,8 @@ fn the_reading_lands_and_a_refusal_reads_the_headset_again(cx: &mut gpui::TestAp
 
     let events = cx.update(|cx| {
         AppState::update(cx, |state, _| {
-            state.apply_sidetone_written(&key, Err(WriteError::AgentUnavailable))
+            let write = state.begin_device_write::<SidetoneLevel>(&key);
+            state.apply_sidetone_written(&key, write, Err(WriteError::AgentUnavailable))
         })
     });
     assert_eq!(events, [StateEvent::SidetoneChanged(key)]);

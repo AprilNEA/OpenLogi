@@ -170,7 +170,7 @@ mod tests {
                 name: "Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("OL-BOLT-UID-0002".to_string()),
+                unique_id: Some("OL-BOLT-UID-0002".into()),
             },
             paired: [2u8, 3, 4]
                 .into_iter()
@@ -184,7 +184,7 @@ mod tests {
                     model_info: Some(DeviceModelInfo {
                         entity_count: 1,
                         serial_number: Some("OLKB00000001".to_string()),
-                        unit_id: [0x4f, 0x4c, 0x4b, 0x01],
+                        unit_id: [0x4f, 0x4c, 0x4b, 0x01].into(),
                         transports: DeviceTransports::default(),
                         model_ids: [0xb366, 0, 0],
                         extended_model_id: 0,
@@ -206,7 +206,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::register_builtin_themes(cx);
-            let mut config = Config::ephemeral();
+            let mut config = Config::default();
             config.app_settings.ui_scale = UiScale::ExtraLarge;
             let state = cx.new(|_| {
                 AppState::new(Sources {
@@ -217,7 +217,7 @@ mod tests {
             AppState::set_global(state, cx);
         });
         let route = DeviceRoute::Bolt {
-            receiver_uid: "OL-BOLT-UID-0002".to_string(),
+            receiver_uid: "OL-BOLT-UID-0002".into(),
             slot: 3,
         };
         let occupant = cx.update(|cx| {

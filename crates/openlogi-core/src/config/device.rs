@@ -2,6 +2,7 @@
 //! [`RawDeviceConfig`] migration shim that folds pre-v2 files into the
 //! unified `bindings` map.
 
+use crate::device::UnitId;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,8 @@ use super::settings::{
     Lighting, MomentumScrolling, OnboardMemory, ScrollResolution, SmartShift,
     ThumbwheelSensitivity, deserialize_gesture_owner,
 };
+use super::{ConfigKey, default_true, is_false};
+use crate::app::AppProfileKey;
 use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
@@ -123,7 +126,7 @@ impl DeviceIdentity {
     pub fn without_unit_identifiers(mut self) -> Self {
         if let Some(model) = &mut self.model_info {
             model.serial_number = None;
-            model.unit_id = [0; 4];
+            model.unit_id = UnitId::UNKNOWN;
         }
         self
     }
@@ -183,12 +186,12 @@ impl LinkOverrides {
 pub struct DeviceConfig {
     /// `false` leaves the device fully native: no capture session (no HID++
     /// diversion of any control) and no volatile-settings re-apply on reconnect.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[serde(skip_serializing_if = "is_true")]
     pub enabled: bool,
     /// The persisted [`DeviceIdentity::display_name`] remains the hardware model
     /// name so an inventory refresh can never overwrite this alias or mistake it
     /// for model metadata.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_name: Option<String>,
     /// The v3-and-older `gesture_owner` field, held here just long enough for the
     /// version-gated load migration (`Config::migrate_owner_locked_gestures`) to
@@ -201,146 +204,138 @@ pub struct DeviceConfig {
     // `dead_code` stays quiet because the derived `PartialEq` reads it.
     pub(super) gesture_owner: Option<GestureOwner>,
     /// `None` for configs written before this field existed or by hand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<DeviceIdentity>,
     /// Keyed by [`DeviceStableId::route_key`].
     ///
     /// [`DeviceStableId::route_key`]: crate::device_order::DeviceStableId::route_key
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub links: BTreeMap<String, LinkConfig>,
     /// Every rebindable button's binding.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<ButtonId, Binding>,
     /// Direction maps of buttons whose gesture mode is currently OFF — pure UX
     /// memory so re-enabling restores the user's customized arms exactly. Never
     /// dispatched: the runtime reads only `bindings`, where a demoted button is a
     /// [`Binding::Single`] of its former `Click`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub disabled_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>>,
     /// Keyed by the application identifier defined by
     /// [`ForegroundApp::id`](crate::app::ForegroundApp::id). Deliberately
     /// `Action`-valued (not `Binding`): a per-app override replaces the whole
     /// button with one action, never a per-direction gesture overlay.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
     /// Host-rendered Actions Ring settings and complete per-application layouts.
-    #[serde(default, skip_serializing_if = "ActionRingConfig::is_default")]
+    #[serde(skip_serializing_if = "ActionRingConfig::is_default")]
     pub action_ring: ActionRingConfig,
     /// Empty means "no presets configured" — [`Action::CycleDpiPresets`] becomes a
     /// no-op until the user adds at least one.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_dpi_presets",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dpi_presets: Vec<Dpi>,
     /// Persisted because the value lives in device RAM and resets on a power cycle
     /// (#189); the agent re-applies it when the device reconnects.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_optional_dpi",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dpi: Option<Dpi>,
     /// Per-device RGB lighting.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lighting: Option<Lighting>,
     /// Separate from [`Self::lighting`], which is the existing HID++ keyboard RGB
     /// configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub light: Option<LightSettings>,
     /// Re-applied on reconnect for the same reason as [`Self::dpi`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub smartshift: Option<SmartShift>,
     /// Per-webcam UVC image controls.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_controls: Option<CameraControls>,
     /// User-saved only: built-in profiles (Default / Streaming / Video call) live
     /// in the GUI.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub camera_profiles: BTreeMap<String, CameraControls>,
     /// The camera profile last applied from the GUI, highlighted on reopen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_profile: Option<String>,
     /// `None` until the user picks one: the preview then opens at the camera's
     /// default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_stream_mode: Option<CameraStreamMode>,
     /// `None` falls back to the app-wide
     /// [`AppSettings::thumbwheel_sensitivity`](crate::config::AppSettings::thumbwheel_sensitivity).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thumbwheel_sensitivity: Option<ThumbwheelSensitivity>,
     /// Relative to the OS setting (issue #126), so a user who keeps macOS "natural
     /// scrolling" for the trackpad can have a traditional "reverse" wheel on the
     /// mouse. Vertical only; the agent applies it through the device's HID++ native
     /// wheel-inversion mode when supported.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false")]
     pub invert_scroll: bool,
     /// HID++ `0x2121`. `None` leaves the device's current resolution unmanaged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_resolution: Option<ScrollResolution>,
     /// The agent diverts the wheel's HID++ `0x2121` reports and posts eased
     /// scrolling for them, the way Logi Options+ "Smooth scrolling" does. Takes
     /// effect only while the agent may post input events (on macOS, with
     /// Accessibility access); otherwise the wheel stays native.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false")]
     pub smooth_wheel: bool,
     /// `None` falls back to the app-wide
     /// [`AppSettings::momentum_scrolling`](crate::config::AppSettings::momentum_scrolling).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub momentum_scrolling: Option<MomentumScrolling>,
     /// Physical config keys. Pressing one of this keyboard's host keys switches
     /// every listed target first, then lets the keyboard leave the current host.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub host_switch_targets: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub host_switch_targets: Vec<ConfigKey>,
     /// HID++ fn inversion, `0x40a2`/`0x40a3`: `true` means the F-row sends F1–F12
     /// without holding Fn. Multi-host keyboards store it per Easy-Switch slot and
     /// the user can flip it from the keyboard (Fn+Esc), so the agent writes it on
     /// config reload and re-applies it when the keyboard reconnects. `None` means
     /// "never set — leave the keyboard alone".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fn_lock: Option<bool>,
     /// HID++ `0x4531`; the "keep keyboard in OS layout" setting of Logi Options+.
     /// `None` means "never set", which is on, as in Options+.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_os_layout: Option<bool>,
     /// HID++ `0x8060` / `0x8061`, in hertz. Re-applied only where the device lists
     /// it for the connection it is on — a wired-only rate is left alone while the
     /// mouse is wireless. `None` means "never set — leave the device's rate alone".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub report_rate: Option<ReportRate>,
     /// HID++ `0x2205`. While precision mode is on, the mouse moves at
     /// [`PointerSpeed::MIN`] instead, and this is the speed precision mode returns
     /// to. `None` means "never set — leave the mouse's speed alone".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pointer_speed: Option<PointerSpeed>,
     /// The MX Master 4's Haptic Sense Panel (reverse-engineered HID++ `0x19c0`), as
     /// a raw device value: lower is a lighter press. The range differs from unit to
     /// unit, so the agent clamps it into the one the device reports before writing.
     /// `None` means "never set — leave the device's force alone".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub force_sensing: Option<u16>,
     /// `None` leaves the firmware unmanaged; an explicit empty set re-enables every
     /// known key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled_keys: Option<BTreeSet<DisableKey>>,
     /// Gaming-mouse onboard memory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub onboard_memory: Option<OnboardMemory>,
     /// Bindings used while G-Shift is held.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub gshift_bindings: BTreeMap<ButtonId, Action>,
     /// The last of a keypad's binding pages — its page count.
-    #[serde(default, skip_serializing_if = "is_first_page")]
+    #[serde(skip_serializing_if = "is_first_page")]
     pub keypad_pages: KeypadPage,
     /// Who runs a G-series keyboard's G1–G5.
-    #[serde(default, skip_serializing_if = "is_default_g_key_owner")]
+    #[serde(skip_serializing_if = "is_default_g_key_owner")]
     pub g_key_owner: GKeyOwner,
     /// What M1–M3 and MR do while OpenLogi owns the gaming cluster.
-    #[serde(default, skip_serializing_if = "is_default_gaming_key_mode")]
+    #[serde(skip_serializing_if = "is_default_gaming_key_mode")]
     pub gaming_key_mode: GamingKeyMode,
     /// Names the user gave the M1–M3 profiles; nothing reaches the keyboard.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
 }
 
@@ -475,24 +470,12 @@ fn is_default_g_key_owner(owner: &GKeyOwner) -> bool {
     *owner == GKeyOwner::default()
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
 )]
-fn is_true(b: &bool) -> bool {
+pub(super) const fn is_true(b: &bool) -> bool {
     *b
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde's skip_serializing_if requires a fn(&T) -> bool signature"
-)]
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 fn deserialize_dpi_presets<'de, D>(deserializer: D) -> Result<Vec<Dpi>, D::Error>
@@ -553,7 +536,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     gesture_bindings: BTreeMap<GestureDirection, Action>,
     #[serde(default, deserialize_with = "deserialize_button_maps_by_app")]
-    per_app_bindings: BTreeMap<String, BTreeMap<ButtonId, Action>>,
+    per_app_bindings: BTreeMap<AppProfileKey, BTreeMap<ButtonId, Action>>,
     #[serde(default)]
     action_ring: ActionRingConfig,
     #[serde(default, deserialize_with = "deserialize_dpi_presets")]
@@ -585,7 +568,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     momentum_scrolling: Option<MomentumScrolling>,
     #[serde(default)]
-    host_switch_targets: Vec<String>,
+    host_switch_targets: Vec<ConfigKey>,
     #[serde(default)]
     fn_lock: Option<bool>,
     #[serde(default)]
@@ -690,7 +673,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{DeviceConfig, DisableKey, KeypadPage};
+    use super::{ConfigKey, DeviceConfig, DisableKey, KeypadPage};
 
     #[test]
     fn host_switch_targets_round_trip_as_physical_keys() -> Result<(), Box<dyn std::error::Error>> {
@@ -702,7 +685,11 @@ mod tests {
         )?;
 
         assert_eq!(
-            config.host_switch_targets,
+            config
+                .host_switch_targets
+                .iter()
+                .map(ConfigKey::as_str)
+                .collect::<Vec<_>>(),
             ["receiver:keyboard:slot:1", "receiver:mouse:slot:2"]
         );
         let serialized = toml::to_string(&config)?;

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use openlogi_core::config::AppSettings;
-use openlogi_ipc::{Generation, LockKeyChange, LockKeyObservation, OBSERVE_HOLD};
+use openlogi_ipc::{Generation, LockKeyChange, LockKeyObservation};
 use tokio::sync::watch;
 
 /// How long the indicator shows one change: the backlight indicator's time.
@@ -67,14 +67,9 @@ impl LockKeyIndicator {
     }
 
     /// Long-poll the indicator. Answers as soon as it differs from generation
-    /// `since`, or with the unchanged indicator after [`OBSERVE_HOLD`].
+    /// `since`, or with the unchanged indicator after [`openlogi_ipc::OBSERVE_HOLD`].
     pub async fn observe(&self, since: Generation) -> LockKeyObservation {
-        let mut receiver = self.published.subscribe();
-        let changed = receiver.wait_for(|observation| observation.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(observation)) => observation.clone(),
-            Ok(Err(_)) | Err(_) => self.published.borrow().clone(),
-        }
+        crate::observable::observe_change(&self.published, since).await
     }
 }
 

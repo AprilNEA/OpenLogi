@@ -57,9 +57,21 @@ impl From<Dpi> for f32 {
 }
 
 /// Supported DPI values reported by a device's HID++ AdjustableDpi feature.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DpiCapabilities {
     values: Vec<Dpi>,
+}
+
+impl<'de> Deserialize<'de> for DpiCapabilities {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            values: Vec<u16>,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        Self::new(raw.values).map_err(serde::de::Error::custom)
+    }
 }
 
 impl DpiCapabilities {
@@ -188,6 +200,22 @@ mod tests {
         assert_matches!(
             DpiCapabilities::new(Vec::new()),
             Err(WriteError::EmptyDpiList)
+        );
+    }
+
+    #[test]
+    fn deserialization_enforces_capability_invariants() {
+        let caps: DpiCapabilities = toml::from_str("values = [1600, 400, 800, 800]").unwrap();
+        assert_eq!(caps, DpiCapabilities::new(vec![400, 800, 1600]).unwrap());
+        assert_eq!(
+            toml::to_string(&caps).unwrap(),
+            "values = [400, 800, 1600]\n"
+        );
+        let error = toml::from_str::<DpiCapabilities>("values = []").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&WriteError::EmptyDpiList.to_string())
         );
     }
 

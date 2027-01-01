@@ -19,9 +19,10 @@ use hidpp::feature::EmittingFeature as _;
 use hidpp::feature::rgb_effects::{
     ActivityEventType, RgbEffectsEvent, RgbEffectsFeature, RgbPowerMode,
 };
+use openlogi_core::device::UnitId;
 use tracing::debug;
 
-use super::rgb::{classify, device};
+use super::rgb::classify;
 use super::{HidppOperation, WriteError, WriteScope, open_feature};
 use crate::SharedChannel;
 use crate::write::unit_id::unit_id;
@@ -161,7 +162,7 @@ pub const WAKE_BUDGET: Duration = Duration::from_secs(3);
 /// `available` must reject retired publications and suspended host I/O.
 pub async fn wake_rgb(
     shared: &SharedChannel,
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     deadline: tokio::time::Instant,
     available: impl Fn() -> bool,
 ) -> Result<(), WriteError> {
@@ -172,7 +173,7 @@ pub async fn wake_rgb(
     };
     let (mut device, feature) = scope
         .read(async {
-            let mut device = device(shared.channel(), shared.device_index()).await?;
+            let mut device = shared.open().await?;
             let feature = open_feature::<RgbEffectsFeature>(&mut device).await?;
             Ok((device, feature))
         })
@@ -201,7 +202,7 @@ async fn open_engine(
 ) -> Result<Arc<RgbEffectsFeature>, WriteError> {
     scope
         .read(async {
-            let mut device = device(shared.channel(), shared.device_index()).await?;
+            let mut device = shared.open().await?;
             open_feature::<RgbEffectsFeature>(&mut device).await
         })
         .await

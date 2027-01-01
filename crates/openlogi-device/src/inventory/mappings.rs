@@ -16,19 +16,12 @@ use hidpp::register::battery::{
     StatusReading,
 };
 use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind};
+use openlogi_device_registry::UsbId;
 use openlogi_device_registry::keypad::find_keypad;
 
 pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
     let trimmed = serial.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// A physical unit id stays the config identity instead of being backfilled with
-/// a host transport serial: `DeviceIdentity::from_parts` prefers a serial, so
-/// inventing one would move settings off an existing `unit:` entry that
-/// `resolve_device_key` would not fold automatically.
-pub(crate) fn unit_id_is_physical(unit_id: [u8; 4]) -> bool {
-    unit_id != [0; 4]
 }
 
 pub(crate) fn map_kind(k: BoltDeviceKind) -> DeviceKind {
@@ -104,8 +97,8 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
 /// `Unknown` and silently leaves the keyboard capture plane, so its bound keys
 /// stay native (the MX Creative Keypad, whose `DeviceType` is `None`, is why
 /// this exists).
-pub(crate) fn direct_identity_kind(vendor_id: u16, product_id: u16) -> DeviceKind {
-    if find_keypad(vendor_id, product_id).is_some() {
+pub(crate) fn direct_identity_kind(usb: UsbId) -> DeviceKind {
+    if find_keypad(usb).is_some() {
         DeviceKind::Numpad
     } else {
         DeviceKind::Unknown
@@ -339,6 +332,8 @@ pub(crate) fn coarse_legacy_battery_level(discharge_level: u8) -> BatteryLevel {
 
 #[cfg(test)]
 mod tests {
+    use openlogi_device_registry::UsbId;
+
     use super::{
         BatteryInfo, BatteryLevel, BatteryStatus, ChargeReading, DeviceKind,
         HidppLegacyBatteryStatus, HidppVoltageChargingStatus, StatusReading, UnifyingDeviceKind,
@@ -662,12 +657,21 @@ mod tests {
         // The MX Creative Keypad gets a kind despite reporting DeviceType None;
         // every other product must stay Unknown so no other device is affected.
         assert_eq!(
-            direct_identity_kind(0x046d, 0xc354),
+            direct_identity_kind(UsbId::logitech(0xc354)),
             DeviceKind::Numpad,
             "known wired keypad must claim a kind"
         );
-        assert_eq!(direct_identity_kind(0x046d, 0xb034), DeviceKind::Unknown);
-        assert_eq!(direct_identity_kind(0x1234, 0xc354), DeviceKind::Unknown);
+        assert_eq!(
+            direct_identity_kind(UsbId::logitech(0xb034)),
+            DeviceKind::Unknown
+        );
+        assert_eq!(
+            direct_identity_kind(UsbId {
+                vendor: 0x1234,
+                product: 0xc354
+            }),
+            DeviceKind::Unknown
+        );
     }
 
     #[test]

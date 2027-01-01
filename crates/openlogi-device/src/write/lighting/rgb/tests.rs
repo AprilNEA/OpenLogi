@@ -1,4 +1,7 @@
 use std::sync::Arc;
+
+use openlogi_core::device::UnitId;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use openlogi_core::color::Rgb;
@@ -89,10 +92,10 @@ fn is_frame_end(request: &[u8]) -> bool {
     request[2] == 7 && request[3] >> 4 == 7
 }
 
-const UNIT: [u8; 4] = [0xa1, 0xb2, 0xc3, 0xd4];
-const OTHER_UNIT: [u8; 4] = [1, 2, 3, 4];
+const UNIT: UnitId = UnitId::new([0xa1, 0xb2, 0xc3, 0xd4]);
+const OTHER_UNIT: UnitId = UnitId::new([1, 2, 3, 4]);
 
-fn lease(control: u8, device: Option<[u8; 4]>) -> RgbControlLease {
+fn lease(control: u8, device: Option<UnitId>) -> RgbControlLease {
     RgbControlLease {
         control: SwControlFlags::from_bits_retain(control),
         events: EventsNotificationFlags::from_bits_retain(PREVIOUS[2]),
@@ -107,7 +110,7 @@ fn is_unit_id_read(request: &[u8]) -> bool {
 /// `None` is a device with no `0x0003` at all.
 fn unit(
     respond: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
     move |request| {
         let mut reply = respond(request)?;
@@ -115,7 +118,7 @@ fn unit(
             None if request[2] == 0 && request[3] >> 4 == 0 && request[4..6] == [0, 3] => {
                 reply[4] = 0;
             }
-            Some(unit) if is_unit_id_read(request) => reply[5..9].copy_from_slice(&unit),
+            Some(unit) if is_unit_id_read(request) => reply[5..9].copy_from_slice(unit.as_bytes()),
             _ => {}
         }
         Some(reply)
@@ -680,7 +683,7 @@ fn response(request: &[u8]) -> Option<Vec<u8>> {
         }
         (9, 0) => {
             reply[4] = 1;
-            reply[5..9].copy_from_slice(&UNIT);
+            reply[5..9].copy_from_slice(UNIT.as_bytes());
         }
         (8, 0) => {
             reply[4..7].copy_from_slice(&request[4..7]);

@@ -2,9 +2,13 @@
 
 use super::event::{RgbEffectsEvent, decode_event};
 use super::types::{
-    ActivityEventType, DisplayPersistencyCapabilities, LedBinIndex, PowerModeTarget,
-    RgbClusterInfo, RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities,
-    RgbPersistence, RgbPowerMode, RgbPowerModeConfig, SlotInfoType,
+    ActivityEventType, DisplayPersistencyCapabilities, PowerModeTarget, RgbClusterInfo,
+    RgbDeviceInfo, RgbEffectInfo, RgbExtCapabilities, RgbNvCapabilities, RgbPersistence,
+    RgbPowerMode, RgbPowerModeConfig, SlotInfoType,
+};
+use crate::{
+    feature::LedBinIndex,
+    protocol::{DeviceIndex, v20::FeatureIndex},
 };
 
 #[test]
@@ -24,15 +28,15 @@ fn restoring_control_rejects_late_claim_and_different_notification_flags() {
         let _listener = channel.add_msg_listener_guarded(move |_, matched| {
             seen.try_send(matched).unwrap();
         });
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let mut restore = Box::pin(feature.set_sw_control(
             SwControlFlags::from_bits_retain(0x82),
             EventsNotificationFlags::from_bits_retain(0x45),
         ));
         assert!(futures::poll!(restore.as_mut()).is_pending());
         let header = MessageHeader {
-            device_index: 3,
-            feature_index: 8,
+            device_index: DeviceIndex::new(3),
+            feature_index: FeatureIndex::new(8),
             function_id: U4::from_lo(5),
             software_id: U4::from_lo(1),
         };
@@ -53,8 +57,8 @@ fn restoring_control_rejects_late_claim_and_different_notification_flags() {
 
 fn nv_config_header() -> crate::protocol::v20::MessageHeader {
     crate::protocol::v20::MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: crate::nibble::U4::from_lo(3),
         software_id: crate::nibble::U4::from_lo(1),
     }
@@ -72,7 +76,7 @@ fn nv_config_write_hands_back_every_parameter_it_read() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
 
         let mut read = Box::pin(feature.get_nv_config(RgbNvCapabilities::BOOT_UP_EFFECT));
         assert!(futures::poll!(read.as_mut()).is_pending());
@@ -114,7 +118,7 @@ fn nv_config_rejects_a_short_reply() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let mut read = Box::pin(feature.get_nv_config(RgbNvCapabilities::BOOT_UP_EFFECT));
         assert!(futures::poll!(read.as_mut()).is_pending());
         handle
@@ -285,8 +289,8 @@ fn decodes_only_a_foreign_power_mode_write() {
 
     let decode = |function, payload: [u8; 3]| {
         let header = MessageHeader {
-            device_index: 0xff,
-            feature_index: 7,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(7),
             function_id: U4::from_lo(function),
             software_id: U4::from_lo(0xf),
         };
@@ -331,8 +335,8 @@ fn listeners_receive_the_nv_effect_sync_event() {
     use crate::protocol::v20::{Message, MessageHeader};
 
     let broadcast = |sub_id| MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: U4::from_lo(sub_id),
         software_id: U4::from_lo(0),
     };
@@ -346,7 +350,7 @@ fn listeners_receive_the_nv_effect_sync_event() {
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         let events = feature.listen();
 
         handle
@@ -434,7 +438,7 @@ fn cluster_info_reply(
     futures::executor::block_on(async {
         let (raw, handle) = MockRawHidChannel::new();
         let channel = Arc::new(channel_with_reader(raw).await);
-        let feature = RgbEffectsFeature::new(channel, 3, 8);
+        let feature = RgbEffectsFeature::new(channel, DeviceIndex::new(3), FeatureIndex::new(8));
         handle.queue_response(reply.into());
         feature.get_cluster_info(cluster_index).await
     })
@@ -442,8 +446,8 @@ fn cluster_info_reply(
 
 fn cluster_info_header() -> crate::protocol::v20::MessageHeader {
     crate::protocol::v20::MessageHeader {
-        device_index: 3,
-        feature_index: 8,
+        device_index: DeviceIndex::new(3),
+        feature_index: FeatureIndex::new(8),
         function_id: crate::nibble::U4::from_lo(0),
         software_id: crate::nibble::U4::from_lo(1),
     }

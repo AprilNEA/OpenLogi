@@ -57,25 +57,17 @@ enum Read {
 fn sections(inventories: &[DeviceInventory]) -> Vec<Section> {
     inventories
         .iter()
-        .flat_map(|inv| {
-            inv.paired
-                .iter()
-                .filter(|paired| paired.online)
-                .map(move |paired| Section {
-                    name: paired
-                        .codename
-                        .clone()
-                        .unwrap_or_else(|| format!("Slot {}", paired.slot)),
-                    route: DeviceRoute::for_slot(inv, paired.slot).unwrap_or(DeviceRoute::Direct {
-                        vendor_id: inv.receiver.vendor_id,
-                        product_id: inv.receiver.product_id,
-                    }),
-                    read: if paired.hidpp10 {
-                        Read::Hidpp10
-                    } else {
-                        Read::Tables
-                    },
-                })
+        .flat_map(super::super::device_select::online_candidates)
+        .filter_map(|candidate| {
+            Some(Section {
+                route: candidate.route?,
+                name: candidate.name,
+                read: if candidate.hidpp10 {
+                    Read::Hidpp10
+                } else {
+                    Read::Tables
+                },
+            })
         })
         .collect()
 }
@@ -87,7 +79,7 @@ async fn dump_tables(route: &DeviceRoute) {
             for entry in &entries {
                 println!(
                     "  {:>4}  0x{:04x}  v{:<3}  {}",
-                    entry.index,
+                    entry.index.get(),
                     entry.id,
                     entry.version,
                     FeatureFlagsDisplay(entry.typ)
@@ -370,6 +362,20 @@ mod tests {
             receiver_uid: "receiver-uid".into(),
             slot,
         }
+    }
+
+    #[test]
+    fn an_unresolved_receiver_never_becomes_a_direct_device() {
+        let inventory = DeviceInventory {
+            receiver: ReceiverInfo {
+                name: "Unifying Receiver".into(),
+                vendor_id: 0x046d,
+                product_id: 0xc52b,
+                unique_id: None,
+            },
+            paired: vec![online(1)],
+        };
+        assert!(sections(&[inventory]).is_empty());
     }
 
     /// The receiver in #1554: HID++ 1.0 mice in slots 1 and 3, a HID++ 2.0 keyboard

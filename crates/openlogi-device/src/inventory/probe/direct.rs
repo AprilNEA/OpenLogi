@@ -4,17 +4,17 @@
 
 use std::sync::Arc;
 
-use hidpp::channel::HidppChannel;
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex};
 use openlogi_core::device::{DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverInfo};
 use tracing::debug;
 
-use super::{NodeProbe, PassContext, ProbeVerdict};
+use super::{NodeProbe, PassContext, ProbeResult};
 use crate::backend::NodeInfo;
 use crate::channel::route::DIRECT_DEVICE_INDEX;
 use crate::inventory::cache::{CacheKey, CacheOutcome, ProbeTarget, probe_or_reuse, seen};
-use crate::inventory::features::Refresh;
+use crate::inventory::features::{BatteryRead, Refresh};
 use crate::inventory::mappings::{
-    direct_identity_kind, normalize_serial_number, resolve_device_kind, unit_id_is_physical,
+    direct_identity_kind, normalize_serial_number, resolve_device_kind,
 };
 
 /// Windows Bluetooth frequently exposes only a generic `"Mouse"`, while feature
@@ -35,6 +35,8 @@ pub(in crate::inventory) fn preferred_direct_codename(
 /// (e.g. Bluetooth MAC address or USB descriptor serial) only while the unit id
 /// is all zero; see `docs/CONFIGURATION.md` for how that maps to `serial:` vs
 /// `unit:` configuration keys.
+/// A physical unit ID must not gain a host serial: serial identity takes
+/// precedence and would move settings away from an existing `unit:` entry.
 pub(in crate::inventory) fn backfill_direct_serial(
     model_info: &mut Option<DeviceModelInfo>,
     outcome: &mut CacheOutcome,
@@ -45,7 +47,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
     };
     if let Some(model) = model_info.as_mut()
         && model.serial_number.is_none()
-        && !unit_id_is_physical(model.unit_id)
+        && !model.unit_id.is_known()
     {
         model.serial_number = Some(direct_serial.clone());
     }
@@ -53,7 +55,7 @@ pub(in crate::inventory) fn backfill_direct_serial(
         CacheOutcome::Fresh(_, cached) | CacheOutcome::Update(_, cached) => {
             if let Some(model) = &mut cached.probe.model_info
                 && model.serial_number.is_none()
-                && !unit_id_is_physical(model.unit_id)
+                && !model.unit_id.is_known()
             {
                 model.serial_number = Some(direct_serial);
             }
@@ -74,28 +76,25 @@ pub(super) async fn probe_direct(
     // reconciliation, so node-vanish retirement does not cover this either.
     if !channel.is_connected() {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             "channel disconnected — failed probe, keeping last-known identity"
         );
         return failed_probe(info);
     }
     let id = CacheKey::Direct(info.id.clone());
-    let cached = pass.cache.get(&id);
     // A direct device's HID node is present (it is the candidate), so probe it
     // as online. Whether the device behind it is linked is the probe's answer,
     // not this call's.
     let (mut probe, mut outcome) = probe_or_reuse(
         &channel,
         ProbeTarget {
-            index: DIRECT_DEVICE_INDEX,
+            index: DeviceIndex::DIRECT,
             registers: None,
         },
         Some(id),
-        cached,
         true,
-        pass.now,
-        pass.subscriptions,
+        pass,
     )
     .await;
     // A HID++ 1.0 answer settles the node as surely as a completed walk: the
@@ -104,8 +103,8 @@ pub(super) async fn probe_direct(
     // passes for as long as the device stays plugged in (#2432).
     if probe.is_hidpp10() {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             "slot 0xff answered as HID++ 1.0 — unsupported direct device; skipping"
         );
         return rejected_node();
@@ -127,23 +126,25 @@ pub(super) async fn probe_direct(
     let caps = capabilities.unwrap_or_default();
     // An unlinked answer came from a battery feature too: a headset dongle
     // whose headset is off.
-    let is_peripheral =
-        probe.battery.is_some() || probe.unlinked || caps.buttons || caps.pointer || caps.lighting;
+    let is_peripheral = !matches!(probe.battery, BatteryRead::Unavailable)
+        || caps.buttons
+        || caps.pointer
+        || caps.lighting;
     // A walk that never completed says nothing about what this node is: the
     // discriminator below would read "no battery, no config feature" off an
     // empty probe and reject a real mouse as a receiver's secondary interface.
     if !walk_succeeded {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             "feature walk did not complete — transient probe failure, keeping last-known identity"
         );
         return failed_probe(info);
     }
     if !is_peripheral {
         debug!(
-            vid = format_args!("{:04x}", info.vendor_id),
-            pid = format_args!("{:04x}", info.product_id),
+            vid = format_args!("{:04x}", info.usb.vendor),
+            pid = format_args!("{:04x}", info.usb.product),
             has_model = probe.model_info.is_some(),
             "slot 0xff exposes no battery or config feature — likely a receiver \
              secondary interface; skipping"
@@ -161,8 +162,8 @@ pub(super) async fn probe_direct(
     let inventory = DeviceInventory {
         receiver: ReceiverInfo {
             name: info.name.clone(),
-            vendor_id: info.vendor_id,
-            product_id: info.product_id,
+            vendor_id: info.usb.vendor,
+            product_id: info.usb.product,
             unique_id: None,
         },
         paired: vec![PairedDevice {
@@ -174,23 +175,19 @@ pub(super) async fn probe_direct(
             // Keypad reports no DeviceType). Kind is just identity now; the UI
             // gates on the capabilities below, so a misread kind can't hide the
             // panels (#127).
-            kind: resolve_device_kind(
-                probe.kind,
-                direct_identity_kind(info.vendor_id, info.product_id),
-            ),
+            kind: resolve_device_kind(probe.kind, direct_identity_kind(info.usb)),
             // The HID node is present, but for a headset dongle that says
             // nothing about the headset: its battery feature does.
-            online: !probe.unlinked,
-            battery: probe.battery,
+            online: !matches!(probe.battery, BatteryRead::Unlinked),
+            battery: probe.battery.into(),
             model_info: probe.model_info,
             capabilities,
-            settings_revision: pass.settings_revision(DIRECT_DEVICE_INDEX),
+            settings_revision: pass.settings_revision(DeviceIndex::DIRECT),
             hidpp10: false,
         }],
     };
     NodeProbe {
-        inventory: Some(inventory),
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(Some(inventory)),
         outcomes: vec![outcome],
     }
 }
@@ -199,8 +196,7 @@ pub(super) async fn probe_direct(
 /// `Unkeyed` lets any prior cache entry for the node be evicted.
 fn rejected_node() -> NodeProbe {
     NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Healthy { complete: true },
+        result: ProbeResult::Healthy(None),
         outcomes: vec![CacheOutcome::Unkeyed],
     }
 }
@@ -208,8 +204,7 @@ fn rejected_node() -> NodeProbe {
 /// The cache entry is kept so the device's identity survives the outage.
 fn failed_probe(info: &NodeInfo) -> NodeProbe {
     NodeProbe {
-        inventory: None,
-        verdict: ProbeVerdict::Failed,
+        result: ProbeResult::Failed,
         outcomes: vec![seen(Some(CacheKey::Direct(info.id.clone())))],
     }
 }
@@ -218,7 +213,7 @@ fn failed_probe(info: &NodeInfo) -> NodeProbe {
 mod tests {
     use std::time::Instant;
 
-    use openlogi_core::device::{DeviceModelInfo, DeviceTransports};
+    use openlogi_core::device::{DeviceModelInfo, DeviceTransports, UnitId};
 
     use super::*;
     use crate::backend::NodeId;
@@ -226,7 +221,7 @@ mod tests {
     use crate::inventory::events::EventFeatureIndices;
     use crate::inventory::features::ProbedFeatures;
 
-    fn sample_model(serial: Option<&str>, unit_id: [u8; 4]) -> DeviceModelInfo {
+    fn sample_model(serial: Option<&str>, unit_id: UnitId) -> DeviceModelInfo {
         DeviceModelInfo {
             entity_count: 2,
             serial_number: serial.map(str::to_string),
@@ -254,7 +249,7 @@ mod tests {
     // need a stable `serial:` config key across Bluetooth reconnects.
     #[test]
     fn direct_device_without_hidpp_serial_inherits_os_serial() {
-        let mut model = Some(sample_model(None, [0; 4]));
+        let mut model = Some(sample_model(None, UnitId::UNKNOWN));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -281,7 +276,7 @@ mod tests {
 
     #[test]
     fn direct_device_in_update_outcome_inherits_os_serial() {
-        let mut model = Some(sample_model(None, [0; 4]));
+        let mut model = Some(sample_model(None, UnitId::UNKNOWN));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Update(key, sample_cached(model.clone()));
 
@@ -308,7 +303,7 @@ mod tests {
 
     #[test]
     fn direct_device_with_existing_hidpp_serial_is_not_overwritten() {
-        let mut model = Some(sample_model(Some("1945LZ04A8"), [0xfc, 0, 0, 0]));
+        let mut model = Some(sample_model(Some("1945LZ04A8"), [0xfc, 0, 0, 0].into()));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -335,7 +330,7 @@ mod tests {
 
     #[test]
     fn direct_device_with_empty_or_whitespace_os_serial_remains_none() {
-        let mut model = Some(sample_model(None, [0; 4]));
+        let mut model = Some(sample_model(None, UnitId::UNKNOWN));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -352,7 +347,7 @@ mod tests {
     // Regression: a stable non-zero unit id must not be displaced by host serial.
     #[test]
     fn direct_device_with_physical_unit_id_does_not_inherit_os_serial() {
-        let mut model = Some(sample_model(None, [0xfc, 0, 0, 0]));
+        let mut model = Some(sample_model(None, [0xfc, 0, 0, 0].into()));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
 
@@ -371,11 +366,11 @@ mod tests {
     // transport-serial backfill runs on the same probe result.
     #[test]
     fn direct_transport_serial_backfill_preserves_unit_keyed_settings() {
-        use openlogi_core::config::Config;
+        use openlogi_core::config::{Config, ConfigKey};
         use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
         use openlogi_core::hid::DeviceRoute;
 
-        let unit_id = [0xfc, 0, 0, 0];
+        let unit_id = UnitId::new([0xfc, 0, 0, 0]);
         let mut model = Some(sample_model(None, unit_id));
         let key = CacheKey::Direct(NodeId::from("test-node".to_string()));
         let mut outcome = CacheOutcome::Fresh(key, sample_cached(model.clone()));
@@ -390,14 +385,16 @@ mod tests {
         let identity = DeviceIdentity::from_parts(serial, unit_id);
 
         let mut config = Config::default();
-        config.set_invert_scroll("unit:fc000000", true);
+        config.edit_device(&ConfigKey::legacy_model("unit:fc000000"), |device| {
+            device.invert_scroll = true;
+        });
 
         let resolved = config
             .resolve_device_key(&stable, Some(&identity))
             .expect("physical unit identity resolves");
         assert_eq!(resolved.as_str(), "unit:fc000000");
         assert!(
-            config.invert_scroll(resolved.as_str()),
+            config.device(resolved.as_ref()).invert_scroll,
             "unit-keyed settings must survive transport-serial backfill"
         );
     }

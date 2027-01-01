@@ -120,7 +120,7 @@ fn close_all_windows(cx: &mut gpui::TestAppContext) {
 
 fn test_invocation() -> openlogi_ipc::ActionRingInvocation {
     openlogi_ipc::ActionRingInvocation {
-        session_id: 7,
+        session_id: openlogi_ipc::ActionRingSessionId::new(7),
         slots: [(
             openlogi_core::binding::ActionRingSlot::Top,
             openlogi_ipc::ActionRingPresentation {
@@ -217,7 +217,7 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
 
     let backlight = BacklightObservation {
         generation: 1,
-        current_level: 3,
+        current_level: 3.into(),
         levels: 7,
         visible: true,
     };

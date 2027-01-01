@@ -11,11 +11,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, hsla,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use openlogi_core::binding::{Cid, GridKey, KeypadPage};
 
@@ -25,11 +24,12 @@ use super::key_points::{
 };
 use super::{
     FALLBACK_KEYBOARD_SIZE, FunctionRowView, KEYBOARD_MIN_IMG_H, KEYBOARD_W, KEYS_VERTICAL_RESERVE,
-    KeySlot, binding_line, image_or_fallback, key_is_highlighted,
+    KeyHighlight, KeySlot, binding_line, image_or_fallback,
 };
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::services::assets::ResolvedAsset;
 use crate::state::AppState;
+use crate::ui::components::Confirmation;
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
@@ -99,21 +99,16 @@ pub(super) fn keypad_page_bar(
                 AppState::apply(cx, |state| state.commit_keypad_pages(remaining));
                 return;
             }
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                alert
-                    .title(tr!("keyboard.remove_page_question", page => last.number()))
-                    .description(tr!("keyboard.remove_page_description"))
-                    .button_props(
-                        DialogButtonProps::default()
-                            .ok_text(tr!("keyboard.remove_page", page => last.number()))
-                            .ok_variant(ButtonVariant::Danger)
-                            .cancel_text(tr!("common.cancel"))
-                            .show_cancel(true),
-                    )
-                    .on_ok(move |_, _, cx| {
-                        AppState::apply(cx, |state| state.commit_keypad_pages(remaining));
-                        true
-                    })
+            Confirmation::new(move || {
+                (
+                    tr!("keyboard.remove_page_question", page => last.number()),
+                    tr!("keyboard.remove_page_description"),
+                    tr!("keyboard.remove_page", page => last.number()),
+                )
+            })
+            .danger()
+            .open(window, cx, move |_, cx| {
+                AppState::apply(cx, |state| state.commit_keypad_pages(remaining));
             });
         });
     h_flex()
@@ -138,8 +133,7 @@ pub(super) struct KeypadPane {
     slots: Vec<KeySlot>,
     image: Option<std::path::PathBuf>,
     photo: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -148,35 +142,23 @@ impl KeypadPane {
         slots: Vec<KeySlot>,
         image: Option<std::path::PathBuf>,
         photo: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
             slots,
             image,
             photo,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    pub(super) fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    pub(super) fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
 impl RenderOnce for KeypadPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let canvas = keypad_canvas();
-        let (selected, hovered) = (self.selected, self.hovered);
+        let highlight = self.highlight;
         let view = self.view;
         let pal = theme::palette(cx);
         let (photo_w, photo_h) = self.photo;
@@ -186,7 +168,7 @@ impl RenderOnce for KeypadPane {
                 .w(px(canvas.0))
                 .h(px(canvas.1))
                 .children(self.slots.into_iter().map(move |slot| {
-                    let highlighted = key_is_highlighted(slot.idx, selected, hovered);
+                    let highlighted = highlight.contains(&slot.target);
                     KeyCap {
                         cap: (KEYCAP_W, keycap_height(&slot.target)),
                         slot,
@@ -210,8 +192,7 @@ pub(super) struct KeypadPhotoPane {
     slots: Vec<KeySlot>,
     image: Option<std::path::PathBuf>,
     render_size: (f32, f32),
-    selected: Option<usize>,
-    hovered: Option<usize>,
+    highlight: KeyHighlight,
     view: Entity<FunctionRowView>,
 }
 
@@ -220,35 +201,23 @@ impl KeypadPhotoPane {
         slots: Vec<KeySlot>,
         image: Option<std::path::PathBuf>,
         render_size: (f32, f32),
+        highlight: KeyHighlight,
         view: Entity<FunctionRowView>,
     ) -> Self {
         Self {
             slots,
             image,
             render_size,
-            selected: None,
-            hovered: None,
+            highlight,
             view,
         }
-    }
-
-    #[must_use]
-    pub(super) fn selected(mut self, selected: impl Into<Option<usize>>) -> Self {
-        self.selected = selected.into();
-        self
-    }
-
-    #[must_use]
-    pub(super) fn hovered(mut self, hovered: impl Into<Option<usize>>) -> Self {
-        self.hovered = hovered.into();
-        self
     }
 }
 
 impl RenderOnce for KeypadPhotoPane {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (img_w, img_h) = self.render_size;
-        let (selected, hovered) = (self.selected, self.hovered);
+        let highlight = self.highlight;
         let view = self.view;
         let pal = theme::palette(cx);
 
@@ -258,7 +227,7 @@ impl RenderOnce for KeypadPhotoPane {
             .h(px(img_h))
             .child(image_or_fallback(self.image, img_w, img_h, &pal))
             .children(self.slots.into_iter().map(move |slot| PhotoKey {
-                state: KeyState::of(slot.idx, selected, hovered),
+                state: KeyState::of(&slot.target, &highlight),
                 shape: photo_key_shape(&slot.target, img_w),
                 render: (img_w, img_h),
                 slot,
@@ -280,10 +249,10 @@ enum KeyState {
 }
 
 impl KeyState {
-    fn of(idx: usize, selected: Option<usize>, hovered: Option<usize>) -> Self {
-        if selected == Some(idx) {
+    fn of(target: &KeyTarget, highlight: &KeyHighlight) -> Self {
+        if highlight.selected.as_ref() == Some(target) {
             Self::Selected
-        } else if hovered == Some(idx) {
+        } else if highlight.hovered.as_ref() == Some(target) {
             Self::Hovered
         } else {
             Self::Rest
@@ -320,8 +289,6 @@ impl RenderOnce for PhotoKey {
             .then(|| lcd_face(self.slot.lcd_icon, self.slot.binding.clone(), shape, state));
         // The ring follows the key's own curve, one gap further out.
         let [tl, tr, br, bl] = shape.radii.map(|r| px(r + outer));
-        let view_hover = self.view.clone();
-        let view_click = self.view;
 
         div()
             .id(("keypad-photo-key", idx))
@@ -340,13 +307,11 @@ impl RenderOnce for PhotoKey {
             .border_color(ring)
             .cursor_pointer()
             .children(face)
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 
@@ -406,7 +371,7 @@ pub(super) fn keypad_photo_render_size(
     asset: Option<&ResolvedAsset>,
     viewport_h: f32,
 ) -> (f32, f32) {
-    let Some(asset) = asset.filter(|asset| asset.png_height > 0) else {
+    let Some(asset) = asset.filter(|asset| asset.image_size.is_some()) else {
         return FALLBACK_KEYBOARD_SIZE;
     };
     let target_h = (viewport_h - KEYS_VERTICAL_RESERVE).max(KEYBOARD_MIN_IMG_H);
@@ -438,8 +403,6 @@ impl RenderOnce for KeyCap {
         let binding_icon = self.slot.bound.then_some(self.slot.binding_icon);
         let left = self.slot.x_frac * w - cap_w / 2.;
         let top = self.slot.y_frac * h - cap_h / 2.;
-        let view_hover = self.view.clone();
-        let view_click = self.view;
 
         div()
             .id(("keycap", idx))
@@ -493,13 +456,11 @@ impl RenderOnce for KeyCap {
                 highlighted,
                 &pal,
             ))
-            .on_hover(move |hovered, _window, cx| {
-                let next = (*hovered).then_some(idx);
-                view_hover.update(cx, |v, vcx| v.set_hovered_key(next, vcx));
-            })
-            .on_click(move |_ev, _window, cx| {
-                view_click.update(cx, |v, vcx| v.click_key(idx, vcx));
-            })
+            .on_hover(FunctionRowView::key_hover(
+                self.view.clone(),
+                self.slot.target.clone(),
+            ))
+            .on_click(FunctionRowView::key_click(self.view, self.slot.target))
     }
 }
 
@@ -543,8 +504,8 @@ fn grid_glyph(key: GridKey) -> &'static str {
 /// As printed on the keys.
 fn paging_glyph(cid: Cid) -> Option<&'static str> {
     match cid {
-        cid if cid == Cid::new(0x01a1) => Some("‹"),
-        cid if cid == Cid::new(0x01a2) => Some("›"),
+        Cid::LEFT_PAGING => Some("‹"),
+        Cid::RIGHT_PAGING => Some("›"),
         _ => None,
     }
 }

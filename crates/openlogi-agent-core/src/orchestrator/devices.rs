@@ -4,16 +4,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::config::{Config, DeviceConfig, ScrollResolution};
-use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::config::{Config, ConfigKey, DeviceConfig, ScrollResolution};
+use openlogi_core::device::{Capabilities, DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::session::gesture::MainWheelDivert;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute, Dpi, LeadCookie, ReportRate};
+use openlogi_hook::ScrollInversion;
 
 use super::AgentDevice;
 use crate::hardware::WheelModeChange;
 use crate::pointer_speed::SavedSpeed;
 use crate::watchers::host_switch::HostSwitchLink;
+use crate::watchers::inventory::InventoryRefreshKind;
 
 /// `None` also while the device's capture session owns the wheel
 /// ([`main_wheel_divert`]): that session writes the same settings along with
@@ -23,33 +26,27 @@ pub(super) fn configured_wheel_mode(
     config: &Config,
     dev: &AgentDevice,
     os_mouse_hook_available: bool,
-    selected_key: Option<&str>,
+    software: &ScrollInversion,
 ) -> Option<WheelModeChange> {
-    if main_wheel_divert(config, dev, os_mouse_hook_available).is_some() {
+    if !config.device(&dev.config_key).enabled
+        || main_wheel_divert(config, dev, os_mouse_hook_available).is_some()
+    {
         return None;
     }
     let (resolution, wanted_inversion) = wheel_settings(config, dev)?;
-    // On the selected device, when the hook can reverse the wheel in software,
-    // leave the firmware invert bit clear: it would reverse the same signal
-    // macOS turns into Accessibility Zoom. The hook reverses scrolling instead
-    // (`Orchestrator::publish_scroll_inversion`) and can leave a zooming wheel
-    // alone. Every other native wheel keeps firmware inversion — unselected
-    // mice, Windows, and macOS without Accessibility — so direction does not
-    // depend on which device is selected.
-    let inverted = dev
-        .capabilities
-        .is_some_and(|capabilities| capabilities.scroll_inversion)
-        .then(|| {
-            let software_can_replace =
-                openlogi_hook::SOFTWARE_SCROLL_INVERSION && os_mouse_hook_available;
-            let is_selected = selected_key == Some(dev.config_key.as_str());
-            if software_can_replace && is_selected {
-                Some(false)
-            } else {
-                wanted_inversion
-            }
-        })
-        .flatten();
+    // Where the hook reverses this device's wheel in software, the firmware
+    // invert bit stays clear when the device wants inversion: the bit would
+    // reverse the same signal macOS turns into Accessibility Zoom, and set as
+    // well it would cancel the hook's reversal out. Every wheel the hook does
+    // not reverse keeps firmware inversion — Windows, macOS without
+    // Accessibility, and a receiver reversed for its other mice
+    // ([`software_scroll_inversion`]).
+    let reversed_in_software = dev
+        .transport
+        .is_some_and(|source| software.contains(source));
+    // The bit makes up what the software reversal does not: clear where it
+    // agrees with the wish, set where a shared receiver's reversal does not.
+    let inverted = wanted_inversion.map(|wanted| wanted != reversed_in_software);
     WheelModeChange::new(resolution, inverted)
 }
 
@@ -64,8 +61,8 @@ pub(super) fn main_wheel_divert(
 ) -> Option<MainWheelDivert> {
     let wanted = os_mouse_hook_available
         && config.app_settings.capture_mouse_events
-        && config.device_enabled(&dev.config_key)
-        && config.smooth_wheel(&dev.config_key)
+        && config.device(&dev.config_key).enabled
+        && config.device(&dev.config_key).smooth_wheel
         && dev.capabilities.is_some_and(|caps| caps.hires_wheel);
     if !wanted {
         return None;
@@ -86,7 +83,7 @@ fn wheel_settings(
 ) -> Option<(Option<ScrollResolution>, Option<bool>)> {
     let capabilities = dev.capabilities?;
     let route_key = stable_id(dev).route_key();
-    let device = config.devices.get(dev.config_key.as_str());
+    let device = config.devices.get(&dev.config_key);
     let resolution = capabilities
         .hires_wheel
         .then(|| device.and_then(|d| d.effective_scroll_resolution(&route_key)))
@@ -97,19 +94,186 @@ fn wheel_settings(
     Some((resolution, inverted))
 }
 
-/// The scrolling the agent posts for `dev`'s main wheel follows the inversion
-/// its native wheel gets. A wheel with the native `0x2121` invert bit is
-/// written the value effective on the link `dev` is reached by
-/// ([`configured_wheel_mode`]); one without it is reversed by the hook from the
-/// device-level setting (`Orchestrator::publish_scroll_inversion`). Unknown
-/// capabilities write and reverse nothing, so nothing is inverted.
+/// The sources whose wheel the capture layer reverses in software.
+///
+/// Built from the saved settings as well as the live inventory, so a direct
+/// mouse whose HID++ link drops out of the inventory — asleep, reconnecting,
+/// or failing its re-probe while the OS already delivers its wheel — stays
+/// reversed. Its `links` record every route it was seen on, and a direct
+/// route names the ids the OS reports for it. A receiver's ids come only from
+/// the inventory; it stays listed while its mice sleep.
+///
+/// Where the OS reports a receiver's mice through the receiver's own node
+/// ([`PairedInput`]), the receiver is one source for all of them, so they
+/// share one software decision ([`reverse_source`]), and each mouse's
+/// firmware invert bit makes up the difference ([`configured_wheel_mode`]).
+/// Devices without a wheel (keyboards and the like) take no part.
+pub(super) fn software_scroll_inversion(
+    config: &Config,
+    devices: &[AgentDevice],
+) -> ScrollInversion {
+    let wants = |key: &ConfigKey, route_key: &str| {
+        config.device(key).enabled
+            && config
+                .devices
+                .get(key)
+                .is_some_and(|device| device.effective_invert_scroll(route_key))
+    };
+    // A disabled device gets no firmware writes, so its bit cannot help.
+    let invert_bit = |key: &ConfigKey, capabilities: Option<Capabilities>| {
+        config.device(key).enabled && capabilities.is_some_and(|caps| caps.scroll_inversion)
+    };
+    // Per source, each mouse reached through it, by config key: the live
+    // inventory entry replaces the saved one for the same mouse.
+    let mut sources: BTreeMap<UsbId, BTreeMap<&ConfigKey, WheelVote>> = BTreeMap::new();
+    for (key, device) in &config.devices {
+        let wheel = device
+            .identity
+            .as_ref()
+            .is_none_or(|identity| identity.kind.has_scroll_wheel());
+        if !wheel {
+            continue;
+        }
+        for (route_key, link) in &device.links {
+            if let Some(DeviceRoute::Direct {
+                vendor_id,
+                product_id,
+            }) = DeviceStableId::direct_route_of_key(route_key)
+            {
+                let capabilities = link.capabilities.or_else(|| {
+                    device
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.capabilities)
+                });
+                sources
+                    .entry(UsbId {
+                        vendor: vendor_id,
+                        product: product_id,
+                    })
+                    .or_default()
+                    .insert(
+                        key,
+                        WheelVote {
+                            wants: wants(key, route_key),
+                            invert_bit: invert_bit(key, capabilities),
+                        },
+                    );
+            }
+        }
+    }
+    for dev in devices.iter().filter(|dev| dev.kind.has_scroll_wheel()) {
+        if let Some(source) = dev.transport {
+            sources.entry(source).or_default().insert(
+                &dev.config_key,
+                WheelVote {
+                    wants: wants(&dev.config_key, &stable_id(dev).route_key()),
+                    invert_bit: invert_bit(&dev.config_key, dev.capabilities),
+                },
+            );
+        }
+    }
+    let mut inversion = ScrollInversion::default();
+    for (source, votes) in sources {
+        let votes: Vec<WheelVote> = votes.into_values().collect();
+        if reverse_source(&votes) {
+            inversion.insert(source);
+        }
+    }
+    inversion
+}
+
+/// Which node the OS reports a receiver-paired device's input from, and so
+/// which ids the capture layer's events name as its source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PairedInput {
+    /// The receiver's own node, for every device paired to it.
+    Receiver,
+    /// A node of the device's own, named by the receiver's vendor id and the
+    /// device's wireless product id.
+    OwnNode,
+}
+
+impl PairedInput {
+    /// This host's. Linux's `hid-logitech-dj` gives each device paired to a
+    /// receiver a child node of its own and reports the device's input from
+    /// it: the node `openlogi-hid` keeps out of HID++ enumeration
+    /// (`is_receiver_child_node`). macOS and Windows report it from the
+    /// receiver.
+    pub(super) const HOST: Self = if cfg!(target_os = "linux") {
+        Self::OwnNode
+    } else {
+        Self::Receiver
+    };
+
+    /// The vendor and product id the capture layer's events name for the
+    /// device with wireless product id `wpid` in `inv`, reached by `route`. A
+    /// direct device's node is its own, which `inv` lists in its receiver's
+    /// place. `None` for a device on a node of its own whose wireless id is
+    /// unknown: no source can be named for it, so the hook reverses none and
+    /// its firmware bit carries its inversion.
+    pub(super) fn source(
+        self,
+        inv: &DeviceInventory,
+        route: Option<&DeviceRoute>,
+        wpid: Option<u16>,
+    ) -> Option<UsbId> {
+        let listed = inv.receiver.usb_id();
+        match (self, route) {
+            (_, Some(DeviceRoute::Direct { .. })) | (Self::Receiver, _) => Some(listed),
+            (Self::OwnNode, _) => wpid.map(|product| UsbId {
+                vendor: inv.receiver.vendor_id,
+                product,
+            }),
+        }
+    }
+}
+
+/// One mouse's say in its source's software reversal.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WheelVote {
+    /// Whether the mouse should scroll inverted.
+    pub(super) wants: bool,
+    /// Whether its firmware invert bit can be written, to make up a
+    /// difference from the source's software reversal.
+    pub(super) invert_bit: bool,
+}
+
+/// Whether to reverse one source in software, given its mice's votes.
+///
+/// A mouse whose wish differs from the source's reversal gets its firmware
+/// bit set, which keeps its scrolling right but also reverses the
+/// Accessibility Zoom macOS derives from its wheel. So the choice sets the
+/// fewest bits — none when the mice agree — and is valid only when every
+/// mouse that needs a bit has one; a tie keeps the wheel native. When neither
+/// choice can serve every mouse, the majority is served.
+pub(super) fn reverse_source(votes: &[WheelVote]) -> bool {
+    let wanting = votes.iter().filter(|vote| vote.wants).count();
+    let declining = votes.len() - wanting;
+    let reversal_works = votes.iter().all(|vote| vote.wants || vote.invert_bit);
+    let native_works = votes.iter().all(|vote| !vote.wants || vote.invert_bit);
+    match (reversal_works, native_works) {
+        (true, false) => true,
+        (false, true) => false,
+        // Both work, or neither does: the fewest bits, or the most mice
+        // served, is the larger side; a tie stays native.
+        _ => declining < wanting,
+    }
+}
+
+/// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —
+/// a wheel-hold button's horizontal scroll and the diverted smooth wheel: the
+/// inversion its native wheel gets. A wheel with the native `0x2121`
+/// invert bit is written the value effective on the link `dev` is reached
+/// by ([`configured_wheel_mode`]); one without it is reversed by the hook
+/// ([`software_scroll_inversion`]).
+/// Unknown capabilities write and reverse nothing, so nothing is inverted.
 pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
     match dev.capabilities {
-        Some(capabilities) if capabilities.scroll_inversion => config
+        Some(_) => config
             .devices
-            .get(dev.config_key.as_str())
+            .get(&dev.config_key)
             .is_some_and(|d| d.effective_invert_scroll(&stable_id(dev).route_key())),
-        Some(_) => config.invert_scroll(&dev.config_key),
         None => false,
     }
 }
@@ -119,15 +283,26 @@ pub(super) fn wheel_inverted(config: &Config, dev: &AgentDevice) -> bool {
 pub(super) fn configured_report_rate(config: &Config, dev: &AgentDevice) -> Option<ReportRate> {
     dev.capabilities
         .is_some_and(|caps| caps.report_rate)
-        .then(|| config.report_rate(&dev.config_key))
+        .then(|| config.device(&dev.config_key).report_rate)
         .flatten()
 }
 
 /// Nothing is written to a device the user never set a force for.
 pub(super) fn configured_force_sensing(config: &Config, dev: &AgentDevice) -> Option<u16> {
+    if !config.device(&dev.config_key).enabled {
+        return None;
+    }
     dev.capabilities
         .is_some_and(|caps| caps.force_sensing)
-        .then(|| config.force_sensing(&dev.config_key))
+        .then(|| config.device(&dev.config_key).force_sensing)
+        .flatten()
+}
+
+pub(super) fn configured_fn_lock(config: &Config, dev: &AgentDevice) -> Option<bool> {
+    config
+        .device(&dev.config_key)
+        .enabled
+        .then(|| config.device(&dev.config_key).fn_lock)
         .flatten()
 }
 
@@ -139,7 +314,7 @@ pub(super) fn changed_force_sensing(
 ) -> Vec<(DeviceRoute, u16)> {
     devices
         .iter()
-        .filter(|dev| dev.online && config.device_enabled(&dev.config_key))
+        .filter(|dev| dev.online)
         .filter_map(|dev| {
             let force = configured_force_sensing(config, dev)?;
             (Some(force) != configured_force_sensing(previous, dev))
@@ -158,7 +333,9 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
     if caps.pointer {
         Some(SavedSpeed::Dpi(configured_dpi(config, dev)))
     } else if caps.pointer_scaling {
-        Some(SavedSpeed::Scaled(config.pointer_speed(&dev.config_key)))
+        Some(SavedSpeed::Scaled(
+            config.device(&dev.config_key).pointer_speed,
+        ))
     } else {
         None
     }
@@ -167,12 +344,12 @@ pub(super) fn saved_speed(config: &Config, dev: &AgentDevice) -> Option<SavedSpe
 pub(super) fn configured_dpi(config: &Config, dev: &AgentDevice) -> Option<Dpi> {
     config
         .devices
-        .get(dev.config_key.as_str())
+        .get(&dev.config_key)
         .and_then(|device| device.effective_dpi(&stable_id(dev).route_key()))
 }
 
 /// Logi Options+ ends precision mode on such a change.
-pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &str) -> bool {
+pub(super) fn assignments_changed(previous: &Config, config: &Config, key: &ConfigKey) -> bool {
     // A device with no entry has the default assignments, so a reload that
     // only creates its entry (a first DPI preset, say) changes nothing.
     let empty = DeviceConfig::default();
@@ -200,6 +377,7 @@ pub(super) fn build_devices(
                 continue;
             };
             let route = DeviceRoute::for_slot(inv, paired.slot);
+            let transport = PairedInput::HOST.source(inv, route.as_ref(), paired.wpid);
             let stable_id = DeviceStableId::from_parts(
                 route.as_ref(),
                 paired.slot,
@@ -218,7 +396,7 @@ pub(super) fn build_devices(
                 continue;
             };
             devices.push(AgentDevice {
-                config_key: config_key.into_string(),
+                config_key: config_key.into_config_key(),
                 model_key: model.model_key(),
                 route,
                 slot: paired.slot,
@@ -231,6 +409,7 @@ pub(super) fn build_devices(
                 settings_revision: paired.settings_revision,
                 codename: paired.codename.clone(),
                 battery: paired.battery.clone(),
+                transport,
             });
         }
     }
@@ -249,7 +428,7 @@ pub(super) fn build_devices(
             continue;
         };
         devices.push(AgentDevice {
-            config_key: config_key.into_string(),
+            config_key: config_key.into_config_key(),
             model_key: device.display_name.clone(),
             route: Some(route),
             slot: DIRECT_DEVICE_INDEX,
@@ -264,6 +443,7 @@ pub(super) fn build_devices(
             // Its name is its display name, and it reports no battery.
             codename: None,
             battery: None,
+            transport: None,
         });
     }
     // Order by the same canonical key the GUI carousel uses, so the
@@ -279,10 +459,10 @@ pub(super) fn build_devices(
 }
 
 /// One saved device can still occupy more than one Bolt slot.
-fn preferred_device<'a>(devices: &'a [AgentDevice], key: &str) -> Option<&'a AgentDevice> {
+fn preferred_device<'a>(devices: &'a [AgentDevice], key: &ConfigKey) -> Option<&'a AgentDevice> {
     devices
         .iter()
-        .filter(|device| device.config_key == key)
+        .filter(|device| &device.config_key == key)
         .min_by(|a, b| b.online.cmp(&a.online).then_with(|| a.slot.cmp(&b.slot)))
 }
 
@@ -317,7 +497,7 @@ pub(super) fn host_switch_links(config: &Config, devices: &[AgentDevice]) -> Vec
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FollowerCookieWrite {
     /// A clear that does not finish waits again under this config key.
-    pub(super) key: String,
+    pub(super) key: ConfigKey,
     pub(super) follower: DeviceRoute,
     pub(super) release: Vec<LeadCookie>,
     pub(super) link: Vec<LeadCookie>,
@@ -334,8 +514,8 @@ pub(super) struct FollowerCookieWrite {
 /// keyboard's byte is known again once the keyboard reports its unit ID.
 #[derive(Debug, Default)]
 pub(super) struct FollowerCookieState {
-    held: BTreeMap<String, Vec<LeadCookie>>,
-    known: BTreeMap<String, LeadCookie>,
+    held: BTreeMap<ConfigKey, Vec<LeadCookie>>,
+    known: BTreeMap<ConfigKey, LeadCookie>,
 }
 
 impl FollowerCookieState {
@@ -347,15 +527,15 @@ impl FollowerCookieState {
         }
     }
 
-    fn lead(&self, devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
+    fn lead(&self, devices: &[AgentDevice], keyboard: &ConfigKey) -> Option<LeadCookie> {
         lead_cookie(devices, keyboard).or_else(|| self.known.get(keyboard).copied())
     }
 
     fn linked_leads(
         &self,
-        pairs: &BTreeSet<(&str, &str)>,
+        pairs: &BTreeSet<(&ConfigKey, &ConfigKey)>,
         devices: &[AgentDevice],
-        follower: &str,
+        follower: &ConfigKey,
     ) -> Vec<LeadCookie> {
         pairs
             .iter()
@@ -364,14 +544,14 @@ impl FollowerCookieState {
             .collect()
     }
 
-    fn add(&mut self, follower: &str, lead: LeadCookie) {
+    fn add(&mut self, follower: &ConfigKey, lead: LeadCookie) {
         let leads = self.held.entry(follower.to_owned()).or_default();
         if !leads.contains(&lead) {
             leads.push(lead);
         }
     }
 
-    fn forget(&mut self, follower: &str, lead: LeadCookie) {
+    fn forget(&mut self, follower: &ConfigKey, lead: LeadCookie) {
         if let Some(leads) = self.held.get_mut(follower) {
             leads.retain(|held| *held != lead);
             if leads.is_empty() {
@@ -380,27 +560,31 @@ impl FollowerCookieState {
         }
     }
 
-    pub(super) fn requeue(&mut self, follower: &str, leads: impl IntoIterator<Item = LeadCookie>) {
+    pub(super) fn requeue(
+        &mut self,
+        follower: &ConfigKey,
+        leads: impl IntoIterator<Item = LeadCookie>,
+    ) {
         for lead in leads {
             self.add(follower, lead);
         }
     }
 
-    fn take(&mut self, follower: &str) -> Vec<LeadCookie> {
+    fn take(&mut self, follower: &ConfigKey) -> Vec<LeadCookie> {
         self.held.remove(follower).unwrap_or_default()
     }
 
     #[cfg(test)]
-    pub(super) fn held_for(&self, follower: &str) -> &[LeadCookie] {
+    pub(super) fn held_for(&self, follower: &ConfigKey) -> &[LeadCookie] {
         self.held.get(follower).map_or(&[], Vec::as_slice)
     }
 }
 
 #[derive(Default)]
-struct CookiePlan(BTreeMap<String, FollowerCookieWrite>);
+struct CookiePlan(BTreeMap<ConfigKey, FollowerCookieWrite>);
 
 impl CookiePlan {
-    fn entry(&mut self, follower: &str, route: DeviceRoute) -> &mut FollowerCookieWrite {
+    fn entry(&mut self, follower: &ConfigKey, route: DeviceRoute) -> &mut FollowerCookieWrite {
         self.0
             .entry(follower.to_owned())
             .or_insert_with(|| FollowerCookieWrite {
@@ -411,14 +595,14 @@ impl CookiePlan {
             })
     }
 
-    fn release(&mut self, follower: &str, route: DeviceRoute, lead: LeadCookie) {
+    fn release(&mut self, follower: &ConfigKey, route: DeviceRoute, lead: LeadCookie) {
         let write = self.entry(follower, route);
         if !write.release.contains(&lead) {
             write.release.push(lead);
         }
     }
 
-    fn link(&mut self, follower: &str, route: DeviceRoute, lead: LeadCookie) {
+    fn link(&mut self, follower: &ConfigKey, route: DeviceRoute, lead: LeadCookie) {
         let write = self.entry(follower, route);
         if !write.link.contains(&lead) {
             write.link.push(lead);
@@ -427,9 +611,9 @@ impl CookiePlan {
 
     fn follower_online(
         &mut self,
-        pairs: &BTreeSet<(&str, &str)>,
+        pairs: &BTreeSet<(&ConfigKey, &ConfigKey)>,
         devices: &[AgentDevice],
-        follower: &str,
+        follower: &ConfigKey,
         route: &DeviceRoute,
         state: &mut FollowerCookieState,
     ) {
@@ -449,7 +633,7 @@ impl CookiePlan {
     }
 }
 
-fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
+fn host_switch_pairs(config: &Config) -> BTreeSet<(&ConfigKey, &ConfigKey)> {
     config
         .devices
         .iter()
@@ -458,22 +642,22 @@ fn host_switch_pairs(config: &Config) -> BTreeSet<(&str, &str)> {
                 .host_switch_targets
                 .iter()
                 .filter(move |target| *target != keyboard)
-                .map(move |target| (keyboard.as_str(), target.as_str()))
+                .map(move |target| (keyboard, target))
         })
         .collect()
 }
 
 /// A keyboard that is asleep reports no unit ID.
-fn lead_cookie(devices: &[AgentDevice], keyboard: &str) -> Option<LeadCookie> {
+fn lead_cookie(devices: &[AgentDevice], keyboard: &ConfigKey) -> Option<LeadCookie> {
     preferred_device(devices, keyboard).and_then(|device| LeadCookie::for_unit_id(device.unit_id))
 }
 
 fn writable_follower(
     config: &Config,
     devices: &[AgentDevice],
-    follower: &str,
+    follower: &ConfigKey,
 ) -> Option<DeviceRoute> {
-    if !config.device_enabled(follower) {
+    if !config.device(follower).enabled {
         return None;
     }
     preferred_device(devices, follower)
@@ -518,8 +702,8 @@ pub(super) fn changed_follower_cookies(
         }
     }
     for dev in devices {
-        let key = dev.config_key.as_str();
-        if previous.device_enabled(key) {
+        let key = &dev.config_key;
+        if previous.device(key).enabled {
             continue;
         }
         if let Some(route) = writable_follower(config, devices, key) {
@@ -543,7 +727,7 @@ pub(super) fn reconnect_follower_cookies(
         plan.follower_online(&pairs, devices, &dev.config_key, &route, state);
     }
     for &(keyboard, follower) in &pairs {
-        if keyboard != dev.config_key {
+        if keyboard != &dev.config_key {
             continue;
         }
         if let (Some(lead), Some(route)) = (
@@ -571,8 +755,8 @@ pub(super) fn stable_id(dev: &AgentDevice) -> DeviceStableId {
 /// live.
 pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) -> bool {
     if previous.route != next.route
-        || (previous.unit_id != [0; 4]
-            && next.unit_id != [0; 4]
+        || (previous.unit_id.is_known()
+            && next.unit_id.is_known()
             && previous.unit_id != next.unit_id)
     {
         return false;
@@ -584,7 +768,7 @@ pub(super) fn same_device_lifecycle(previous: &AgentDevice, next: &AgentDevice) 
         return false;
     }
     stable_id(previous) == stable_id(next)
-        || (previous.unit_id != [0; 4]
+        || (previous.unit_id.is_known()
             && previous.unit_id == next.unit_id
             && (previous.route.is_some() || previous.slot == next.slot))
 }
@@ -640,10 +824,9 @@ pub(super) fn settings_moved(prev: &[AgentDevice], next: &[AgentDevice]) -> Vec<
         .enumerate()
         .filter(|(_, dev)| dev.online && dev.route.is_some())
         .filter(|(_, dev)| {
-            let id = stable_id(dev);
-            prev.iter().find(|p| stable_id(p) == id).is_some_and(|p| {
-                p.online && p.route == dev.route && p.settings_revision != dev.settings_revision
-            })
+            prev.iter()
+                .find(|p| same_device_lifecycle(p, dev))
+                .is_some_and(|p| p.online && p.settings_revision != dev.settings_revision)
         })
         .map(|(idx, _)| idx)
         .collect()
@@ -658,17 +841,16 @@ pub(super) fn os_layout_appeared(prev: &[AgentDevice], next: &[AgentDevice]) -> 
         .enumerate()
         .filter(|(_, dev)| dev.online && dev.route.is_some() && has_os_layout(dev))
         .filter(|(_, dev)| {
-            let id = stable_id(dev);
             prev.iter()
-                .find(|p| stable_id(p) == id)
-                .is_some_and(|p| p.online && p.route == dev.route && !has_os_layout(p))
+                .find(|p| same_device_lifecycle(p, dev))
+                .is_some_and(|p| p.online && !has_os_layout(p))
         })
         .map(|(idx, _)| idx)
         .collect()
 }
 
-pub(super) fn config_keeps_os_layout(config: &Config, key: &str) -> bool {
-    config.device_enabled(key) && config.keep_os_layout(key)
+pub(super) fn config_keeps_os_layout(config: &Config, key: &ConfigKey) -> bool {
+    config.device(key).enabled && config.device(key).keep_os_layout()
 }
 
 pub(super) fn keeps_os_layout(config: &Config, dev: &AgentDevice) -> bool {
@@ -708,7 +890,7 @@ pub(super) fn plan_reapply(
     next: &[AgentDevice],
     followup: &BTreeMap<DeviceStableId, u8>,
     forced: Option<u8>,
-    confirm_followup: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let followup = carry_lifecycle_budgets(prev, next, followup);
     let mut targets = reapply_targets(prev, next, forced.is_some());
@@ -731,7 +913,9 @@ pub(super) fn plan_reapply(
                 0
             } else {
                 followup.get(&id).map_or(0, |remaining| {
-                    remaining.saturating_sub(u8::from(confirm_followup))
+                    remaining.saturating_sub(u8::from(
+                        refresh == InventoryRefreshKind::SettingsConfirmation,
+                    ))
                 })
             };
             let budget = budget.max(carried);
@@ -745,7 +929,7 @@ pub(super) fn plan_reapply(
             && let id = stable_id(dev)
             && let Some(&remaining) = followup.get(&id)
         {
-            if confirm_followup {
+            if refresh == InventoryRefreshKind::SettingsConfirmation {
                 targets.push(idx);
                 if remaining > 1 {
                     next_followup.insert(id, remaining - 1);
@@ -763,7 +947,7 @@ pub(super) fn plan_reapply(
 pub(super) fn plan_disabled_keys_recovery(
     devices: &[AgentDevice],
     recovery: &BTreeMap<DeviceStableId, u8>,
-    confirm_recovery: bool,
+    refresh: InventoryRefreshKind,
 ) -> (Vec<usize>, BTreeMap<DeviceStableId, u8>) {
     let mut targets = Vec::new();
     let mut next_recovery = BTreeMap::new();
@@ -775,7 +959,7 @@ pub(super) fn plan_disabled_keys_recovery(
         if !dev.online || dev.route.is_none() {
             continue;
         }
-        if confirm_recovery {
+        if refresh == InventoryRefreshKind::SettingsConfirmation {
             targets.push(idx);
             if remaining > 1 {
                 next_recovery.insert(id, remaining - 1);
@@ -791,11 +975,11 @@ pub(super) fn plan_disabled_keys_recovery(
 /// route) is preserved so its configuration remains stable. Standalone raw-HID
 /// devices participate in inventory and settings re-apply but must never
 /// replace the mouse/keyboard capture target when selected in the GUI.
-pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&str>) -> usize {
+pub(super) fn pick_current(devices: &[AgentDevice], saved: Option<&ConfigKey>) -> usize {
     let saved = saved.and_then(|key| {
         devices
             .iter()
-            .position(|device| device.config_key == key && is_hidpp_device(device))
+            .position(|device| &device.config_key == key && is_hidpp_device(device))
     });
     saved
         .filter(|&idx| devices[idx].online)

@@ -1,19 +1,10 @@
 //! Platform helpers for synthesising OS-level input events on macOS.
 
-use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
-};
-use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-use core_graphics::geometry::CGPoint;
-
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use core_graphics::event::CGEventType;
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
+    Action, Effect, KeyCombo, MediaKey, Modifiers, MouseButton, NativeAction, Shortcut,
 };
-
-use super::{HeldKey, HeldModifiers, KeyPhase};
 
 #[expect(
     unsafe_code,
@@ -40,6 +31,9 @@ mod browser;
     reason = "the private CoreDockSendNotification SPI is only reachable via dlopen/dlsym FFI"
 )]
 mod dock;
+mod drag;
+mod event;
+mod keyboard;
 #[expect(
     unsafe_code,
     reason = "Text Input Source Services and UCKeyTranslate have no objc2 bindings"
@@ -52,6 +46,7 @@ mod main_thread;
     reason = "Accessibility element creation and actions are unsafe FFI calls"
 )]
 mod menu_shortcut;
+mod microphone;
 mod scroll;
 #[expect(
     unsafe_code,
@@ -74,12 +69,18 @@ mod virtual_keyboard;
 use app_services::symbol as app_services_symbol;
 pub(super) use browser::ax_browser_navigate;
 use dock::{app_expose, launchpad, mission_control, show_desktop};
+pub(super) use drag::{Drag, Glide};
+use event::SyntheticEvent;
+use keyboard::post_key;
+pub(super) use keyboard::{hold_keys, press_combo, type_text};
 use keyboard_layout::layout_key;
-use keycode::hid_usage_to_macos;
 pub(super) use keycode::pressed_usage;
 use menu_shortcut::{MenuPress, MenuShortcut};
+pub(crate) use microphone::{
+    changed_notification as microphone_changed, muted as microphone_muted,
+};
 use scroll::dispatch_scroll;
-pub use scroll::zoom_gesture_engaged;
+pub use scroll::zoom_gesture_engaged_by;
 pub(super) use scroll::{post_phased_scroll, post_scroll, post_smooth_scroll};
 pub(super) use spaces::{natural_scrolling, set_desktop_switch};
 use spaces::{next_desktop, previous_desktop};
@@ -107,10 +108,11 @@ pub(super) fn execute(action: &Action) {
         }
         Effect::Shortcut(shortcut) => press_combo(&combo(shortcut)),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
+        Effect::Scroll(direction) => dispatch_scroll(direction),
         // Media/volume controls are NX system-defined keys, not ordinary
         // keyboard virtual-key events. Posting kVK_Volume* through
         // CGEventCreateKeyboardEvent is ignored by macOS' volume handler.
+        Effect::Media(MediaKey::MicrophoneMute) => microphone::toggle(),
         Effect::Media(key) => post_media_key(nx_key(key)),
         Effect::Native(native) => dispatch_native(native),
         Effect::Script(script) => super::dispatch_script(script),
@@ -125,14 +127,22 @@ pub(super) fn execute(action: &Action) {
 }
 
 fn dispatch_click(button: MouseButton) {
-    match button {
-        MouseButton::Left => post_click(CGMouseButton::Left),
-        MouseButton::Right => post_click(CGMouseButton::Right),
-        MouseButton::Middle => post_click(CGMouseButton::Center),
-        // Button numbers are 0-indexed (3 = back / "button 4", 4 = forward /
-        // "button 5").
-        MouseButton::Back => post_other_button(3),
-        MouseButton::Forward => post_other_button(4),
+    use CGEventType::{
+        LeftMouseDown, LeftMouseUp, OtherMouseDown, OtherMouseUp, RightMouseDown, RightMouseUp,
+    };
+    let (edges, number) = match button {
+        MouseButton::Left => ([LeftMouseDown, LeftMouseUp], 0),
+        MouseButton::Right => ([RightMouseDown, RightMouseUp], 1),
+        MouseButton::Middle => ([OtherMouseDown, OtherMouseUp], 2),
+        MouseButton::Back => ([OtherMouseDown, OtherMouseUp], 3),
+        MouseButton::Forward => ([OtherMouseDown, OtherMouseUp], 4),
+        MouseButton::Button6 => ([OtherMouseDown, OtherMouseUp], 5),
+        MouseButton::Button7 => ([OtherMouseDown, OtherMouseUp], 6),
+        MouseButton::Button8 => ([OtherMouseDown, OtherMouseUp], 7),
+        MouseButton::Button9 => ([OtherMouseDown, OtherMouseUp], 8),
+    };
+    for edge in SyntheticEvent::click(edges, number).into_iter().flatten() {
+        edge.post();
     }
 }
 
@@ -177,7 +187,7 @@ fn press_menu_shortcut(combo: &KeyCombo) {
     let Some(vk) = chars
         .next()
         .filter(|_| chars.next().is_none())
-        .and_then(|key| layout_key(key, shortcut.modifiers.command))
+        .and_then(|key| layout_key(key, shortcut.modifiers.contains(Modifiers::COMMAND)))
     else {
         tracing::debug!(
             ?shortcut,
@@ -189,22 +199,7 @@ fn press_menu_shortcut(combo: &KeyCombo) {
         ?shortcut,
         "no menu item shows the shortcut — pressing its remapped keys"
     );
-    post_key(vk, modifier_flags(shortcut.modifiers));
-}
-
-fn modifier_flags(modifiers: menu_shortcut::Modifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    for (held, flag) in [
-        (modifiers.command, CGEventFlags::CGEventFlagCommand),
-        (modifiers.shift, CGEventFlags::CGEventFlagShift),
-        (modifiers.option, CGEventFlags::CGEventFlagAlternate),
-        (modifiers.control, CGEventFlags::CGEventFlagControl),
-    ] {
-        if held {
-            flags |= flag;
-        }
-    }
-    flags
+    post_key(vk, keyboard::cg_flags(shortcut.modifiers));
 }
 
 /// Parsed through [`KeyCombo`]'s existing, tested `FromStr` rather than
@@ -265,354 +260,8 @@ fn nx_key(key: MediaKey) -> i32 {
         MediaKey::VolumeUp => NX_KEYTYPE_SOUND_UP,
         MediaKey::VolumeDown => NX_KEYTYPE_SOUND_DOWN,
         MediaKey::Mute => NX_KEYTYPE_MUTE,
+        MediaKey::MicrophoneMute => unreachable!("microphone mute uses Core Audio"),
     }
-}
-
-/// Posted at the HID tap location, so OpenLogi's own event tap sees the
-/// synthetic click too: a `LeftClick`/`RightClick` flows straight through
-/// (the tap never owns the primary buttons), and a `MiddleClick` is left
-/// alone unless the user has *also* remapped the middle button.
-fn post_click(button: CGMouseButton) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for click");
-        return;
-    };
-    // A fresh event reports the current pointer location; mouse events need
-    // an explicit position or they land at (0, 0).
-    let location =
-        CGEvent::new(src.clone()).map_or_else(|()| CGPoint::new(0., 0.), |e| e.location());
-    let (down, up) = match button {
-        CGMouseButton::Left => (CGEventType::LeftMouseDown, CGEventType::LeftMouseUp),
-        CGMouseButton::Right => (CGEventType::RightMouseDown, CGEventType::RightMouseUp),
-        CGMouseButton::Center => (CGEventType::OtherMouseDown, CGEventType::OtherMouseUp),
-    };
-    for (kind, phase) in [(down, "down"), (up, "up")] {
-        if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, button) {
-            tag_synthetic(&ev);
-            post_event(&ev, CGEventTapLocation::HID);
-        } else {
-            tracing::warn!(phase, "CGEvent::new_mouse_event failed");
-        }
-    }
-}
-
-/// Raw button numbers: 3 = back / "button 4", 4 = forward / "button 5". These
-/// are the native events browsers and most apps interpret as back/forward.
-///
-/// `CGMouseButton` only names Left/Right/Center, so we create an `OtherMouse`
-/// event and override `MOUSE_EVENT_BUTTON_NUMBER` to address buttons ≥ 3.
-fn post_other_button(button_number: i64) {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed for extra mouse button");
-        return;
-    };
-    let location =
-        CGEvent::new(src.clone()).map_or_else(|()| CGPoint::new(0., 0.), |e| e.location());
-    for (kind, phase) in [
-        (CGEventType::OtherMouseDown, "down"),
-        (CGEventType::OtherMouseUp, "up"),
-    ] {
-        if let Ok(ev) = CGEvent::new_mouse_event(src.clone(), kind, location, CGMouseButton::Center)
-        {
-            ev.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, button_number);
-            tag_synthetic(&ev);
-            post_event(&ev, CGEventTapLocation::HID);
-        } else {
-            tracing::warn!(phase, "CGEvent::new_mouse_event failed for extra button");
-        }
-    }
-}
-
-/// The tag lets OpenLogi's own event tap recognise and skip its own injections
-/// instead of treating them as fresh input (e.g. re-translating a synthesized
-/// button 4/5 into a Back/Forward press, misreading a remapped click as a new
-/// gesture hold, or firing a remapped key's binding from a shortcut that
-/// presses it).
-fn tag_synthetic(ev: &CGEvent) {
-    ev.set_integer_value_field(
-        EventField::EVENT_SOURCE_USER_DATA,
-        super::SYNTHETIC_EVENT_USER_DATA,
-    );
-}
-
-/// `CGEventPost` autoreleases a copy of the event's data on every call. The
-/// worker threads that post have no run loop to drain it, so without a pool
-/// here every posted event would stay allocated until its thread ends (#2893).
-fn post_event(event: &CGEvent, location: CGEventTapLocation) {
-    objc2::rc::autoreleasepool(|_| event.post(location));
-}
-
-/// The virtual keyboard ignores `flags`, because it already holds the modifier
-/// keys whose edges preceded this one.
-fn post_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
-    if !virtual_keyboard::edge(vk, phase) {
-        post_cg_key_phase(vk, flags, phase);
-    }
-}
-
-fn post_cg_key_phase(vk: u16, flags: CGEventFlags, phase: KeyPhase) {
-    if let Some(event) = key_event(vk, flags, phase) {
-        post_synthetic_keyboard_cg_event(&event);
-    }
-}
-
-/// In tests the event is recorded instead of posted, so routing tests can tell
-/// CGEvents from virtual-HID output apart.
-pub(super) fn post_synthetic_keyboard_cg_event(event: &CGEvent) {
-    #[cfg(test)]
-    record_posted_cg_event(event);
-    #[cfg(not(test))]
-    post_event(event, CGEventTapLocation::HID);
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PostedCgEvent {
-    pub(super) keycode: i64,
-    pub(super) down: bool,
-    pub(super) flags: CGEventFlags,
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static POSTED_CG_EVENTS: std::cell::RefCell<Vec<PostedCgEvent>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-pub(super) fn clear_posted_cg_events() {
-    POSTED_CG_EVENTS.with(|events| events.borrow_mut().clear());
-}
-
-#[cfg(test)]
-pub(super) fn take_posted_cg_events() -> Vec<PostedCgEvent> {
-    POSTED_CG_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
-}
-
-#[cfg(test)]
-fn record_posted_cg_event(event: &CGEvent) {
-    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-    let down = match event.get_type() {
-        CGEventType::KeyDown => true,
-        CGEventType::FlagsChanged => event.get_flags().contains(match keycode {
-            0x37 => CGEventFlags::CGEventFlagCommand,
-            0x38 => CGEventFlags::CGEventFlagShift,
-            0x3a => CGEventFlags::CGEventFlagAlternate,
-            0x3b => CGEventFlags::CGEventFlagControl,
-            _ => CGEventFlags::empty(),
-        }),
-        _ => false,
-    };
-    POSTED_CG_EVENTS.with(|events| {
-        events.borrow_mut().push(PostedCgEvent {
-            keycode,
-            down,
-            flags: event.get_flags(),
-        });
-    });
-}
-
-fn key_event(vk: u16, mut flags: CGEventFlags, phase: KeyPhase) -> Option<CGEvent> {
-    let Ok(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-        tracing::warn!("CGEventSource::new failed");
-        return None;
-    };
-    let down = phase == KeyPhase::Down;
-    let Ok(event) = CGEvent::new_keyboard_event(src, vk, down) else {
-        tracing::warn!(?phase, "CGEvent::new_keyboard_event failed");
-        return None;
-    };
-    // Include keypad identity in the explicit flag mask for taps, held
-    // edges, and virtual-HID failure recovery alike.
-    if matches!(keycode::macos_to_hid_usage(vk), Some(0x54..=0x63 | 0x67)) {
-        flags |= CGEventFlags::CGEventFlagNumericPad;
-    }
-    event.set_flags(flags);
-    tag_synthetic(&event);
-    Some(event)
-}
-
-/// ⌃←/⌃→ use CGEvents to retain Fn and numeric-pad flags.
-fn post_key(vk: u16, flags: CGEventFlags) {
-    if symbolic_hotkey::needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
-        symbolic_hotkey::post_keystroke(vk, flags);
-    }
-}
-
-/// A, S, D. The unicode payload decides the inserted character, so the key is
-/// only a placeholder.
-const TYPED_TEXT_KEYS: [u16; 3] = [0x00, 0x01, 0x02];
-
-/// The events are built and posted under the held-chord lock, on a key no
-/// held chord keeps down: a key-up on a held key would end that hold early.
-/// Every event is built before the first is posted.
-pub(super) fn type_text(text: &str) {
-    super::with_held_modifiers(|_| {
-        let Some(vk) = typed_text_key() else {
-            tracing::warn!("held chords keep every TypeText key down");
-            return;
-        };
-        let Some(events) = text_events(text, vk) else {
-            return;
-        };
-        for event in events {
-            post_event(&event, CGEventTapLocation::HID);
-        }
-    });
-}
-
-/// Only meaningful under the held-chord lock, as [`held_key_down`] is.
-fn typed_text_key() -> Option<u16> {
-    TYPED_TEXT_KEYS.into_iter().find(|&vk| !held_key_down(vk))
-}
-
-/// The flags are cleared, so a modifier the user or a held chord holds cannot
-/// turn a character into a shortcut.
-fn text_events(text: &str, vk: u16) -> Option<Vec<CGEvent>> {
-    let mut events = Vec::new();
-    for ch in text.chars() {
-        let s = ch.to_string();
-        for phase in [KeyPhase::Down, KeyPhase::Up] {
-            let event = key_event(vk, CGEventFlags::empty(), phase)?;
-            event.set_string(&s);
-            events.push(event);
-        }
-    }
-    Some(events)
-}
-
-pub(super) fn press_combo(combo: &KeyCombo) {
-    // Super is Command on macOS, so it selects a layout's Command layer too.
-    let Some(vk) = key_for(combo.key(), combo.has_command() || combo.has_super()) else {
-        tracing::warn!(
-            usage = combo.key().code(),
-            "shortcut usage has no macOS mapping"
-        );
-        return;
-    };
-    post_key(vk, combo_flags(combo));
-}
-
-/// Keys a layout never moves, and characters it types only with Shift or
-/// Option, keep their US ANSI position (see [`keyboard_layout`]).
-fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
-    usage
-        .ascii_char()
-        .and_then(|ch| layout_key(ch, command))
-        .or_else(|| hid_usage_to_macos(usage.code()))
-}
-
-pub(super) fn hold_keys(
-    keys: &[HeldKey],
-    phase: KeyPhase,
-    mut modifiers: HeldModifiers,
-) -> HeldModifiers {
-    match phase {
-        KeyPhase::Down => {
-            for &key in keys {
-                post_held_key(key, phase, &mut modifiers);
-            }
-        }
-        KeyPhase::Up => {
-            for &key in keys.iter().rev() {
-                post_held_key(key, phase, &mut modifiers);
-            }
-        }
-    }
-    modifiers
-}
-
-fn post_held_key(key: HeldKey, phase: KeyPhase, modifiers: &mut HeldModifiers) {
-    let Some((vk, flags)) = held_key_event(key, phase, modifiers) else {
-        if let HeldKey::Key(usage) = key {
-            tracing::warn!(
-                usage = usage.code(),
-                "held shortcut usage has no macOS mapping — edge ignored"
-            );
-        }
-        return;
-    };
-    post_key_phase(vk, flags, phase);
-}
-
-/// A release lifts the key the press went down on even if the keyboard layout
-/// changed while it was held.
-static HELD_KEY_PRESSES: LazyLock<Mutex<HashMap<KeyboardUsage, u16>>> =
-    LazyLock::new(Mutex::default);
-
-fn held_key_event(
-    key: HeldKey,
-    phase: KeyPhase,
-    modifiers: &mut HeldModifiers,
-) -> Option<(u16, CGEventFlags)> {
-    modifiers.set(key, phase == KeyPhase::Down);
-    let vk = match key {
-        HeldKey::Command => 0x37,
-        HeldKey::Shift => 0x38,
-        HeldKey::Alt => 0x3a,
-        HeldKey::Control => 0x3b,
-        HeldKey::Key(usage) => held_key(usage, phase, *modifiers)?,
-    };
-    Some((vk, held_modifier_flags(*modifiers)))
-}
-
-fn held_key(usage: KeyboardUsage, phase: KeyPhase, modifiers: HeldModifiers) -> Option<u16> {
-    // The map only caches posted keys; a panic elsewhere leaves it consistent.
-    let mut presses = HELD_KEY_PRESSES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let resolve = || key_for(usage, modifiers.contains(HeldKey::Command));
-    match phase {
-        KeyPhase::Down => {
-            let vk = resolve()?;
-            presses.insert(usage, vk);
-            Some(vk)
-        }
-        KeyPhase::Up => presses.remove(&usage).or_else(resolve),
-    }
-}
-
-/// Only meaningful under the held-chord lock, which orders every held-key edge.
-fn held_key_down(vk: u16) -> bool {
-    HELD_KEY_PRESSES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .any(|&held| held == vk)
-}
-
-fn held_modifier_flags(modifiers: HeldModifiers) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if modifiers.contains(HeldKey::Command) {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if modifiers.contains(HeldKey::Shift) {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if modifiers.contains(HeldKey::Control) {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if modifiers.contains(HeldKey::Alt) {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
-}
-
-fn combo_flags(combo: &KeyCombo) -> CGEventFlags {
-    let mut flags = CGEventFlags::CGEventFlagNull;
-    if combo.has_command() || combo.has_super() {
-        flags |= CGEventFlags::CGEventFlagCommand;
-    }
-    if combo.has_shift() {
-        flags |= CGEventFlags::CGEventFlagShift;
-    }
-    if combo.has_control() {
-        flags |= CGEventFlags::CGEventFlagControl;
-    }
-    if combo.has_option() {
-        flags |= CGEventFlags::CGEventFlagAlternate;
-    }
-    flags
 }
 
 pub(super) fn run_apple_script(src: &str) {
@@ -681,11 +330,9 @@ fn sleep_system() {
         .arg("sleepnow")
         .spawn()
     {
-        Ok(mut child) => {
+        Ok(child) => {
             tracing::debug!("Sleep via pmset sleepnow");
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+            super::reap_in_background(child);
         }
         Err(e) => tracing::warn!(error = %e, "pmset sleepnow spawn failed"),
     }

@@ -2,22 +2,23 @@
 //! or a write that was not confirmed.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device_order::DeviceStableId;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs};
 use tracing::debug;
 
 use crate::hardware::{VolatileMouseSettings, write_pointer_speed_in_background};
 use crate::pointer_speed::{SavedSpeed, SpeedWrite};
+use crate::watchers::inventory::InventoryRefreshKind;
 
 use super::devices::{
     FollowerCookieState, FollowerCookieWrite, RECONNECT_REAPPLY_CONFIRM_RETRIES,
-    VOLATILE_REAPPLY_CONFIRM_RETRIES, carry_lifecycle_budgets, configured_force_sensing,
-    configured_report_rate, configured_wheel_mode, keeps_os_layout, plan_disabled_keys_recovery,
-    plan_reapply, reapply_targets, reconnect_follower_cookies, saved_speed, stable_id,
+    VOLATILE_REAPPLY_CONFIRM_RETRIES, carry_lifecycle_budgets, configured_fn_lock,
+    configured_force_sensing, configured_report_rate, configured_wheel_mode, keeps_os_layout,
+    plan_disabled_keys_recovery, plan_reapply, reapply_targets, reconnect_follower_cookies,
+    saved_speed, stable_id,
 };
 use super::{AgentDevice, Orchestrator};
 
@@ -30,62 +31,41 @@ use super::{AgentDevice, Orchestrator};
 /// Only the transitions below write a pending variant: the
 /// `agent-forced-reapply-owner` ast-grep rule keeps every other path from
 /// naming one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ForcedReapply {
     #[default]
     Quiet,
     /// Captures follow their own route and listener transitions: an armed listener
     /// owns its device's wake.
-    ReapplyPending { budget: u8 },
+    ReapplyPending,
     /// Also rearms every online capture, which may have lost its volatile
     /// diversion.
-    ResumePending { budget: u8 },
+    ResumePending,
 }
 
 impl ForcedReapply {
-    #[must_use]
-    pub(super) fn settings_reset(self) -> Self {
-        self.reapply(VOLATILE_REAPPLY_CONFIRM_RETRIES)
-    }
-
     /// The device was already booted, so its forced re-apply needs only the
     /// link-race confirm.
     #[must_use]
     pub(super) fn device_reconnected(self) -> Self {
-        self.reapply(RECONNECT_REAPPLY_CONFIRM_RETRIES)
+        self.max(Self::ReapplyPending)
     }
 
     #[must_use]
     pub(super) fn system_resumed(self) -> Self {
-        Self::ResumePending {
-            budget: self.coalesce(VOLATILE_REAPPLY_CONFIRM_RETRIES),
-        }
-    }
-
-    /// A settings request keeps a pending resume's rearm, and the larger
-    /// budget: a device reconnect arriving between a system wake and its
-    /// snapshot must not shrink the wake's boot-race ladder.
-    fn reapply(self, budget: u8) -> Self {
-        let budget = self.coalesce(budget);
-        match self {
-            Self::Quiet | Self::ReapplyPending { .. } => Self::ReapplyPending { budget },
-            Self::ResumePending { .. } => Self::ResumePending { budget },
-        }
-    }
-
-    fn coalesce(self, budget: u8) -> u8 {
-        self.budget().map_or(budget, |pending| pending.max(budget))
+        self.max(Self::ResumePending)
     }
 
     pub(super) fn budget(self) -> Option<u8> {
         match self {
             Self::Quiet => None,
-            Self::ReapplyPending { budget } | Self::ResumePending { budget } => Some(budget),
+            Self::ReapplyPending => Some(RECONNECT_REAPPLY_CONFIRM_RETRIES),
+            Self::ResumePending => Some(VOLATILE_REAPPLY_CONFIRM_RETRIES),
         }
     }
 
     pub(super) fn rearms_every_capture(self) -> bool {
-        matches!(self, Self::ResumePending { .. })
+        matches!(self, Self::ResumePending)
     }
 }
 
@@ -103,13 +83,44 @@ pub(super) struct Reapply {
     pub(super) disabled_keys_recovery: BTreeMap<DeviceStableId, u8>,
     /// Rearm epochs belong to exact routes. Discovery or wake on one link
     /// must not retire a still-running capture on another link.
-    capture_generations: HashMap<DeviceRoute, u64>,
+    pub(super) capture_generations: RouteEpochs,
     /// Advanced with every re-apply of the route's volatile settings: the LCD
     /// images live in device RAM like them, and a reconnect the snapshot cannot
     /// show (a `0x1d4b` broadcast, a replaced channel) re-applies settings without
     /// moving any capture epoch.
-    panel_generations: HashMap<DeviceRoute, u64>,
-    panel_epoch: u64,
+    pub(super) panel_generations: RouteEpochs,
+}
+
+#[derive(Default)]
+pub(super) struct RouteEpochs {
+    last: u64,
+    by_route: HashMap<DeviceRoute, u64>,
+}
+
+impl RouteEpochs {
+    fn get(&self, route: &DeviceRoute) -> u64 {
+        self.by_route.get(route).copied().unwrap_or(0)
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        previous: &[AgentDevice],
+        devices: &[AgentDevice],
+        forced: bool,
+    ) {
+        self.by_route
+            .retain(|route, _| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
+        let targets = reapply_targets(previous, devices, forced);
+        if targets.is_empty() {
+            return;
+        }
+        self.last = self.last.wrapping_add(1);
+        for idx in targets {
+            if let Some(route) = &devices[idx].route {
+                self.by_route.insert(route.clone(), self.last);
+            }
+        }
+    }
 }
 
 /// The devices one inventory pass writes to, as indices into its device list.
@@ -120,11 +131,11 @@ pub(super) struct ReapplyTargets {
 
 impl Reapply {
     pub(super) fn capture_generation(&self, route: &DeviceRoute) -> u64 {
-        self.capture_generations.get(route).copied().unwrap_or(0)
+        self.capture_generations.get(route)
     }
 
     pub(super) fn panel_generation(&self, route: &DeviceRoute) -> u64 {
-        self.panel_generations.get(route).copied().unwrap_or(0)
+        self.panel_generations.get(route)
     }
 
     pub(super) fn take_forced(&mut self) -> ForcedReapply {
@@ -149,19 +160,19 @@ impl Reapply {
             .or_insert(VOLATILE_REAPPLY_CONFIRM_RETRIES);
     }
 
-    /// Only a pass that `confirms` consumes one attempt of a device's budget.
+    /// Only a settings confirmation consumes one attempt of a device's budget.
     pub(super) fn plan(
         &mut self,
         previous: &[AgentDevice],
         next: &[AgentDevice],
         forced: ForcedReapply,
-        confirms: bool,
+        refresh: InventoryRefreshKind,
     ) -> ReapplyTargets {
         let (disabled_keys, recovery) =
-            plan_disabled_keys_recovery(next, &self.disabled_keys_recovery, confirms);
+            plan_disabled_keys_recovery(next, &self.disabled_keys_recovery, refresh);
         self.disabled_keys_recovery = recovery;
         let (volatile, followup) =
-            plan_reapply(previous, next, &self.followup, forced.budget(), confirms);
+            plan_reapply(previous, next, &self.followup, forced.budget(), refresh);
         self.followup = followup;
         ReapplyTargets {
             volatile,
@@ -215,56 +226,6 @@ impl Orchestrator {
         !self.reapply.followup.is_empty() || !self.reapply.disabled_keys_recovery.is_empty()
     }
 
-    pub(super) fn rearm_capture_routes(&mut self, devices: &[AgentDevice], forced: ForcedReapply) {
-        self.reapply
-            .capture_generations
-            .retain(|route, _| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
-        let targets = reapply_targets(&self.devices, devices, forced.rearms_every_capture());
-        if targets.is_empty() {
-            return;
-        }
-        let generation = self
-            .shared
-            .capture_rearm_generation
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        for idx in targets {
-            if let Some(route) = &devices[idx].route {
-                self.reapply
-                    .capture_generations
-                    .insert(route.clone(), generation);
-            }
-        }
-        debug!(generation, "device route(s) require capture re-arm");
-    }
-
-    /// The panel may have reset, so the key-display watcher must repaint it.
-    /// Confirming re-applies repaint nothing: the first write already did.
-    pub(super) fn repaint_panels(&mut self, devices: &[AgentDevice], forced: bool) {
-        self.reapply
-            .panel_generations
-            .retain(|route, _| devices.iter().any(|dev| dev.route.as_ref() == Some(route)));
-        let targets = reapply_targets(&self.devices, devices, forced);
-        if targets.is_empty() {
-            return;
-        }
-        self.reapply.panel_epoch = self.reapply.panel_epoch.wrapping_add(1);
-        for idx in targets {
-            if let Some(route) = &devices[idx].route {
-                self.reapply
-                    .panel_generations
-                    .insert(route.clone(), self.reapply.panel_epoch);
-            }
-        }
-    }
-
-    /// For a node change or recovery. Capture follows its own route and listener
-    /// transitions; a general settings request must not cycle unrelated capture
-    /// epochs.
-    pub fn reapply_volatile_on_next_refresh(&mut self) {
-        self.reapply.forced = self.reapply.forced.settings_reset();
-    }
-
     /// Devices may have lost volatile diversion even when the snapshot looks
     /// identical; retain this intent until an authoritative refresh arrives.
     pub fn reapply_after_system_resume(&mut self) {
@@ -294,7 +255,7 @@ impl Orchestrator {
     /// came online with it would still look offline.
     pub(super) fn reapply_volatile_settings(&self, dev: &AgentDevice, devices: &[AgentDevice]) {
         // A disabled device is left fully native — no writes of any kind.
-        if !self.config.device_enabled(&dev.config_key) {
+        if !self.config.device(&dev.config_key).enabled {
             return;
         }
         let Some(route) = dev.route.clone() else {
@@ -311,7 +272,9 @@ impl Orchestrator {
         // supersedes it. The volatile reapply leaves the DPI out then.
         let dpi_overridden = matches!(saved, Some(SavedSpeed::Dpi(_))) && speed_write.is_some();
         let settings = VolatileMouseSettings {
-            wheel: self.wheel_mode_change(dev),
+            // Against the incoming inventory: a mouse first seen on a receiver
+            // changes that receiver's vote.
+            wheel: self.wheel_mode_change_among(dev, devices),
             dpi: device
                 .and_then(|d| d.effective_dpi(&route_key))
                 .filter(|_| !dpi_overridden),
@@ -329,11 +292,16 @@ impl Orchestrator {
                 cycles.reapplied(key, dpi);
             }
         }
+        #[cfg(test)]
+        if let Some(change) = settings.wheel {
+            self.note_wheel_write(dev, change);
+        }
         if !settings.is_empty() {
             crate::hardware::reapply_mouse_volatile_in_background(
                 &self.shared.device(&route),
                 settings,
                 &self.shared.write_orders.report_rate,
+                &self.shared.write_orders.wheel,
                 &self.shared.capture_plans,
             );
         }
@@ -343,7 +311,7 @@ impl Orchestrator {
         if let Some(lighting) = device.and_then(|d| d.effective_lighting(&route_key)) {
             crate::hardware::set_lighting_in_background(self.shared.device(&route), lighting);
         }
-        if let Some(fn_lock) = self.config.fn_lock(key) {
+        if let Some(fn_lock) = configured_fn_lock(&self.config, dev) {
             self.shared.write_fn_lock_in_background(&route, fn_lock);
         }
         if let Some(force) = configured_force_sensing(&self.config, dev) {
@@ -420,7 +388,11 @@ impl Orchestrator {
     /// one wheel-mode read per device — and still recovers a device whose earlier
     /// write timed out while it was waking.
     pub(super) fn apply_native_wheel_modes(&self) {
-        for dev in self.devices.iter().filter(|dev| dev.online) {
+        self.apply_native_wheel_modes_where(|_| true);
+    }
+
+    pub(super) fn apply_native_wheel_modes_where(&self, select: impl Fn(&AgentDevice) -> bool) {
+        for dev in self.devices.iter().filter(|dev| dev.online && select(dev)) {
             let Some(route) = dev.route.clone() else {
                 continue;
             };
@@ -428,8 +400,11 @@ impl Orchestrator {
                 debug!("no configured wheel mode fields — write skipped");
                 continue;
             };
+            #[cfg(test)]
+            self.note_wheel_write(dev, change);
             crate::hardware::write_scroll_wheel_mode_in_background(
                 self.shared.device(&route),
+                self.shared.write_orders.wheel.request(&route),
                 change,
                 self.shared.capture_plans.clone(),
             );
@@ -443,12 +418,31 @@ impl Orchestrator {
         &self,
         dev: &AgentDevice,
     ) -> Option<crate::hardware::WheelModeChange> {
+        self.wheel_mode_change_among(dev, &self.devices)
+    }
+
+    /// Decides the software reversal over `devices`, which may be an inventory not
+    /// yet adopted as `self.devices`.
+    fn wheel_mode_change_among(
+        &self,
+        dev: &AgentDevice,
+        devices: &[AgentDevice],
+    ) -> Option<crate::hardware::WheelModeChange> {
         configured_wheel_mode(
             &self.config,
             dev,
             self.os_mouse_hook_available,
-            self.current_key(),
+            &self.software_scroll_inversion_among(devices),
         )
+    }
+
+    #[cfg(test)]
+    fn note_wheel_write(&self, dev: &AgentDevice, change: crate::hardware::WheelModeChange) {
+        self.publications
+            .wheel_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((dev.config_key.clone(), change));
     }
 
     pub(super) fn sync_disabled_keys_policy(&self, dev: &AgentDevice) -> bool {
@@ -458,7 +452,7 @@ impl Orchestrator {
         self.shared.write_orders.disabled_keys.sync_policy(
             route,
             dev.resolve_config_key(&self.config)
-                .and_then(|key| configured_disabled_keys(&self.config, key.as_str())),
+                .and_then(|key| configured_disabled_keys(&self.config, key.as_ref())),
         )
     }
 
@@ -467,21 +461,16 @@ impl Orchestrator {
             route,
             target,
             ticket,
-            restore,
-            led,
+            precision,
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
         write_pointer_speed_in_background(
             self.shared.device(&route),
             ticket,
             target,
-            led,
+            precision.led(),
             None,
-            move || {
-                if let Some(restore) = restore {
-                    speeds.restored(&restore);
-                }
-            },
+            move || precision.applied(&speeds),
             || {},
         );
     }
@@ -489,13 +478,17 @@ impl Orchestrator {
 
 pub(super) fn configured_disabled_keys(
     config: &Config,
-    device_key: &str,
+    device_key: &ConfigKey,
 ) -> Option<DisableKeysMask> {
-    if !config.device_enabled(device_key) {
+    if !config.device(device_key).enabled {
         return None;
     }
-    config.disabled_keys(device_key).map(|keys| {
-        keys.iter()
-            .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
-    })
+    config
+        .device(device_key)
+        .disabled_keys
+        .as_ref()
+        .map(|keys| {
+            keys.iter()
+                .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
+        })
 }

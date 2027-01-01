@@ -10,7 +10,7 @@ fn read_only_config_rolls_back_mutations_and_does_not_reload_agent() {
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         persistence: ConfigPersistence::ReadOnly("invalid config".into()),
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let _ = state.commit_thumbwheel_sensitivity(ThumbwheelSensitivity::from_rounded(50.0));
@@ -146,7 +146,7 @@ fn mouse_profile_target_persists_and_reloads_only_when_changed() {
 fn smooth_scroll_change_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
 
     let _ = state.commit_smooth_scroll(true);
 
@@ -164,7 +164,7 @@ fn smooth_scroll_change_reloads_the_agent_once() {
 fn momentum_scrolling_change_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     assert!(
         !state.app_settings().momentum_scrolling.enabled,
         "off unless turned on"
@@ -190,15 +190,15 @@ fn momentum_scrolling_change_reloads_the_agent_once() {
 fn a_device_momentum_override_clears_when_it_matches_general() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
-    let key = DeviceKey::from("mouse");
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
+    let key = ConfigKey::legacy_model("mouse");
     let own = openlogi_core::config::MomentumScrolling {
         enabled: true,
         ..state.app_settings().momentum_scrolling
     };
     let _ = state.commit_device_momentum_scrolling(&key, own);
-    assert!(state.has_device_momentum_scrolling(key.as_str()));
-    assert_eq!(state.device_momentum_scrolling(key.as_str()), own);
+    assert!(state.has_device_momentum_scrolling(key.as_ref()));
+    assert_eq!(state.device_momentum_scrolling(key.as_ref()), own);
     assert_eq!(state.momentum_override_count(), 1);
     assert!(
         !state.app_settings().momentum_scrolling.enabled,
@@ -210,18 +210,18 @@ fn a_device_momentum_override_clears_when_it_matches_general() {
         ..state.app_settings().momentum_scrolling
     };
     let _ = state.commit_momentum_scrolling(general);
-    assert_eq!(state.device_momentum_scrolling(key.as_str()), own);
+    assert_eq!(state.device_momentum_scrolling(key.as_ref()), own);
     let _ = state.commit_device_momentum_scrolling(&key, general);
-    assert!(!state.has_device_momentum_scrolling(key.as_str()));
+    assert!(!state.has_device_momentum_scrolling(key.as_ref()));
     assert_eq!(state.momentum_override_count(), 0);
-    assert_eq!(state.device_momentum_scrolling(key.as_str()), general);
+    assert_eq!(state.device_momentum_scrolling(key.as_ref()), general);
 }
 
 #[test]
 fn turning_off_low_battery_notifications_reloads_the_agent_once() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     assert!(
         state.app_settings().low_battery_notifications,
         "notices are on unless the user turns them off"
@@ -301,7 +301,7 @@ fn language_switch_rebuilds_menus_after_the_state_update(cx: &mut gpui::TestAppC
     let _locale = crate::services::i18n::LOCALE_LOCK.lock();
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
 
     cx.update(|cx| {
         AppState::set_global(cx.new(|_| state), cx);
@@ -320,7 +320,7 @@ fn language_switch_rebuilds_menus_after_the_state_update(cx: &mut gpui::TestAppC
 fn agent_reload_error_stays_visible_until_a_successful_confirmation() {
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     assert_eq!(
         state.apply_config_reload_result(Err(openlogi_ipc::ConfigReloadError {
             message: "agent rejected config".into(),
@@ -473,7 +473,7 @@ fn file_backed_mouse(
     let (config, file) = ConfigFile::load_from_path(path).unwrap();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         persistence: ConfigPersistence::UserFile(file),
         ..Sources::in_memory(config, resolver, commands)
     });
@@ -551,7 +551,9 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
     let mut seed = Config::default();
-    seed.set_dpi(KNOWN_MOUSE_KEY, Dpi::new(800));
+    seed.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.dpi = Some(Dpi::new(800));
+    });
     seed.save_to_path(&path).unwrap();
     let resolver = AssetResolver::new();
     let (mut state, mut receiver) = file_backed_mouse(&path, &resolver);
@@ -567,16 +569,106 @@ fn adopting_another_writers_save_keeps_a_dpi_the_mouse_has_not_answered() {
         .expect("a DPI write");
 
     let mut edit = ConfigEdit::load(&path).unwrap();
-    edit.config_mut().set_invert_scroll(KNOWN_MOUSE_KEY, true);
+    edit.config_mut()
+        .edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.invert_scroll = true;
+        });
     let elsewhere = edit.commit().unwrap();
     let _ = state.apply_agent_snapshot(&agent_loaded(elsewhere), &resolver, &[]);
 
-    assert!(state.config.invert_scroll(KNOWN_MOUSE_KEY), "adopted");
+    assert!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .invert_scroll,
+        "adopted"
+    );
     assert_eq!(state.dpi(), requested, "the requested DPI keeps showing");
 
     let _ = state.apply_dpi_written(&key, write, requested, Ok(()));
     assert_eq!(state.config_issue(), None);
     let saved = Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.dpi(KNOWN_MOUSE_KEY), Some(requested));
-    assert!(saved.invert_scroll(KNOWN_MOUSE_KEY));
+    assert_eq!(
+        saved.device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY)).dpi,
+        Some(requested)
+    );
+    assert!(
+        saved
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .invert_scroll
+    );
+}
+
+#[test]
+fn microphone_indicator_setting_persists_and_reloads_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = receiver.try_recv();
+    assert!(!state.app_settings().microphone_mute_indicator);
+    for enabled in [true, false] {
+        assert_eq!(
+            state.commit_microphone_mute_indicator(enabled),
+            [StateEvent::SettingsChanged]
+        );
+        assert_eq!(
+            Config::load_from_path(&path)
+                .unwrap()
+                .app_settings
+                .microphone_mute_indicator,
+            enabled
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(crate::services::ipc::Command::ReloadConfig(_))
+        ));
+        assert_eq!(
+            state.commit_microphone_mute_indicator(enabled),
+            [StateEvent::SettingsChanged]
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[test]
+fn microphone_indicator_options_persist_and_reload_the_agent() {
+    use openlogi_core::config::MicrophoneIndicatorPosition;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let (config, file) = ConfigFile::load_from_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = AppState::new(Sources {
+        persistence: ConfigPersistence::UserFile(file),
+        ..Sources::in_memory(config, &resolver, commands)
+    });
+    let _ = receiver.try_recv();
+    let _ = state.commit_microphone_indicator_show_text(false);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(crate::services::ipc::Command::ReloadConfig(_))
+    ));
+    let _ = state.commit_microphone_indicator_position(MicrophoneIndicatorPosition::BottomCenter);
+    assert!(matches!(
+        receiver.try_recv(),
+        Ok(crate::services::ipc::Command::ReloadConfig(_))
+    ));
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert!(!loaded.app_settings.microphone_indicator_show_text);
+    assert_eq!(
+        loaded.app_settings.microphone_indicator_position,
+        MicrophoneIndicatorPosition::BottomCenter
+    );
+    let _ = state.commit_microphone_indicator_show_text(false);
+    let _ = state.commit_microphone_indicator_position(MicrophoneIndicatorPosition::BottomCenter);
+    assert!(
+        receiver.try_recv().is_err(),
+        "unchanged options must not reload"
+    );
 }

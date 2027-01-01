@@ -4,16 +4,28 @@
 use std::time::Duration;
 
 use super::*;
+use crate::protocol::DeviceIndex;
 
-const KEY: CorrelationKey = (0x01, 0x0a, 0x21);
+const KEY: CorrelationKey = CorrelationKey {
+    device: DeviceIndex::new(0x01),
+    feature: 0x0a,
+    function: 0x21,
+};
 
 /// `question` tells same-header requests apart.
 fn ask(question: u8) -> HidppMessage {
-    HidppMessage::Short([KEY.0, KEY.1, KEY.2, question, 0, 0])
+    HidppMessage::Short([KEY.device.get(), KEY.feature, KEY.function, question, 0, 0])
 }
 
 fn reply(answer: u8) -> HidppMessage {
-    HidppMessage::Short([KEY.0, KEY.1, KEY.2, answer, 0xee, 0xee])
+    HidppMessage::Short([
+        KEY.device.get(),
+        KEY.feature,
+        KEY.function,
+        answer,
+        0xee,
+        0xee,
+    ])
 }
 
 /// The predicate accepts every report under its header, as the protocol
@@ -308,12 +320,18 @@ fn a_stale_key_frees_when_its_grace_runs_out() {
 #[test]
 fn replies_match_in_flight_requests_before_stale_keys_oldest_first() {
     let now = Instant::now();
-    let header = |key: CorrelationKey| HidppMessage::Short([key.0, key.1, key.2, 0, 0, 0]);
+    let header = |key: CorrelationKey| {
+        HidppMessage::Short([key.device.get(), key.feature, key.function, 0, 0, 0])
+    };
     let take = |queue: &mut PendingQueue, id, key, abandoned| {
         let (registration, _) = accepting(id, header(key), abandoned, |_| true);
         assert!(queue.try_register(registration, now).is_ok());
     };
-    let (a, b, c, d) = ((1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4));
+    let [a, b, c, d] = [1, 2, 3, 4].map(|value| CorrelationKey {
+        device: DeviceIndex::new(value),
+        feature: value,
+        function: value,
+    });
     let mut queue = PendingQueue::default();
     take(&mut queue, 1, a, AbandonedReply::Quarantine);
     take(&mut queue, 2, b, AbandonedReply::Quarantine);

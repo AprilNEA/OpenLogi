@@ -1,5 +1,6 @@
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString, Type as _};
+use openlogi_core::app::ProcessId;
 
 use super::ax::{attr_string, children, copy_attr};
 
@@ -41,9 +42,12 @@ fn find_button(
 /// Stable `AXIdentifier`s avoid localized descriptions and positional guesses.
 /// All AppKit/AX work runs on the action worker, never in the event tap.
 #[expect(unsafe_code, reason = "typed AX creation and action calls require FFI")]
-pub(in crate::inject) fn ax_browser_navigate(forward: bool, pid: i32) -> bool {
+pub(in crate::inject) fn ax_browser_navigate(forward: bool, pid: ProcessId) -> bool {
     use objc2::rc::autoreleasepool;
 
+    let Ok(pid) = i32::try_from(pid.get()) else {
+        return false;
+    };
     let attr_focused_window = CFString::from_static_str("AXFocusedWindow");
     let attrs = AxAttrs {
         role: CFString::from_static_str("AXRole"),

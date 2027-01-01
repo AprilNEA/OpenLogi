@@ -8,11 +8,10 @@ use std::io::{self, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Subcommand};
-use openlogi_core::device::Capabilities;
 use openlogi_core::hid::backlight::max_backlight_level;
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus, DeviceRoute,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightMode,
+    BacklightState, BacklightStatus, DeviceRoute,
 };
 use openlogi_ipc::client::ConnectError;
 use openlogi_ipc::{AgentClient, AgentSnapshot, InventoryHealth};
@@ -56,7 +55,7 @@ pub enum BacklightAction {
     /// minus one. Turns automatic brightness off.
     Level {
         #[arg(value_name = "LEVEL")]
-        level: u8,
+        level: BacklightLevel,
     },
     /// Let the keyboard turn the backlight off when its battery runs low.
     BatterySaving {
@@ -175,74 +174,35 @@ fn select_device(snapshot: &AgentSnapshot, query: Option<&str>) -> Result<(Devic
     let devices: Vec<_> = snapshot
         .inventory
         .iter()
-        .flat_map(|inventory| {
-            inventory
-                .paired
-                .iter()
-                .filter(|device| device.online)
-                .map(|device| {
-                    (
-                        DeviceRoute::for_slot(inventory, device.slot),
-                        device
-                            .codename
-                            .clone()
-                            .unwrap_or_else(|| format!("Slot {}", device.slot)),
-                        device.capabilities.as_ref(),
-                    )
-                })
-        })
+        .flat_map(super::device_select::online_candidates)
         .collect();
-    let needle = query.map(str::to_lowercase);
-    let matches: Vec<_> = devices
-        .iter()
-        .filter(|(_, name, caps)| {
-            needle.as_ref().map_or_else(
-                || caps.is_some_and(|caps: &Capabilities| caps.backlight),
-                |needle| name.to_lowercase().contains(needle),
-            )
-        })
-        .collect();
-    let selected = if let [selected] = matches.as_slice() {
-        *selected
+    let name = if let Some(query) = query {
+        query
     } else {
-        let reason = if matches.is_empty() {
-            "no matching online backlight device"
-        } else {
-            "ambiguous backlight device selection"
-        };
-        let list = devices
+        let matches: Vec<_> = devices
             .iter()
-            .map(|(route, name, _)| {
-                format!(
-                    "  - {name} ({})",
-                    route
-                        .as_ref()
-                        .map_or_else(|| "route unavailable".into(), ToString::to_string)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        bail!(
-            "{reason}; use --device <unique name substring>. Automatic selection requires measured backlight support.\nOnline HID++ devices:\n{list}"
-        );
+            .filter(|device| device.capabilities.is_some_and(|caps| caps.backlight))
+            .collect();
+        match matches.as_slice() {
+            [only] => &only.name,
+            [] => bail!(
+                "no matching online backlight device; automatic selection requires measured backlight support; use --device <name>"
+            ),
+            _ => {
+                bail!("ambiguous backlight device selection; use --device <unique name substring>")
+            }
+        }
     };
-    let (route, name, caps) = selected;
-    let route = route
-        .as_ref()
-        .context("selected device has no resolvable agent route")?;
-    // Distinct names cannot disambiguate identical direct VID/PID routes.
-    if devices
+    let (route, name) = super::device_select::select_named_device(&devices, name)
+        .context("no matching unique online backlight device")?;
+    let caps = devices
         .iter()
-        .filter(|(candidate, _, _)| candidate.as_ref() == Some(route))
-        .count()
-        != 1
-    {
-        bail!("ambiguous agent route for {name} ({route}); no operation was attempted");
-    }
+        .find(|device| device.route.as_ref() == Some(&route))
+        .and_then(|device| device.capabilities);
     if caps.is_some_and(|caps| !caps.backlight) {
         bail!("{name} does not advertise HID++ Backlight2 support");
     }
-    Ok((route.clone(), name.clone()))
+    Ok((route, name))
 }
 
 /// Whether `change` writes the stored mode back as it was read.
@@ -349,8 +309,8 @@ mod tests {
             Some(BacklightChange::Automatic(false))
         );
         assert_eq!(
-            BacklightAction::Level { level: 3 }.change(),
-            Some(BacklightChange::Level(3))
+            BacklightAction::Level { level: 3.into() }.change(),
+            Some(BacklightChange::Level(3.into()))
         );
         assert_eq!(
             BacklightAction::BatterySaving { set: Switch::On }.change(),
@@ -386,6 +346,6 @@ mod tests {
         assert!(keeps_the_mode(BacklightChange::PowerSave(false)));
         assert!(keeps_the_mode(BacklightChange::Duration(duration(10))));
         assert!(!keeps_the_mode(BacklightChange::Automatic(false)));
-        assert!(!keeps_the_mode(BacklightChange::Level(2)));
+        assert!(!keeps_the_mode(BacklightChange::Level(2.into())));
     }
 }

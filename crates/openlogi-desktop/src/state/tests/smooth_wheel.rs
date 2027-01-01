@@ -3,18 +3,13 @@ use super::*;
 use crate::services::ipc::Command;
 
 fn mouse_state(hires_wheel: bool) -> (AppState, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .hires_wheel = hires_wheel;
-    let resolver = AssetResolver::new();
-    let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources {
-        inventories: &[inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
-    });
+    let (state, mut receiver) = state_with_inventory(Config::default(), &[inventory]);
     drain(&mut receiver);
     (state, receiver)
 }
@@ -31,7 +26,12 @@ fn the_smooth_wheel_is_off_by_default_and_the_switch_saves_and_reloads_only() {
 
     let events = state.commit_smooth_wheel(true);
     assert_eq!(events, [StateEvent::DeviceConfigChanged(key.clone())]);
-    assert!(state.config.smooth_wheel(KNOWN_MOUSE_KEY));
+    assert!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(state.current_smooth_wheel());
     let commands = drain(&mut receiver);
     assert!(
@@ -44,7 +44,12 @@ fn the_smooth_wheel_is_off_by_default_and_the_switch_saves_and_reloads_only() {
         state.commit_smooth_wheel(false),
         [StateEvent::DeviceConfigChanged(key)]
     );
-    assert!(!state.config.smooth_wheel(KNOWN_MOUSE_KEY));
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(!state.current_smooth_wheel());
     assert!(only_a_reload(&drain(&mut receiver)));
 }
@@ -71,16 +76,28 @@ fn committing_the_current_value_saves_and_reloads_nothing() {
 fn a_link_without_a_hires_wheel_cannot_turn_it_on_but_can_turn_it_off() {
     let (mut state, mut receiver) = mouse_state(false);
     let _ = state.commit_smooth_wheel(true);
-    assert!(!state.config.smooth_wheel(KNOWN_MOUSE_KEY));
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(drain(&mut receiver).is_empty());
 
     // Turned on from another link, where the wheel can be diverted.
-    state
-        .config
-        .edit(|config| config.set_smooth_wheel(KNOWN_MOUSE_KEY, true));
+    state.config.edit(|config| {
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.smooth_wheel = true;
+        });
+    });
     assert!(state.current_smooth_wheel());
     let _ = state.commit_smooth_wheel(false);
-    assert!(!state.config.smooth_wheel(KNOWN_MOUSE_KEY));
+    assert!(
+        !state
+            .config
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smooth_wheel
+    );
     assert!(only_a_reload(&drain(&mut receiver)));
 }
 
@@ -88,7 +105,7 @@ fn a_link_without_a_hires_wheel_cannot_turn_it_on_but_can_turn_it_off() {
 fn with_no_device_selected_nothing_is_saved() {
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     drain(&mut receiver);
     assert!(!state.current_smooth_wheel());
     let _ = state.commit_smooth_wheel(true);

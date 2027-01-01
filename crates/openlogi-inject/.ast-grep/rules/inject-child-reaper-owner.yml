@@ -1,0 +1,19 @@
+id: inject-child-reaper-owner
+language: rust
+severity: error
+message: Reap detached children through inject::reap_in_background instead of creating another waiter thread.
+files:
+  - crates/openlogi-inject/src/inject/linux.rs
+  - crates/openlogi-inject/src/inject/macos.rs
+rule:
+  pattern: $CHILD.wait()
+  inside:
+    kind: closure_expression
+    stopBy: end
+  not:
+    inside:
+      kind: mod_item
+      has:
+        field: name
+        regex: ^tests$
+      stopBy: end

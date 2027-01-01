@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::action::Action;
 use super::button::ButtonId;
 use super::gaming::GamingLayout;
@@ -111,6 +113,13 @@ pub fn default_gesture_binding(direction: GestureDirection) -> Action {
     }
 }
 
+pub(crate) fn default_gesture_map() -> BTreeMap<GestureDirection, Action> {
+    GestureDirection::ALL
+        .into_iter()
+        .map(|direction| (direction, default_gesture_binding(direction)))
+        .collect()
+}
+
 /// [`ButtonId::GestureButton`] defaults to [`Binding::Gesture`] so the GUI mode
 /// toggle and the runtime agree it starts in gesture mode.
 ///
@@ -121,12 +130,7 @@ pub fn default_gesture_binding(direction: GestureDirection) -> Action {
 #[must_use]
 pub fn default_binding_for(button: ButtonId) -> Binding {
     match button {
-        ButtonId::GestureButton => Binding::Gesture(
-            GestureDirection::ALL
-                .into_iter()
-                .map(|d| (d, default_gesture_binding(d)))
-                .collect(),
-        ),
+        ButtonId::GestureButton => Binding::Gesture(default_gesture_map()),
         other => Binding::Single(default_binding(other)),
     }
 }

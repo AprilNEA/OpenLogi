@@ -18,8 +18,9 @@ use std::pin::Pin;
 use openlogi_core::config::{ConfigRevision, Lighting};
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PointerSpeed,
-    ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HostSlot, LightCommand, OnboardState,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, SidetoneLevel, SmartShiftStatus,
+    WriteError,
 };
 use openlogi_ipc::{
     AgentClient, ChosenLight, ConfigReloadError, FlowPairTarget, FlowPairingCommandError,
@@ -33,7 +34,7 @@ use tracing::{debug, warn};
 use super::{
     ConfigReloadContext, DisableKeysRequestContext, GuiUpdate, UnpairFailure, UnpairIntent,
 };
-use crate::state::{DeviceKey, FlowPairingRefusal};
+use crate::state::{ConfigKey, FlowPairingRefusal, WriteId};
 
 pub(super) type UpdateSender = mpsc::UnboundedSender<GuiUpdate>;
 
@@ -191,9 +192,9 @@ fn log_rejection(what: &str, outcome: Result<Result<(), WriteError>, Unavailable
 pub struct SetDpi {
     pub route: DeviceRoute,
     pub dpi: Dpi,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the write it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetDpi {
@@ -244,7 +245,8 @@ impl Request for SetLighting {
 pub struct SetFnLock {
     pub route: DeviceRoute,
     pub fn_lock: bool,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
+    pub write: WriteId,
 }
 
 impl Request for SetFnLock {
@@ -259,6 +261,7 @@ impl Request for SetFnLock {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::FnLockWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -269,7 +272,8 @@ impl Request for SetFnLock {
 pub struct SetReportRate {
     pub route: DeviceRoute,
     pub rate: ReportRate,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
+    pub write: WriteId,
 }
 
 impl Request for SetReportRate {
@@ -285,6 +289,7 @@ impl Request for SetReportRate {
         let _ = updates.send(GuiUpdate::ReportRateWritten {
             key: self.key,
             route: self.route,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -295,7 +300,8 @@ impl Request for SetReportRate {
 pub struct SetPointerSpeed {
     pub route: DeviceRoute,
     pub speed: PointerSpeed,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
+    pub write: WriteId,
 }
 
 impl Request for SetPointerSpeed {
@@ -310,6 +316,7 @@ impl Request for SetPointerSpeed {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::PointerSpeedWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -320,7 +327,8 @@ impl Request for SetPointerSpeed {
 pub struct SetSidetone {
     pub route: DeviceRoute,
     pub level: SidetoneLevel,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
+    pub write: WriteId,
 }
 
 impl Request for SetSidetone {
@@ -335,6 +343,7 @@ impl Request for SetSidetone {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
         let _ = updates.send(GuiUpdate::SidetoneWritten {
             key: self.key,
+            write: self.write,
             result: or_unavailable(outcome),
         });
     }
@@ -345,9 +354,9 @@ impl Request for SetSidetone {
 pub struct SetForceSensing {
     pub route: DeviceRoute,
     pub force: u16,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the write it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetForceSensing {
@@ -374,9 +383,9 @@ impl Request for SetForceSensing {
 pub struct SetBacklight {
     pub route: DeviceRoute,
     pub change: BacklightChange,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the change it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for SetBacklight {
@@ -403,11 +412,11 @@ impl Request for SetBacklight {
 pub struct RenameEasySwitchHost {
     pub route: DeviceRoute,
     /// Zero-based.
-    pub slot: u8,
+    pub slot: HostSlot,
     pub name: String,
-    pub key: DeviceKey,
+    pub key: ConfigKey,
     /// Returned with the answer so it is matched to the rename it answers.
-    pub write: u64,
+    pub write: WriteId,
 }
 
 impl Request for RenameEasySwitchHost {
@@ -458,8 +467,8 @@ impl Request for SetSmartShift {
 /// the status of a newer slider release.
 fn report_light_result(
     updates: &UpdateSender,
-    key: DeviceKey,
-    request_id: u64,
+    key: ConfigKey,
+    request_id: WriteId,
     command: LightCommand,
     outcome: Result<Result<(), WriteError>, Unavailable>,
 ) {
@@ -476,8 +485,8 @@ fn report_light_result(
 pub struct SetLight {
     pub route: DeviceRoute,
     pub command: LightCommand,
-    pub key: DeviceKey,
-    pub request_id: u64,
+    pub key: ConfigKey,
+    pub request_id: WriteId,
 }
 
 impl Request for SetLight {
@@ -499,8 +508,8 @@ impl Request for SetLight {
 pub struct SetLightManualPower {
     pub route: DeviceRoute,
     pub enabled: bool,
-    pub key: DeviceKey,
-    pub request_id: u64,
+    pub key: ConfigKey,
+    pub request_id: WriteId,
 }
 
 impl Request for SetLightManualPower {
@@ -520,52 +529,6 @@ impl Request for SetLightManualPower {
             LightCommand::Power(self.enabled),
             outcome,
         );
-    }
-}
-
-/// Read a device's DPI state; the answer goes back over `reply`.
-pub struct ReadDpi {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<DpiInfo, WriteError>>,
-}
-
-impl Request for ReadDpi {
-    type Answer = Result<DpiInfo, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_dpi(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a device's SmartShift state; the answer goes back over `reply`.
-pub struct ReadSmartShift {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<SmartShiftStatus, WriteError>>,
-}
-
-/// Read a device's Disable Keys state; the answer goes back over `reply`.
-pub struct ReadDisableKeys {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<DisableKeysState, WriteError>>,
-}
-
-impl Request for ReadDisableKeys {
-    type Answer = Result<DisableKeysState, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_disable_keys(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
     }
 }
 
@@ -593,181 +556,6 @@ impl Request for SetDisableKeys {
     }
 }
 
-impl Request for ReadSmartShift {
-    type Answer = Result<SmartShiftStatus, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_smartshift(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a mouse's report rate; the answer goes back over `reply`.
-pub struct ReadReportRate {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<ReportRateInfo, WriteError>>,
-}
-
-impl Request for ReadReportRate {
-    type Answer = Result<ReportRateInfo, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_report_rate(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a mouse's pointer speed; the answer goes back over `reply`.
-pub struct ReadPointerSpeed {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<PointerSpeed, WriteError>>,
-}
-
-impl Request for ReadPointerSpeed {
-    type Answer = Result<PointerSpeed, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_pointer_speed(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a headset's sidetone level; the answer goes back over `reply`.
-pub struct ReadSidetone {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<SidetoneLevel, WriteError>>,
-}
-
-impl Request for ReadSidetone {
-    type Answer = Result<SidetoneLevel, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_sidetone(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read the press force of a force-sensing button, with the range the device
-/// accepts; the answer goes back over `reply`.
-pub struct ReadForceSensing {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<ForceSensingInfo, WriteError>>,
-}
-
-impl Request for ReadForceSensing {
-    type Answer = Result<ForceSensingInfo, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_force_sensing(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a keyboard's backlight; the answer goes back over `reply`.
-pub struct ReadBacklight {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<BacklightState, WriteError>>,
-}
-
-impl Request for ReadBacklight {
-    type Answer = Result<BacklightState, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_backlight(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a device's Easy-Switch host slots; the answer goes back over
-/// `reply`.
-pub struct ReadEasySwitchHosts {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<EasySwitchHosts, WriteError>>,
-}
-
-impl Request for ReadEasySwitchHosts {
-    type Answer = Result<EasySwitchHosts, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_easy_switch_hosts(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-/// Read a keyboard's Fn-lock state; the answer goes back over `reply`.
-pub struct ReadFnLock {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<FnLockState, WriteError>>,
-}
-
-impl Request for ReadFnLock {
-    type Answer = Result<FnLockState, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_fn_lock(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
-pub struct ReadOnboard {
-    pub route: DeviceRoute,
-    pub reply: oneshot::Sender<Result<OnboardState, WriteError>>,
-}
-
-impl Request for ReadOnboard {
-    type Answer = Result<OnboardState, WriteError>;
-
-    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
-        client
-            .read_onboard(context::current(), self.route.clone())
-            .await
-    }
-
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        let _ = self.reply.send(or_unavailable(outcome));
-    }
-}
-
 /// The loop holds this one until a connection exists and never answers it
 /// locally (module doc), so `deliver` only ever reports the agent's own
 /// verdict: a reload that did not happen is not one the agent refused.
@@ -792,7 +580,7 @@ pub(crate) enum SavedReloadContext {
     },
     /// External adoption must confirm its own revision, not a later batch member.
     Reconciled {
-        request_id: u64,
+        request_id: WriteId,
         revision: ConfigRevision,
     },
 }
@@ -834,7 +622,7 @@ impl Default for ReloadConfig {
 
 impl ReloadConfig {
     /// Leaves general-save error presentation unchanged.
-    pub(crate) fn reconciled(request_id: u64, revision: ConfigRevision) -> Self {
+    pub(crate) fn reconciled(request_id: WriteId, revision: ConfigRevision) -> Self {
         Self {
             contexts: vec![SavedReloadContext::Reconciled {
                 request_id,
@@ -846,7 +634,7 @@ impl ReloadConfig {
     }
 
     /// Also confirm a later general save while external-file reconciliation is pending.
-    pub(crate) fn track_reconciliation(&mut self, request_id: u64) {
+    pub(crate) fn track_reconciliation(&mut self, request_id: WriteId) {
         self.contexts.push(SavedReloadContext::Reconciled {
             request_id,
             revision: self.revision,
@@ -1162,6 +950,45 @@ impl Request for PollEventMonitor {
     fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
         let _ = self.reply.send(outcome.unwrap_or_default());
     }
+}
+
+/// Route-scoped reads deliver the device verdict through their reply channel.
+macro_rules! read_requests {
+    ($($name:ident: $answer:ty => $method:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("Read the device's `", stringify!($answer), "` through `reply`.")]
+            pub struct $name {
+                pub route: DeviceRoute,
+                pub reply: oneshot::Sender<Result<$answer, WriteError>>,
+            }
+
+            impl Request for $name {
+                type Answer = Result<$answer, WriteError>;
+
+                async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+                    client.$method(context::current(), self.route.clone()).await
+                }
+
+                fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+                    let _ = self.reply.send(or_unavailable(outcome));
+                }
+            }
+        )*
+    };
+}
+
+read_requests! {
+    ReadDpi: DpiInfo => read_dpi,
+    ReadSmartShift: SmartShiftStatus => read_smartshift,
+    ReadDisableKeys: DisableKeysState => read_disable_keys,
+    ReadReportRate: ReportRateInfo => read_report_rate,
+    ReadPointerSpeed: PointerSpeed => read_pointer_speed,
+    ReadSidetone: SidetoneLevel => read_sidetone,
+    ReadForceSensing: ForceSensingInfo => read_force_sensing,
+    ReadBacklight: BacklightState => read_backlight,
+    ReadEasySwitchHosts: EasySwitchHosts => read_easy_switch_hosts,
+    ReadFnLock: FnLockState => read_fn_lock,
+    ReadOnboard: OnboardState => read_onboard,
 }
 
 /// One variant per request type, so the state tests can see exactly what was

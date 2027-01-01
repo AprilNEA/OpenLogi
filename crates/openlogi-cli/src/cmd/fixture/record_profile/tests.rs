@@ -2,32 +2,20 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt as _;
 use openlogi_core::app::ForegroundApp;
-use openlogi_core::binding::ActionRingSlot;
-use openlogi_core::config::Lighting;
-use openlogi_core::device::DeviceInventory;
+use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_core::hid::{
-    BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
-    DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    BacklightControls, BacklightMode, BacklightState, BacklightStatus, DpiInfo, EasySwitchHosts,
+    EasySwitchSlot, ForceSensingInfo, HostConnection, HostSlot, PasskeyMethod, ScrollWheelMode,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
     classify_synthetic_profile_identity,
 };
 use openlogi_ipc::client::ProtocolSkew;
-use openlogi_ipc::{
-    ActionRingCommandError, ActionRingInvocation, Agent, AgentStatus, BacklightObservation,
-    ClientKind, ConfigReloadError, FlowIdentity, FlowPairTarget, FlowPairingCommandError,
-    FlowStatus, ForegroundApps, Generation, Identity, InventoryHealth, LockKeyObservation,
-    MonitorEvent, NoticeObservation, Observation, PROTOCOL_VERSION, PairingCommandError,
-    PairingFailure, PairingPhase, PairingUpdate, RingObservation, SavedConfig, SavedConfigVerdict,
-};
+use openlogi_ipc::testing::in_memory_agent;
+use openlogi_ipc::{AgentRequest, AgentResponse, ForegroundApps, PROTOCOL_VERSION, PairingPhase};
 use tarpc::client::RpcError;
-use tarpc::context::Context as TarpcContext;
-use tarpc::server::{BaseChannel, Channel as _};
 
 use super::*;
 
@@ -57,7 +45,6 @@ struct TestAgent {
     settings: Arc<Vec<ProfileDeviceSettings>>,
     calls: Arc<Mutex<Vec<(ReadFamily, DeviceRoute)>>>,
     failure: Option<(ReadFamily, DeviceRoute, WriteError)>,
-    declared: Arc<Mutex<Vec<ClientKind>>>,
     snapshots: Arc<Mutex<usize>>,
 }
 
@@ -68,7 +55,6 @@ impl TestAgent {
             settings: Arc::new(profile.settings),
             calls: Arc::new(Mutex::new(Vec::new())),
             failure: None,
-            declared: Arc::new(Mutex::new(Vec::new())),
             snapshots: Arc::new(Mutex::new(0)),
         }
     }
@@ -110,458 +96,77 @@ impl TestAgent {
     }
 }
 
-#[expect(
-    clippy::unused_async_trait_impl,
-    reason = "the in-process IPC service intentionally returns immediate scripted values"
-)]
-impl Agent for TestAgent {
-    async fn protocol_version(self, _: TarpcContext) -> u32 {
-        PROTOCOL_VERSION
-    }
-
-    async fn status(self, _: TarpcContext) -> AgentStatus {
-        unreachable!("profile capture must use one snapshot")
-    }
-
-    async fn inventory(self, _: TarpcContext) -> Vec<DeviceInventory> {
-        unreachable!("profile capture must use one snapshot")
-    }
-
-    async fn observe_backlight(self, _: TarpcContext, _since: Generation) -> BacklightObservation {
-        unreachable!("profile capture must use one snapshot")
-    }
-
-    async fn reload_config(self, _: TarpcContext) -> Result<(), ConfigReloadError> {
-        unreachable!("profile capture is read-only")
-    }
-
-    async fn set_dpi(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _dpi: Dpi,
-    ) -> Result<(), WriteError> {
-        unreachable!("profile capture must never write DPI")
-    }
-
-    async fn set_lighting(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _lighting: Lighting,
-    ) -> Result<(), WriteError> {
-        unreachable!("profile capture must never write lighting")
-    }
-
-    async fn set_smartshift(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _status: SmartShiftStatus,
-    ) -> Result<(), WriteError> {
-        unreachable!("profile capture must never write SmartShift")
-    }
-
-    async fn set_fn_lock(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _fn_lock: bool,
-    ) -> Result<FnLockState, WriteError> {
-        unreachable!("profile capture must never write Fn-lock")
-    }
-
-    async fn read_onboard(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-    ) -> Result<openlogi_core::hid::OnboardState, WriteError> {
-        unreachable!("profile capture does not read onboard memory")
-    }
-
-    async fn unpair_device(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-    ) -> Result<(), PairingFailure> {
-        unreachable!("profile capture must never unpair a device")
-    }
-    async fn read_report_rate(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<ReportRateInfo, WriteError> {
-        self.read(
-            ReadFamily::ReportRate,
-            &route,
-            |settings| &settings.report_rate,
-            0x8061,
-        )
-    }
-    async fn set_report_rate(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _rate: ReportRate,
-    ) -> Result<ReportRateInfo, WriteError> {
-        unreachable!("profile capture must never write the report rate")
-    }
-    async fn read_pointer_speed(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<PointerSpeed, WriteError> {
-        self.read(
-            ReadFamily::PointerSpeed,
-            &route,
-            |settings| &settings.pointer_speed,
-            0x2205,
-        )
-    }
-    async fn set_pointer_speed(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _speed: PointerSpeed,
-    ) -> Result<PointerSpeed, WriteError> {
-        unreachable!("profile capture must never write the pointer speed")
-    }
-    async fn set_backlight(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _change: BacklightChange,
-    ) -> Result<BacklightState, WriteError> {
-        unreachable!("profile capture must never write the backlight")
-    }
-
-    async fn read_dpi(self, _: TarpcContext, route: DeviceRoute) -> Result<DpiInfo, WriteError> {
-        self.read(ReadFamily::Dpi, &route, |settings| &settings.dpi, 0x2201)
-    }
-
-    async fn read_smartshift(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<SmartShiftStatus, WriteError> {
-        self.read(
-            ReadFamily::Smartshift,
-            &route,
-            |settings| &settings.smartshift,
-            0x2110,
-        )
-    }
-
-    async fn request_accessibility_prompt(self, _: TarpcContext) {
-        unreachable!("profile capture must not prompt")
-    }
-
-    async fn start_pairing(
-        self,
-        _: TarpcContext,
-        _selector: ReceiverSelector,
-    ) -> Result<(), PairingCommandError> {
-        unreachable!("profile capture must not pair")
-    }
-
-    async fn pair_device(
-        self,
-        _: TarpcContext,
-        _address: [u8; 6],
-    ) -> Result<(), PairingCommandError> {
-        unreachable!("profile capture must not pair")
-    }
-
-    async fn cancel_pairing(self, _: TarpcContext) -> Result<(), PairingCommandError> {
-        unreachable!("profile capture must not change pairing")
-    }
-
-    async fn next_pairing(self, _: TarpcContext) -> Option<PairingUpdate> {
-        unreachable!("profile capture must not inspect pairing")
-    }
-
-    async fn snapshot(self, _: TarpcContext) -> AgentSnapshot {
-        *self.snapshots.lock().expect("snapshot lock") += 1;
-        self.snapshot
-    }
-
-    async fn poll_event_monitor(self, _: TarpcContext) -> Vec<MonitorEvent> {
-        unreachable!("profile capture must not poll events")
-    }
-
-    async fn set_light(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _command: LightCommand,
-    ) -> Result<(), WriteError> {
-        unreachable!("profile capture must never write a light")
-    }
-
-    async fn set_light_manual_power(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _enabled: bool,
-    ) -> Result<(), WriteError> {
-        unreachable!("profile capture must never write a light")
-    }
-
-    async fn next_action_ring(self, _: TarpcContext) -> Option<ActionRingInvocation> {
-        unreachable!("profile capture must not inspect the Actions Ring")
-    }
-
-    async fn action_ring_hover(
-        self,
-        _: TarpcContext,
-        _session_id: u64,
-        _slot: ActionRingSlot,
-    ) -> Result<(), ActionRingCommandError> {
-        unreachable!("profile capture must not drive the Actions Ring")
-    }
-
-    async fn action_ring_activate(
-        self,
-        _: TarpcContext,
-        _session_id: u64,
-        _slot: ActionRingSlot,
-    ) -> Result<(), ActionRingCommandError> {
-        unreachable!("profile capture must not drive the Actions Ring")
-    }
-
-    async fn action_ring_cancel(self, _: TarpcContext, _session_id: u64) {
-        unreachable!("profile capture must not drive the Actions Ring")
-    }
-
-    async fn identity(self, _: TarpcContext) -> Identity {
-        unreachable!("profile capture does not need run identity")
-    }
-
-    async fn observe(self, _: TarpcContext, _since: Generation) -> Observation {
-        unreachable!("profile capture must use one snapshot")
-    }
-
-    async fn observe_action_ring(self, _: TarpcContext, _since: Generation) -> RingObservation {
-        unreachable!("profile capture must not inspect the Actions Ring")
-    }
-
-    async fn declare_client(self, _: TarpcContext, kind: ClientKind) {
-        self.declared.lock().expect("declaration lock").push(kind);
-    }
-
-    async fn read_wheel(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<ScrollWheelMode, WriteError> {
-        self.read(
-            ReadFamily::Wheel,
-            &route,
-            |settings| &settings.wheel,
-            0x2121,
-        )
-    }
-
-    async fn read_backlight(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<BacklightState, WriteError> {
-        self.read(
-            ReadFamily::Backlight,
-            &route,
-            |settings| &settings.backlight,
-            0x1982,
-        )
-    }
-
-    async fn read_fn_lock(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<FnLockState, WriteError> {
-        self.read(
-            ReadFamily::FnLock,
-            &route,
-            |settings| &settings.fn_lock,
-            0x40a3,
-        )
-    }
-
-    async fn read_easy_switch_hosts(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<EasySwitchHosts, WriteError> {
-        self.read(
-            ReadFamily::EasySwitch,
-            &route,
-            |settings| &settings.easy_switch,
-            0x1815,
-        )
-    }
-
-    async fn rename_easy_switch_host(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _slot: u8,
-        _name: String,
-    ) -> Result<EasySwitchHosts, WriteError> {
-        unreachable!("profile capture must never rename a host")
-    }
-
-    async fn switch_host(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _host: u8,
-    ) -> Result<(), WriteError> {
-        unreachable!("profile capture must never switch a host")
-    }
-
-    async fn read_flow_identity(
-        self,
-        _: TarpcContext,
-    ) -> Result<FlowIdentity, FlowPairingCommandError> {
-        unreachable!("profile capture does not read the Flow identity")
-    }
-
-    async fn start_flow_pairing(self, _: TarpcContext) -> Result<(), FlowPairingCommandError> {
-        unreachable!("profile capture must never pair a computer")
-    }
-
-    async fn pair_flow_peer(
-        self,
-        _: TarpcContext,
-        _target: FlowPairTarget,
-    ) -> Result<(), FlowPairingCommandError> {
-        unreachable!("profile capture must never pair a computer")
-    }
-
-    async fn confirm_flow_pairing(self, _: TarpcContext) -> Result<(), FlowPairingCommandError> {
-        unreachable!("profile capture must never pair a computer")
-    }
-
-    async fn cancel_flow_pairing(self, _: TarpcContext) -> Result<(), FlowPairingCommandError> {
-        unreachable!("profile capture must never pair a computer")
-    }
-
-    async fn stop_flow_pairing(self, _: TarpcContext) {
-        unreachable!("profile capture must never pair a computer")
-    }
-
-    async fn action_ring_unhover(
-        self,
-        _: TarpcContext,
-        _session_id: u64,
-    ) -> Result<(), ActionRingCommandError> {
-        unreachable!("profile capture must not drive the Actions Ring")
-    }
-
-    async fn reload_saved_config(
-        self,
-        _: TarpcContext,
-        _saved: SavedConfig,
-    ) -> Result<(), ConfigReloadError> {
-        unreachable!("profile capture is read-only")
-    }
-
-    async fn reload_saved_config_with_verdict(
-        self,
-        _: TarpcContext,
-        _saved: SavedConfig,
-    ) -> Result<SavedConfigVerdict, ConfigReloadError> {
-        unreachable!("profile capture is read-only")
-    }
-
-    async fn observe_notices(self, _: TarpcContext, _since: Generation) -> NoticeObservation {
-        unreachable!("profile capture must not inspect the overlay's notices")
-    }
-
-    async fn observe_lock_keys(self, _: TarpcContext, _since: Generation) -> LockKeyObservation {
-        unreachable!("profile capture must not inspect the lock-key indicator")
-    }
-
-    async fn read_force_sensing(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<ForceSensingInfo, WriteError> {
-        self.read(
-            ReadFamily::ForceSensing,
-            &route,
-            |settings| &settings.force_sensing,
-            0x19c0,
-        )
-    }
-
-    async fn set_force_sensing(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _force: u16,
-    ) -> Result<ForceSensingInfo, WriteError> {
-        unreachable!("profile capture must never write the press force")
-    }
-
-    async fn read_sidetone(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<SidetoneLevel, WriteError> {
-        self.read(
-            ReadFamily::Sidetone,
-            &route,
-            |settings| &settings.sidetone,
-            0x8300,
-        )
-    }
-
-    async fn set_sidetone(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _level: SidetoneLevel,
-    ) -> Result<SidetoneLevel, WriteError> {
-        unreachable!("profile capture must never write the sidetone")
-    }
-
-    async fn read_disable_keys(
-        self,
-        _: TarpcContext,
-        route: DeviceRoute,
-    ) -> Result<DisableKeysState, WriteError> {
-        self.read(
-            ReadFamily::DisableKeys,
-            &route,
-            |settings| &settings.disable_keys,
-            0x4521,
-        )
-    }
-
-    async fn set_disable_keys(
-        self,
-        _: TarpcContext,
-        _route: DeviceRoute,
-        _desired: DisableKeysMask,
-    ) -> Result<DisableKeysState, WriteError> {
-        unreachable!("profile capture must never write Disable Keys")
-    }
-}
-
 /// Past the handshake `connect_as` would have run, which is what
 /// `capture_connected` receives.
 fn test_client(agent: TestAgent) -> AgentClient {
-    let (client_transport, server_transport) = tarpc::transport::channel::unbounded();
-    tokio::spawn(
-        BaseChannel::with_defaults(server_transport)
-            .execute(agent.serve())
-            .for_each(|response| async move {
-                tokio::spawn(response);
-            }),
-    );
-    AgentClient::new(tarpc::client::Config::default(), client_transport).spawn()
+    in_memory_agent(
+        move |request| {
+            let response = match request {
+                AgentRequest::Snapshot {} => {
+                    *agent.snapshots.lock().expect("snapshot lock") += 1;
+                    AgentResponse::Snapshot(agent.snapshot.clone())
+                }
+                AgentRequest::ReadDpi { route } => {
+                    AgentResponse::ReadDpi(agent.read(ReadFamily::Dpi, &route, |s| &s.dpi, 0x2201))
+                }
+                AgentRequest::ReadSmartshift { route } => AgentResponse::ReadSmartshift(
+                    agent.read(ReadFamily::Smartshift, &route, |s| &s.smartshift, 0x2110),
+                ),
+                AgentRequest::ReadWheel { route } => AgentResponse::ReadWheel(agent.read(
+                    ReadFamily::Wheel,
+                    &route,
+                    |s| &s.wheel,
+                    0x2121,
+                )),
+                AgentRequest::ReadBacklight { route } => AgentResponse::ReadBacklight(agent.read(
+                    ReadFamily::Backlight,
+                    &route,
+                    |s| &s.backlight,
+                    0x1982,
+                )),
+                AgentRequest::ReadFnLock { route } => AgentResponse::ReadFnLock(agent.read(
+                    ReadFamily::FnLock,
+                    &route,
+                    |s| &s.fn_lock,
+                    0x40a3,
+                )),
+                AgentRequest::ReadReportRate { route } => AgentResponse::ReadReportRate(
+                    agent.read(ReadFamily::ReportRate, &route, |s| &s.report_rate, 0x8061),
+                ),
+                AgentRequest::ReadEasySwitchHosts { route } => AgentResponse::ReadEasySwitchHosts(
+                    agent.read(ReadFamily::EasySwitch, &route, |s| &s.easy_switch, 0x1815),
+                ),
+                AgentRequest::ReadPointerSpeed { route } => {
+                    AgentResponse::ReadPointerSpeed(agent.read(
+                        ReadFamily::PointerSpeed,
+                        &route,
+                        |s| &s.pointer_speed,
+                        0x2205,
+                    ))
+                }
+                AgentRequest::ReadForceSensing { route } => {
+                    AgentResponse::ReadForceSensing(agent.read(
+                        ReadFamily::ForceSensing,
+                        &route,
+                        |s| &s.force_sensing,
+                        0x19c0,
+                    ))
+                }
+                AgentRequest::ReadDisableKeys { route } => AgentResponse::ReadDisableKeys(
+                    agent.read(ReadFamily::DisableKeys, &route, |s| &s.disable_keys, 0x4521),
+                ),
+                AgentRequest::ReadSidetone { route } => AgentResponse::ReadSidetone(agent.read(
+                    ReadFamily::Sidetone,
+                    &route,
+                    |s| &s.sidetone,
+                    0x8300,
+                )),
+                other => panic!("profile capture must only snapshot and read settings: {other:?}"),
+            };
+            Box::pin(async move { Ok(response) })
+        },
+        std::future::pending(),
+    )
 }
 
 fn fixture_agent() -> TestAgent {
@@ -577,7 +182,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
     profile
         .settings
         .retain(|settings| !matches!(settings.route, DeviceRoute::Bolt { slot: 2, .. }));
-    profile.inventories[0].receiver.unique_id = Some(RAW_RECEIVER_UID.to_string());
+    profile.inventories[0].receiver.unique_id = Some(RAW_RECEIVER_UID.into());
     for device in &mut profile.inventories[0].paired {
         if let Some(model) = &mut device.model_info {
             model.serial_number = Some(format!("{RAW_DEVICE_SERIAL}-{}", device.slot));
@@ -585,7 +190,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
     }
     for settings in &mut profile.settings {
         if let DeviceRoute::Bolt { receiver_uid, .. } = &mut settings.route {
-            *receiver_uid = RAW_RECEIVER_UID.to_string();
+            *receiver_uid = RAW_RECEIVER_UID.into();
         }
     }
     let mouse = profile
@@ -597,7 +202,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         enabled: true,
         mode: BacklightMode::Automatic,
         status: BacklightStatus::AlsAutomatic,
-        current_level: 3,
+        current_level: 3.into(),
         nb_levels: 8,
         power_save: false,
         duration: None,
@@ -607,19 +212,11 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
     profile.standalone[0].serial_number = Some("RAW-LIGHT-SERIAL".to_string());
     edit(&mut profile);
 
+    let mut snapshot = openlogi_ipc::testing::snapshot();
+    snapshot.status.agent_version = "/private/Agent.app".to_string();
+    snapshot.status.input_monitoring_granted = false;
+    snapshot.status.hid_open_failures = true;
     let snapshot = AgentSnapshot {
-        status: AgentStatus {
-            accessibility_granted: false,
-            hook_installed: false,
-            launch_at_login: false,
-            inventory: InventoryHealth::Ready,
-            protocol_version: PROTOCOL_VERSION,
-            agent_version: "/private/Agent.app".to_string(),
-            input_monitoring_granted: false,
-            hid_open_failures: true,
-            secure_input: openlogi_ipc::SecureInput::Off,
-            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
-        },
         inventory: profile.inventories.clone(),
         standalone: profile.standalone.clone(),
         camera_active: true,
@@ -628,14 +225,12 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
         ))),
         foreground: ForegroundApps {
             current: Some(ForegroundApp {
-                id: RUNTIME_APP_ID.to_string(),
+                id: RUNTIME_APP_ID.into(),
                 display_name: "Secret App".to_string(),
             }),
             recent: Vec::new(),
         },
-        lights: Vec::new(),
-        flow: FlowStatus::default(),
-        config_revision: openlogi_core::config::ConfigRevision::default(),
+        ..snapshot
     };
     TestAgent::from_profile(profile, snapshot)
 }
@@ -651,9 +246,6 @@ fn args(output: PathBuf, device: Option<&str>) -> RecordProfileArgs {
 }
 
 fn assert_receiver_capture_observations(inspection: &TestAgent) {
-    // Declaring is the handshake's job in `openlogi_ipc::client`, tested there.
-    let declared = inspection.declared.lock().expect("declaration lock");
-    assert!(declared.is_empty(), "capture must not grow its own declare");
     assert_eq!(*inspection.snapshots.lock().expect("snapshot lock"), 1);
     let calls = inspection.calls.lock().expect("calls lock").clone();
     assert_eq!(
@@ -729,13 +321,13 @@ async fn receiver_capture_uses_agent_reads_and_writes_validated_profile_only() {
     assert!(profile.standalone.is_empty());
     assert_eq!(profile.settings.len(), 2);
     assert_eq!(
-        profile.inventories[0].receiver.unique_id.as_deref(),
-        Some("OL-BOLT-UID-0001")
+        profile.inventories[0].receiver.unique_id,
+        Some("OL-BOLT-UID-0001".into())
     );
     assert!(profile.settings.iter().all(|settings| {
         matches!(
             &settings.route,
-            DeviceRoute::Bolt { receiver_uid, .. } if receiver_uid == "OL-BOLT-UID-0001"
+            DeviceRoute::Bolt { receiver_uid, .. } if receiver_uid.as_str() == "OL-BOLT-UID-0001"
         )
     }));
     classify_synthetic_profile_identity(
@@ -743,15 +335,18 @@ async fn receiver_capture_uses_agent_reads_and_writes_validated_profile_only() {
         profile.inventories[0]
             .receiver
             .unique_id
-            .as_deref()
+            .as_ref()
+            .map(ReceiverUid::as_str)
             .expect("captured receiver identity"),
     )
     .expect("captured receiver follows the shared fixture policy");
     for device in &profile.inventories[0].paired {
         let model = device.model_info.as_ref().expect("captured model info");
-        let unit_ordinal =
-            classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, &model.unit_id)
-                .expect("captured unit ID follows the shared fixture policy");
+        let unit_ordinal = classify_synthetic_identity_bytes(
+            SyntheticIdentityKind::DeviceUnitId,
+            model.unit_id.as_bytes(),
+        )
+        .expect("captured unit ID follows the shared fixture policy");
         let serial_ordinal = classify_synthetic_profile_identity(
             SyntheticIdentityKind::DeviceSerialNumber,
             model
@@ -796,7 +391,7 @@ async fn standalone_capture_retains_only_the_selected_semantic_device() {
     .expect("captured raw-HID identity follows the shared fixture policy");
     let unit_ordinal = classify_synthetic_identity_bytes(
         SyntheticIdentityKind::DeviceUnitId,
-        &profile.standalone[0].unit_id,
+        profile.standalone[0].unit_id.as_bytes(),
     )
     .expect("captured standalone unit ID follows the shared fixture policy");
     let serial_ordinal = classify_synthetic_profile_identity(
@@ -876,7 +471,7 @@ async fn online_transient_read_aborts_without_output_or_error_detail_leak() {
     let output = directory.path().join("profile.json");
     let agent = fixture_agent();
     let route = DeviceRoute::Bolt {
-        receiver_uid: RAW_RECEIVER_UID.to_string(),
+        receiver_uid: RAW_RECEIVER_UID.into(),
         slot: 1,
     };
     let agent = agent.fail(
@@ -1033,17 +628,36 @@ fn target_selection_is_exact_unambiguous_and_privacy_safe() {
 }
 
 #[test]
-fn profile_metadata_must_be_nonempty_before_agent_access() {
-    let output = PathBuf::from("unused.json");
-    for (id, name) in [("", "name"), ("   ", "name"), ("id", ""), ("id", "\t")] {
-        validate_metadata(&RecordProfileArgs {
-            id: id.to_string(),
-            name: name.to_string(),
-            output: output.clone(),
-            device: None,
-            force: false,
-        })
-        .expect_err("blank synthetic metadata must fail");
+fn fixture_metadata_must_be_nonblank_before_io() {
+    use clap::Parser as _;
+
+    for (command, fields) in [
+        (vec!["fixture", "record", "profile"], ["--id", "--name"]),
+        (
+            vec!["fixture", "record", "case", "--operation", "dpi-info"],
+            ["--name", "--channel"],
+        ),
+        (vec!["fixture", "contribute"], ["--id", "--name"]),
+    ] {
+        for field in fields {
+            for blank in ["", "   ", "\t"] {
+                let mut args = vec!["openlogi"];
+                args.extend_from_slice(&command);
+                args.extend_from_slice(&[
+                    "--output",
+                    "unused",
+                    fields[0],
+                    "synthetic",
+                    fields[1],
+                    "target",
+                ]);
+                let value = args.iter().position(|arg| *arg == field).unwrap() + 1;
+                args[value] = blank;
+                let error = crate::Cli::try_parse_from(args)
+                    .expect_err("blank metadata must fail before I/O");
+                assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+            }
+        }
     }
 }
 
@@ -1052,7 +666,7 @@ async fn capture_replaces_every_easy_switch_computer_name() {
     let directory = tempfile::tempdir().expect("tempdir");
     let output = directory.path().join("profile.json");
     let host = |index, name: Option<&str>, name_max_len| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -1076,7 +690,7 @@ async fn capture_replaces_every_easy_switch_computer_name() {
             .find(|settings| matches!(settings.route, DeviceRoute::Bolt { slot: 1, .. }))
             .expect("mouse settings");
         settings.easy_switch = ProfileSetting::Supported(EasySwitchHosts {
-            current: Some(0),
+            current: HostSlot::new(0),
             slots: vec![
                 host(0, Some("Alice's MacBook Pro"), 24),
                 // Too short for "Computer 2": the synthetic name is cut.
@@ -1189,7 +803,7 @@ async fn receiver_capture_drops_a_sibling_device_with_no_identity() {
             .find(|device| device.slot == 3)
             .expect("synthetic RGB keyboard");
         let model = keyboard.model_info.as_mut().expect("keyboard model info");
-        model.unit_id = [0; 4];
+        model.unit_id = UnitId::UNKNOWN;
         model.serial_number = None;
     });
 

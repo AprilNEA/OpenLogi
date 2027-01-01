@@ -5,12 +5,14 @@ use super::*;
 use crate::hardware::desired_rgb_paint as paint_of;
 use openlogi_core::color::Rgb;
 use openlogi_core::config::Lighting;
+use openlogi_core::device::UnitId;
+use openlogi_core::hid::Percent;
 
 fn lighting(red: u8) -> Lighting {
     Lighting {
         enabled: true,
         color: Rgb::new(red, 0x20, 0x30),
-        brightness: 100,
+        brightness: Percent::MAX,
     }
 }
 
@@ -18,20 +20,20 @@ fn lighting(red: u8) -> Lighting {
 struct Keyboard {
     orchestrator: Orchestrator,
     route: DeviceRoute,
-    identity_key: String,
+    identity_key: ConfigKey,
 }
 
 /// An orchestrator that knows a keyboard, with its settings under the legacy
 /// key. Each test uses a receiver of its own: the paint of a route is global.
 fn keyboard_with_legacy_settings(uid: &str, serial: &str) -> Keyboard {
-    let mut inventory = bolt_inventory([0x6b, 0xe9, 0xd3, 0x00]);
-    inventory.receiver.unique_id = Some(uid.to_string());
+    let mut inventory = bolt_inventory(UnitId::new([0x6b, 0xe9, 0xd3, 0x00]));
+    inventory.receiver.unique_id = Some(uid.into());
     inventory.paired[0]
         .model_info
         .as_mut()
         .expect("the device reports its identity")
         .serial_number = Some(serial.to_string());
-    let legacy_key = format!("receiver:{uid}:slot:1");
+    let legacy_key = ConfigKey::legacy_model(format!("receiver:{uid}:slot:1"));
     let mut config = Config::default();
     config
         .devices
@@ -39,7 +41,14 @@ fn keyboard_with_legacy_settings(uid: &str, serial: &str) -> Keyboard {
         .or_default()
         .lighting = Some(lighting(0x10));
     let mut orchestrator = orchestrator(config);
-    orchestrator.refresh_inventory(&[inventory], &[], false);
+    orchestrator.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
     assert_eq!(
         orchestrator.devices[0].config_key, legacy_key,
         "the inventory stored the legacy key"
@@ -48,7 +57,7 @@ fn keyboard_with_legacy_settings(uid: &str, serial: &str) -> Keyboard {
     Keyboard {
         orchestrator,
         route,
-        identity_key: format!("serial:{}", serial.to_ascii_lowercase()),
+        identity_key: ConfigKey::legacy_model(format!("serial:{}", serial.to_ascii_lowercase())),
     }
 }
 

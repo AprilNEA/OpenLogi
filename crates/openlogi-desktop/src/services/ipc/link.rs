@@ -315,7 +315,7 @@ mod tests {
 
     use super::super::request::{LinkLost, SetFnLock, SetLight};
     use super::*;
-    use crate::state::DeviceKey;
+    use crate::state::{ConfigKey, WriteId};
 
     fn newer_agent() -> ConnectError {
         ConnectError::Skew(ProtocolSkew::AgentNewer { agent: u32::MAX })
@@ -448,7 +448,8 @@ mod tests {
     ) -> PendingDelivery {
         PendingDelivery::for_test(transport, move |tx| {
             let _ = tx.send(GuiUpdate::FnLockWritten {
-                key: DeviceKey::from("keyboard"),
+                key: ConfigKey::legacy_model("keyboard"),
+                write: crate::state::WriteId::next(),
                 result,
             });
         })
@@ -460,7 +461,8 @@ mod tests {
     ) -> PendingDelivery {
         PendingDelivery::for_test(transport, move |tx| {
             let _ = tx.send(GuiUpdate::PointerSpeedWritten {
-                key: DeviceKey::from("mouse"),
+                key: ConfigKey::legacy_model("mouse"),
+                write: crate::state::WriteId::next(),
                 result,
             });
         })
@@ -499,11 +501,12 @@ mod tests {
             .spawn_command(
                 SetFnLock {
                     route: DeviceRoute::Bolt {
-                        receiver_uid: "rx".to_owned(),
+                        receiver_uid: "rx".into(),
                         slot: 1,
                     },
                     fn_lock: true,
-                    key: DeviceKey::from("keyboard"),
+                    key: ConfigKey::legacy_model("keyboard"),
+                    write: crate::state::WriteId::next(),
                 }
                 .into(),
                 &update_tx,
@@ -559,6 +562,7 @@ mod tests {
     async fn losing_connection_settles_queued_success_as_unavailable() {
         bounded("losing_connection_settles_queued_success_as_unavailable", async {
             let (update_tx, mut updates) = mpsc::unbounded_channel();
+            let id = WriteId::next();
             let completed = Arc::new(tokio::sync::Notify::new());
             let server_done = Arc::clone(&completed);
             let client = in_memory_agent(
@@ -587,9 +591,9 @@ mod tests {
                             vendor_id: 0x046d,
                             product_id: 0xc900,
                         },
-                        command: LightCommand::BrightnessPercent(80),
-                        key: DeviceKey::from("litra"),
-                        request_id: 7,
+                        command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(80)),
+                        key: ConfigKey::legacy_model("litra"),
+                        request_id: id,
                     }
                     .into(),
                     &update_tx,
@@ -609,17 +613,17 @@ mod tests {
             )
             .await;
             assert!(
-                matches!(
-                    updates.try_recv(),
-                    Ok(GuiUpdate::LightCommandResult {
-                        key,
-                        request_id: 7,
-                        command: LightCommand::BrightnessPercent(80),
-                        result: Err(WriteError::AgentUnavailable),
-                    }) if key == DeviceKey::from("litra")
-                ),
-                "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
-            );
+                            matches!(
+                                updates.try_recv(),
+                                Ok(GuiUpdate::LightCommandResult {
+                                    key,
+                                    request_id,
+                                    command: LightCommand::BrightnessPercent(percent),
+                                    result: Err(WriteError::AgentUnavailable),
+                                }) if key == ConfigKey::legacy_model("litra") && request_id == id && percent.into_inner() == 80
+                            ),
+                            "already-finished job drained during lose must settle as unavailable without publishing stale Ok"
+                        );
             assert!(updates.try_recv().is_err());
         })
         .await;
@@ -628,6 +632,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn losing_connection_settles_never_started_light_write_as_unavailable() {
         let (update_tx, mut updates) = mpsc::unbounded_channel();
+        let first = WriteId::next();
+        let second = WriteId::next();
         let completed = Arc::new(tokio::sync::Notify::new());
         let first_client =
             in_memory_agent(|_| Box::pin(std::future::pending()), std::future::pending());
@@ -644,9 +650,11 @@ mod tests {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
                     },
-                    command: LightCommand::BrightnessPercent(55),
-                    key: DeviceKey::from("litra"),
-                    request_id: 8,
+                    command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(
+                        55,
+                    )),
+                    key: ConfigKey::legacy_model("litra"),
+                    request_id: first,
                 }
                 .into(),
                 &update_tx,
@@ -666,10 +674,10 @@ mod tests {
                 updates.try_recv(),
                 Ok(GuiUpdate::LightCommandResult {
                     key,
-                    request_id: 8,
-                    command: LightCommand::BrightnessPercent(55),
+                    request_id,
+                    command: LightCommand::BrightnessPercent(percent),
                     result: Err(WriteError::AgentUnavailable),
-                }) if key == DeviceKey::from("litra")
+                }) if key == ConfigKey::legacy_model("litra") && request_id == first && percent.into_inner() == 55
             ),
             "unpolled SetLight must settle as unavailable on disconnect"
         );
@@ -686,9 +694,11 @@ mod tests {
                         vendor_id: 0x046d,
                         product_id: 0xc900,
                     },
-                    command: LightCommand::BrightnessPercent(40),
-                    key: DeviceKey::from("litra"),
-                    request_id: 9,
+                    command: LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(
+                        40,
+                    )),
+                    key: ConfigKey::legacy_model("litra"),
+                    request_id: second,
                 }
                 .into(),
                 &update_tx,
@@ -711,10 +721,10 @@ mod tests {
                 updates.try_recv(),
                 Ok(GuiUpdate::LightCommandResult {
                     key,
-                    request_id: 9,
-                    command: LightCommand::BrightnessPercent(40),
+                    request_id,
+                    command: LightCommand::BrightnessPercent(percent),
                     result: Err(WriteError::AgentUnavailable),
-                }) if key == DeviceKey::from("litra")
+                }) if key == ConfigKey::legacy_model("litra") && request_id == second && percent.into_inner() == 40
             ),
             "stalled SetLight must settle as unavailable on disconnect"
         );

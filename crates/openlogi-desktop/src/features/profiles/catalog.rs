@@ -11,6 +11,7 @@ use gpui::{
     Window,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
+use openlogi_core::app::AppId;
 
 use super::{CatalogPresentation, ProfileChoice};
 
@@ -177,7 +178,7 @@ impl AppCatalogPicker {
     pub(super) fn available_profiles(
         &self,
         observed: &HashSet<String>,
-        unavailable: impl Fn(&str) -> bool,
+        unavailable: impl Fn(&AppId) -> bool,
     ) -> CatalogPresentation {
         let applications = match &self.load {
             CatalogLoad::Loading => return CatalogPresentation::Loading,
@@ -188,11 +189,18 @@ impl AppCatalogPicker {
         let mut profiles = applications
             .iter()
             .filter_map(|application| {
-                let app = identity_for_application(application, observed, self.preferred_identity)?;
+                let app = AppId::from(identity_for_application(
+                    application,
+                    observed,
+                    self.preferred_identity,
+                )?);
                 if unavailable(&app) || !seen.insert(app.clone()) {
                     return None;
                 }
-                Some(ProfileChoice::application(app, application.name.clone()))
+                Some(ProfileChoice::application(
+                    app.into_inner().into(),
+                    application.name.clone(),
+                ))
             })
             .collect::<Vec<_>>();
         profiles.sort_by(|left, right| {

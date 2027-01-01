@@ -25,6 +25,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeerName};
+use openlogi_core::hid::HostSlot;
 use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 
 use crate::state::{
@@ -33,6 +34,17 @@ use crate::state::{
 use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
+
+const EDGES: [FlowEdge; 4] = [
+    FlowEdge::Left,
+    FlowEdge::Right,
+    FlowEdge::Top,
+    FlowEdge::Bottom,
+];
+
+fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
+    div().text_caption().text_color(pal.text_muted).child(text)
+}
 
 /// Open the Flow window, or focus it when it is already open.
 pub fn open(cx: &mut App) {
@@ -56,6 +68,8 @@ struct FlowModel {
     readiness: FlowReadiness,
     devices: Vec<FlowDeviceRow>,
     peers: Vec<PeerModel>,
+    /// See [`FlowView::syncs_clipboard`].
+    syncs_clipboard: bool,
 }
 
 struct PeerModel {
@@ -68,7 +82,7 @@ struct PeerModel {
 }
 
 impl FlowModel {
-    fn read(state: &AppState) -> Self {
+    fn read(state: &AppState, syncs_clipboard: bool) -> Self {
         let config = state.flow_config().clone();
         let readiness = state.flow_readiness();
         let peers = config
@@ -92,6 +106,7 @@ impl FlowModel {
             config,
             readiness,
             peers,
+            syncs_clipboard,
         }
     }
 
@@ -104,6 +119,8 @@ impl FlowModel {
 pub struct FlowView {
     focus_handle: FocusHandle,
     selected: FlowHost,
+    /// Whether the agent can sync the clipboard on this operating system.
+    syncs_clipboard: bool,
     pairing: Option<Entity<pairing::PairingForm>>,
     appearance_obs: Option<Subscription>,
     #[expect(dead_code, reason = "held to repaint on Flow and agent changes")]
@@ -140,6 +157,7 @@ impl FlowView {
         Self {
             focus_handle,
             selected: FlowHost::This,
+            syncs_clipboard: openlogi_clipboard::available(),
             pairing: None,
             appearance_obs: None,
             state_obs,
@@ -165,7 +183,8 @@ impl Render for FlowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::apply_ui_scale(window, cx);
         let pal = theme::palette(cx);
-        let model = AppState::try_read(cx).map(FlowModel::read);
+        let model =
+            AppState::try_read(cx).map(|state| FlowModel::read(state, self.syncs_clipboard));
         // A forgotten peer cannot stay selected.
         if let (FlowHost::Peer(name), Some(model)) = (&self.selected, &model)
             && model.peer(name).is_none()
@@ -486,10 +505,11 @@ fn channel_segment(
         let chosen = current == Some(slot);
         let key = device.key.clone();
         let host = host.clone();
-        let selector = id(&(index + 1).to_string());
+        let channel = HostSlot::from(slot).display_number();
+        let selector = id(&channel.to_string());
         Some(
             Button::new(selector.clone())
-                .label(SharedString::from((index + 1).to_string()))
+                .label(SharedString::from(channel.to_string()))
                 .selected(chosen)
                 .selected_segment(chosen, cx)
                 .disabled(!chosen && (!device.switchable || device.slot_taken(&host, slot)))

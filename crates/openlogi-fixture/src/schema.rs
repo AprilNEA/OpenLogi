@@ -1,11 +1,14 @@
 use std::collections::HashSet;
 
-use openlogi_core::device::{Capabilities, DeviceInventory, LightCapabilities, StandaloneDevice};
+use openlogi_core::device::{
+    Capabilities, DeviceInventory, LightCapabilities, ReceiverUid, StandaloneDevice, UnitId,
+};
 use openlogi_core::hid::{
     BacklightState, BacklightStatus, DIRECT_DEVICE_INDEX, DeviceRoute, DisableKeysState, DpiInfo,
     EasySwitchHosts, FnLockState, ForceSensingInfo, PointerSpeed, ReportRateInfo, ScrollWheelMode,
     SidetoneLevel, SmartShiftStatus,
 };
+use openlogi_device_registry::UsbId;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
@@ -218,10 +221,10 @@ struct ProfileRouteFacts {
 
 #[derive(Default)]
 struct ProfileValidation {
-    receiver_identities: HashSet<String>,
-    direct_identities: HashSet<(u16, u16)>,
+    receiver_identities: HashSet<ReceiverUid>,
+    direct_identities: HashSet<UsbId>,
     standalone_identities: HashSet<String>,
-    unit_ids: HashSet<[u8; 4]>,
+    unit_ids: HashSet<UnitId>,
     routes: Vec<ProfileRouteFacts>,
 }
 
@@ -307,12 +310,13 @@ impl ProfileValidation {
         &mut self,
         inventory: &DeviceInventory,
     ) -> Result<(), FixtureError> {
-        if let Some(receiver_uid) = inventory.receiver.unique_id.as_deref() {
-            validate_name("device profile", "receiver unique_id", receiver_uid)?;
-            if !self
-                .receiver_identities
-                .insert(receiver_uid.to_ascii_lowercase())
-            {
+        if let Some(receiver_uid) = inventory.receiver.unique_id.as_ref() {
+            validate_name(
+                "device profile",
+                "receiver unique_id",
+                receiver_uid.as_str(),
+            )?;
+            if !self.receiver_identities.insert(receiver_uid.case_folded()) {
                 return Err(FixtureError::invalid(
                     "device profile",
                     format!("receiver identity {receiver_uid} is repeated"),
@@ -343,13 +347,13 @@ impl ProfileValidation {
                 ),
             ));
         }
-        let identity = (inventory.receiver.vendor_id, inventory.receiver.product_id);
+        let identity = inventory.receiver.usb_id();
         if !self.direct_identities.insert(identity) {
             return Err(FixtureError::invalid(
                 "device profile",
                 format!(
                     "direct identity {:04x}:{:04x} is repeated",
-                    identity.0, identity.1
+                    identity.vendor, identity.product
                 ),
             ));
         }
@@ -436,14 +440,14 @@ fn validate_setting_routes(
 }
 
 fn validate_unit_id(
-    unit_ids: &mut HashSet<[u8; 4]>,
-    unit_id: [u8; 4],
+    unit_ids: &mut HashSet<UnitId>,
+    unit_id: UnitId,
     owner: &str,
 ) -> Result<(), FixtureError> {
-    if unit_id != [0; 4] && !unit_ids.insert(unit_id) {
+    if unit_id.is_known() && !unit_ids.insert(unit_id) {
         Err(FixtureError::invalid(
             "device profile",
-            format!("{owner} repeats unit identity {unit_id:02x?}"),
+            format!("{owner} repeats unit identity {unit_id}"),
         ))
     } else {
         Ok(())
@@ -502,25 +506,10 @@ fn validate_setting_values(settings: &ProfileDeviceSettings) -> Result<(), Fixtu
 
 fn validate_dpi(route: &DeviceRoute, dpi: &DpiInfo) -> Result<(), FixtureError> {
     let values = dpi.capabilities.values();
-    if values.is_empty() {
-        return Err(FixtureError::invalid(
-            "device profile",
-            format!("route {route} has an empty DPI capability list"),
-        ));
-    }
     if values.iter().any(|dpi| dpi.into_inner() == 0) {
         return Err(FixtureError::invalid(
             "device profile",
             format!("route {route} has a zero DPI capability"),
-        ));
-    }
-    if values
-        .array_windows::<2>()
-        .any(|[left, right]| left >= right)
-    {
-        return Err(FixtureError::invalid(
-            "device profile",
-            format!("route {route} DPI capabilities must be sorted and unique"),
         ));
     }
     if !dpi.capabilities.contains(dpi.current) {
@@ -581,7 +570,7 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
         .slots
         .iter()
         .zip(0u8..)
-        .all(|(slot, index)| slot.index == index)
+        .all(|(slot, index)| slot.index.get() == index)
     {
         return invalid("slots must be numbered 0, 1, 2, … in order".to_owned());
     }
@@ -595,17 +584,16 @@ fn validate_easy_switch(route: &DeviceRoute, hosts: &EasySwitchHosts) -> Result<
         if !slot.paired && (slot.name.is_some() || slot.os.is_some()) {
             return invalid(format!(
                 "slot {} has a name or OS but no computer",
-                slot.index
+                slot.index.get()
             ));
         }
         if let Some(name) = &slot.name
-            && (name.is_empty()
-                || name.contains('\0')
-                || name.len() > usize::from(slot.name_max_len))
+            && slot.validate_name(name).is_err()
         {
             return invalid(format!(
                 "slot {} name does not fit its {} bytes",
-                slot.index, slot.name_max_len
+                slot.index.get(),
+                slot.name_max_len
             ));
         }
     }
@@ -619,7 +607,7 @@ fn validate_backlight(route: &DeviceRoute, backlight: BacklightState) -> Result<
             format!("route {route} backlight has no levels"),
         ));
     }
-    if backlight.current_level >= backlight.nb_levels {
+    if backlight.current_level.into_inner() >= backlight.nb_levels {
         return Err(FixtureError::invalid(
             "device profile",
             format!(
@@ -928,7 +916,7 @@ impl HidCassette {
     }
 }
 
-fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError> {
+pub(super) fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError> {
     if actual == FIXTURE_SCHEMA_VERSION {
         Ok(())
     } else {
@@ -940,7 +928,11 @@ fn validate_version(asset: &'static str, actual: u32) -> Result<(), FixtureError
     }
 }
 
-fn validate_name(asset: &'static str, field: &str, value: &str) -> Result<(), FixtureError> {
+pub(super) fn validate_name(
+    asset: &'static str,
+    field: &str,
+    value: &str,
+) -> Result<(), FixtureError> {
     if value.trim().is_empty() {
         Err(FixtureError::invalid(
             asset,
@@ -1142,7 +1134,7 @@ mod tests {
             enabled: true,
             mode: BacklightMode::Automatic,
             status: BacklightStatus::AlsAutomatic,
-            current_level: 3,
+            current_level: 3.into(),
             nb_levels: 8,
             power_save: false,
             duration: None,

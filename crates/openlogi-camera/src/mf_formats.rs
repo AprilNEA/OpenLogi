@@ -7,17 +7,15 @@
 //! converts to RGB32 (the others would fail to open), so a mode offered here
 //! is one the preview can stream.
 
-use crate::{StreamMode, StreamModes};
+use crate::{StreamMode, StreamModes, VideoSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NativeFormat {
     /// For the reader's `GetNativeMediaType`, which is how the chosen type is found
     /// again to select it.
     pub index: u32,
-    /// Frame width in pixels.
-    pub width: u32,
-    /// Frame height in pixels.
-    pub height: u32,
+    /// Frame dimensions in pixels.
+    pub size: VideoSize,
     /// `0` when the type names no rate, which makes it no mode.
     pub fps: u32,
 }
@@ -25,8 +23,7 @@ pub(crate) struct NativeFormat {
 impl NativeFormat {
     const fn mode(self) -> StreamMode {
         StreamMode {
-            width: self.width,
-            height: self.height,
+            size: self.size,
             fps: self.fps,
         }
     }
@@ -51,7 +48,10 @@ mod tests {
     use super::*;
 
     const fn mode(width: u32, height: u32, fps: u32) -> StreamMode {
-        StreamMode { width, height, fps }
+        StreamMode {
+            size: VideoSize::new(width, height),
+            fps,
+        }
     }
 
     /// Each type as `(width, height, fps)`.
@@ -61,8 +61,7 @@ mod tests {
             .zip(0..)
             .map(|(&(width, height, fps), index)| NativeFormat {
                 index,
-                width,
-                height,
+                size: VideoSize::new(width, height),
                 fps,
             })
             .collect()

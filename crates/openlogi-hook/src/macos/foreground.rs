@@ -3,7 +3,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -13,6 +13,7 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+use openlogi_core::app::ProcessId;
 use tracing::error;
 
 use crate::ForegroundApp;
@@ -27,11 +28,13 @@ pub struct ForegroundApplicationObserver {
 }
 
 const SAFARI_BUNDLE_ID: &str = "com.apple.Safari";
-const NO_SAFARI_PROCESS: i32 = 0;
-static FRONTMOST_SAFARI_PID: AtomicI32 = AtomicI32::new(NO_SAFARI_PROCESS);
+const NO_SAFARI_PROCESS: u32 = 0;
+static FRONTMOST_SAFARI_PID: AtomicU32 = AtomicU32::new(NO_SAFARI_PROCESS);
 
-fn safari_process_id(bundle_id: &str, pid: i32) -> Option<i32> {
-    (bundle_id == SAFARI_BUNDLE_ID && pid > 0).then_some(pid)
+fn safari_process_id(bundle_id: &str, pid: i32) -> Option<ProcessId> {
+    (bundle_id == SAFARI_BUNDLE_ID)
+        .then(|| ProcessId::try_from(pid).ok())
+        .flatten()
 }
 
 pub(super) fn observe_frontmost_application(
@@ -42,14 +45,13 @@ pub(super) fn observe_frontmost_application(
     let safari_pid = app
         .zip(foreground.as_ref())
         .and_then(|(app, foreground)| safari_process_id(&foreground.id, app.processIdentifier()))
-        .unwrap_or(NO_SAFARI_PROCESS);
+        .map_or(NO_SAFARI_PROCESS, ProcessId::get);
     FRONTMOST_SAFARI_PID.store(safari_pid, Ordering::Release);
     foreground
 }
 
-pub(crate) fn frontmost_safari_pid() -> Option<i32> {
-    let pid = FRONTMOST_SAFARI_PID.load(Ordering::Acquire);
-    (pid > 0).then_some(pid)
+pub(crate) fn frontmost_safari_pid() -> Option<ProcessId> {
+    ProcessId::new(FRONTMOST_SAFARI_PID.load(Ordering::Acquire))
 }
 
 impl Drop for ForegroundApplicationObserver {
@@ -63,7 +65,7 @@ impl Drop for ForegroundApplicationObserver {
 }
 
 pub(crate) fn watch_frontmost_application_activations(
-    on_activation: impl Fn(Option<ForegroundApp>) + Send + Sync + 'static,
+    on_activation: impl Fn() + Send + Sync + 'static,
 ) -> ForegroundApplicationObserver {
     objc2::rc::autoreleasepool(|_| {
         let workspace = NSWorkspace::sharedWorkspace();
@@ -72,7 +74,7 @@ pub(crate) fn watch_frontmost_application_activations(
             RcBlock::new(move |notification: NonNull<NSNotification>| {
                 // A panic must not unwind across the Objective-C block boundary.
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    let activation = objc2::rc::autoreleasepool(|pool| {
+                    objc2::rc::autoreleasepool(|pool| {
                         // SAFETY: NotificationCenter passes a live, non-null
                         // NSNotification to the block for the duration of this call.
                         let notification = unsafe { notification.as_ref() };
@@ -83,9 +85,9 @@ pub(crate) fn watch_frontmost_application_activations(
                                 .downcast::<NSRunningApplication>()
                                 .ok()
                         });
-                        observe_frontmost_application(app.as_deref(), pool)
+                        observe_frontmost_application(app.as_deref(), pool);
                     });
-                    on_activation(activation);
+                    on_activation();
                     crate::pointer::note_activity();
                 }));
                 if result.is_err() {
@@ -127,7 +129,19 @@ pub(super) fn foreground_app_from_running_application(
         )
     };
     let display_name = name.unwrap_or_else(|| id.clone());
-    Some(ForegroundApp { id, display_name })
+    Some(ForegroundApp {
+        id: id.into(),
+        display_name,
+    })
+}
+
+/// Resolves an owner without changing the foreground Safari snapshot.
+pub(super) fn application_for_process(process_id: ProcessId) -> Option<ForegroundApp> {
+    objc2::rc::autoreleasepool(|pool| {
+        let process_id = i32::try_from(process_id.get()).ok()?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process_id)?;
+        foreground_app_from_running_application(&app, pool)
+    })
 }
 
 #[cfg(test)]
@@ -181,14 +195,14 @@ mod tests {
                 (
                     foreground_app_from_running_application(&unbundled_app, pool),
                     ForegroundApp {
-                        id: executable_id,
+                        id: executable_id.into(),
                         display_name: unbundled_name,
                     },
                 ),
                 (
                     foreground_app_from_running_application(&bundled_app, pool),
                     ForegroundApp {
-                        id: bundle_id,
+                        id: bundle_id.into(),
                         display_name: bundled_name,
                     },
                 ),
@@ -201,8 +215,12 @@ mod tests {
 
     #[test]
     fn safari_snapshot_accepts_only_safari_with_a_positive_pid() {
-        assert_eq!(safari_process_id(SAFARI_BUNDLE_ID, 417), Some(417));
+        assert_eq!(
+            safari_process_id(SAFARI_BUNDLE_ID, 417),
+            ProcessId::new(417)
+        );
         assert_eq!(safari_process_id("com.apple.finder", 417), None);
         assert_eq!(safari_process_id(SAFARI_BUNDLE_ID, 0), None);
+        assert_eq!(safari_process_id(SAFARI_BUNDLE_ID, -1), None);
     }
 }

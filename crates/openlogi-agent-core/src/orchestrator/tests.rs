@@ -12,19 +12,21 @@ use super::reapply::configured_disabled_keys;
 use super::reload::desktop_switch;
 use super::{AgentDevice, Orchestrator};
 use crate::hardware::WheelModeChange;
+use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 use crate::watchers::keyboard::KeyboardSpec;
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{Action, Binding, ButtonId, GridKey};
 use openlogi_core::config::{
-    Config, DeviceConfig, DisableKey, LightSettings, LinkConfig, ScrollResolution,
+    Config, ConfigKey, DeviceConfig, DisableKey, LightSettings, LinkConfig, ScrollResolution,
     VerticalScrollSensitivity,
 };
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightCapabilities, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 use openlogi_core::device_order::{DeviceIdentity, DeviceStableId};
 use openlogi_core::hid::{Dpi, ReportRate};
+use openlogi_device_registry::UsbId;
 use openlogi_hid::{DIRECT_DEVICE_INDEX, DeviceRoute};
 use openlogi_ipc::InventoryHealth;
 use std::collections::BTreeSet;
@@ -58,15 +60,15 @@ fn orchestrator(config: Config) -> Orchestrator {
 
 fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
     AgentDevice {
-        config_key: key.to_string(),
+        config_key: ConfigKey::legacy_model(key),
         model_key: key.to_string(),
         route: Some(DeviceRoute::Bolt {
-            receiver_uid: "AA00".to_string(),
+            receiver_uid: "AA00".into(),
             slot,
         }),
         slot,
         serial: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         capabilities: None,
         kind: openlogi_core::device::DeviceKind::Mouse,
         light_capabilities: None,
@@ -74,6 +76,7 @@ fn dev(key: &str, slot: u8, online: bool) -> AgentDevice {
         settings_revision: 0,
         codename: None,
         battery: None,
+        transport: Some(UsbId::logitech(0xc548)),
     }
 }
 
@@ -86,7 +89,7 @@ fn sole_keyboard_spec(orch: &Orchestrator) -> Option<KeyboardSpec> {
     specs.pop()
 }
 
-fn direct_inventory(serial_number: Option<&str>, unit_id: [u8; 4]) -> DeviceInventory {
+fn direct_inventory(serial_number: Option<&str>, unit_id: UnitId) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "MX Master 3S".to_string(),

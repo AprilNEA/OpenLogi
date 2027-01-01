@@ -10,10 +10,10 @@
 use openlogi_core::hid::{BacklightChange, BacklightState, DeviceRoute, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::events::StateEvents;
 use super::load::BacklightLoad;
 use super::{AppState, StateEvent};
+use openlogi_core::config::ConfigKey;
 
 /// A disclosure, not a keyboard setting: the keyboard keeps whatever duration
 /// was last written, and switching shows or hides steps without writing
@@ -81,10 +81,7 @@ impl AppState {
     /// What is known of the active keyboard's backlight.
     #[must_use]
     pub fn current_backlight_load(&self) -> BacklightLoad {
-        self.current_record()
-            .and_then(|record| self.pointer.reads.backlight_load(&record.device_key()))
-            .cloned()
-            .unwrap_or_default()
+        self.current_load()
     }
 
     /// No-op when [`change_target`] finds no reading that accepts `change` or that
@@ -132,9 +129,9 @@ impl AppState {
     /// answer is dropped too.
     pub fn apply_backlight_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         route: &DeviceRoute,
-        write: u64,
+        write: super::WriteId,
         result: Result<BacklightState, WriteError>,
     ) -> StateEvents {
         let (read_back, refusal) = match result {
@@ -146,7 +143,7 @@ impl AppState {
             .reads
             .finish_backlight_write(key, route, write, read_back)
         {
-            debug!(key = %key, write, "backlight answer superseded, or for a connection no read is on — dropping it");
+            debug!(key = %key, ?write, "backlight answer superseded, or for a connection no read is on — dropping it");
             return StateEvents::none();
         }
         if let Some(error) = refusal {
@@ -167,26 +164,8 @@ impl AppState {
         self.for_current_device(StateEvent::BacklightChanged)
     }
 
-    pub(crate) fn retry_backlight_read(&mut self, key: &DeviceKey) -> StateEvents {
-        self.pointer.reads.retry_backlight(key);
-        StateEvent::BacklightChanged(key.clone()).into()
-    }
-
-    pub(super) fn load_current_backlight(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some((key, route)) = self
-            .current_record()
-            .filter(|record| {
-                record
-                    .capabilities
-                    .is_some_and(|capabilities| capabilities.backlight)
-            })
-            .and_then(|record| Some((record.device_key(), record.route.clone()?)))
-        else {
-            return;
-        };
-        self.pointer
-            .reads
-            .ensure_backlight(key, route, self.ipc_sender(), cx);
+    pub(crate) fn retry_backlight_read(&mut self, key: &ConfigKey) -> StateEvents {
+        self.retry_read::<BacklightState>(key)
     }
 }
 

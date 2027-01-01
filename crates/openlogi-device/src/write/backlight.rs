@@ -1,14 +1,8 @@
-use std::sync::Arc;
-
-use hidpp::{
-    channel::HidppChannel,
-    device::Device,
-    feature::{
-        CreatableFeature,
-        backlight::{
-            BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
-            BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
-        },
+use hidpp::feature::{
+    CreatableFeature,
+    backlight::{
+        BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
+        BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
     },
 };
 use tracing::debug;
@@ -16,8 +10,8 @@ use tracing::debug;
 use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::backlight::{
-    BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
-    BacklightStatus,
+    BacklightChange, BacklightControls, BacklightDuration, BacklightLevel, BacklightMode,
+    BacklightState, BacklightStatus,
 };
 use crate::channel::route::DeviceRoute;
 
@@ -108,7 +102,7 @@ fn state_from(config: &BacklightConfig, info: &BacklightInfo, version: u8) -> Ba
         enabled: config.enabled,
         mode: mode_from_firmware(config.mode),
         status: status_from_firmware(info.status),
-        current_level: info.current_level,
+        current_level: BacklightLevel::new(info.current_level),
         nb_levels: info.nb_levels,
         power_save: config.options.contains(BacklightOptions::PWR_SAVE),
         controls: controls_from(config.options, version, info.nb_levels),
@@ -132,11 +126,11 @@ fn held_level(
     change: BacklightChange,
     info: &BacklightInfo,
     controls: BacklightControls,
-) -> Option<u8> {
+) -> Option<BacklightLevel> {
     match change {
         BacklightChange::Level(level) => Some(level),
         BacklightChange::Automatic(false) if controls.contains(BacklightControls::LEVEL) => {
-            Some(info.current_level)
+            Some(BacklightLevel::new(info.current_level))
         }
         _ => None,
     }
@@ -144,11 +138,11 @@ fn held_level(
 
 /// Everything `change` does not touch is written back as read, except a mode of
 /// [`BacklightMode::TemporaryManual`], which `setBacklightConfig` cannot write;
-/// see [`update_backlight`].
+/// see [`update_backlight_on`].
 fn request_for(
     config: &BacklightConfig,
     change: BacklightChange,
-    held: Option<u8>,
+    held: Option<BacklightLevel>,
 ) -> SetBacklightConfig {
     let mut request = SetBacklightConfig {
         enabled: config.enabled,
@@ -169,7 +163,7 @@ fn request_for(
         BacklightChange::Automatic(false) | BacklightChange::Level(_) => {
             request.mode = FirmwareMode::PermanentManual;
             if let Some(level) = held {
-                request.current_level = level;
+                request.current_level = level.into_inner();
             }
         }
         BacklightChange::PowerSave(on) => request.options.set(BacklightOptions::PWR_SAVE, on),
@@ -185,7 +179,11 @@ fn request_for(
     request
 }
 
-fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) -> bool {
+fn carries(
+    config: &BacklightConfig,
+    change: BacklightChange,
+    held: Option<BacklightLevel>,
+) -> bool {
     let mode = mode_from_firmware(config.mode);
     match change {
         BacklightChange::Enabled(enabled) => config.enabled == enabled,
@@ -197,7 +195,7 @@ fn carries(config: &BacklightConfig, change: BacklightChange, held: Option<u8>) 
         }
         BacklightChange::Automatic(false) | BacklightChange::Level(_) => {
             mode == BacklightMode::PermanentManual
-                && held.is_none_or(|level| config.current_level == level)
+                && held.is_none_or(|level| config.current_level == level.into_inner())
         }
         BacklightChange::PowerSave(on) => config.options.contains(BacklightOptions::PWR_SAVE) == on,
         BacklightChange::Duration(duration) => {
@@ -213,25 +211,15 @@ pub async fn get_backlight(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<BacklightState, WriteError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        get_backlight_on_channel(&channel, index).await
+        get_backlight_on(&channel).await
     })
     .await
 }
 
 /// Read the current backlight state on an already-open [`SharedChannel`].
 pub async fn get_backlight_on(shared: &SharedChannel) -> Result<BacklightState, WriteError> {
-    get_backlight_on_channel(shared.channel(), shared.device_index()).await
-}
-
-async fn get_backlight_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-) -> Result<BacklightState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
     let (config, info) = read_raw(&feature).await?;
     Ok(state_from(&config, &info, version))
@@ -262,34 +250,12 @@ async fn get_backlight_on_channel(
 ///   not offer `change` (see [`BacklightState::accepts`]); nothing is written.
 /// - `BacklightNotApplied` when the keyboard acknowledges the write but the
 ///   configuration read back afterwards does not carry `change`.
-pub async fn update_backlight(
-    backend: &dyn HidBackend,
-    route: &DeviceRoute,
-    change: BacklightChange,
-) -> Result<BacklightState, WriteError> {
-    let index = route.device_index();
-    with_route(backend, route, move |channel| async move {
-        update_backlight_on_channel(&channel, index, change).await
-    })
-    .await
-}
-
-/// [`update_backlight`] on an already-open [`SharedChannel`].
 pub async fn update_backlight_on(
     shared: &SharedChannel,
     change: BacklightChange,
 ) -> Result<BacklightState, WriteError> {
-    update_backlight_on_channel(shared.channel(), shared.device_index(), change).await
-}
-
-async fn update_backlight_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
-    change: BacklightChange,
-) -> Result<BacklightState, WriteError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
     let (config, info) = read_raw(&feature).await?;
     let before = state_from(&config, &info, version);
@@ -303,7 +269,7 @@ async fn update_backlight_on_channel(
         .map_err(|e| {
             classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
         })?;
-    debug!(index, %change, "wrote backlight config");
+    debug!(index = index.get(), %change, "wrote backlight config");
     let (config, info) = read_raw(&feature).await?;
     if !carries(&config, change, held) {
         return Err(WriteError::BacklightNotApplied { change });
@@ -425,12 +391,11 @@ mod tests {
                 }
                 _ => return None,
             };
-            let mut response = vec![0u8; if long { 20 } else { 7 }];
-            response[0] = if long { 0x11 } else { 0x10 };
-            response[1..4].copy_from_slice(&request[1..4]);
-            let payload_len = response.len() - 4;
-            response[4..].copy_from_slice(&payload[..payload_len]);
-            Some(response)
+            Some(if long {
+                crate::channel::scripted::long_reply(request, payload)
+            } else {
+                crate::channel::scripted::short_reply(request, [payload[0], payload[1], payload[2]])
+            })
         })
     }
 
@@ -451,7 +416,14 @@ mod tests {
     ) -> (Result<BacklightState, WriteError>, Vec<Vec<u8>>) {
         let (raw, handle) = stateful_backlight(keyboard);
         let channel = scripted_channel(raw).await;
-        let result = update_backlight_on_channel(&channel, 0xff, change).await;
+        let shared = SharedChannel::new(
+            channel,
+            crate::DeviceRoute::Direct {
+                vendor_id: 0x046d,
+                product_id: 0xb35b,
+            },
+        );
+        let result = update_backlight_on(&shared, change).await;
         (result, config_writes(&handle))
     }
 
@@ -506,7 +478,7 @@ mod tests {
             ),
             // A mode change rewrites bits 3..=4 only.
             (
-                BacklightChange::Level(2),
+                BacklightChange::Level(2.into()),
                 written(1, UNMODELLED | PERMANENT, 2),
             ),
         ] {
@@ -531,7 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_level_is_held_in_permanent_manual_mode() -> Result<(), WriteError> {
-        let (state, writes) = update(Keyboard::v3(), BacklightChange::Level(2)).await;
+        let (state, writes) = update(Keyboard::v3(), BacklightChange::Level(2.into())).await;
         let state = state?;
         assert_eq!(writes, vec![written(1, PERMANENT, 2)]);
         assert_eq!(state.mode, BacklightMode::PermanentManual);
@@ -635,9 +607,9 @@ mod tests {
         );
         let no_sensor = Keyboard::v3().capabilities(BacklightOptions::PERM_MANUAL_SUPPORTED);
         for (keyboard, change) in [
-            (before_v3, BacklightChange::Level(2)),
+            (before_v3, BacklightChange::Level(2.into())),
             (before_v3, BacklightChange::Duration(duration(15))),
-            (Keyboard::v3(), BacklightChange::Level(NB_LEVELS)),
+            (Keyboard::v3(), BacklightChange::Level(NB_LEVELS.into())),
             (no_saving, BacklightChange::PowerSave(true)),
             (no_saving, BacklightChange::PowerSave(true)),
             (no_sensor, BacklightChange::Automatic(true)),
@@ -657,7 +629,10 @@ mod tests {
             ignores_level: true,
             ..Keyboard::v3().level(6)
         };
-        for change in [BacklightChange::Level(2), BacklightChange::Automatic(false)] {
+        for change in [
+            BacklightChange::Level(2.into()),
+            BacklightChange::Automatic(false),
+        ] {
             let (state, writes) = update(keyboard, change).await;
             assert!(
                 matches!(state, Err(WriteError::BacklightNotApplied { change: c }) if c == change),

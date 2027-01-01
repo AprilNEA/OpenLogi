@@ -1,9 +1,10 @@
 use semver::Version;
 
 use super::{Args, FIRST_SPARKLE_RELEASE, delta_bases, run};
+use crate::support::release_tag::ReleaseTag;
 
-fn tags(list: &[&str]) -> Vec<String> {
-    list.iter().map(|tag| (*tag).to_owned()).collect()
+fn tags(list: &[&str]) -> Vec<ReleaseTag> {
+    ReleaseTag::list(list)
 }
 
 #[test]
@@ -23,12 +24,24 @@ fn bases_are_the_newest_earlier_sparkle_releases() {
     ]);
     let current = Version::new(0, 8, 17);
     assert_eq!(
-        delta_bases(&listed, &current, 3),
+        delta_bases(&listed, &current, 3)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
         ["v0.8.16", "v0.8.15", "v0.8.14"]
     );
-    assert_eq!(delta_bases(&listed, &current, 1), ["v0.8.16"]);
     assert_eq!(
-        delta_bases(&listed, &current, 10),
+        delta_bases(&listed, &current, 1)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["v0.8.16"]
+    );
+    assert_eq!(
+        delta_bases(&listed, &current, 10)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
         ["v0.8.16", "v0.8.15", "v0.8.14"],
         "nothing older than the first Sparkle release"
     );

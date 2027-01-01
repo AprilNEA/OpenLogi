@@ -10,12 +10,11 @@ use gpui::{
     AppContext as _, AsyncApp, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
-    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, svg,
+    WindowAppearance, WindowHandle, WindowId, WindowOptions, canvas, div, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
-use openlogi_ipc::ActionRingInvocation;
+use openlogi_ipc::{ActionRingInvocation, ActionRingSessionId};
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
@@ -670,14 +669,18 @@ impl RingView {
     }
 
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn park_session(&mut self, session_id: u64, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn park_session(
+        &mut self,
+        session_id: ActionRingSessionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.session_id() != Some(session_id) {
             return false;
         }
         self.park(cx)
     }
 
-    pub(crate) const fn session_id(&self) -> Option<u64> {
+    pub(crate) const fn session_id(&self) -> Option<ActionRingSessionId> {
         match &self.state {
             RingState::Active(active) => Some(active.invocation.session_id),
             RingState::Parked => None,
@@ -953,18 +956,7 @@ fn offset_from_centre(
 }
 
 pub(crate) fn ring_window_options() -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some(RING_APP_ID.to_string()),
-        ..WindowOptions::default()
-    }
+    crate::platform::window_options(RING_APP_ID)
 }
 
 pub(crate) fn window_title() -> String {
@@ -1229,7 +1221,7 @@ mod tests {
 
     fn sized_invocation(size: ActionRingSize) -> ActionRingInvocation {
         ActionRingInvocation {
-            session_id: 7,
+            session_id: ActionRingSessionId::new(7),
             slots: [(
                 ActionRingSlot::Top,
                 ActionRingPresentation {
@@ -1295,9 +1287,9 @@ mod tests {
         assert!(matches!(
             sent.try_recv(),
             Ok(OverlayCommand::Hover {
-                session_id: 7,
+                session_id,
                 slot: Some(ActionRingSlot::Top)
-            })
+            }) if session_id == ActionRingSessionId::new(7)
         ));
 
         let mut above_cx = VisualTestContext::from_window(above.into(), cx);
@@ -1355,7 +1347,7 @@ mod tests {
             let hovered =
                 |cx: &mut VisualTestContext| ring.read_with(cx, |view, _| view.hovered()).unwrap();
             let hover = |slot| OverlayCommand::Hover {
-                session_id: 7,
+                session_id: ActionRingSessionId::new(7),
                 slot,
             };
 
@@ -1391,7 +1383,7 @@ mod tests {
             assert_eq!(
                 last,
                 Some(OverlayCommand::Activate {
-                    session_id: 7,
+                    session_id: ActionRingSessionId::new(7),
                     slot: ActionRingSlot::Top
                 }),
                 "{size:?}"
@@ -1462,16 +1454,18 @@ mod tests {
                 matches!(
                     command,
                     OverlayCommand::Hover {
-                        session_id: 7,
+                        session_id,
                         slot: Some(ActionRingSlot::Top),
-                    }
+                    } if *session_id == ActionRingSessionId::new(7)
                 )
             }),
             "the move onto the top slot should still hover: {commands:?}"
         );
         assert_eq!(
             commands.last(),
-            Some(&OverlayCommand::Cancel { session_id: 7 }),
+            Some(&OverlayCommand::Cancel {
+                session_id: ActionRingSessionId::new(7)
+            }),
             "commands: {commands:?}"
         );
     }
@@ -1546,7 +1540,7 @@ mod tests {
         };
 
         let first_invocation = ActionRingInvocation {
-            session_id: 11,
+            session_id: ActionRingSessionId::new(11),
             ..sized_invocation(ActionRingSize::Medium)
         };
         let show = |cx: &mut TestAppContext, invocation: &ActionRingInvocation| {
@@ -1557,7 +1551,7 @@ mod tests {
         let first =
             show(cx, &first_invocation).expect("first reusable invocation opens one window");
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-        assert_eq!(live.observe(), Some(11));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(11)));
 
         let mut ring_cx = VisualTestContext::from_window(first.into(), cx);
         let centre = MEDIUM.window / 2.0;
@@ -1574,7 +1568,7 @@ mod tests {
 
         rust_i18n::set_locale("zh-CN");
         let second_invocation = ActionRingInvocation {
-            session_id: 12,
+            session_id: ActionRingSessionId::new(12),
             ..sized_invocation(ActionRingSize::Large)
         };
         let second = show(cx, &second_invocation)
@@ -1587,14 +1581,14 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
         assert_eq!(
             second.read_with(cx, |view, _| view.session_id()).unwrap(),
-            Some(12)
+            Some(ActionRingSessionId::new(12))
         );
         assert_eq!(
             second.read_with(cx, |view, _| view.hovered()).unwrap(),
             None,
             "previous session's hover must not leak into the new session"
         );
-        assert_eq!(live.observe(), Some(12));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(12)));
         assert_eq!(
             VisualTestContext::from_window(second.into(), cx)
                 .window_title()
@@ -1604,18 +1598,20 @@ mod tests {
 
         assert!(
             !second
-                .update(cx, |view, _, cx| view.park_session(11, cx))
+                .update(cx, |view, _, cx| view
+                    .park_session(ActionRingSessionId::new(11), cx))
                 .unwrap()
         );
-        assert_eq!(live.observe(), Some(12));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(12)));
         assert_eq!(
             second.read_with(cx, |view, _| view.session_id()).unwrap(),
-            Some(12)
+            Some(ActionRingSessionId::new(12))
         );
 
         assert!(
             second
-                .update(cx, |view, _, cx| view.park_session(12, cx))
+                .update(cx, |view, _, cx| view
+                    .park_session(ActionRingSessionId::new(12), cx))
                 .unwrap()
         );
         assert_eq!(live.observe(), None);
@@ -1626,7 +1622,7 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 
         while sent.try_recv().is_ok() {}
-        cx.update(|cx| session::dismiss_click_away(cx, 12));
+        cx.update(|cx| session::dismiss_click_away(cx, ActionRingSessionId::new(12)));
         let _ = sent.try_recv().unwrap_err();
 
         rust_i18n::set_locale("en");

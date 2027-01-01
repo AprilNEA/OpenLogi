@@ -1,6 +1,6 @@
 # Owner: orchestrator::reapply::ForcedReapply — what the next inventory refresh forces
 # after a system wake or an unobserved reconnect. Its transitions
-# (settings_reset, device_reconnected, system_resumed) coalesce requests, and
+# (device_reconnected, system_resumed) coalesce requests, and
 # the refresh reads budget() and rearms_every_capture() off the one drained
 # value.
 id: agent-forced-reapply-owner

@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
 
-use openlogi_core::config::{Config, DeviceIdentity};
+use openlogi_core::config::{Config, ConfigKey, DeviceIdentity};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::PhysicalDeviceKey;
-use openlogi_core::hid::DeviceRoute;
+use openlogi_core::hid::{DeviceRoute, SmartShiftStatus};
 use tracing::debug;
 
 use crate::services::assets::AssetResolver;
@@ -14,7 +14,6 @@ use crate::state::devices::{
     fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
 };
 
-use super::device_key::DeviceKey;
 use super::events::{RemovalOrigin, StateEvents};
 use super::load::Load;
 use super::{AppState, StateEvent};
@@ -126,7 +125,7 @@ impl AppState {
             .unwrap_or(0);
         let connected_keys = merged_list
             .iter()
-            .map(|r| r.config_key.as_str())
+            .map(|r| &r.config_key)
             .collect::<Vec<_>>();
         debug!(
             count = merged_list.len(),
@@ -136,7 +135,7 @@ impl AppState {
 
         // A device that came back on a different route must re-run its device
         // queries — their subscriptions targeted the now-dead route.
-        let rerouted: Vec<DeviceKey> = merged_list
+        let rerouted: Vec<ConfigKey> = merged_list
             .iter()
             .filter(|new| {
                 self.devices
@@ -148,7 +147,7 @@ impl AppState {
             .collect();
         let settings_moved = settings_moved(&self.devices.records, &merged_list);
         let reconnected = reconnected(&self.devices.records, &merged_list);
-        let disable_keys_invalidated: Vec<DeviceKey> = merged_list
+        let disable_keys_invalidated: Vec<ConfigKey> = merged_list
             .iter()
             .filter(|new| {
                 self.devices.records.iter().any(|old| {
@@ -172,6 +171,7 @@ impl AppState {
             self.disable_keys_reads.revalidate_device_settings(key);
         }
         for key in &reconnected {
+            self.retry_failed_reads(key);
             self.pointer_speed_reconnected(key);
             self.sidetone_reconnected(key);
             self.force_sensing_reconnected(key);
@@ -183,7 +183,7 @@ impl AppState {
             .devices
             .records
             .iter()
-            .map(|record| record.config_key.as_str())
+            .map(|record| &record.config_key)
             .collect();
         self.pointer
             .reads
@@ -263,7 +263,7 @@ impl AppState {
         // Adopted records whose known card was never in the previous list
         // (identity known only from config) still belong in the gallery.
         merged.extend(adopted.into_values());
-        let live: HashSet<DeviceKey> = merged.iter().map(DeviceRecord::device_key).collect();
+        let live: HashSet<ConfigKey> = merged.iter().map(DeviceRecord::device_key).collect();
         self.devices.sessions.retain(|key, _| live.contains(key));
         // `merged` is `previous-order + newly-appeared`, so re-apply the
         // canonical route order or a new device would be stuck at the end of
@@ -296,7 +296,7 @@ impl AppState {
         let transient_keys: Vec<(String, Option<String>)> = by_key
             .values()
             .filter(|record| !record.is_persistent())
-            .map(|record| (record.config_key.clone(), record_wire_pid(record)))
+            .map(|record| (record.inventory_key(), record_wire_pid(record)))
             .collect();
         let mut adopted = BTreeMap::new();
         for (key, transient_wire_pid) in transient_keys {
@@ -309,7 +309,7 @@ impl AppState {
                         || self
                             .config
                             .devices
-                            .get(record.config_key.as_str())
+                            .get(&record.config_key)
                             .is_some_and(|device| device.links.contains_key(prefix))
                         || transient_wire_pid.is_some()
                             && record_wire_pid(record) == transient_wire_pid)
@@ -324,10 +324,10 @@ impl AppState {
                 .collect();
             for previous in &self.devices.records {
                 if same_wire(previous)
-                    && !by_key.contains_key(&previous.config_key)
-                    && !candidates.contains(&previous.config_key)
+                    && !by_key.contains_key(&previous.inventory_key())
+                    && !candidates.contains(&previous.inventory_key())
                 {
-                    candidates.push(previous.config_key.clone());
+                    candidates.push(previous.inventory_key());
                 }
             }
             let [known_key] = candidates.as_slice() else {
@@ -345,7 +345,7 @@ impl AppState {
                 .devices
                 .records
                 .iter()
-                .find(|record| record.config_key == *known_key)
+                .find(|record| record.inventory_key() == *known_key)
                 .cloned()
                 .or_else(|| by_key.get(known_key).cloned());
             let Some(known) = known else {
@@ -370,18 +370,7 @@ impl AppState {
         // A device left in `Failed` (transient read errors exhausted its retry
         // budget) gets one fresh attempt each time it is re-selected.
         if let Some(key) = self.current_record().map(DeviceRecord::device_key) {
-            if matches!(self.pointer.reads.dpi_load(&key), Some(Load::Failed(_))) {
-                self.pointer.reads.retry_dpi(&key);
-            }
-            if matches!(
-                self.pointer.reads.smartshift_load(&key),
-                Some(Load::Failed(_))
-            ) {
-                self.retry_smartshift(&key);
-            }
-            if matches!(self.disable_keys_reads.load(&key), Load::Failed(_)) {
-                self.disable_keys_reads.retry(&key);
-            }
+            self.retry_failed_reads(&key);
         }
         // Adopt the newly selected device's known DPI so the panel doesn't keep showing
         // the previous device's number until a fresh read lands.
@@ -390,7 +379,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("transient device selection not persisted");
             return selected;
@@ -400,6 +389,19 @@ impl AppState {
         // The agent owns the hook + device I/O; have it switch devices too.
         self.persist_and_reload("selected device");
         selected
+    }
+
+    fn retry_failed_reads(&mut self, key: &ConfigKey) {
+        if matches!(
+            self.pointer.reads.load::<SmartShiftStatus>(key),
+            Some(Load::Failed(_))
+        ) {
+            self.retry_smartshift(key);
+        }
+        self.pointer.reads.retry_failed(key);
+        if matches!(self.disable_keys_reads.load(key), Load::Failed(_)) {
+            self.disable_keys_reads.retry(key);
+        }
     }
 }
 
@@ -415,35 +417,35 @@ impl super::AppState {
     /// through. The card's leftover slots ([`DeviceRecord::stale_pairings`]) are
     /// unpaired first, one at a time, so none of them returns as a card without its
     /// settings.
-    pub(crate) fn forget_device(&mut self, record_key: &str) -> StateEvents {
+    pub(crate) fn forget_device(&mut self, record_key: &super::RecordKey) -> StateEvents {
         let Some(record) = self
             .devices
             .records
             .iter()
-            .find(|record| record.record_key() == record_key)
+            .find(|record| record.record_identity() == *record_key)
         else {
             return StateEvents::none();
         };
         if record.is_online() {
             return StateEvents::none();
         }
-        let config_key = record.persistent_config_key().map(str::to_string);
+        let config_key = record.settings_key();
         let Some(route @ (DeviceRoute::Bolt { .. } | DeviceRoute::Unifying { .. })) =
             record.route.clone()
         else {
-            return self.drop_device(record_key, config_key.as_deref());
+            return self.drop_device(record_key, config_key.as_ref());
         };
         let mut pending = record.stale_pairings.clone();
         pending.push(route);
-        self.send_forget_unpair(record_key.to_string(), config_key, pending)
+        self.send_forget_unpair(record_key.clone(), config_key, pending)
     }
 
     /// The intent carries the rest of `pending` so [`Self::apply_unpaired`] can
     /// continue once the first is gone.
     fn send_forget_unpair(
         &mut self,
-        record_key: String,
-        config_key: Option<String>,
+        record_key: super::RecordKey,
+        config_key: Option<super::SettingsKey>,
         mut pending: Vec<DeviceRoute>,
     ) -> StateEvents {
         if pending.is_empty() {
@@ -469,23 +471,23 @@ impl super::AppState {
         }
     }
 
-    fn record_name(&self, record_key: &str) -> String {
+    fn record_name(&self, record_key: &super::RecordKey) -> String {
         self.devices
             .records
             .iter()
-            .find(|record| record.record_key() == record_key)
+            .find(|record| record.record_identity() == *record_key)
             .map_or_else(
                 || record_key.to_string(),
                 |record| record.display_name.clone(),
             )
     }
 
-    pub(crate) fn remove_stale_pairings(&mut self, record_key: &str) -> StateEvents {
+    pub(crate) fn remove_stale_pairings(&mut self, record_key: &super::RecordKey) -> StateEvents {
         let Some(record) = self
             .devices
             .records
             .iter()
-            .find(|record| record.record_key() == record_key)
+            .find(|record| record.record_identity() == *record_key)
         else {
             return StateEvents::none();
         };
@@ -545,7 +547,7 @@ impl super::AppState {
                 record_key,
                 config_key,
                 ..
-            } => self.apply_device_unpaired(&record_key, route, config_key.as_deref(), result),
+            } => self.apply_device_unpaired(&record_key, route, config_key.as_ref(), result),
             UnpairIntent::StalePairing { name, origin } => match result {
                 Ok(()) => StateEvents::none(),
                 Err(failure) => StateEvent::StalePairingRemovalFailed {
@@ -565,9 +567,9 @@ impl super::AppState {
     /// can only be a sighting from before the unpair, so it does not count.
     pub(crate) fn apply_device_unpaired(
         &mut self,
-        record_key: &str,
+        record_key: &super::RecordKey,
         route: &DeviceRoute,
-        config_key: Option<&str>,
+        config_key: Option<&super::SettingsKey>,
         result: Result<(), UnpairFailure>,
     ) -> StateEvents {
         match result {
@@ -585,15 +587,15 @@ impl super::AppState {
     /// settings.
     fn device_is_back(
         &self,
-        record_key: &str,
+        record_key: &super::RecordKey,
         unpaired: &DeviceRoute,
-        config_key: Option<&str>,
+        config_key: Option<&super::SettingsKey>,
     ) -> bool {
         self.devices.records.iter().any(|record| {
             record.is_online()
                 && record.addressable_route() != Some(unpaired)
-                && (record.record_key() == record_key
-                    || config_key.is_some_and(|key| record.persistent_config_key() == Some(key)))
+                && (record.record_identity() == *record_key
+                    || config_key.is_some_and(|key| record.settings_key().as_ref() == Some(key)))
         })
     }
 
@@ -601,9 +603,14 @@ impl super::AppState {
     /// the write lands. A failed save restores the persisted revision, so returning
     /// early keeps memory, disk, and the gallery in agreement: the device honestly
     /// stays instead of vanishing until the next inventory refresh resurrects it.
-    fn drop_device(&mut self, record_key: &str, config_key: Option<&str>) -> StateEvents {
+    fn drop_device(
+        &mut self,
+        record_key: &super::RecordKey,
+        config_key: Option<&super::SettingsKey>,
+    ) -> StateEvents {
         if let Some(config_key) = config_key {
-            self.config.edit(|config| config.remove_device(config_key));
+            self.config
+                .edit(|config| config.remove_device(config_key.device_key()));
             if !self.persist_and_reload("device removed") {
                 return StateEvents::none();
             }
@@ -612,7 +619,7 @@ impl super::AppState {
             .devices
             .records
             .iter()
-            .position(|record| record.record_key() == record_key)
+            .position(|record| record.record_identity() == *record_key)
         else {
             return StateEvents::none();
         };
@@ -649,7 +656,7 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
         // offline asset catalog cannot downgrade the device (and the card or
         // tray that read the same config) back to that codename.
         let persisted_name =
-            persisted_display_name(config, config_key, record.canonical_key.as_deref());
+            persisted_display_name(config, config_key, record.canonical_key.as_ref());
         let display_name = if record.asset.is_some() && !record.model_name.trim().is_empty() {
             record.model_name.clone()
         } else {
@@ -666,8 +673,8 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
             registry_model_id: record.registry_model_id.clone(),
         }
         .without_unit_identifiers();
-        if config.device_identity(config_key) != Some(&identity) {
-            config.set_device_identity(config_key, identity);
+        if config.device(config_key).identity.as_ref() != Some(&identity) {
+            config.edit_device(config_key, |device| device.set_identity(identity));
             changed = true;
         }
     }
@@ -706,10 +713,7 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
         {
             continue;
         }
-        let canonical = record
-            .canonical_key
-            .as_deref()
-            .unwrap_or(&record.config_key);
+        let canonical = record.canonical_key.as_ref().unwrap_or(&record.config_key);
         let Some(key) = PhysicalDeviceKey::parse(canonical) else {
             continue;
         };
@@ -721,7 +725,7 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
 /// These devices' readings must be re-read. Only a record still on its route
 /// qualifies: a revision is counted per channel, and a device that moved has
 /// its reads dropped instead.
-pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
+pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<ConfigKey> {
     new.iter()
         .filter(|new| {
             old.iter().any(|old| {
@@ -735,7 +739,7 @@ pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<
 }
 
 /// The agent writes a device's saved settings again when it connects.
-pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
+pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<ConfigKey> {
     new.iter()
         .filter(|new| {
             new.is_online()

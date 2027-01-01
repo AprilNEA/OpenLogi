@@ -1,9 +1,9 @@
-# Owner: xtask's `support::update_feed` — the variables the update host and
-# Sparkle's public key are read from, by packaging and by both release feeds.
+# Owner: xtask's `support::update_feed` — the update environment variables,
+# macOS architectures, and artifact names shared by packaging and release feeds.
 id: xtask-update-feed-owner
 language: rust
 severity: error
-message: The update-feed variables are xtask's update_feed::BASE_URL_ENV and update_feed::SPARKLE_PUBLIC_KEY_ENV (support::update_feed); use the constants instead of the literal here.
+message: Use support::update_feed for update environment variables and MacArch for macOS target triples and DMG names.
 note: |
   `macos package`, `release latest-json` and `release appcast` each spelled
   them. See "Single source of truth" in AGENTS.md.
@@ -11,7 +11,19 @@ files:
   - xtask/**/*.rs
 ignores:
   - xtask/src/support/update_feed.rs
+  - "**/tests.rs"
+  - "**/tests/**"
 rule:
   any:
     - pattern: '"OPENLOGI_UPDATE_BASE_URL"'
     - pattern: '"OPENLOGI_SPARKLE_PUBLIC_ED_KEY"'
+    - all:
+        - kind: string_literal
+        - regex: 'apple-darwin"$|OpenLogi-.*-macos-.*\.dmg'
+        - not:
+            inside:
+              kind: mod_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^tests$'

@@ -28,16 +28,15 @@ use openlogi_hidpp_derive::Feature;
 
 pub use event::ColorLedEffectsEvent;
 pub use types::{
-    ColorLedInfo, CyclingDirection, EffectId, EffectSettings, ExtCapabilities, LedBinIndex,
-    LedBinInfo, LocationEffect, NvCapabilities, NvCapabilityState, NvConfig, Persistence,
-    PersistenceSource, PersistencyCapabilities, Rgb, SwControl, SwControlState,
-    ZONE_EFFECT_PARAM_COUNT, ZoneEffect, ZoneEffectInfo, ZoneInfo,
+    ColorLedInfo, CyclingDirection, EffectId, EffectSettings, ExtCapabilities, LedBinInfo,
+    LocationEffect, NvCapabilities, NvCapabilityState, NvConfig, Persistence, PersistenceSource,
+    PersistencyCapabilities, SwControl, SwControlState, ZONE_EFFECT_PARAM_COUNT, ZoneEffect,
+    ZoneEffectInfo, ZoneInfo,
 };
 
-use self::types::be16;
 use crate::{
-    feature::{EventSource, FeatureEndpoint},
-    protocol::v20::{self, ErrorType, Hidpp20Error},
+    feature::{EventSource, FeatureEndpoint, LedBinIndex, Rgb},
+    protocol::v20::{self, ErrorType, Hidpp20Error, be16},
 };
 
 /// Implements the `ColorLedEffects` / `0x8070` feature.

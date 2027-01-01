@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use openlogi_camera::Camera;
 use openlogi_core::device::{
-    BatteryInfo, DeviceInventory, DeviceModelInfo, PairedDevice, StandaloneDevice,
+    BatteryInfo, DeviceInventory, DeviceModelInfo, PairedDevice, ReceiverUid, StandaloneDevice,
 };
 use openlogi_hid::inventory::hid_only::HidOnlyProduct;
 use openlogi_ipc::client::ConnectError;
@@ -264,24 +264,28 @@ fn print_cameras(cameras: &[Camera]) {
 }
 
 struct CameraCapabilitiesDisplay {
-    resolution: Option<(u32, u32)>,
+    resolution: Option<openlogi_camera::VideoSize>,
     fps: Option<u32>,
 }
 
 impl fmt::Display for CameraCapabilitiesDisplay {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.resolution, self.fps) {
-            (Some((width, height)), Some(fps)) => {
-                write!(f, ", up to {width}x{height}@{fps}")
+            (Some(size), Some(fps)) => {
+                write!(f, ", up to {size}@{fps}")
             }
-            (Some((width, height)), None) => write!(f, ", up to {width}x{height}"),
+            (Some(size), None) => write!(f, ", up to {size}"),
             _ => Ok(()),
         }
     }
 }
 
 fn print_inventory(inv: &DeviceInventory) {
-    let uid = inv.receiver.unique_id.as_deref().unwrap_or("—");
+    let uid = inv
+        .receiver
+        .unique_id
+        .as_ref()
+        .map_or("—", ReceiverUid::as_str);
     println!(
         "{} ({}, vid={:04x} pid={:04x})",
         inv.receiver.name, uid, inv.receiver.vendor_id, inv.receiver.product_id
@@ -360,14 +364,11 @@ impl fmt::Display for DeviceModelDisplay<'_> {
         }
         write!(
             f,
-            "] ext={:02x} serial={} unit_id=",
+            "] ext={:02x} serial={} unit_id={} transports=",
             model.extended_model_id,
-            model.serial_number.as_deref().unwrap_or("—")
+            model.serial_number.as_deref().unwrap_or("—"),
+            model.unit_id,
         )?;
-        for byte in model.unit_id {
-            write!(f, "{byte:02x}")?;
-        }
-        write!(f, " transports=")?;
 
         separator = "";
         for (enabled, name) in [
@@ -414,7 +415,7 @@ impl fmt::Write for LowercaseWriter<'_, '_> {
 mod format_tests {
     use openlogi_core::device::{
         BatteryLevel, BatteryStatus, DeviceKind, DeviceTransports, RawDeviceAddress,
-        StandaloneDevice,
+        StandaloneDevice, UnitId,
     };
 
     use super::{
@@ -447,7 +448,7 @@ mod format_tests {
             display_name: "G600 Gaming Mouse".into(),
             manufacturer: None,
             serial_number: None,
-            unit_id: [0; 4],
+            unit_id: UnitId::UNKNOWN,
             kind: DeviceKind::Mouse,
             online: true,
             capabilities: None,
@@ -543,7 +544,7 @@ mod format_tests {
     fn camera_capabilities_include_resolution_and_optional_fps() {
         assert_eq!(
             CameraCapabilitiesDisplay {
-                resolution: Some((1920, 1080)),
+                resolution: Some(openlogi_camera::VideoSize::new(1920, 1080)),
                 fps: Some(60),
             }
             .to_string(),
@@ -551,7 +552,7 @@ mod format_tests {
         );
         assert_eq!(
             CameraCapabilitiesDisplay {
-                resolution: Some((1920, 1080)),
+                resolution: Some(openlogi_camera::VideoSize::new(1920, 1080)),
                 fps: None,
             }
             .to_string(),
@@ -571,7 +572,7 @@ mod format_tests {
         DeviceModelInfo {
             entity_count: 1,
             serial_number: None,
-            unit_id: [0x00, 0x01, 0x02, 0x03],
+            unit_id: [0x00, 0x01, 0x02, 0x03].into(),
             transports: DeviceTransports::default(),
             model_ids: [0xb042, 0, 0],
             extended_model_id: 0x02,

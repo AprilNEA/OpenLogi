@@ -13,8 +13,6 @@ use std::sync::Arc;
 use futures_lite::StreamExt;
 use futures_lite::stream::Boxed;
 use hidpp::{
-    channel::HidppChannel,
-    device::Device,
     feature::{
         CreatableFeature, EmittingFeature,
         mouse_button_spy::{MouseButtonSpyEvent, MouseButtonSpyFeature},
@@ -25,6 +23,7 @@ use hidpp::{
 use tracing::warn;
 
 use super::{HidppOperation, WriteError, classify_hidpp_error, open_feature, with_route};
+use crate::SharedChannel;
 use crate::backend::HidBackend;
 use crate::channel::route::DeviceRoute;
 
@@ -98,26 +97,18 @@ pub async fn watch_button_spy(
     backend: &dyn HidBackend,
     route: &DeviceRoute,
 ) -> Result<ButtonSpyWatch, ButtonSpyError> {
-    let index = route.device_index();
     with_route(backend, route, move |channel| async move {
-        Ok(watch_button_spy_on_channel(&channel, index).await)
+        Ok(watch_button_spy_on(&channel).await)
     })
     .await?
 }
 
-pub(super) async fn watch_button_spy_on_channel(
-    channel: &Arc<HidppChannel>,
-    index: u8,
+pub(super) async fn watch_button_spy_on(
+    shared: &SharedChannel,
 ) -> Result<ButtonSpyWatch, ButtonSpyError> {
-    let mut device = Device::new(Arc::clone(channel), index)
-        .await
-        .map_err(|_| WriteError::DeviceUnreachable { index })?;
+    let mut device = shared.open().await?;
     let spy = open_feature::<MouseButtonSpyFeature>(&mut device).await?;
-    let onboard = match open_feature::<OnboardProfilesFeature>(&mut device).await {
-        Ok(onboard) => Some(onboard),
-        Err(WriteError::FeatureUnsupported { .. }) => None,
-        Err(error) => return Err(error.into()),
-    };
+    let onboard = super::find_feature::<OnboardProfilesFeature>(&mut device).await?;
     if let Some(onboard) = &onboard
         && onboard.get_mode().await.map_err(onboard_error)? == OnboardMode::Host
     {
