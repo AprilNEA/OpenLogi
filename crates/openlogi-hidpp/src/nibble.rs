@@ -6,6 +6,12 @@
 pub struct U4(u8);
 
 impl U4 {
+    /// Constructs a nibble without truncating; rejects values above 15.
+    #[must_use]
+    pub const fn new(raw: u8) -> Option<Self> {
+        if raw <= 0x0f { Some(Self(raw)) } else { None }
+    }
+
     /// Constructs a nibble from the 4 low/rightmost bits of a byte.
     #[must_use]
     pub fn from_lo(raw: u8) -> Self {
@@ -31,9 +37,23 @@ impl U4 {
     }
 }
 
-/// Combines two nibbles to a byte, with `a` being set to the 4 leftmost and
-/// `b` being set to the 4 rightmost bits.
+/// `a` becomes the 4 leftmost and `b` the 4 rightmost bits.
 #[must_use]
 pub fn combine(a: U4, b: U4) -> u8 {
     a.to_hi() | b.to_lo()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::U4;
+
+    #[test]
+    fn checked_construction_never_truncates() {
+        for raw in 0..=u8::MAX {
+            assert_eq!(
+                U4::new(raw).map(U4::to_lo),
+                (0..16).contains(&raw).then_some(raw)
+            );
+        }
+    }
 }

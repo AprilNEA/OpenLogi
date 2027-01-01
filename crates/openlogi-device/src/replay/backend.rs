@@ -228,7 +228,6 @@ impl ReplayBackend {
     /// Hold the next matching cassette response behind an explicit barrier.
     ///
     /// The request still counts as written and consumes its cassette exchange.
-    /// Only response delivery waits for [`ReplayResponseBarrier::release`].
     pub fn hold_next_response(
         &self,
         channel: &str,
@@ -247,9 +246,7 @@ impl ReplayBackend {
         Ok(runtime.response_gates.hold(request_match, request))
     }
 
-    /// Deliver an unsolicited report to every connected lifetime of `channel`.
-    ///
-    /// Returns the number of live channel lifetimes that received the report.
+    /// Returns how many connected lifetimes of `channel` received the report.
     pub fn emit_channel_report(&self, channel: &str, report: &[u8]) -> Result<usize, ReplayError> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let runtime = state
@@ -607,8 +604,8 @@ impl HidBackend for ReplayBackend {
                 state.nodes[index].node.channel.clone().ok_or_else(|| {
                     BackendError::Backend("replay node has no channel".to_string())
                 })?;
-            let vendor_id = state.nodes[index].node.info.vendor_id;
-            let product_id = state.nodes[index].node.info.product_id;
+            let vendor_id = state.nodes[index].node.info.usb.vendor;
+            let product_id = state.nodes[index].node.info.usb.product;
             let channel = state.channels.get_mut(&channel_id).ok_or_else(|| {
                 BackendError::Backend(format!("replay channel {channel_id} is missing"))
             })?;

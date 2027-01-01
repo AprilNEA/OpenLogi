@@ -1,0 +1,17 @@
+id: device-route-inventory-owner
+language: rust
+severity: error
+message: Use openlogi_core::hid::DeviceRoute::find_in to find a paired device by route.
+files:
+  - crates/openlogi-cli/**/*.rs
+  - crates/openlogi-agent-core/**/*.rs
+  - crates/openlogi-agent/**/*.rs
+  - crates/openlogi-device/**/*.rs
+rule:
+  all:
+    - pattern: $TYPE::for_slot($INVENTORY, $SLOT).as_ref() == Some($ROUTE)
+    # ConfirmedLink needs a unit-checked mutable index, not a route-only reference.
+    - not:
+        inside:
+          pattern: fn paired_index($$$PARAMS) -> $RET { $$$BODY }
+          stopBy: end

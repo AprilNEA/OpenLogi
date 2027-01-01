@@ -1,16 +1,22 @@
-//! One session bus connection, owned by the Flow worker. Each layout has
-//! a token the extension invalidates on lock, monitor or controller changes.
-//! An old layout can never move the cursor or produce a new pointer sample.
+//! The OpenLogi Shell extension reads and moves the cursor for the agent. It can
+//! start after the agent does, and answers only on the unlocked desktop. Each
+//! layout has a token that it invalidates on a lock, a monitor change, or another
+//! controller, so an old layout can neither show nor move the cursor.
 
-use std::{io, time::Duration};
+use std::io;
+use std::time::Duration;
 
 use rustix::time::{ClockId, clock_gettime};
-
 use tracing::debug;
 use zbus::blocking::{Connection, connection::Builder};
 use zbus::proxy;
 
-use crate::{DesktopPoint, DisplayBounds, KeyModifiers, PointerState, WarpError};
+use crate::{
+    DesktopPoint, DisplayBounds, KeyModifiers, PointerProbe, PointerState, Sighting, WarpError,
+};
+
+/// The extension itself waits no longer than this either.
+const PLACEMENT_TIMEOUT: Duration = Duration::from_millis(500);
 
 type Rect = (i32, i32, i32, i32);
 
@@ -33,7 +39,7 @@ trait FlowPointer {
 }
 
 #[derive(Default)]
-pub(crate) struct Probe {
+pub(super) struct Probe {
     phase: Phase,
 }
 
@@ -51,39 +57,12 @@ enum Phase {
 }
 
 impl Probe {
-    pub(super) fn generation(&self) -> &str {
-        match &self.phase {
-            Phase::Ready { generation, .. } => generation,
-            Phase::Disconnected | Phase::AwaitingLayout { .. } => "",
-        }
-    }
-
     fn connect() -> zbus::Result<FlowPointerProxy<'static>> {
         let bus: Connection = Builder::session()?
             .name("org.openlogi.OpenLogi.Flow")?
             .method_timeout(Duration::from_secs(1))
             .build()?;
         FlowPointerProxy::new(&bus)
-    }
-
-    pub(super) fn displays(&mut self) -> Vec<DisplayBounds> {
-        let proxy = match &self.phase {
-            Phase::Disconnected => match Self::connect() {
-                Ok(proxy) => proxy,
-                Err(_) => return Vec::new(),
-            },
-            Phase::AwaitingLayout { proxy } | Phase::Ready { proxy, .. } => proxy.clone(),
-        };
-        let result = proxy.get_layout();
-        self.update_layout(proxy, result)
-            .into_iter()
-            .map(|(x, y, w, h)| DisplayBounds {
-                x: f64::from(x),
-                y: f64::from(y),
-                width: f64::from(w),
-                height: f64::from(h),
-            })
-            .collect()
     }
 
     /// Retain the connection across Shell/layout failures. Only a transport
@@ -113,8 +92,30 @@ impl Probe {
         self.phase = phase;
         monitors
     }
+}
 
-    pub(super) fn state(&mut self) -> Option<PointerState> {
+impl PointerProbe for Probe {
+    fn displays(&mut self) -> Vec<DisplayBounds> {
+        let proxy = match &self.phase {
+            Phase::Disconnected => match Self::connect() {
+                Ok(proxy) => proxy,
+                Err(_) => return Vec::new(),
+            },
+            Phase::AwaitingLayout { proxy } | Phase::Ready { proxy, .. } => proxy.clone(),
+        };
+        let result = proxy.get_layout();
+        self.update_layout(proxy, result)
+            .into_iter()
+            .map(|(x, y, w, h)| DisplayBounds {
+                x: f64::from(x),
+                y: f64::from(y),
+                width: f64::from(w),
+                height: f64::from(h),
+            })
+            .collect()
+    }
+
+    fn observe(&mut self) -> Option<Sighting> {
         let Phase::Ready { proxy, generation } = &self.phase else {
             return None;
         };
@@ -126,37 +127,37 @@ impl Probe {
                 return None;
             }
         };
-        Some(PointerState {
+        Some(Sighting::At(PointerState {
             position: DesktopPoint {
                 x: f64::from(x),
                 y: f64::from(y),
             },
-            modifiers: KeyModifiers {
+            modifiers: Some(KeyModifiers {
                 control,
                 ..KeyModifiers::default()
-            },
-        })
+            }),
+        }))
     }
 
-    pub(super) fn warp(&self, to: DesktopPoint) -> Result<(), WarpError> {
+    fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
         let Phase::Ready { proxy, generation } = &self.phase else {
-            return Err(WarpError::OutsideDisplays);
+            return Err(rejected("the GNOME extension shows no layout"));
         };
         // GLib.get_monotonic_time() in Linux Shell uses CLOCK_MONOTONIC.
         // The absolute deadline includes time queued on the session bus.
-        let now = Duration::try_from(clock_gettime(ClockId::Monotonic))
-            .map_err(|error| WarpError::Rejected(io::Error::other(error)))?;
-        let deadline_us = u64::try_from((now + Duration::from_millis(500)).as_micros())
-            .map_err(|error| WarpError::Rejected(io::Error::other(error)))?;
-        if proxy
+        let now = Duration::try_from(clock_gettime(ClockId::Monotonic)).map_err(rejected)?;
+        let deadline_us = u64::try_from((now + PLACEMENT_TIMEOUT).as_micros()).map_err(rejected)?;
+        let confirmed = proxy
             .place_pointer_monotonic(generation, to.x, to.y, deadline_us)
-            .map_err(|e| WarpError::Rejected(io::Error::other(e)))?
-        {
+            .map_err(rejected)?;
+        if confirmed {
             Ok(())
         } else {
-            Err(WarpError::Rejected(io::Error::other(
-                "GNOME did not confirm cursor placement",
-            )))
+            Err(rejected("GNOME did not confirm the cursor placement"))
         }
     }
+}
+
+fn rejected(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> WarpError {
+    WarpError::Rejected(io::Error::other(error))
 }

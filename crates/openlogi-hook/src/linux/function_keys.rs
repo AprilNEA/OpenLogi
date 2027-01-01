@@ -1,17 +1,13 @@
-//! Function-row keys on a grabbed node, for the remapper.
-//!
-//! A Logitech receiver reports its keyboard on the node the hook grabs for
-//! its mouse, so Esc and the F-keys pass through here. Each device thread owns
-//! one [`FunctionKeys`]: the modifiers it tracks are that device's, and the
-//! keys it remembers as held are released when the thread stops.
+//! A Logitech receiver reports its keyboard on the node the hook grabs for its
+//! mouse, so Esc and the F-keys pass through here.
 
 use evdev::{EventSummary, InputEvent, KeyCode};
 use openlogi_core::config::FunctionKey;
 
 use crate::{KeyEvent, KeyModifiers};
 
-/// The modifier keys, each side its own bit, so releasing one Ctrl while the
-/// other stays down keeps Ctrl held.
+/// Each side its own bit, so releasing one Ctrl while the other stays down
+/// keeps Ctrl held.
 const MODIFIERS: [KeyCode; 8] = [
     KeyCode::KEY_LEFTSHIFT,
     KeyCode::KEY_RIGHTSHIFT,
@@ -23,18 +19,15 @@ const MODIFIERS: [KeyCode; 8] = [
     KeyCode::KEY_RIGHTMETA,
 ];
 
-/// One device's held modifiers and function keys.
+/// Each device thread owns one: the modifiers it tracks are that device's.
 #[derive(Debug, Default)]
 pub(super) struct FunctionKeys {
     /// One bit per entry of [`MODIFIERS`].
     modifiers: u8,
-    /// Function keys pressed and not yet released, as the remapper saw them.
-    held: Vec<(KeyCode, u16)>,
+    held: Vec<(KeyCode, FunctionKey)>,
 }
 
 impl FunctionKeys {
-    /// The remapper's [`KeyEvent`] for a function-row key, or `None` for any
-    /// other event. A modifier key updates the held set on the way past.
     /// Auto-repeat (value 2) is a press, as on the other platforms.
     pub(super) fn key(&mut self, event: &InputEvent) -> Option<KeyEvent> {
         let EventSummary::Key(_, key, value) = event.destructure() else {
@@ -50,26 +43,26 @@ impl FunctionKeys {
             }
             return None;
         }
-        let keycode = function_key(key)?.keycode();
+        let function_key = function_key(key)?;
         self.held.retain(|(held, _)| *held != key);
         if pressed {
-            self.held.push((key, keycode));
+            self.held.push((key, function_key));
         }
         Some(KeyEvent {
-            keycode,
+            key: function_key,
             pressed,
             modifiers: self.modifiers(),
         })
     }
 
-    /// Releases for the function keys still held, emptying the set. The
-    /// device is gone or no longer grabbed, so no key-up will come for them.
+    /// The device is gone or no longer grabbed, so no key-up will come for the held
+    /// keys.
     pub(super) fn release_held(&mut self) -> Vec<KeyEvent> {
         let modifiers = self.modifiers();
         self.held
             .drain(..)
-            .map(|(_, keycode)| KeyEvent {
-                keycode,
+            .map(|(_, key)| KeyEvent {
+                key,
                 pressed: false,
                 modifiers,
             })
@@ -87,9 +80,8 @@ impl FunctionKeys {
     }
 }
 
-/// The function-row key an evdev keycode is, or `None` for a key
-/// [`FunctionKey`] does not have. Linux numbers F1–F10, F11–F12 and F13–F24
-/// in three separate runs; a key past F12 maps once `FunctionKey` grows it.
+/// Linux numbers F1–F10, F11–F12 and F13–F24 in three separate runs; a key past
+/// F19 maps once `FunctionKey` grows it.
 fn function_key(key: KeyCode) -> Option<FunctionKey> {
     let n = match key.0 {
         1 => return Some(FunctionKey::Esc),
@@ -151,7 +143,7 @@ mod tests {
         assert_eq!(
             released,
             [KeyEvent {
-                keycode: FunctionKey::F1.keycode(),
+                key: FunctionKey::F1,
                 pressed: false,
                 modifiers: KeyModifiers::default(),
             }],

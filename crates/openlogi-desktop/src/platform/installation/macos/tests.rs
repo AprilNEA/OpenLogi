@@ -27,10 +27,11 @@ fn receipt(prefix: &Path, token: &str, target: &Path) -> PathBuf {
 }
 
 #[test]
-fn both_casks_match_custom_appdirs_without_comparing_app_versions() {
+fn every_cask_matches_custom_appdirs_without_comparing_app_versions() {
     for (token, expected) in [
         ("openlogi", HomebrewCask::Official),
         ("openlogi@latest", HomebrewCask::Latest),
+        ("openlogi@beta", HomebrewCask::Beta),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("My Apps/OpenLogi.app");

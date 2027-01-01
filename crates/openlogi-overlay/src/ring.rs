@@ -10,12 +10,11 @@ use gpui::{
     AppContext as _, AsyncApp, Bounds, BoxShadow, ClickEvent, Context, Div, Entity, Hsla,
     InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, PathBuilder, Pixels, Point,
     Render, SharedString, Size, StatefulInteractiveElement as _, Styled, Subscription, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowHandle, WindowId, WindowKind,
-    WindowOptions, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, svg,
+    WindowAppearance, WindowHandle, WindowId, WindowOptions, canvas, div, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, svg,
 };
 use openlogi_core::binding::{Action, ActionRingSize, ActionRingSlot};
-use openlogi_ipc::ActionRingInvocation;
+use openlogi_ipc::{ActionRingInvocation, ActionRingSessionId};
 use openlogi_ui::action_icons::RING_CANCEL_ICON;
 use openlogi_ui::color::{self, neutral};
 use std::sync::Arc;
@@ -24,12 +23,11 @@ use tokio::sync::mpsc;
 use crate::ipc::OverlayCommand;
 use crate::session::{self, ClickAwaySession, ShowingRing};
 
-/// The ring's dimensions at one [`ActionRingSize`], in points.
+/// In points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Geometry {
-    /// The window the ring is drawn in. It is larger than the ring so a
-    /// hovered slot's label fits beside it; everything outside the slots is
-    /// transparent.
+    /// Larger than the ring so a hovered slot's label fits beside it; everything
+    /// outside the slots is transparent.
     pub(crate) window: f32,
     /// From the centre to each slot's centre.
     radius: f32,
@@ -45,9 +43,8 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    /// Medium is the standard ring. Each step scales the ring by about a
-    /// fifth, and the window grows with it so a label beside a side slot keeps
-    /// the same room.
+    /// The window grows with the ring so a label beside a side slot keeps the same
+    /// room.
     pub(crate) const fn of(size: ActionRingSize) -> Self {
         match size {
             ActionRingSize::Small => Self {
@@ -86,16 +83,13 @@ impl Geometry {
         }
     }
 
-    /// How far the pointer must move from the centre before it aims at a
-    /// slot: out to the edge of the centre circle, so a slot lights up as
-    /// the pointer leaves the circle. Inside it nothing is chosen: a click
-    /// there, or a held trigger released there, closes the ring.
+    /// Out to the edge of the centre circle, so a slot lights up as the pointer
+    /// leaves the circle. Inside it nothing is chosen: a click there, or a held
+    /// trigger released there, closes the ring.
     fn dead_zone(self) -> f32 {
         self.cancel / 2.0
     }
 
-    /// The ring's footprint, out to a hovered slot's edge plus a margin.
-    ///
     /// A click between the slots belongs to the ring, but macOS hands a click
     /// on a nearly transparent pixel to the window below: at 1/255 alpha it
     /// reached the app under the ring, at 0.01 the ring held it (measured on
@@ -105,7 +99,6 @@ impl Geometry {
     }
 }
 
-/// Space between a hovered slot and its label.
 const LABEL_GAP: f32 = 6.0;
 /// Space a label keeps from the window edge, where its shadow would be cut off.
 const LABEL_EDGE: f32 = 4.0;
@@ -122,11 +115,8 @@ const LABEL_TAIL_WIDTH: f32 = 12.0;
 const LABEL_TAIL_HEIGHT: f32 = 6.0;
 const LABEL_TAIL_INSET: f32 = 8.0;
 const LABEL_MAX_HEIGHT: f32 = LABEL_LINE_HEIGHT * 2.0 + LABEL_PADDING_Y * 2.0 + LABEL_TAIL_HEIGHT;
-/// Identifies the ring's windows to the compositor, whatever kind they are.
 pub(crate) const RING_APP_ID: &str = "openlogi-action-ring";
 
-/// The ring's neutral surfaces in one system appearance.
-///
 /// The slots float over whatever is on the desktop with nothing behind them.
 /// An idle slot is a translucent disc with no edge, so the desktop shows
 /// through it; only the selected slot is solid. In light the disc is a shade
@@ -195,10 +185,8 @@ const FOOTPRINT_FILL: Hsla = neutral(0.5, 0.01);
 const BEAM_ALPHA_AT_CENTRE: f32 = 0.08;
 const BEAM_ALPHA_AT_SLOT: f32 = 0.38;
 
-/// The slot a pointer `(x, y)` off the ring's centre aims at, among the
-/// `filled` ones: the slot whose sector holds it, once it is out of the
-/// dead zone. The pointer need not be over the slot, so a hand that
-/// overshoots still chooses it.
+/// `(x, y)` is the pointer's offset from the ring's centre. The pointer need
+/// not be over the slot, so a hand that overshoots still chooses it.
 fn aimed_slot(
     filled: impl IntoIterator<Item = ActionRingSlot>,
     geometry: Geometry,
@@ -215,9 +203,8 @@ fn aimed_slot(
         .then_some(aimed)
 }
 
-/// Corners of the beam from the centre to a highlighted `slot`, in panel
-/// coordinates: the centre, the two points where its sides touch the grown
-/// slot, and the slot's own centre, which the slot covers.
+/// In panel coordinates: the centre, the two points where the beam's sides
+/// touch the grown slot, and the slot's own centre, which the slot covers.
 fn beam(slot: ActionRingSlot, geometry: Geometry) -> [Point<Pixels>; 4] {
     let centre = geometry.window / 2.0;
     let (x, y) = slot.unit_offset();
@@ -241,7 +228,6 @@ fn beam(slot: ActionRingSlot, geometry: Geometry) -> [Point<Pixels>; 4] {
     ]
 }
 
-/// The beam drawn under a highlighted `slot`, over the whole panel.
 fn beam_element(slot: ActionRingSlot, geometry: Geometry) -> impl IntoElement {
     let (x, y) = slot.unit_offset();
     // A gradient's angle starts at the top and turns clockwise.
@@ -274,7 +260,6 @@ fn beam_element(slot: ActionRingSlot, geometry: Geometry) -> impl IntoElement {
     .size(px(geometry.window))
 }
 
-/// Which way a label grows from the point it is pinned to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Grow {
     Before,
@@ -283,7 +268,6 @@ enum Grow {
 }
 
 impl Grow {
-    /// Away from the ring's centre along one axis of a slot's unit offset.
     fn away_from_centre(offset: f32) -> Self {
         if offset > 0.01 {
             Self::After
@@ -295,9 +279,6 @@ impl Grow {
     }
 }
 
-/// The box a hovered slot's label may fill, in panel coordinates, and the
-/// edges of it the label keeps to.
-///
 /// The label sits just outside its slot and grows away from the ring's centre,
 /// so it never covers another slot, and it stays in the window. Straight out
 /// from a side slot there is room only for a short word, so a side slot's label
@@ -359,13 +340,12 @@ impl LabelPlace {
     }
 }
 
-/// Where the ring's panel sits inside the window it was given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     /// The window was opened at the cursor, so the panel fills it.
     Window,
-    /// The window covers a display, as each of the ring's windows does. The
-    /// panel is drawn where the ring's [`RingPointer`] says, if it names this window.
+    /// The window covers a display. The panel is drawn where the ring's
+    /// [`RingPointer`] says, if it names this window.
     #[cfg_attr(
         all(windows, not(test)),
         expect(dead_code, reason = "only Wayland covers a display")
@@ -373,8 +353,6 @@ pub(crate) enum Placement {
     AtPointer,
 }
 
-/// Which of a ring's windows draws its panel, and where.
-///
 /// Wayland gives a ring one window per display, and the compositor decides
 /// where each of them goes: GNOME stacks them all on one display (#1901). Each
 /// window that heard the pointer would then draw a panel of its own, so the
@@ -386,12 +364,9 @@ pub(crate) struct RingPointer {
 }
 
 impl RingPointer {
-    /// Record that `window` heard the pointer at `position`, reporting whether
-    /// the panel moved.
-    ///
-    /// A window's first report places the panel: it is the move synthesized
-    /// from pointer-enter, which says where the ring was opened. Later reports
-    /// while that window keeps the panel do not move it.
+    /// Returns whether the panel moved. A window's first report places the panel:
+    /// it is the move synthesized from pointer-enter, which says where the ring was
+    /// opened. Later reports while that window keeps the panel do not move it.
     pub(crate) fn hear(&mut self, window: WindowId, position: Point<Pixels>) -> bool {
         if self.heard.is_some_and(|(drawing, _)| drawing == window) {
             return false;
@@ -400,7 +375,6 @@ impl RingPointer {
         true
     }
 
-    /// Where `window` centres the panel: nowhere unless it heard the pointer last.
     pub(crate) fn center_in(&self, window: WindowId) -> Option<Point<Pixels>> {
         self.heard
             .filter(|&(drawing, _)| drawing == window)
@@ -447,7 +421,6 @@ impl ActiveRing {
         } else {
             (geometry.slot, geometry.glyph, colors.glyph)
         };
-        // A hovered slot grows around the centre it rests on.
         let (left, top) = slot.placement(geometry.window, geometry.radius, size);
         Some(
             div()
@@ -461,8 +434,6 @@ impl ActiveRing {
                 .rounded_full()
                 .map(|slot| {
                     if selected {
-                        // The chosen slot glows in its own colour, fading out
-                        // into the desktop; the others stay crisp.
                         let fill = color::accent_at_lightness(SELECTED_FILL_L);
                         slot.border_2()
                             .border_color(color::accent_at_lightness(SELECTED_BORDER_L))
@@ -483,7 +454,6 @@ impl ActiveRing {
         )
     }
 
-    /// The ring's square panel. Both placements anchor this same element.
     fn panel(&self, colors: RingColors) -> Div {
         let geometry = self.geometry();
         let window = geometry.window;
@@ -559,15 +529,13 @@ impl ActiveRing {
 }
 
 enum RingState {
-    /// Idle reusable window parked off screen with no active session or
-    /// click-away guard.
     #[cfg_attr(
         not(any(target_os = "macos", test)),
         expect(dead_code, reason = "only macOS parks reusable ring windows")
     )]
     Parked,
-    /// Single off-screen warm-up pass on startup that compiles Metal pipelines
-    /// and uploads a glyph into the atlas before the first real invocation.
+    /// Compiles Metal pipelines and uploads a glyph into the atlas before the first
+    /// real invocation.
     #[cfg(target_os = "macos")]
     Warming,
     Active(ActiveRing),
@@ -601,8 +569,6 @@ fn observe_pointer(
 }
 
 impl RingView {
-    /// Open a view on `invocation` in `window`, reporting interactions through
-    /// `commands`. `pointer` is shared by all of the ring's windows.
     #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn new(
         invocation: ActionRingInvocation,
@@ -628,7 +594,6 @@ impl RingView {
         }
     }
 
-    /// Create an idle reusable view with no active session.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn new_parked(
         placement: Placement,
@@ -645,8 +610,6 @@ impl RingView {
         }
     }
 
-    /// Create the startup reusable view in its one-shot off-screen warm-up
-    /// state before parking it.
     #[cfg(target_os = "macos")]
     pub(crate) fn new_warming(
         pointer: Entity<RingPointer>,
@@ -662,8 +625,7 @@ impl RingView {
         }
     }
 
-    /// Transition a startup warm-up view to [`RingState::Parked`] unless a
-    /// real invocation already activated it.
+    /// Does nothing when a real invocation already activated the view.
     #[cfg(target_os = "macos")]
     pub(crate) fn finish_warm_up(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, RingState::Warming) {
@@ -672,9 +634,6 @@ impl RingView {
         }
     }
 
-    /// Replace the view's active session in place for window reuse, clearing
-    /// prior hover state, handing off the click-away guard, and refreshing the
-    /// localized window title.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn present(
         &mut self,
@@ -698,8 +657,7 @@ impl RingView {
         cx.notify();
     }
 
-    /// Park this reusable view with no active session, dropping any click-away
-    /// guard immediately. Reports whether a session was active.
+    /// Reports whether a session was active.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn park(&mut self, cx: &mut Context<Self>) -> bool {
         if !matches!(self.state, RingState::Active(_)) {
@@ -710,17 +668,19 @@ impl RingView {
         true
     }
 
-    /// Park this reusable view only when it is currently showing `session_id`.
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn park_session(&mut self, session_id: u64, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn park_session(
+        &mut self,
+        session_id: ActionRingSessionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.session_id() != Some(session_id) {
             return false;
         }
         self.park(cx)
     }
 
-    /// The ring session this view is currently showing, or `None` when parked.
-    pub(crate) const fn session_id(&self) -> Option<u64> {
+    pub(crate) const fn session_id(&self) -> Option<ActionRingSessionId> {
         match &self.state {
             RingState::Active(active) => Some(active.invocation.session_id),
             RingState::Parked => None,
@@ -729,8 +689,8 @@ impl RingView {
         }
     }
 
-    /// Report this ring cancelled if an active session is showing. The window
-    /// is dismissed by the caller, which is the only one holding the handle.
+    /// The window is dismissed by the caller, which is the only one holding the
+    /// handle.
     pub(crate) fn cancel(&self) {
         if let RingState::Active(active) = &self.state {
             let _ = active.commands.send(OverlayCommand::Cancel {
@@ -739,9 +699,8 @@ impl RingView {
         }
     }
 
-    /// Highlight `slot`, or none, and tell the agent when that changes: a
-    /// held trigger's release chooses what the agent last heard. Answers
-    /// whether it changed.
+    /// Tells the agent when the slot changes: a held trigger's release chooses what
+    /// the agent last heard. Answers whether it changed.
     fn hover(&mut self, slot: Option<ActionRingSlot>) -> bool {
         match &mut self.state {
             RingState::Active(active) => active.hover(slot),
@@ -762,7 +721,6 @@ impl RingView {
     }
 }
 
-/// A hovered slot's label, laid out in the room its [`LabelPlace`] leaves.
 fn label_element(place: LabelPlace, label: SharedString, geometry: Geometry) -> impl IntoElement {
     canvas(
         move |panel, window, cx| {
@@ -780,8 +738,6 @@ fn label_element(place: LabelPlace, label: SharedString, geometry: Geometry) -> 
     .size(px(geometry.window))
 }
 
-/// A label as a speech bubble, kept to the edges of its [`LabelPlace`] that
-/// touch the slot. Long labels wrap once and then end in an ellipsis.
 fn label_bubble(place: LabelPlace, label: SharedString) -> Div {
     // The tail leaves the bubble on the side facing the slot. It comes after
     // the bubble so it paints over the bubble's shadow, and a bubble that
@@ -840,9 +796,8 @@ fn label_bubble(place: LabelPlace, label: SharedString) -> Div {
         )
 }
 
-/// A label's tail: a triangle whose base sinks a pixel into the bubble, so no
-/// seam shows, and whose tip leans toward the slot when the bubble sits off to
-/// one side of it.
+/// The base sinks a pixel into the bubble, so no seam shows, and the tip leans
+/// toward the slot when the bubble sits off to one side of it.
 fn label_tail(horizontal: Grow, points_up: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -983,8 +938,7 @@ impl Render for RingView {
     }
 }
 
-/// How far `position` in `window` lies from the ring's centre, or nothing
-/// while this window does not draw the panel.
+/// `None` while this window does not draw the panel.
 fn offset_from_centre(
     placement: Placement,
     geometry: Geometry,
@@ -1001,29 +955,15 @@ fn offset_from_centre(
     ))
 }
 
-/// Appearance shared by the platform-specific placement paths.
 pub(crate) fn ring_window_options() -> WindowOptions {
-    WindowOptions {
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some(RING_APP_ID.to_string()),
-        ..WindowOptions::default()
-    }
+    crate::platform::window_options(RING_APP_ID)
 }
 
-/// Localized OS window title for Actions Ring overlay windows.
 pub(crate) fn window_title() -> String {
     rust_i18n::t!("overlay.actions_ring_window_title").into_owned()
 }
 
-/// Open the Actions Ring windows from the first alternative set that succeeds,
-/// naming each window inside `open_window` so multi-display Wayland openings
+/// Each window is named inside `open_window` so multi-display Wayland openings
 /// never leave secondary windows untitled.
 #[cfg(any(not(target_os = "macos"), test))]
 pub(crate) async fn open_windows(
@@ -1060,8 +1000,6 @@ pub(crate) async fn open_windows(
     .await
 }
 
-/// Reuse an existing `RingView` window, or open one hidden when none exists
-/// yet, updating it in place for `invocation`.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) async fn present_reusable(
     cx: &mut AsyncApp,
@@ -1101,9 +1039,6 @@ pub(crate) async fn present_reusable(
     .await
 }
 
-/// Top-left of the ring panel within its window, or nothing while this window
-/// does not draw it.
-///
 /// `center` is where this window heard the pointer, if it draws the panel.
 /// `viewport` is the pointer's space. Display bounds are logical pixels and
 /// disagree with it under fractional scaling, so the clamp cannot use them.
@@ -1286,7 +1221,7 @@ mod tests {
 
     fn sized_invocation(size: ActionRingSize) -> ActionRingInvocation {
         ActionRingInvocation {
-            session_id: 7,
+            session_id: ActionRingSessionId::new(7),
             slots: [(
                 ActionRingSlot::Top,
                 ActionRingPresentation {
@@ -1352,9 +1287,9 @@ mod tests {
         assert!(matches!(
             sent.try_recv(),
             Ok(OverlayCommand::Hover {
-                session_id: 7,
+                session_id,
                 slot: Some(ActionRingSlot::Top)
-            })
+            }) if session_id == ActionRingSessionId::new(7)
         ));
 
         let mut above_cx = VisualTestContext::from_window(above.into(), cx);
@@ -1388,9 +1323,6 @@ mod tests {
         );
     }
 
-    /// The pointer chooses by direction at every size: past a slot still
-    /// chooses it, the dead zone and an empty slot's sector choose nothing,
-    /// and a click lands on what it is aimed at.
     #[gpui::test]
     fn the_pointer_aims_at_a_slot_by_direction(cx: &mut TestAppContext) {
         for size in ActionRingSize::ALL {
@@ -1415,7 +1347,7 @@ mod tests {
             let hovered =
                 |cx: &mut VisualTestContext| ring.read_with(cx, |view, _| view.hovered()).unwrap();
             let hover = |slot| OverlayCommand::Hover {
-                session_id: 7,
+                session_id: ActionRingSessionId::new(7),
                 slot,
             };
 
@@ -1451,7 +1383,7 @@ mod tests {
             assert_eq!(
                 last,
                 Some(OverlayCommand::Activate {
-                    session_id: 7,
+                    session_id: ActionRingSessionId::new(7),
                     slot: ActionRingSlot::Top
                 }),
                 "{size:?}"
@@ -1459,7 +1391,6 @@ mod tests {
         }
     }
 
-    /// A right click closes the ring without running the slot it is aimed at.
     #[gpui::test]
     fn a_right_click_cancels_the_ring_over_any_slot(cx: &mut TestAppContext) {
         let live = Arc::new(ClickAwaySession::new());
@@ -1523,23 +1454,22 @@ mod tests {
                 matches!(
                     command,
                     OverlayCommand::Hover {
-                        session_id: 7,
+                        session_id,
                         slot: Some(ActionRingSlot::Top),
-                    }
+                    } if *session_id == ActionRingSessionId::new(7)
                 )
             }),
             "the move onto the top slot should still hover: {commands:?}"
         );
         assert_eq!(
             commands.last(),
-            Some(&OverlayCommand::Cancel { session_id: 7 }),
+            Some(&OverlayCommand::Cancel {
+                session_id: ActionRingSessionId::new(7)
+            }),
             "commands: {commands:?}"
         );
     }
 
-    /// At every ring size, a hovered slot's label, at its longest and tallest,
-    /// stays in the window and clear of every slot, including the hovered one
-    /// at its grown size.
     #[test]
     fn a_hovered_slots_label_stays_in_the_window_and_off_every_slot() {
         for ring in ActionRingSize::ALL {
@@ -1610,7 +1540,7 @@ mod tests {
         };
 
         let first_invocation = ActionRingInvocation {
-            session_id: 11,
+            session_id: ActionRingSessionId::new(11),
             ..sized_invocation(ActionRingSize::Medium)
         };
         let show = |cx: &mut TestAppContext, invocation: &ActionRingInvocation| {
@@ -1621,9 +1551,8 @@ mod tests {
         let first =
             show(cx, &first_invocation).expect("first reusable invocation opens one window");
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-        assert_eq!(live.observe(), Some(11));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(11)));
 
-        // Hover Top slot during session 11.
         let mut ring_cx = VisualTestContext::from_window(first.into(), cx);
         let centre = MEDIUM.window / 2.0;
         let top = point(px(centre), px(centre - MEDIUM.radius));
@@ -1637,12 +1566,9 @@ mod tests {
             Some("OpenLogi Actions Ring")
         );
 
-        // Re-present with session 12 in zh-CN and Large size: must reuse the
-        // exact same window handle, clear prior hover state, update title, and
-        // hand off ClickAwaySession cleanly.
         rust_i18n::set_locale("zh-CN");
         let second_invocation = ActionRingInvocation {
-            session_id: 12,
+            session_id: ActionRingSessionId::new(12),
             ..sized_invocation(ActionRingSize::Large)
         };
         let second = show(cx, &second_invocation)
@@ -1655,14 +1581,14 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
         assert_eq!(
             second.read_with(cx, |view, _| view.session_id()).unwrap(),
-            Some(12)
+            Some(ActionRingSessionId::new(12))
         );
         assert_eq!(
             second.read_with(cx, |view, _| view.hovered()).unwrap(),
             None,
             "previous session's hover must not leak into the new session"
         );
-        assert_eq!(live.observe(), Some(12));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(12)));
         assert_eq!(
             VisualTestContext::from_window(second.into(), cx)
                 .window_title()
@@ -1670,22 +1596,22 @@ mod tests {
             Some("OpenLogi 操作环")
         );
 
-        // Stale dismissal for session 11 must leave session 12 untouched.
         assert!(
             !second
-                .update(cx, |view, _, cx| view.park_session(11, cx))
+                .update(cx, |view, _, cx| view
+                    .park_session(ActionRingSessionId::new(11), cx))
                 .unwrap()
         );
-        assert_eq!(live.observe(), Some(12));
+        assert_eq!(live.observe(), Some(ActionRingSessionId::new(12)));
         assert_eq!(
             second.read_with(cx, |view, _| view.session_id()).unwrap(),
-            Some(12)
+            Some(ActionRingSessionId::new(12))
         );
 
-        // Parking session 12 drops click-away visibility while keeping the window.
         assert!(
             second
-                .update(cx, |view, _, cx| view.park_session(12, cx))
+                .update(cx, |view, _, cx| view
+                    .park_session(ActionRingSessionId::new(12), cx))
                 .unwrap()
         );
         assert_eq!(live.observe(), None);
@@ -1695,9 +1621,8 @@ mod tests {
         );
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 
-        // Click-away for stale session 12 while parked must send no Cancel.
         while sent.try_recv().is_ok() {}
-        cx.update(|cx| session::dismiss_click_away(cx, 12));
+        cx.update(|cx| session::dismiss_click_away(cx, ActionRingSessionId::new(12)));
         let _ = sent.try_recv().unwrap_err();
 
         rust_i18n::set_locale("en");

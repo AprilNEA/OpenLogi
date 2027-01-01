@@ -1,10 +1,3 @@
-//! The mock HID transport the crate's tests run a live channel on.
-//!
-//! [`MockRawHidChannel`] stands in for the HID node and [`MockRawHidHandle`]
-//! is the test's side of it: it queues replies, injects incoming reports, and
-//! records what was written. Tests across the crate use it, not only the
-//! channel's own, so the module is `pub(crate)`.
-
 use std::{
     collections::VecDeque,
     error::Error,
@@ -18,13 +11,60 @@ use std::{
 
 use async_trait::async_trait;
 
-use super::{HidppChannel, HidppMessage, LONG_REPORT_LENGTH, RawHidChannel};
+use super::{HidppChannel, HidppMessage, HidppReportSupport, LONG_REPORT_LENGTH, RawHidChannel};
 
-/// A live channel over the mock transport.
 pub(crate) async fn channel_with_reader(raw: MockRawHidChannel) -> HidppChannel {
     HidppChannel::from_raw_channel(raw)
         .await
         .expect("the mock transport speaks HID++")
+}
+
+pub(crate) fn feature_call<T, Feature, Call>(
+    feature_index: u8,
+    function: u8,
+    call: impl FnOnce(Feature) -> Call,
+    reply: impl FnOnce(crate::protocol::v20::MessageHeader) -> crate::protocol::v20::Message,
+) -> (T, Vec<Vec<u8>>)
+where
+    Feature: crate::feature::CreatableFeature,
+    Call: Future<Output = T>,
+{
+    use crate::nibble::U4;
+    use crate::protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, MessageHeader},
+    };
+
+    futures::executor::block_on(async {
+        let feature_index = FeatureIndex::new(feature_index);
+        let (raw, handle) = MockRawHidChannel::new();
+        let channel = Arc::new(channel_with_reader(raw).await);
+        let header = MessageHeader {
+            device_index: DeviceIndex::new(3),
+            feature_index,
+            function_id: U4::new(function).expect("the expected function fits a nibble"),
+            software_id: channel.get_sw_id(),
+        };
+        let mut pending = Box::pin(call(Feature::new(
+            channel,
+            DeviceIndex::new(3),
+            feature_index,
+        )));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        let written = handle.written_reports();
+        assert_eq!(written.len(), 1, "one feature request was sent");
+        assert_eq!(
+            &written[0][1..4],
+            &[
+                header.device_index.get(),
+                feature_index.get(),
+                header.function_id.to_hi() | header.software_id.to_lo()
+            ],
+            "the request names the expected device, feature and function"
+        );
+        handle.send_incoming(reply(header).into()).await;
+        (pending.await, written)
+    })
 }
 
 #[derive(Clone)]
@@ -76,7 +116,7 @@ pub(crate) struct MockRawHidChannel {
     responses_on_write: Arc<Mutex<VecDeque<Vec<u8>>>>,
     park_writes: Arc<AtomicBool>,
     fail_writes: Arc<AtomicBool>,
-    report_support: (bool, bool),
+    report_support: HidppReportSupport,
     drop_flag: Option<&'static AtomicBool>,
 }
 
@@ -86,18 +126,18 @@ impl MockRawHidChannel {
     }
 
     pub(crate) fn long_only() -> (Self, MockRawHidHandle) {
-        Self::with_configuration(None, (false, true))
+        Self::with_configuration(None, HidppReportSupport::Long)
     }
 
     pub(super) fn with_drop_flag(
         drop_flag: Option<&'static AtomicBool>,
     ) -> (Self, MockRawHidHandle) {
-        Self::with_configuration(drop_flag, (true, true))
+        Self::with_configuration(drop_flag, HidppReportSupport::ShortAndLong)
     }
 
     fn with_configuration(
         drop_flag: Option<&'static AtomicBool>,
-        report_support: (bool, bool),
+        report_support: HidppReportSupport,
     ) -> (Self, MockRawHidHandle) {
         let (incoming_tx, incoming_rx) = async_channel::unbounded();
         let written_reports = Arc::new(Mutex::new(Vec::new()));
@@ -170,7 +210,7 @@ impl RawHidChannel for MockRawHidChannel {
         Ok(len)
     }
 
-    fn supports_short_long_hidpp(&self) -> Option<(bool, bool)> {
+    fn supports_short_long_hidpp(&self) -> Option<HidppReportSupport> {
         Some(self.report_support)
     }
 

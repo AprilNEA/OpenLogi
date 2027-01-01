@@ -2,8 +2,6 @@ use hidpp::channel::{ChannelObservation, ObservedReport, RequestOutcome};
 use openlogi_device::backend::NodeInfo;
 use thiserror::Error;
 
-/// Largest standalone raw output report retained by the native recorder.
-///
 /// OpenLogi's standalone Litra reports are 20 bytes and its very-long HID++
 /// lighting reports are 64 bytes. Reports larger than this still reach the
 /// underlying writer, but make capture finalization fail rather than allowing
@@ -100,9 +98,6 @@ pub struct RecordedRequest {
 }
 
 /// A channel observation with no request ID to associate it with.
-///
-/// This retains fire-and-forget/raw channel writes, unmatched incoming reports,
-/// malformed incoming reports, and any future observation variant verbatim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedChannelEvidence {
     /// When the recorder accepted this evidence.
@@ -184,8 +179,6 @@ pub struct RecordedRawWriter {
     pub closed_at: Option<RecordingSequence>,
 }
 
-/// Deterministic finalized view of native HID evidence.
-///
 /// Channels and raw writers are sorted by recorder-local lifetime ID. Requests
 /// within a channel are sorted by request ID; request facts and unassociated
 /// evidence retain their accepted sequence.

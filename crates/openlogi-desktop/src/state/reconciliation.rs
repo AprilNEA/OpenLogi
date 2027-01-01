@@ -1,17 +1,14 @@
-//! Exact-revision confirmation after adopting an externally changed file.
-
 use openlogi_core::config::ConfigRevision;
 
 use crate::services::ipc::{ConfigReloadContext, ReloadConfig};
 
-use super::{AppState, ConfigReconciliation, DisableKeysError, StateEvent, StateEvents};
+use super::{AppState, ConfigReconciliation, DisableKeysError, StateEvent, StateEvents, WriteId};
 
 impl AppState {
-    /// Adopt `config.toml` when the agent reports it loaded a save another
-    /// writer made — the menu-bar item, `openlogi api --save`, Flow pairing
-    /// — so the next save here builds on it instead of conflicting with it.
-    /// A DPI write still waiting for its device keeps showing, and saves on
-    /// top of the adopted file once the device takes it.
+    /// Another writer is the menu-bar item, `openlogi api --save`, or Flow pairing.
+    /// The file is adopted so the next save here builds on it instead of
+    /// conflicting with it. A DPI write still waiting for its device keeps showing,
+    /// and saves on top of the adopted file once the device takes it.
     pub(super) fn adopt_saved_elsewhere(&mut self, reported: ConfigRevision) -> StateEvents {
         if self.config.saved_elsewhere(reported) {
             self.reconcile_saved_config()
@@ -20,13 +17,12 @@ impl AppState {
         }
     }
 
-    /// Adopt the external file and request acknowledgement of that exact revision.
     pub(super) fn reconcile_saved_config(&mut self) -> StateEvents {
         let events = match self.reconcile_external_config() {
             Ok(events) => events,
             Err(events) => return events,
         };
-        let request_id = self.disable_keys_reads.next_config_reload();
+        let request_id = WriteId::next();
         self.disable_keys_reads
             .track_config_reload(ConfigReloadContext::Reconciled(request_id));
         self.send_config_reload(ReloadConfig::reconciled(request_id, self.config.revision()));
@@ -38,7 +34,7 @@ impl AppState {
         if self.disable_keys_reads.reconciliation() == &ConfigReconciliation::Confirmed {
             return;
         }
-        let request_id = self.disable_keys_reads.next_config_reload();
+        let request_id = WriteId::next();
         reload.track_reconciliation(request_id);
         self.disable_keys_reads
             .track_config_reload(ConfigReloadContext::Reconciled(request_id));
@@ -56,10 +52,9 @@ impl AppState {
         }
     }
 
-    /// Deliver only the latest route-independent revision acknowledgement.
     pub(crate) fn apply_reconciled_config_reload_result(
         &mut self,
-        request_id: u64,
+        request_id: WriteId,
         result: Result<openlogi_ipc::SavedConfigVerdict, openlogi_ipc::ConfigReloadError>,
     ) -> StateEvents {
         let context = ConfigReloadContext::Reconciled(request_id);
@@ -109,7 +104,6 @@ impl AppState {
             })
     }
 
-    /// Read the shared fence for the write gate and existing recovery controls.
     pub(crate) fn disable_keys_config_reconciliation(&self) -> &ConfigReconciliation {
         self.disable_keys_reads.reconciliation()
     }

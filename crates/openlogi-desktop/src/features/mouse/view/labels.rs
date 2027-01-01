@@ -15,17 +15,17 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{Icon, IconName, h_flex};
-use openlogi_core::binding::{Action, ButtonId, default_binding};
+use openlogi_core::binding::{Action, ButtonId, HeldDrag, default_binding};
 
 use super::{ModelRect, MouseModelView, SIDE_GAP, set_control_hovered};
 
-/// The card's padding either side of its content, in rems.
+/// Either side, in rems.
 const CARD_PAD_X: f32 = 0.75;
-/// The value row's leading action icon, in rems.
+/// In rems.
 const VALUE_ICON: f32 = 1.;
-/// The gap between the value row's icon, text and chevron, in rems.
+/// In rems.
 const VALUE_GAP: f32 = 0.5;
-/// The value row's trailing chevron, in rems.
+/// In rems.
 const CHEVRON: f32 = 0.75;
 /// The card's `border_1` on either side, in pixels.
 const CARD_BORDERS: f32 = 2.;
@@ -34,8 +34,6 @@ const CARD_BORDERS: f32 = 2.;
 /// still cut it off.
 const PIXEL_SNAP: f32 = 1.;
 
-/// The size every label card takes in one layout, and how many lines its
-/// value may wrap to before it ends in an ellipsis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct CardSize {
     pub(super) w: f32,
@@ -43,13 +41,8 @@ pub(super) struct CardSize {
     pub(super) value_lines: usize,
 }
 
-/// The most lines a card's value wraps to before it ends in an ellipsis.
 pub(super) const MAX_VALUE_LINES: usize = 3;
 
-/// The cards' values as this window renders them: how wide the value text
-/// must be for every value to fit in each line count a card allows, the
-/// width a card adds around its value, and the height of one more value
-/// line.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ValueMetrics {
     /// `fit_w[n]` fits every value in `n + 1` lines, wrapped where the text
@@ -60,8 +53,6 @@ pub(super) struct ValueMetrics {
 }
 
 impl ValueMetrics {
-    /// Measure `values` in the value row's text style, at this window's font
-    /// and rem size.
     pub(super) fn measure(values: impl IntoIterator<Item = SharedString>, window: &Window) -> Self {
         let mut style = window.text_style();
         style.refine(div().text_body().text_style());
@@ -104,8 +95,7 @@ impl ValueMetrics {
         }
     }
 
-    /// The fewest lines every value fits in at `value_w`, or `None` when even
-    /// [`MAX_VALUE_LINES`] cut one off.
+    /// `None` when even [`MAX_VALUE_LINES`] cut one off.
     pub(super) fn lines_at(&self, value_w: f32) -> Option<usize> {
         self.fit_w
             .iter()
@@ -114,9 +104,8 @@ impl ValueMetrics {
     }
 }
 
-/// The narrowest width, to a tenth of a pixel, at which a text `one_line`
-/// wide wraps to at most `lines` lines (two or more) as `wraps_to` counts
-/// them. At its one-line width it fits, whatever the wrapper rounds.
+/// To a tenth of a pixel, for two or more `lines`. At its one-line width the
+/// text fits, whatever the wrapper rounds.
 fn narrowest(one_line: f32, lines: usize, mut wraps_to: impl FnMut(f32) -> usize) -> f32 {
     let mut fits = one_line + PIXEL_SNAP;
     let mut short = 0.;
@@ -131,15 +120,12 @@ fn narrowest(one_line: f32, lines: usize, mut wraps_to: impl FnMut(f32) -> usize
     fits
 }
 
-/// The width a card adds around its value text: padding, borders, the icon,
-/// the chevron, the gaps between them, and the pixel snapping may take.
 fn card_chrome_w(rem: Pixels) -> f32 {
     f32::from(rems(2. * CARD_PAD_X + VALUE_ICON + 2. * VALUE_GAP + CHEVRON).to_pixels(rem))
         + CARD_BORDERS
         + PIXEL_SNAP
 }
 
-/// Position a selectable control card at the label's slot in the side gutter.
 /// Selection updates the fixed inspector; labels never own editor overlays.
 pub(super) fn label_control(
     idx: usize,
@@ -178,17 +164,10 @@ pub(super) fn label_control(
 
 pub(super) struct BindingLabel {
     pub(super) text: SharedString,
-    /// Vendored action-icon asset path (see [`action_icon_path`]) for the
-    /// card's leading glyph. Every constructor currently supplies one; the
-    /// `Option` is the seam for icon-less bindings.
-    icon: Option<&'static str>,
+    icon: &'static str,
 }
 
 impl BindingLabel {
-    /// The card's value row: the leading action icon, the binding text, and
-    /// the trailing chevron, all tinted with `color`. The text wraps to
-    /// `value_lines` lines, the last ending in an ellipsis if it still does
-    /// not fit.
     fn row(
         self,
         control: MouseControlId,
@@ -199,17 +178,13 @@ impl BindingLabel {
         h_flex()
             .items_center()
             .gap(rems(VALUE_GAP))
-            // Leading action icon (same glyph as the picker rows), tinted with
-            // the value so it tracks the default / set / highlighted state.
-            .when_some(self.icon, |row, path| {
-                row.child(
-                    svg()
-                        .path(path)
-                        .size(rems(VALUE_ICON))
-                        .flex_none()
-                        .text_color(color),
-                )
-            })
+            .child(
+                svg()
+                    .path(self.icon)
+                    .size(rems(VALUE_ICON))
+                    .flex_none()
+                    .text_color(color),
+            )
             .child(
                 // Shrink so a value too long for the card keeps the chevron
                 // inside it.
@@ -258,8 +233,7 @@ impl RenderOnce for LabelTrigger {
         } else {
             pal.text_primary
         };
-        // Always show the action the button actually performs. Default and
-        // customised bindings use the same neutral value colour; only the
+        // Default and customised bindings use the same neutral value colour; only the
         // actively highlighted control takes the accent.
         let binding_description = self.binding.text.clone();
         let button_name = tr!(self.label.id.translation_key());
@@ -290,16 +264,15 @@ impl RenderOnce for LabelTrigger {
             .cursor_pointer()
             .pressable_fill(highlighted, pal)
             .focus_visible(move |style| style.focus_ring(pal))
-            // Button name — the caption (xs / muted), the same size as the
-            // inspector title and category headers it shares the binding flow with.
+            // The same size as the inspector title and category headers it shares the
+            // binding flow with.
             .child(
                 div()
                     .text_caption()
                     .text_color(pal.text_muted)
                     .child(button_name),
             )
-            // Current binding — the value (sm), the same size as the action rows
-            // it edits.
+            // The same size as the action rows it edits.
             .child(
                 self.binding
                     .row(btn, binding_color, value_lines, pal)
@@ -317,11 +290,65 @@ impl RenderOnce for LabelTrigger {
     }
 }
 
-/// The label card's text and icon for one control.
+fn drag_hold_label(drag: HeldDrag) -> BindingLabel {
+    BindingLabel {
+        text: drag_hold_text(drag),
+        icon: drag_hold_icon(drag),
+    }
+}
+
+/// Names what the drag does.
+pub(in crate::features::mouse) fn drag_hold_text(drag: HeldDrag) -> SharedString {
+    match drag {
+        HeldDrag::TwoFingerSwipe => tr!("actions.drag_swipe_pages"),
+        HeldDrag::ThreeFingerSwipe => tr!("actions.drag_swipe_spaces"),
+    }
+}
+
+/// The trackpad fingers a drag-hold swipe stands for, its choice's hint.
+pub(in crate::features::mouse) fn drag_hold_fingers(drag: HeldDrag) -> SharedString {
+    match drag {
+        HeldDrag::TwoFingerSwipe => tr!("actions.two_finger_swipe"),
+        HeldDrag::ThreeFingerSwipe => tr!("actions.three_finger_swipe"),
+    }
+}
+
+/// Scrolling for two fingers, the Spaces grid for three.
+pub(in crate::features::mouse) const fn drag_hold_icon(drag: HeldDrag) -> &'static str {
+    match drag {
+        HeldDrag::TwoFingerSwipe => "action-icons/scroll-text.svg",
+        HeldDrag::ThreeFingerSwipe => "action-icons/layout-grid.svg",
+    }
+}
+
+/// In an app profile a button the app overrides runs the app's action, so its
+/// global held mode is left out.
+pub(super) fn callout_held_modes<G>(
+    gesture_maps: &std::collections::BTreeMap<ButtonId, G>,
+    drag_holds: &std::collections::BTreeMap<ButtonId, HeldDrag>,
+    editing_app: bool,
+    overridden: Option<&std::collections::BTreeMap<ButtonId, Action>>,
+) -> (
+    Vec<ButtonId>,
+    std::collections::BTreeMap<ButtonId, HeldDrag>,
+) {
+    let shown = |button: &ButtonId| {
+        !editing_app || !overridden.is_some_and(|overrides| overrides.contains_key(button))
+    };
+    let gesture_buttons = gesture_maps.keys().copied().filter(shown).collect();
+    let drags = drag_holds
+        .iter()
+        .filter(|(button, _)| shown(button))
+        .map(|(button, drag)| (*button, *drag))
+        .collect();
+    (gesture_buttons, drags)
+}
+
 pub(super) fn binding_label_for_control(
     control: MouseControlId,
     bindings: &std::collections::BTreeMap<ButtonId, Action>,
     gesture_buttons: &[ButtonId],
+    drag_holds: &std::collections::BTreeMap<ButtonId, HeldDrag>,
 ) -> BindingLabel {
     if control
         .button()
@@ -329,8 +356,13 @@ pub(super) fn binding_label_for_control(
     {
         return BindingLabel {
             text: tr!("actions.five_directions"),
-            icon: Some(GESTURE_BUTTON_ICON),
+            icon: GESTURE_BUTTON_ICON,
         };
+    }
+    // A drag-hold button reads as its swipe, as a gesture button reads as
+    // its directions: the swipe is what holding it does.
+    if let Some(drag) = control.button().and_then(|button| drag_holds.get(&button)) {
+        return drag_hold_label(*drag);
     }
 
     match control {
@@ -341,7 +373,7 @@ pub(super) fn binding_label_for_control(
                 .unwrap_or_else(|| default_binding(button));
             BindingLabel {
                 text: localized_action_label(&action),
-                icon: Some(action_icon_path(&action)),
+                icon: action_icon_path(&action),
             }
         }
         MouseControlId::ThumbwheelRotation => {
@@ -356,12 +388,12 @@ pub(super) fn binding_label_for_control(
             if let Some(preset) = ThumbwheelPreset::recognize(&backward, &forward) {
                 BindingLabel {
                     text: tr!(preset.translation_key()),
-                    icon: Some(preset.icon()),
+                    icon: preset.icon(),
                 }
             } else {
                 BindingLabel {
                     text: custom_pair_label(&backward, &forward),
-                    icon: Some("action-icons/chevrons-right.svg"),
+                    icon: "action-icons/chevrons-right.svg",
                 }
             }
         }

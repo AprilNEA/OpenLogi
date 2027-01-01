@@ -1,5 +1,3 @@
-//! About settings page.
-
 use super::{
     App, Button, ButtonVariants, ClipboardItem, Entity, FontWeight, HELP_URL, Icon, IconName,
     ParentElement, RELEASES_URL, REPO_URL, SettingGroup, SettingItem, SettingPage, SettingsView,
@@ -8,8 +6,6 @@ use super::{
 use crate::app::menu::open_config_folder;
 use crate::ui::theme::Typography as _;
 
-/// The About page: a hero card with the build identity and outbound links, the
-/// on-disk config location, and a trademark disclaimer.
 pub(super) fn about_page(view: Entity<SettingsView>, copied: bool) -> SettingPage {
     let hero = SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
         about_hero(&view, copied, cx)
@@ -31,8 +27,6 @@ pub(super) fn about_page(view: Entity<SettingsView>, copied: bool) -> SettingPag
         .group(footer)
 }
 
-/// The About hero row: logo, wordmark, the clickable build line, and the link /
-/// diagnostics buttons.
 fn about_hero(view: &Entity<SettingsView>, copied: bool, cx: &mut App) -> gpui::Div {
     let pal = crate::ui::theme::palette(cx);
     let diag_label = if copied {
@@ -157,7 +151,6 @@ fn copy_diagnostics_action(
         )
 }
 
-/// The config-file location row with a reveal-in-file-manager button.
 fn about_config(cx: &App) -> gpui::Div {
     let pal = crate::ui::theme::palette(cx);
     let path = openlogi_core::paths::config_path()
@@ -199,8 +192,6 @@ fn about_config(cx: &App) -> gpui::Div {
         )
 }
 
-/// A subtle ghost button with a leading icon that opens `href`, used for the
-/// About link row.
 fn link_button(
     id: &'static str,
     icon: Icon,

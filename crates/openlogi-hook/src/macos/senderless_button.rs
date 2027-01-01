@@ -1,207 +1,42 @@
 //! Physical-device attribution for macOS button events whose HID sender is zero.
 
 use std::collections::HashMap;
-use std::ffi::c_void;
-use std::marker::{PhantomData, PhantomPinned};
 
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFAllocatorRef, CFType, CFTypeRef, TCFType as _};
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
-use core_foundation::number::CFNumber;
-use core_foundation::runloop::{CFRunLoop, CFRunLoopRef, kCFRunLoopDefaultMode};
-use core_foundation::set::{CFSet, CFSetGetValues, CFSetRef};
-use core_foundation::string::{CFString, CFStringRef};
-use tracing::warn;
-
+use super::hid_watch::{ButtonValues, HidWatch};
 use crate::EventDevice;
 
-macro_rules! opaque_hid_type {
-    ($name:ident) => {
-        #[repr(C)]
-        struct $name {
-            _data: [u8; 0],
-            _marker: PhantomData<(*mut u8, PhantomPinned)>,
-        }
-    };
-}
-opaque_hid_type!(OpaqueHidManager);
-opaque_hid_type!(OpaqueHidDevice);
-opaque_hid_type!(OpaqueHidElement);
-opaque_hid_type!(OpaqueHidValue);
-
-type IOHIDManagerRef = *mut OpaqueHidManager;
-type IOHIDDeviceRef = *mut OpaqueHidDevice;
-type IOHIDElementRef = *mut OpaqueHidElement;
-type IOHIDValueRef = *mut OpaqueHidValue;
-type IOReturn = i32;
-
-const IO_RETURN_SUCCESS: IOReturn = 0;
-const HID_PAGE_GENERIC_DESKTOP: u32 = 0x01;
-const HID_USAGE_MOUSE: u32 = 0x02;
-const HID_PAGE_BUTTON: u32 = 0x09;
-
-// `objc2-io-kit` binds these, but it is not an `openlogi-hook` dependency;
-// every Core Foundation value they return is adopted by a `core-foundation`
-// wrapper instead of being released by hand.
-#[link(name = "IOKit", kind = "framework")]
-unsafe extern "C" {
-    fn IOHIDManagerCreate(allocator: CFAllocatorRef, options: u32) -> IOHIDManagerRef;
-    fn IOHIDManagerSetDeviceMatching(manager: IOHIDManagerRef, matching: CFDictionaryRef);
-    fn IOHIDManagerScheduleWithRunLoop(
-        manager: IOHIDManagerRef,
-        run_loop: CFRunLoopRef,
-        mode: CFStringRef,
-    );
-    fn IOHIDManagerUnscheduleFromRunLoop(
-        manager: IOHIDManagerRef,
-        run_loop: CFRunLoopRef,
-        mode: CFStringRef,
-    );
-    fn IOHIDManagerOpen(manager: IOHIDManagerRef, options: u32) -> IOReturn;
-    fn IOHIDManagerClose(manager: IOHIDManagerRef, options: u32) -> IOReturn;
-    fn IOHIDManagerCopyDevices(manager: IOHIDManagerRef) -> CFSetRef;
-    fn IOHIDDeviceGetProperty(device: IOHIDDeviceRef, key: CFStringRef) -> CFTypeRef;
-    fn IOHIDDeviceCopyMatchingElements(
-        device: IOHIDDeviceRef,
-        matching: CFDictionaryRef,
-        options: u32,
-    ) -> CFArrayRef;
-    fn IOHIDDeviceGetValue(
-        device: IOHIDDeviceRef,
-        element: IOHIDElementRef,
-        value: *mut IOHIDValueRef,
-    ) -> IOReturn;
-    fn IOHIDElementGetUsagePage(element: IOHIDElementRef) -> u32;
-    fn IOHIDElementGetUsage(element: IOHIDElementRef) -> u32;
-    fn IOHIDValueGetIntegerValue(value: IOHIDValueRef) -> isize;
-}
-
-/// Long-lived manager used only for rare sender-less button transitions.
-struct HidManager {
-    manager: IOHIDManagerRef,
-    /// The event-tap thread's run loop, which delivers the manager's device
-    /// arrival and removal notifications; without it the device set stays
-    /// as it was at open, and an unplugged mouse lingers there unreadable.
-    run_loop: CFRunLoop,
-    /// The +1 reference from `IOHIDManagerCreate`; dropped after `Drop`
-    /// closes the manager.
-    _owner: CFType,
-}
-
-// SAFETY: IOHIDManager is a Core Foundation object that may be transferred
-// between threads. Ownership is exclusive and every operation is serialized by
-// the event-tap callback's RefCell, so it is never accessed concurrently. It is
-// created, scheduled, used and dropped on the event-tap thread.
-unsafe impl Send for HidManager {}
-
-impl HidManager {
-    fn open() -> Result<Self, IOReturn> {
-        // SAFETY: a null allocator selects the process default; zero options are documented.
-        let manager = unsafe { IOHIDManagerCreate(std::ptr::null(), 0) };
-        if manager.is_null() {
-            return Err(-1);
-        }
-        // SAFETY: `manager` is a non-null +1 CF object owned from here on.
-        let owner = unsafe { CFType::wrap_under_create_rule(manager.cast_const().cast()) };
-        let matching = CFDictionary::from_CFType_pairs(&[
-            (
-                CFString::from_static_string("DeviceUsagePage"),
-                CFNumber::from(i64::from(HID_PAGE_GENERIC_DESKTOP)),
-            ),
-            (
-                CFString::from_static_string("DeviceUsage"),
-                CFNumber::from(i64::from(HID_USAGE_MOUSE)),
-            ),
-        ]);
-        // SAFETY: `manager` is live; the manager copies the matching dictionary.
-        unsafe { IOHIDManagerSetDeviceMatching(manager, matching.as_concrete_TypeRef()) };
-        let run_loop = CFRunLoop::get_current();
-        // SAFETY: `manager` and the run loop are live; the mode is a static
-        // framework constant. Unscheduled in `Drop`.
-        unsafe {
-            IOHIDManagerScheduleWithRunLoop(
-                manager,
-                run_loop.as_concrete_TypeRef(),
-                kCFRunLoopDefaultMode,
-            );
-        }
-        let manager = Self {
-            manager,
-            run_loop,
-            _owner: owner,
-        };
-        // SAFETY: `manager` is live and opened once with documented zero options.
-        let result = unsafe { IOHIDManagerOpen(manager.manager, 0) };
-        if result != IO_RETURN_SUCCESS {
-            return Err(result);
-        }
-        Ok(manager)
-    }
-
-    fn pressed_devices(&self, button_number: i64) -> Vec<ButtonCandidate> {
-        let Ok(usage) = u32::try_from(button_number + 1) else {
-            return Vec::new();
-        };
-        // SAFETY: the manager stays open for `self`; Copy returns a +1 set or null.
-        let devices = unsafe { IOHIDManagerCopyDevices(self.manager) };
-        if devices.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: `devices` is a non-null +1 CFSet owned from here on.
-        let devices: CFSet = unsafe { CFSet::wrap_under_create_rule(devices) };
-        device_values(&devices)
-            .into_iter()
-            .filter_map(|device| candidate_for_button(device.cast_mut().cast(), usage))
-            .collect()
-    }
-}
-
-impl Drop for HidManager {
-    fn drop(&mut self) {
-        // SAFETY: the manager is live until `_owner` drops after this returns,
-        // and was scheduled on `run_loop` in this mode by `open`.
-        unsafe {
-            IOHIDManagerUnscheduleFromRunLoop(
-                self.manager,
-                self.run_loop.as_concrete_TypeRef(),
-                kCFRunLoopDefaultMode,
-            );
-            let _ = IOHIDManagerClose(self.manager, 0);
-        }
-    }
-}
-
-/// How the backing HID event identified the device behind a button event.
 pub(super) enum ButtonSender {
     /// No HID event backs the `CGEvent`: software posted it, so it has no
     /// physical device to attribute and must not touch any held press.
     Posted,
-    /// The HID sender resolved to this device.
-    Device { sender_id: u64, device: EventDevice },
+    Device {
+        sender_id: u64,
+        device: EventDevice,
+    },
+    /// A HID sender whose registry lookup is still out: a device back from a
+    /// power cycle under a new id. Its events are unattributed until the
+    /// answer lands.
+    Pending,
     /// A HID event with sender id zero, which macOS 27 reports for some
     /// physical button transitions.
     Unidentified,
 }
 
 impl ButtonSender {
-    /// Classify `event_sender_id`'s result: `None` is a posted event, zero is
-    /// a sender-less HID event, anything else names a device via `lookup`.
     pub(super) fn from_sender_id(
         sender_id: Option<u64>,
-        lookup: impl FnOnce(u64) -> EventDevice,
+        lookup: impl FnOnce(u64) -> Option<EventDevice>,
     ) -> Self {
         match sender_id {
             None => Self::Posted,
             Some(0) => Self::Unidentified,
-            Some(sender_id) => Self::Device {
-                sender_id,
-                device: lookup(sender_id),
-            },
+            Some(sender_id) => {
+                lookup(sender_id).map_or(Self::Pending, |device| Self::Device { sender_id, device })
+            }
         }
     }
 }
 
-/// What a mouse's HID element reports for the queried button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ButtonState {
     Pressed,
@@ -256,11 +91,10 @@ impl PendingReleases {
     }
 }
 
-/// Every unreleased press of one button. [`HoldTracker::transition`] is the
-/// only writer.
+/// [`HoldTracker::transition`] is the only writer.
 #[derive(Debug, Default)]
 struct ButtonHolds {
-    /// Identified devices holding the button, keyed by HID sender id.
+    /// Keyed by HID sender id.
     identified: HashMap<u64, EventDevice>,
     /// Identified presses whose mouse read released, or unreadable when a
     /// sender-less release may have been theirs, plus passed-through presses
@@ -275,7 +109,6 @@ struct ButtonHolds {
     /// pending a whole hold later lost its release, so the next attribution
     /// drops it.
     released_at_attribution: Vec<u64>,
-    /// The sender-less press attributed by the `IOHIDManager` fallback.
     senderless: Option<EventDevice>,
     /// Sender-less presses refused attribution, each as the mice that may
     /// have made it: those otherwise unaccounted for that read pressed (or
@@ -339,21 +172,20 @@ impl ButtonHolds {
         queued
     }
 
-    /// Drop `device`'s released press as it presses anew: its release
-    /// arrived before this press, sender-less, so may be among the charged.
+    /// `device`'s release arrived before this press, sender-less, so may be among
+    /// the charged.
     fn pressed_anew(&mut self, device: &EventDevice) {
         self.pending.forget_device(device);
     }
 
-    /// Count the unreadable identified presses a sender-less release may
-    /// have ended among the pending releases.
+    /// A sender-less release may have ended these unreadable identified presses.
     fn pend_unreadable(&mut self, may_end: impl Fn(&EventDevice) -> bool) {
         let unreadable = self.identified.extract_if(|_, held| may_end(held));
         self.pending.identified.extend(unreadable);
     }
 
-    /// Clear `device` from every refused press: a device holds one press at
-    /// most, and that one is accounted for elsewhere or just ended.
+    /// A device holds one press at most, and that one is accounted for elsewhere or
+    /// just ended.
     fn disown(&mut self, device: &EventDevice) {
         for suspects in &mut self.refused {
             suspects.retain(|suspect| suspect != device);
@@ -532,35 +364,23 @@ impl ButtonHolds {
     }
 }
 
-/// Every button's unreleased presses, keyed by CoreGraphics button number.
+/// Keyed by CoreGraphics button number.
 #[derive(Debug, Default)]
 struct HoldTracker {
     holds: HashMap<i64, ButtonHolds>,
-    /// The devices of presses dropped without their release; read and
-    /// cleared by [`SenderlessButtonResolver::take_invalidated_sources`].
+    /// The devices of presses dropped without their release.
     invalidated_sources: Vec<EventDevice>,
 }
 
-/// Resolves and caches device identity across a sender-less down/up pair.
 pub(super) struct SenderlessButtonResolver {
-    manager: Option<HidManager>,
+    hid: Option<HidWatch>,
     tracker: HoldTracker,
 }
 
 impl SenderlessButtonResolver {
     pub(super) fn new() -> Self {
-        let manager = match HidManager::open() {
-            Ok(manager) => Some(manager),
-            Err(code) => {
-                warn!(
-                    code = format_args!("{code:#x}"),
-                    "could not open IOHIDManager for sender-less button attribution"
-                );
-                None
-            }
-        };
         Self {
-            manager,
+            hid: HidWatch::start(),
             tracker: HoldTracker::default(),
         }
     }
@@ -568,28 +388,28 @@ impl SenderlessButtonResolver {
     #[cfg(test)]
     pub(super) fn unavailable() -> Self {
         Self {
-            manager: None,
+            hid: None,
             tracker: HoldTracker::default(),
         }
     }
 
-    /// The devices whose press the most recent [`Self::resolve`] call
-    /// dropped without a recognizable release: a sender-less holder that
-    /// became unreadable, whose release was lost (e.g. it was unplugged), or
-    /// whose release may be another press's; and identified presses already
-    /// reading released when a sender-less release arrived, which may be
-    /// theirs. The runtime uses this to cancel the holds those devices began
-    /// directly. Clears on read so a later, unrelated call doesn't see a
-    /// stale value.
+    /// `None` when the watcher could not be started.
+    pub(super) fn hid(&self) -> Option<&HidWatch> {
+        self.hid.as_ref()
+    }
+
+    /// The runtime uses this to cancel the holds of devices whose press was dropped
+    /// without a recognizable release. Clears on read so a later, unrelated call
+    /// doesn't see a stale value.
     pub(super) fn take_invalidated_sources(&mut self) -> Vec<EventDevice> {
         std::mem::take(&mut self.tracker.invalidated_sources)
     }
 
-    /// Drop every cached attribution. The OS tap being disabled and
-    /// re-enabled (`TapDisabledByTimeout`/`TapDisabledByUserInput`) can drop
-    /// button-up events without this resolver ever seeing them, so a cached
-    /// source would otherwise outlive the physical hold it was attributed to
-    /// and later mis-attribute an unrelated button's release.
+    /// The OS tap being disabled and re-enabled
+    /// (`TapDisabledByTimeout`/`TapDisabledByUserInput`) can drop button-up events
+    /// without this resolver ever seeing them, so a cached source would otherwise
+    /// outlive the physical hold it was attributed to and later mis-attribute an
+    /// unrelated button's release.
     pub(super) fn cancel_all(&mut self) {
         self.tracker.holds.clear();
     }
@@ -600,19 +420,23 @@ impl SenderlessButtonResolver {
         pressed: bool,
         sender: ButtonSender,
     ) -> Option<EventDevice> {
-        let Self { manager, tracker } = self;
+        let Self { hid, tracker } = self;
         tracker.transition(button_number, pressed, sender, || {
-            manager
-                .as_ref()
-                .map(|manager| manager.pressed_devices(button_number))
+            let usage = u32::try_from(button_number + 1).ok()?;
+            let devices = hid.as_ref()?.poll_button(usage)?;
+            Some(
+                devices
+                    .into_iter()
+                    .filter_map(candidate_for_button)
+                    .collect(),
+            )
         })
     }
 }
 
 impl HoldTracker {
-    /// [`SenderlessButtonResolver::resolve`] with the `IOHIDManager` read
-    /// injected as `poll` (`None` when no manager is available), so it can be
-    /// exercised without hardware — see the tests module.
+    /// The `IOHIDManager` read is injected as `poll` (`None` when no manager is
+    /// available), so it can be exercised without hardware.
     fn transition(
         &mut self,
         button_number: i64,
@@ -622,7 +446,7 @@ impl HoldTracker {
     ) -> Option<EventDevice> {
         let holds = self.holds.entry(button_number).or_default();
         let (device, invalidated) = match sender {
-            ButtonSender::Posted => (None, Vec::new()),
+            ButtonSender::Posted | ButtonSender::Pending => (None, Vec::new()),
             ButtonSender::Device { sender_id, device } => {
                 if pressed {
                     // The press a refused one's poll saw this device making
@@ -663,8 +487,7 @@ impl HoldTracker {
     }
 }
 
-/// `device`'s polled state, or `None` when no polled mouse matches it. Any
-/// matching mouse pressed counts as pressed, and any unreadable one as
+/// Any matching mouse pressed counts as pressed, and any unreadable one as
 /// unknown, so look-alike mice never make a hold look released.
 fn polled_state(candidates: &[ButtonCandidate], device: &EventDevice) -> Option<ButtonState> {
     candidates
@@ -678,50 +501,26 @@ fn polled_state(candidates: &[ButtonCandidate], device: &EventDevice) -> Option<
         })
 }
 
-/// The set's members, borrowed: they stay valid only while `devices` lives.
-fn device_values(devices: &CFSet) -> Vec<*const c_void> {
-    let mut values = vec![std::ptr::null(); devices.len()];
-    // SAFETY: `devices` is live and `values` has exactly one slot per member.
-    unsafe { CFSetGetValues(devices.as_concrete_TypeRef(), values.as_mut_ptr()) };
-    values
-}
-
-/// The device's state for button `usage`, or `None` when it has no such
-/// button. The manager only opens devices exposing a mouse usage, so every
-/// device here is a potential source; any read that fails reports
-/// [`ButtonState::Unknown`] instead of dropping the device.
-fn candidate_for_button(device: IOHIDDeviceRef, usage: u32) -> Option<ButtonCandidate> {
-    let state = button_state(device, usage)?;
+/// `None` when the device has no such button. The watcher only lists devices
+/// exposing a mouse usage, so every device here is a potential source; any read
+/// that fails reports [`ButtonState::Unknown`] instead of dropping the device.
+fn candidate_for_button((device, values): ButtonValues) -> Option<ButtonCandidate> {
     Some(ButtonCandidate {
-        device: EventDevice {
-            vendor_id: property_u32(device, "VendorID"),
-            product_id: property_u32(device, "ProductID"),
-            product_name: device_string(device, "Product"),
-        },
-        state,
+        device,
+        state: button_state(values)?,
     })
 }
 
-fn button_state(device: IOHIDDeviceRef, usage: u32) -> Option<ButtonState> {
-    // SAFETY: `device` is retained by the copied device set; null matches all elements.
-    let elements = unsafe { IOHIDDeviceCopyMatchingElements(device, std::ptr::null(), 0) };
-    if elements.is_null() {
+/// Fold a device's values for one button into its state: pressed if any
+/// element reads pressed, unknown if any could not be read or the elements
+/// could not be listed, `None` if it has no such button.
+fn button_state(values: Option<Vec<Option<isize>>>) -> Option<ButtonState> {
+    let Some(values) = values else {
         return Some(ButtonState::Unknown);
-    }
-    // SAFETY: `elements` is a non-null +1 CFArray owned from here on.
-    let elements: CFArray = unsafe { CFArray::wrap_under_create_rule(elements) };
+    };
     let mut state = None;
-    for element in elements.get_all_values() {
-        let element: IOHIDElementRef = element.cast_mut().cast();
-        // SAFETY: `element` is retained by `elements`, which outlives this loop.
-        let matches = unsafe {
-            IOHIDElementGetUsagePage(element) == HID_PAGE_BUTTON
-                && IOHIDElementGetUsage(element) == usage
-        };
-        if !matches {
-            continue;
-        }
-        match current_value(device, element) {
+    for value in values {
+        match value {
             Some(0) => state = state.or(Some(ButtonState::Released)),
             Some(_) => return Some(ButtonState::Pressed),
             None => state = Some(ButtonState::Unknown),
@@ -730,54 +529,7 @@ fn button_state(device: IOHIDDeviceRef, usage: u32) -> Option<ButtonState> {
     state
 }
 
-fn current_value(device: IOHIDDeviceRef, element: IOHIDElementRef) -> Option<isize> {
-    let mut value = std::ptr::null_mut();
-    // SAFETY: device and element belong to the live copied device set/element array.
-    let result = unsafe { IOHIDDeviceGetValue(device, element, &raw mut value) };
-    if result != IO_RETURN_SUCCESS || value.is_null() {
-        return None;
-    }
-    // SAFETY: a successful read returned a live value borrowed from IOHIDDevice.
-    Some(unsafe { IOHIDValueGetIntegerValue(value) })
-}
-
-fn property_u32(device: IOHIDDeviceRef, key: &str) -> Option<u32> {
-    device_number(device, key).and_then(|value| u32::try_from(value).ok())
-}
-
-/// Read a `CFString`-typed HID device property, e.g. `"Product"` — the same
-/// key [`crate::EventDevice::is_trackpad_like`] matches on. Without this, a
-/// candidate built here always carries `product_name: None`, so a Logitech
-/// touchpad exposing a mouse HID interface would pass the trackpad check by
-/// omission and become remappable through `is_logitech()` alone.
-fn device_string(device: IOHIDDeviceRef, key: &str) -> Option<String> {
-    Some(
-        device_property(device, key)?
-            .downcast::<CFString>()?
-            .to_string(),
-    )
-}
-
-fn device_number(device: IOHIDDeviceRef, key: &str) -> Option<u64> {
-    let value = device_property(device, key)?
-        .downcast::<CFNumber>()?
-        .to_i64()?;
-    u64::try_from(value).ok()
-}
-
-fn device_property(device: IOHIDDeviceRef, key: &str) -> Option<CFType> {
-    let key = CFString::new(key);
-    // SAFETY: `device` is live and `key` is a valid CFString for this call.
-    let property = unsafe { IOHIDDeviceGetProperty(device, key.as_concrete_TypeRef()) };
-    if property.is_null() {
-        return None;
-    }
-    // SAFETY: a non-null Get-rule CF object; this takes its own retain.
-    Some(unsafe { CFType::wrap_under_get_rule(property) })
-}
-
-/// The one Logitech device holding the button, provided every other
-/// potential source is confirmed released.
+/// `None` unless every other potential source is confirmed released.
 fn unique_pressed_logitech(candidates: &[ButtonCandidate]) -> Option<EventDevice> {
     if candidates
         .iter()

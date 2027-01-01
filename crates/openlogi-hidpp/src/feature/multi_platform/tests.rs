@@ -1,9 +1,4 @@
-//! Unit tests for `MultiPlatform` reply and event parsing.
-
-use super::{
-    HostIndex, MultiPlatformCapabilities, MultiPlatformInfo, OsMask, PlatformChange,
-    PlatformDescriptor, PlatformSource,
-};
+use super::{HostIndex, MultiPlatformCapabilities, MultiPlatformInfo, OsMask, PlatformDescriptor};
 
 fn descriptor(mask: [u8; 2]) -> PlatformDescriptor {
     let mut payload = [0; 16];
@@ -108,31 +103,4 @@ fn decodes_the_feature_infos() {
         MultiPlatformInfo::from_payload(&payload).current_host_platform,
         None
     );
-}
-
-#[test]
-fn decodes_a_platform_change_report() {
-    assert_eq!(
-        PlatformChange::decode(&[1, 2, 2, 0, 0]),
-        Some(PlatformChange {
-            host_index: HostIndex::Slot(1),
-            platform_index: Some(2),
-            source: Some(PlatformSource::Manual),
-        })
-    );
-    // An undefined platform and an unknown source still announce a change.
-    assert_eq!(
-        PlatformChange::decode(&[0, 0xff, 9]),
-        Some(PlatformChange {
-            host_index: HostIndex::Slot(0),
-            platform_index: None,
-            source: None,
-        })
-    );
-}
-
-#[test]
-fn a_report_shorter_than_three_bytes_is_not_a_platform_change() {
-    assert_eq!(PlatformChange::decode(&[1, 2]), None);
-    assert_eq!(PlatformChange::decode(&[]), None);
 }

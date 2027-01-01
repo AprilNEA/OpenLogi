@@ -1,12 +1,14 @@
 //! Exercises the production GJS and zbus endpoints on a disposable session bus.
 
-use std::{
-    process::{Child, Command},
-    time::Duration,
-};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::time::Duration;
+
+use openlogi_core::config::FlowEdge;
+use openlogi_hook::{DesktopPoint, PointerProbe, Sighting, connect_pointer_probe};
+use tokio::sync::watch;
 
 use super::{GEOMETRY_REFRESH, PointerLoop, PointerThread, entry, ms, proto, right_edge};
-use openlogi_hook::{DesktopPoint, PointerProbe};
 
 struct Shell(Child);
 
@@ -81,9 +83,8 @@ fn gnome_wayland_round_trip() {
     check_private_bus();
 }
 
-fn assert_no_layout(probe: &mut PointerProbe) {
-    assert_eq!(probe.layout_generation(), Some(""));
-    assert!(probe.state().is_none());
+fn assert_no_layout(probe: &mut dyn PointerProbe) {
+    assert!(probe.observe().is_none());
     assert!(probe.warp(DesktopPoint { x: 1.0, y: 1.0 }).is_err());
 }
 
@@ -106,18 +107,21 @@ fn check_private_bus() {
             .unwrap()
             .success()
     );
-    let mut probe =
-        PointerProbe::connect().expect("GNOME Wayland needs a compositor pointer probe");
-    assert_no_layout(&mut probe);
+    check_crossings();
+    check_placement();
+    measure_motion();
+}
+
+fn check_crossings() {
+    let mut probe = connect_pointer_probe(Arc::new(|| {}))
+        .expect("GNOME Wayland needs a compositor pointer probe");
+    assert_no_layout(probe.as_mut());
     let mut state = PointerLoop::new(probe, Duration::ZERO);
-    assert_no_layout(&mut state.pointer);
-    assert!(
-        state.edges.segments().is_empty(),
-        "agent starts before extension"
-    );
+    assert_no_layout(state.probe.as_mut());
+    assert!(!state.sees_edges, "agent starts before extension");
     call("Mode", &["enable"]);
     state.refresh(GEOMETRY_REFRESH);
-    assert!(!state.edges.segments().is_empty());
+    assert!(state.sees_edges);
     assert_other_caller_denied();
     state.configure(right_edge(true));
 
@@ -134,20 +138,34 @@ fn check_private_bus() {
     call("Mode", &["lock"]);
     assert!(state.sample(ms(400)).is_none());
     state.refresh(GEOMETRY_REFRESH * 2);
-    assert!(state.edges.segments().is_empty());
-    assert_no_layout(&mut state.pointer);
+    assert!(!state.sees_edges);
+    assert_no_layout(state.probe.as_mut());
     call("Mode", &["unlock"]);
     state.refresh(GEOMETRY_REFRESH * 3);
     assert!(state.sample(ms(800)).is_none());
     call("Mode", &["disable"]);
     call("Mode", &["enable"]);
     state.refresh(GEOMETRY_REFRESH * 4);
+    assert!(state.sample(ms(1100)).is_none());
     assert!(
-        state.sample(ms(1100)).is_none(),
-        "old dwell died with extension"
+        state.sample(ms(1400)).is_none(),
+        "the cursor stayed on the edge it crossed, through the lock and the reload"
     );
-    assert!(state.sample(ms(1400)).is_some(), "new generation can dwell");
+    call("Move", &["1900", "300", "true"]);
+    assert!(state.sample(ms(1410)).is_none());
+    call("Move", &["1919", "300", "true"]);
+    assert!(state.sample(ms(1600)).is_none());
+    call("Mode", &["lock"]);
+    assert!(state.sample(ms(1700)).is_none());
+    call("Mode", &["unlock"]);
+    state.refresh(GEOMETRY_REFRESH * 5);
+    assert!(state.sample(ms(1900)).is_none(), "the lock ended the dwell");
+    assert!(state.sample(ms(2150)).is_some(), "it dwelt again");
+}
 
+fn check_placement() {
+    let probe = connect_pointer_probe(Arc::new(|| {})).unwrap();
+    let mut state = PointerLoop::new(probe, Duration::ZERO);
     call("Move", &["-1280", "360", "false"]);
     call("Mode", &["delayed"]);
     let invalid = fixture_call("Mode", &["unknown-mode"]);
@@ -156,27 +174,27 @@ fn check_private_bus() {
     // The rejected mode must leave the previous delayed warp operational.
     state.place(&entry(proto::Side::Left, 1.0 / 3.0));
     assert_eq!(
-        state.pointer.state().unwrap().position,
+        position(state.probe.as_mut()),
         DesktopPoint {
             x: -1278.0,
             y: 360.0
         }
     );
-    assert_queued_placement_expires(&mut state.pointer);
+    assert_queued_placement_expires(state.probe.as_mut());
     // Arrival motion and a later dwell sample cannot send the mouse back.
     state.configure(super::PointerSettings {
-        sides: super::ArmedSides::from_sides([super::EdgeSide::Left]),
+        sides: super::ArmedSides::from_sides([FlowEdge::Left]),
         require_modifier: false,
     });
-    assert!(state.sample(ms(1500)).is_none());
-    assert!(state.sample(ms(1800)).is_none());
+    assert!(state.sample(ms(0)).is_none());
+    assert!(state.sample(ms(300)).is_none());
     call("Move", &["-1280", "360", "false"]);
     for mode in ["confined", "interrupt"] {
         call("Mode", &[mode]);
         state.refresh(state.next_refresh());
         assert!(
             state
-                .pointer
+                .probe
                 .warp(DesktopPoint {
                     x: -1278.0,
                     y: 360.0
@@ -189,46 +207,42 @@ fn check_private_bus() {
             "tracker and listener released"
         );
     }
-    assert_rejected_placement_discards_old_edge(&mut state);
-    drop(state);
-
-    measure_motion();
+    assert_outdated_layout_is_refused(&mut state);
 }
 
-fn assert_rejected_placement_discards_old_edge(state: &mut PointerLoop<PointerProbe>) {
-    let now = state.next_refresh();
-    state.refresh(now);
-    state.configure(right_edge(false));
-    call("Move", &["1919", "300", "false"]);
-    assert!(state.sample(now).is_none());
-    let dwell = state
-        .dwell_deadline()
-        .expect("contact on the old right edge");
-
-    // The entry uses the old layout. The probe's placement validation reads
-    // again and sees a new monitor on the right, turning that edge into a seam.
+fn assert_outdated_layout_is_refused(state: &mut PointerLoop) {
+    state.refresh(state.next_refresh());
+    call("Mode", &["delayed"]);
     let before = call("Stats", &[]);
-    call("AddRightMonitorAfterNextLayout", &[]);
+    // The layout changes after the thread read it.
+    call("Mode", &["lock"]);
+    call("Mode", &["unlock"]);
+    let target = DesktopPoint { x: 80.0, y: 90.0 };
+    assert!(state.probe.warp(target).is_err());
+    assert_eq!(call("Stats", &[]), before, "the seat was not asked");
+    assert!(
+        state.probe.observe().is_none(),
+        "until the layout is read again"
+    );
     state.place(&entry(proto::Side::Right, 0.5));
     assert_eq!(
-        call("Stats", &[]),
-        before,
-        "placement must not reach the seat"
-    );
-
-    assert!(dwell < state.next_refresh());
-    state.refresh(dwell);
-    assert!(
-        state.sample(dwell).is_none(),
-        "the old edge must not fire before the scheduled geometry refresh"
-    );
-    assert!(
-        state.dwell_deadline().is_none(),
-        "old contact was discarded"
+        position(state.probe.as_mut()),
+        DesktopPoint {
+            x: 1918.0,
+            y: 540.0
+        },
+        "an arrival reads the layout first"
     );
 }
 
-fn assert_queued_placement_expires(pointer: &mut PointerProbe) {
+fn position(probe: &mut dyn PointerProbe) -> DesktopPoint {
+    match probe.observe() {
+        Some(Sighting::At(state)) => state.position,
+        other => panic!("GNOME shows the cursor everywhere, got {other:?}"),
+    }
+}
+
+fn assert_queued_placement_expires(pointer: &mut dyn PointerProbe) {
     call("SimulateLateDelivery", &["true"]);
     let before = call("Stats", &[]);
     assert!(
@@ -260,35 +274,25 @@ fn measure_motion() {
     // Run a real worker and count the pointer reads caused by a burst of hook notifications.
     call("Mode", &["disable"]);
     let (crossings, _) = tokio::sync::mpsc::channel(1);
-    let (readiness, states) = std::sync::mpsc::channel();
-    let thread = PointerThread::start(true, crossings, move |ready| {
-        let _ = readiness.send(ready);
-    })
-    .unwrap();
-    let wait = Duration::from_secs(5);
-    assert_eq!(
-        states.recv_timeout(wait),
-        Ok(false),
-        "companion unavailable"
-    );
+    let (sees_edges, mut seen) = watch::channel(false);
+    let thread = PointerThread::start(true, crossings, sees_edges).unwrap();
+    let runtime = openlogi_core::worker::runtime().unwrap();
+    let mut next = || {
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), seen.changed())
+                .await
+                .expect("the thread tells in time")
+                .unwrap();
+            *seen.borrow_and_update()
+        })
+    };
+    assert!(!next(), "companion unavailable");
     call("Mode", &["enable"]);
-    assert_eq!(
-        states.recv_timeout(wait),
-        Ok(true),
-        "layout becomes available"
-    );
+    assert!(next(), "layout becomes available");
     call("Mode", &["lock"]);
-    assert_eq!(
-        states.recv_timeout(wait),
-        Ok(false),
-        "layout revoked on lock"
-    );
+    assert!(!next(), "layout revoked on lock");
     call("Mode", &["unlock"]);
-    assert_eq!(
-        states.recv_timeout(wait),
-        Ok(true),
-        "layout restored on unlock"
-    );
+    assert!(next(), "layout restored on unlock");
     thread.configure(right_edge(false));
     let waker = thread.waker();
     let start = std::time::Instant::now();

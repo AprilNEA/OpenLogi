@@ -2,8 +2,9 @@
 
 Status: **partly implemented**. Pairing, the peer link, handoff at a screen edge
 on macOS, Windows and Linux X11, and the Flow window shipped in 0.9.0. Clipboard
-sync is still a future milestone. GNOME Wayland handoffs use the Shell
-companion; see
+sync carries plain text between Windows computers. Clipboard sync on macOS and
+Linux, copied files, and outgoing handoffs on Wayland other than GNOME are not
+implemented; see
 [Milestones](#milestones-demo-first). This document records the architecture,
 the protocol decisions and their rationale, and the prior-art research they rest
 on. Durable decisions graduate into [DECISIONS.md](DECISIONS.md).
@@ -133,7 +134,7 @@ architecture already guarantees (the agent owns all device I/O).
 | `HostsInfo` (`0x1815`) host slots/names | `crates/openlogi-hidpp/src/feature/hosts_info.rs` | done |
 | Keyboard→pointer host-switch links (keyboard-follow) | `crates/openlogi-device/src/session/host_switch.rs`, `crates/openlogi-agent-core/src/watchers/host_switch.rs` | done |
 | Global cursor position + mouse event stream | `crates/openlogi-hook` | done |
-| Pointer probe: cursor position, modifiers, display bounds, entry-point warp | `crates/openlogi-hook/src/probe.rs` | done |
+| Pointer probe: display bounds, armed edges, what the session sees of the cursor, entry-point warp | `crates/openlogi-hook/src/probe.rs` | done |
 | Versioned local IPC with observation cells | `crates/openlogi-ipc`, `crates/openlogi-agent-core/src/observable.rs` | done |
 
 What is missing is the network layer and the orchestration on top.
@@ -158,6 +159,7 @@ IPC client; nothing about the three-process model changes.
 |---|---|---|
 | Peer networking | `openlogi-flow` (new) | Discovery, pairing, encrypted transport, peer message protocol. Pure network — knows no HID, no hook. |
 | Flow orchestration | `openlogi-agent-core/src/flow/` (new) | Edge detection, device↔channel mapping, the handoff state machine, keyboard-follow linkage. Bridges `openlogi-flow` to device I/O and the hook. |
+| Clipboard access | `openlogi-clipboard` | Read and write the OS clipboard's plain text. Windows only so far. |
 | Config | `openlogi-core` | `[flow]` TOML section: enabled, peer trust store reference, edge layout. |
 | IPC surface | `openlogi-ipc` | Appended RPCs + snapshot fields for status, pairing, layout (see [IPC integration](#ipc-integration)). |
 | GUI | `openlogi-desktop` | Settings page: discovered peers, pairing confirmation, screen-arrangement editor. |
@@ -419,9 +421,26 @@ append methods/fields, regenerate the golden tests.
 
 Edge detection runs on a dedicated pointer thread
 (`openlogi-agent-core/src/flow/pointer.rs`). The OS hook callback only wakes
-the thread, so the callback never blocks. On each wake the thread samples one
-pointer state through `openlogi-hook`'s `PointerProbe` and feeds the edge
-detector, which reports "crossed edge E at normalized position t".
+the thread, so the callback never blocks. On each wake the thread asks the
+session what it sees of the cursor, feeds the edge detector, and reports
+"crossed edge E at normalized position t".
+
+Desktop sessions differ in what they let a program see, so each has a backend
+for one trait, `openlogi-hook`'s `PointerProbe`. The thread and everything after
+it are the same for all of them.
+
+| Call | Meaning |
+|---|---|
+| `displays` | The display bounds. Empty while the session shows nothing, as when the screen is locked. The thread then reports `edge_off` until they are back. |
+| `arm` | The exposed edges to watch, given again whenever the connected peers or the layout change. |
+| `observe` | One of: the cursor's position and the held modifiers; the cursor is off the armed edges; the window system itself decided that the cursor left through an edge. |
+| `warp` | Place the cursor for an arrival. A session may not support it. |
+
+A backend that learns something without mouse motion, such as a call from a
+compositor script, wakes the thread itself. A position goes through the
+detector's dwell, speed, and cooldown rules. A crossing that the window system
+decided on does not, because it has rules of its own. A session that cannot read
+the keyboard reports no modifiers, and then `require_modifier` stops every edge.
 
 - Geometry is **per-display exposed-edge segments**, never the union bounding
   rectangle of all displays (lan-mouse's macOS flaw). Edges adjacent to
@@ -435,12 +454,14 @@ detector, which reports "crossed edge E at normalized position t".
   the hook's `CursorPosition` space, which divides by each monitor's DPI scale.
 - Linux X11: `QueryPointer` and RandR monitors on the thread's own
   connection.
-- GNOME Wayland: the Shell companion exposes the layout, pointer position,
-  and Control state and can place the incoming cursor. The pointer thread
-  keeps refreshing the layout while the companion is unavailable and reports
-  each readiness transition to its Flow generation.
-- Other Wayland sessions can receive devices. Outgoing handoffs need a backend
-  with compositor-wide pointer access or edge notifications.
+- GNOME Wayland: the OpenLogi Shell extension reads the layout, the cursor and
+  Control, and moves the cursor. It shows no display while it is off or the
+  screen is locked, so edges stop until it answers again.
+- Other Wayland desktops: no backend yet, so no edge fires. The runtime keeps
+  running without the pointer thread, and incoming handoffs still work. No client
+  can read the global cursor there, but two routes fit the trait: 1 px layer-shell
+  surfaces on the armed edges (wlroots), and a KWin script that reports edge
+  activations.
 - The thread needs the OS mouse hook to wake it. With
   `app_settings.capture_mouse_events = false`, or without Accessibility on
   macOS, no edge fires; incoming handoffs still work.
@@ -454,7 +475,9 @@ agent's shared handles. The orchestrator pushes the `[flow]` section and the
 device inventory to it after every configuration or inventory change; equal
 values wake nobody. Once the agent arms, a supervisor runs at most one
 generation: it starts one when Flow is enabled and has a peer, and replaces
-it when the `[flow]` section changes. A generation that cannot start, for
+it when Flow is turned off or on or when a peer changes. It hands every other
+`[flow]` change to the running generation, which applies it to the next
+crossing and keeps its connections. A generation that cannot start, for
 example because its port is taken, is retried after 30 s or on the next
 change. Agent shutdown stops Flow before the HID++ watchers.
 
@@ -486,6 +509,14 @@ ignored; once it arrived, a crossing ends that transfer and starts a new one.
 
 A keyboard that sleeps during a crossing wakes on the computer it was on.
 `flow/follow_up.rs` remembers it and decides when to send it on.
+Incoming transfers preserve this plan and enroll their arriving keyboards.
+A returning mouse request pauses follow-up until the mouse arrives or its
+arrival deadline expires; a request is not evidence that the mouse moved.
+If only the keyboard arrives in a mouse transfer, the receiver's reverse
+plan returns it to the mouse. Failed attempts consume that device connection's
+attempt, while withdrawal before any write returns the attempt. The
+[follow-up model](../proofs/OpenLogi/FlowFollowUp.lean) states the reconciliation
+and finite-reconnection assumptions behind reunion and finite automatic work.
 
 ## Config sketch
 

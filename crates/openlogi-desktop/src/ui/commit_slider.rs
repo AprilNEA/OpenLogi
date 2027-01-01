@@ -15,12 +15,11 @@ use gpui_kit::component::slider::{SliderEvent, SliderState};
 use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
 use openlogi_core::hid::{Dpi, PointerSpeed, SidetoneLevel, SmartShiftThreshold, TunableTorque};
 
-/// A value a slider thumb can rest on.
+use crate::state::ConfigKey;
+
 pub(crate) trait SliderUnit: Copy + PartialEq + 'static {
-    /// The value in slider units.
     fn to_slider(self) -> f32;
 
-    /// The value nearest to a raw thumb position.
     fn from_slider(raw: f32) -> Self;
 }
 
@@ -72,8 +71,8 @@ impl SliderUnit for i32 {
     }
 }
 
-/// A pointer speed rests on its position on the `0..=100` slider, which is
-/// geometric around 1× (see [`PointerSpeed::from_slider`]).
+/// The `0..=100` slider is geometric around 1× (see
+/// [`PointerSpeed::from_slider`]).
 impl SliderUnit for PointerSpeed {
     fn to_slider(self) -> f32 {
         self.slider_position()
@@ -84,7 +83,6 @@ impl SliderUnit for PointerSpeed {
     }
 }
 
-/// A sidetone level rests on whole percents.
 impl SliderUnit for SidetoneLevel {
     fn to_slider(self) -> f32 {
         f32::from(self.percent())
@@ -118,7 +116,6 @@ rounded_slider_unit!(
     VerticalScrollSensitivity,
 );
 
-/// The bounds and step of one slider.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SliderRange<T> {
     min: T,
@@ -127,11 +124,9 @@ pub(crate) struct SliderRange<T> {
 }
 
 impl<T: SliderUnit> SliderRange<T> {
-    /// The range between `a` and `b`, in whichever order, stepping by one unit.
-    ///
-    /// A device reports these bounds, and one that reports them the wrong way
-    /// round must still get a slider: `SliderState` re-clamps its value on
-    /// every builder call and panics the moment `min > max`.
+    /// A device reports these bounds, and one that reports them the wrong way round
+    /// must still get a slider: `SliderState` re-clamps its value on every builder
+    /// call and panics the moment `min > max`.
     pub(crate) fn new(a: T, b: T) -> Self {
         let (min, max) = if a.to_slider() <= b.to_slider() {
             (a, b)
@@ -141,17 +136,14 @@ impl<T: SliderUnit> SliderRange<T> {
         Self { min, max, step: 1. }
     }
 
-    /// Step by `step` slider units instead of one.
     pub(crate) fn step(mut self, step: f32) -> Self {
         self.step = step;
         self
     }
 
-    /// A `SliderState` over this range with the thumb on `initial`.
-    ///
-    /// `SliderState` starts as `0..=100` and clamps against the bound it has
-    /// not been given yet, so the bound that cannot cross the default goes
-    /// first: the maximum unless the whole range is negative.
+    /// `SliderState` starts as `0..=100` and clamps against the bound it has not
+    /// been given yet, so the bound that cannot cross the default goes first: the
+    /// maximum unless the whole range is negative.
     fn state(self, initial: T) -> SliderState {
         let (min, max) = (self.min.to_slider(), self.max.to_slider());
         let bounded = if max >= 0. {
@@ -162,12 +154,10 @@ impl<T: SliderUnit> SliderRange<T> {
         bounded.step(self.step).default_value(initial.to_slider())
     }
 
-    /// The value under a raw thumb position, which never leaves the range.
     fn value_at(self, raw: f32) -> T {
         T::from_slider(raw.clamp(self.min.to_slider(), self.max.to_slider()))
     }
 
-    /// `value`, pulled inside the range.
     pub(crate) fn clamp(self, value: T) -> T {
         let raw = value.to_slider();
         if raw < self.min.to_slider() {
@@ -180,12 +170,9 @@ impl<T: SliderUnit> SliderRange<T> {
     }
 }
 
-/// Where the thumb rests and whether it is being dragged.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Thumb<T> {
-    /// The value the thumb was last put on: by a release, or by a re-seat.
     seated: T,
-    /// The value under the thumb while a drag is in progress.
     dragged: Option<T>,
 }
 
@@ -204,8 +191,6 @@ impl<T: Copy + PartialEq> Thumb<T> {
         }
     }
 
-    /// The value to move the thumb to so that it shows `committed`, or `None`
-    /// when it already does or a drag is in progress.
     fn reseat(self, committed: T) -> Option<T> {
         (self.dragged.is_none() && self.seated != committed).then_some(committed)
     }
@@ -215,7 +200,6 @@ impl<T: Copy + PartialEq> Thumb<T> {
     }
 }
 
-/// A slider that commits once, on release.
 pub(crate) struct CommitSlider<T> {
     state: Entity<SliderState>,
     range: SliderRange<T>,
@@ -223,10 +207,42 @@ pub(crate) struct CommitSlider<T> {
     _subscription: Subscription,
 }
 
+/// A device reading reuses its slider until the device or supported range changes.
+pub(crate) struct DeviceSlider<T> {
+    key: ConfigKey,
+    pub(crate) slider: CommitSlider<T>,
+}
+
+impl<T: SliderUnit> DeviceSlider<T> {
+    /// The commit callback resolves the current device on release.
+    pub(crate) fn sync_for_device<V: 'static>(
+        current: &mut Option<Self>,
+        reading: Option<(&ConfigKey, SliderRange<T>, T)>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_commit: impl Fn(&mut V, T, &mut Context<V>) + 'static,
+    ) {
+        let Some((key, range, value)) = reading else {
+            *current = None;
+            return;
+        };
+        if let Some(existing) = current
+            .as_ref()
+            .filter(|existing| existing.key == *key && existing.slider.range == range)
+        {
+            existing.slider.sync(value, window, cx);
+        } else {
+            *current = Some(Self {
+                key: key.clone(),
+                slider: CommitSlider::new(range, value, cx, on_commit),
+            });
+        }
+    }
+}
+
 impl<T: SliderUnit> CommitSlider<T> {
-    /// A slider over `range` resting on `initial`. `on_commit` runs once per
-    /// release with the value the thumb was dropped on; the owning view is
-    /// repainted on every drag frame and on release.
+    /// `on_commit` runs once per release. The owning view is repainted on every
+    /// drag frame and on release.
     pub(crate) fn new<V: 'static>(
         range: SliderRange<T>,
         initial: T,
@@ -236,8 +252,8 @@ impl<T: SliderUnit> CommitSlider<T> {
         Self::previewing(range, initial, cx, |_, _, _| {}, on_commit)
     }
 
-    /// [`Self::new`] for a value that something outside the owning view shows
-    /// while it is dragged: `on_preview` runs on every drag frame.
+    /// For a value that something outside the owning view shows while it is
+    /// dragged.
     pub(crate) fn previewing<V: 'static>(
         range: SliderRange<T>,
         initial: T,
@@ -273,38 +289,33 @@ impl<T: SliderUnit> CommitSlider<T> {
         }
     }
 
-    /// The state to render a `Slider` from.
     pub(crate) fn slider(&self) -> &Entity<SliderState> {
         &self.state
     }
 
-    /// The value under the thumb right now.
     pub(crate) fn value(&self, cx: &App) -> T {
         self.range.value_at(self.state.read(cx).value().start())
     }
 
-    /// What to show for this slider: the value being dragged, else `committed`.
     pub(crate) fn shown(&self, committed: T) -> T {
         self.thumb.get().shown(committed)
     }
 
-    /// The value the thumb was last released or seated on.
     pub(crate) fn seated(&self) -> T {
         self.thumb.get().seated
     }
 
-    /// Follow `committed` when it changed underneath the thumb — a device
-    /// switch, a re-read, a write that was rolled back — but never mid-drag.
+    /// `committed` changes underneath the thumb on a device switch, a re-read, or a
+    /// write that was rolled back.
     pub(crate) fn sync(&self, committed: T, window: &mut Window, cx: &mut App) {
         if let Some(value) = self.thumb.get().reseat(committed) {
             self.seat(value, window, cx);
         }
     }
 
-    /// [`Self::sync`] for a slider whose stops are coarser than its step: the
-    /// thumb only moves when it resolves, through `snap`, to a value other
-    /// than `committed`, so a thumb dropped between two stops is not yanked
-    /// back every frame — and, like [`Self::sync`], never mid-drag.
+    /// For a slider whose stops are coarser than its step: the thumb only moves
+    /// when it resolves, through `snap`, to a value other than `committed`, so a
+    /// thumb dropped between two stops is not yanked back every frame.
     pub(crate) fn sync_snapped(
         &self,
         committed: T,
@@ -317,7 +328,6 @@ impl<T: SliderUnit> CommitSlider<T> {
         }
     }
 
-    /// Put the thumb on `value`, whatever it was doing.
     pub(crate) fn seat(&self, value: T, window: &mut Window, cx: &mut App) {
         self.thumb.set(Thumb::seated_on(value));
         self.state.update(cx, |state, cx| {
@@ -371,8 +381,7 @@ mod tests {
         assert_eq!(range.value_at(250.), 20);
     }
 
-    /// A UVC control can report its bounds the wrong way round; a value is
-    /// clamped between them, not to the first one.
+    /// A UVC control can report its bounds the wrong way round.
     #[test]
     fn a_clamp_uses_the_ordered_bounds() {
         let reversed = SliderRange::new(-2_i32, -11);

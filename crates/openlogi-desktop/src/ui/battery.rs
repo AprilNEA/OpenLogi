@@ -13,37 +13,26 @@ use openlogi_core::device::{BatteryAttention, BatteryInfo, BatteryLevel, Battery
 
 use super::theme::{self, Palette, Typography as _};
 
-/// What a battery reading can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChargeReading {
-    /// A measured state of charge.
     Percent(u8),
-    /// Only the firmware's coarse level: the device has no state-of-charge
-    /// gauge, so there is no percentage to show.
+    /// The device has no state-of-charge gauge, so there is no percentage to show.
     Level(BatteryLevel),
-    /// Neither a percentage nor a level yet.
     NoReading,
 }
 
 fn charge_reading(battery: &BatteryInfo) -> ChargeReading {
     match battery.percentage {
-        // Some devices cannot gauge charge while under load. On a cold start
-        // they report 0% until a later poll, which must not be presented as
-        // an empty or critically depleted battery.
-        Some(0) if is_charging(battery.status) => ChargeReading::NoReading,
         Some(percentage) => ChargeReading::Percent(percentage),
         None if battery.level == BatteryLevel::Unknown => ChargeReading::NoReading,
         None => ChargeReading::Level(battery.level),
     }
 }
 
-/// True when a charging device has supplied neither a usable percentage nor
-/// a level yet, so "Charging" is all there is to say.
 pub(crate) fn battery_charging_no_reading(battery: &BatteryInfo) -> bool {
-    is_charging(battery.status) && charge_reading(battery) == ChargeReading::NoReading
+    battery.status.is_charging() && charge_reading(battery) == ChargeReading::NoReading
 }
 
-/// A battery readout with presentations sized for each desktop context.
 #[derive(IntoElement)]
 pub(crate) struct BatteryIndicator {
     battery: BatteryInfo,
@@ -58,7 +47,6 @@ enum Presentation {
 }
 
 impl BatteryIndicator {
-    /// A terse glyph and value for the device-detail title bar.
     pub(crate) fn inline(battery: &BatteryInfo) -> Self {
         Self {
             battery: battery.clone(),
@@ -66,8 +54,6 @@ impl BatteryIndicator {
         }
     }
 
-    /// The tersest readout — glyph and value only — for a card corner whose
-    /// context rides a hover tip (see [`Self::status`]).
     pub(crate) fn glance(battery: &BatteryInfo) -> Self {
         Self {
             battery: battery.clone(),
@@ -75,7 +61,6 @@ impl BatteryIndicator {
         }
     }
 
-    /// A gallery-card readout with status and last-known context.
     pub(crate) fn status(battery: &BatteryInfo, online: bool) -> Self {
         Self {
             battery: battery.clone(),
@@ -137,11 +122,10 @@ fn status_readout(battery: &BatteryInfo, online: bool, pal: Palette) -> impl Int
         })
 }
 
-/// [`value_label`] in a slot at least as wide as the widest percentage,
-/// right-aligned. A falling charge (74% → 71%, 10% → 9%) then moves neither
-/// the glyph before the value nor the words after it. The width is measured
-/// in the text style the slot renders in, so each presentation reserves its
-/// own.
+/// At least as wide as the widest percentage, so a falling charge (74% → 71%,
+/// 10% → 9%) moves neither the glyph before the value nor the words after it.
+/// The width is measured in the text style the slot renders in, so each
+/// presentation reserves its own.
 #[derive(IntoElement)]
 struct ValueSlot {
     label: String,
@@ -183,18 +167,14 @@ fn percent_label(percentage: u8) -> String {
     format!("{percentage}%")
 }
 
-/// The headline value: the percentage, or the level's word for a device
-/// that reports no percentage.
 pub(crate) fn value_label(battery: &BatteryInfo) -> String {
     match charge_reading(battery) {
         ChargeReading::Percent(percentage) => percent_label(percentage),
-        ChargeReading::Level(BatteryLevel::Full) => tr!("device.full").to_string(),
-        ChargeReading::Level(BatteryLevel::Good) => tr!("device.battery_good").to_string(),
-        ChargeReading::Level(BatteryLevel::Low | BatteryLevel::Critical) => {
-            tr!("device.low_battery").to_string()
-        }
-        ChargeReading::Level(BatteryLevel::Unknown) | ChargeReading::NoReading => {
-            if is_charging(battery.status) {
+        ChargeReading::Level(level) => level
+            .label_key()
+            .map_or_else(|| "—".to_owned(), |key| tr!(key).to_string()),
+        ChargeReading::NoReading => {
+            if battery.status.is_charging() {
                 tr!("device.charging").to_string()
             } else {
                 "—".to_owned()
@@ -203,22 +183,17 @@ pub(crate) fn value_label(battery: &BatteryInfo) -> String {
     }
 }
 
-/// The status word shown beside [`value_label`], unless it would only
-/// repeat it (a level-only "Full" device that reports a full status).
+/// `None` when it would only repeat [`value_label`]: a level-only "Full" device
+/// that reports a full status.
 fn secondary_label(battery: &BatteryInfo) -> Option<gpui::SharedString> {
-    let label = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => Some(tr!("device.charging")),
-        BatteryStatus::Full => Some(tr!("device.full")),
-        BatteryStatus::Error => Some(tr!("device.battery_error")),
-        BatteryStatus::Discharging | BatteryStatus::Unknown => {
-            battery.needs_attention().then(|| tr!("device.low_battery"))
-        }
-    };
+    let label = battery
+        .status
+        .label_key()
+        .map(|key| tr!(key))
+        .or_else(|| battery.needs_attention().then(|| tr!("device.low_battery")));
     label.filter(|label| label.as_ref() != value_label(battery))
 }
 
-/// The reading in words — the value plus the status and last-known words —
-/// for a [`BatteryIndicator::glance`]'s hover tip and the device-details card.
 pub(crate) fn glance_hint(battery: &BatteryInfo, online: bool) -> String {
     match context_label(battery, online) {
         Some(context) => format!("{} · {context}", value_label(battery)),
@@ -246,11 +221,13 @@ enum BatteryTone {
 }
 
 fn battery_tone(battery: &BatteryInfo) -> BatteryTone {
+    if battery.status.is_charging() {
+        return BatteryTone::Charging;
+    }
     match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => BatteryTone::Charging,
         BatteryStatus::Error => BatteryTone::Error,
         BatteryStatus::Full => BatteryTone::Full,
-        BatteryStatus::Discharging | BatteryStatus::Unknown => match battery.attention() {
+        _ => match battery.attention() {
             Some(BatteryAttention::Critical) => BatteryTone::Critical,
             Some(BatteryAttention::Low) => BatteryTone::Low,
             None => BatteryTone::Normal,
@@ -292,12 +269,12 @@ struct GlyphPaint {
 fn battery_glyph(battery: &BatteryInfo, pal: Palette, background: Hsla) -> impl IntoElement {
     let tone = battery_tone(battery);
     let color = tone_color(tone, pal);
-    let mark = match battery.status {
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow => GlyphMark::Charging,
-        BatteryStatus::Error => GlyphMark::Error,
-        BatteryStatus::Discharging | BatteryStatus::Full | BatteryStatus::Unknown => {
-            GlyphMark::None
-        }
+    let mark = if battery.status.is_charging() {
+        GlyphMark::Charging
+    } else if battery.status == BatteryStatus::Error {
+        GlyphMark::Error
+    } else {
+        GlyphMark::None
     };
     let paint = GlyphPaint {
         percentage: glyph_fill(charge_reading(battery)),
@@ -472,8 +449,8 @@ fn paint_error_mark(body: Bounds<gpui::Pixels>, color: Hsla, window: &mut Window
     ));
 }
 
-/// How full to draw the glyph. A level-only device fills to a fixed point
-/// inside its level's band, so the glyph still reads at a glance.
+/// A level-only device fills to a fixed point inside its level's band, so the
+/// glyph still reads at a glance.
 const fn glyph_fill(reading: ChargeReading) -> Option<u8> {
     match reading {
         ChargeReading::Percent(percentage) => Some(percentage),
@@ -485,21 +462,12 @@ const fn glyph_fill(reading: ChargeReading) -> Option<u8> {
     }
 }
 
-const fn is_charging(status: BatteryStatus) -> bool {
-    matches!(
-        status,
-        BatteryStatus::Charging | BatteryStatus::ChargingSlow
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::InteractiveElement as _;
 
     use super::*;
 
-    /// Title-bar readouts at a one-, two- and three-digit charge, each in a
-    /// box as wide as its content.
     struct InlineReadouts;
 
     impl gpui::Render for InlineReadouts {
@@ -601,7 +569,7 @@ mod tests {
                 Some(0),
                 BatteryLevel::Good,
                 BatteryStatus::Charging,
-                ChargeReading::NoReading,
+                ChargeReading::Percent(0),
             ),
             (
                 Some(0),

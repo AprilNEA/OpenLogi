@@ -19,7 +19,6 @@ const monitors = [
     {x: -1280, y: 0, width: 1280, height: 720, scale: 1.5},
     {x: 0, y: 0, width: 1920, height: 1080, scale: 1},
 ];
-let layoutReadsUntilHotplug = 0;
 const tracker = {
     connect(_name, listener) { callback = listener; return 1; },
     disconnect() { callback = null; },
@@ -28,13 +27,7 @@ const tracker = {
 };
 const desktop = {
     active: () => active,
-    monitors() {
-        if (layoutReadsUntilHotplug > 0 && --layoutReadsUntilHotplug === 0) {
-            monitors.push({x: 1920, y: 0, width: 1920, height: 1080, scale: 1});
-            service.invalidate();
-        }
-        return monitors;
-    },
+    monitors: () => monitors,
     pointer() { reads++; return position; },
     tracker: () => tracker,
     warp(x, y) {
@@ -56,7 +49,6 @@ const desktop = {
 const panel = Gio.DBusExportedObject.wrapJSObject(`<node><interface name="org.openlogi.Test">
     <method name="Move"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="b" direction="in"/></method>
     <method name="Mode"><arg type="s" direction="in"/></method>
-    <method name="AddRightMonitorAfterNextLayout"/>
     <method name="SimulateLateDelivery"><arg type="b" direction="in"/></method>
     <method name="Stats"><arg type="u" direction="out"/><arg type="u" direction="out"/><arg type="i" direction="out"/><arg type="b" direction="out"/></method>
 </interface></node>`, {
@@ -75,7 +67,6 @@ const panel = Gio.DBusExportedObject.wrapJSObject(`<node><interface name="org.op
         }
         call.return_value(null);
     },
-    AddRightMonitorAfterNextLayout() { layoutReadsUntilHotplug = 2; },
     SimulateLateDelivery(enabled) {
         // Only the simulated Shell process sees the time at dispatch. Two seconds
         // passed in the queue and the wall clock stepped back by one minute.

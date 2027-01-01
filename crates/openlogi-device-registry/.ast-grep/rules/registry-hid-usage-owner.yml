@@ -1,0 +1,23 @@
+id: registry-hid-usage-owner
+language: rust
+severity: error
+message: Use openlogi_device_registry::HidUsage for a HID page/usage pair; keep serialized fields flat.
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - all:
+        - kind: parameters
+        - regex: '\busage_page\s*:\s*u16\s*,\s*usage_id\s*:\s*u16'
+    - all:
+        - kind: parameter
+        - regex: '\busage\s*:\s*\(u16,\s*u16\)'
+    - all:
+        - pattern: 'HidUsage { page: $SOURCE.usage_page, id: $SOURCE.usage_id }'
+        - not:
+            inside:
+              kind: function_item
+              has:
+                field: name
+                regex: '^hid_usage$'
+              stopBy: end

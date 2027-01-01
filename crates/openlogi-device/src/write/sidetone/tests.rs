@@ -1,11 +1,11 @@
-//! Tests for the `0x8300` sidetone reads and writes.
-
 use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::channel::route::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, feature_error, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_error, feature_reply, scripted_channel,
+};
 
 /// The `0x8300` feature index on a G535.
 const SIDETONE_INDEX: u8 = 0x04;
@@ -17,9 +17,7 @@ const INVALID_ARGUMENT: u8 = 0x02;
 struct Headset {
     /// What a read answers: the level before the newest write.
     reads: u8,
-    /// The level the newest accepted write set.
     level: u8,
-    /// Whether the table lists `0x8300` at all.
     has_sidetone: bool,
     /// Every level written, accepted or not.
     writes: Vec<u8>,
@@ -36,36 +34,30 @@ impl Headset {
     }
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if self.has_sidetone && u16::from_be_bytes([request[4], request[5]]) == 0x8300 {
-                    payload[0] = SIDETONE_INDEX;
+        let feature = self.has_sidetone.then_some(ScriptedFeature {
+            id: 0x8300,
+            index: SIDETONE_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (SIDETONE_INDEX, 0x00) => payload[0] = self.reads,
+                (SIDETONE_INDEX, 0x01) => {
+                    let level = request[4];
+                    self.writes.push(level);
+                    if level > 100 {
+                        return Some(feature_error(request, INVALID_ARGUMENT));
+                    }
+                    self.reads = self.level;
+                    self.level = level;
+                    payload[0] = level;
                 }
+                _ => return None,
             }
-            (SIDETONE_INDEX, 0x00) => payload[0] = self.reads,
-            (SIDETONE_INDEX, 0x01) => {
-                let level = request[4];
-                self.writes.push(level);
-                if level > 100 {
-                    return Some(feature_error(request, INVALID_ARGUMENT));
-                }
-                self.reads = self.level;
-                self.level = level;
-                payload[0] = level;
-            }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 

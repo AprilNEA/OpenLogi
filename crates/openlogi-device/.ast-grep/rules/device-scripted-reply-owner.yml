@@ -1,0 +1,8 @@
+id: device-scripted-reply-owner
+language: Rust
+severity: error
+message: Use channel::scripted::{short_reply, long_reply} to frame scripted HID++ replies.
+files:
+  - crates/openlogi-device/src/write/**/*.rs
+rule:
+  pattern: $RESPONSE[1..4].copy_from_slice(&$REQUEST[1..4])

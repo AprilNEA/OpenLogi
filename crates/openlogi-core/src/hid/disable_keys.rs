@@ -1,98 +1,46 @@
 //! Wire-safe state and guarded replacement semantics for HID++ `0x4521`.
 
-use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
-
 use serde::{Deserialize, Serialize};
 
 use super::{HidppOperation, WriteError};
 
-/// Raw HID++ `DisableKeys` mask.
-///
-/// Unknown bits are retained so callers can preserve device-advertised keys
-/// introduced by newer firmware without treating them as UI-editable keys.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DisableKeysMask(u8);
-
-impl DisableKeysMask {
-    /// Empty mask.
-    pub const EMPTY: Self = Self(0);
-    /// Caps Lock key.
-    pub const CAPS_LOCK: Self = Self(1 << 0);
-    /// Num Lock key.
-    pub const NUM_LOCK: Self = Self(1 << 1);
-    /// Scroll Lock key.
-    pub const SCROLL_LOCK: Self = Self(1 << 2);
-    /// Insert key.
-    pub const INSERT: Self = Self(1 << 3);
-    /// Windows/Command key.
-    pub const WINDOWS_COMMAND: Self = Self(1 << 4);
-    /// Every key understood by this OpenLogi version.
-    pub const KNOWN: Self = Self(0x1f);
-
-    /// Construct a mask without discarding unknown bits.
-    #[must_use]
-    pub const fn from_bits_retain(bits: u8) -> Self {
-        Self(bits)
-    }
-
-    /// Return the raw HID++ byte.
-    #[must_use]
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-
-    /// Whether the mask has no asserted bits.
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Whether every bit in `other` is asserted in this mask.
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+bitflags::bitflags! {
+    /// Unknown bits are retained so callers can preserve device-advertised keys
+    /// introduced by newer firmware without treating them as UI-editable keys.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct DisableKeysMask: u8 {
+        /// Empty mask.
+        const EMPTY = 0;
+        /// Caps Lock key.
+        const CAPS_LOCK = 1 << 0;
+        /// Num Lock key.
+        const NUM_LOCK = 1 << 1;
+        /// Scroll Lock key.
+        const SCROLL_LOCK = 1 << 2;
+        /// Insert key.
+        const INSERT = 1 << 3;
+        /// Windows/Command key.
+        const WINDOWS_COMMAND = 1 << 4;
+        /// Every key understood by this OpenLogi version.
+        const KNOWN = Self::CAPS_LOCK.bits() | Self::NUM_LOCK.bits()
+            | Self::SCROLL_LOCK.bits() | Self::INSERT.bits() | Self::WINDOWS_COMMAND.bits();
+        // Firmware may advertise any bit; complement must retain unknown bits too.
+        const _ = !0;
     }
 }
 
-impl BitAnd for DisableKeysMask {
-    type Output = Self;
-
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self(self.0 & rhs.0)
+impl Serialize for DisableKeysMask {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.bits().serialize(serializer)
     }
 }
 
-impl BitAndAssign for DisableKeysMask {
-    fn bitand_assign(&mut self, rhs: Self) {
-        self.0 &= rhs.0;
+impl<'de> Deserialize<'de> for DisableKeysMask {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        u8::deserialize(deserializer).map(Self::from_bits_retain)
     }
 }
 
-impl BitOr for DisableKeysMask {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self::Output {
-        Self(self.0 | rhs.0)
-    }
-}
-
-impl BitOrAssign for DisableKeysMask {
-    fn bitor_assign(&mut self, rhs: Self) {
-        self.0 |= rhs.0;
-    }
-}
-
-impl Not for DisableKeysMask {
-    type Output = Self;
-
-    fn not(self) -> Self::Output {
-        Self(!self.0)
-    }
-}
-
-/// Capability and current-state snapshot for HID++ `DisableKeys`.
-///
 /// Field order is IPC wire format and must remain append-only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisableKeysState {
@@ -103,8 +51,6 @@ pub struct DisableKeysState {
 }
 
 impl DisableKeysState {
-    /// Validate a requested known-key mask and compute the exact replacement.
-    ///
     /// Advertised unknown disabled bits are preserved. Requested unknown bits,
     /// unsupported known bits, and unadvertised current bits are never written.
     pub fn replacement_for(
@@ -137,6 +83,21 @@ mod tests {
         assert_eq!(DisableKeysMask::WINDOWS_COMMAND.bits(), 0x10);
         assert_eq!(DisableKeysMask::KNOWN.bits(), 0x1f);
         assert_eq!(DisableKeysMask::from_bits_retain(0xa1).bits(), 0xa1);
+        for bits in u8::MIN..=u8::MAX {
+            assert_eq!((!DisableKeysMask::from_bits_retain(bits)).bits(), !bits);
+        }
+        let state = DisableKeysState {
+            supported: DisableKeysMask::from_bits_retain(0xa1),
+            disabled: DisableKeysMask::from_bits_retain(0x80),
+        };
+        assert_eq!(
+            toml::to_string(&state).unwrap(),
+            "supported = 161\ndisabled = 128\n"
+        );
+        assert_eq!(
+            toml::from_str::<DisableKeysState>(&toml::to_string(&state).unwrap()).unwrap(),
+            state
+        );
     }
 
     #[test]

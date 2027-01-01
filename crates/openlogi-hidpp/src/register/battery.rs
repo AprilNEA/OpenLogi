@@ -9,7 +9,10 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 
 use crate::{
     channel::HidppChannel,
-    protocol::v10::{ErrorType, Hidpp10Error},
+    protocol::{
+        DeviceIndex,
+        v10::{ErrorType, Hidpp10Error},
+    },
 };
 
 /// A HID++ 1.0 register that reports a device's battery.
@@ -27,8 +30,6 @@ pub enum BatteryRegister {
 }
 
 impl BatteryRegister {
-    /// Whether the device at `device_index` implements this register.
-    ///
     /// `Ok(false)` only for [`ErrorType::InvalidAddress`], the device's own
     /// answer for a register it lacks. Any other error — the receiver
     /// reporting the device asleep ([`ErrorType::ResourceError`]) or busy, or
@@ -36,7 +37,7 @@ impl BatteryRegister {
     pub async fn is_implemented(
         self,
         chan: &HidppChannel,
-        device_index: u8,
+        device_index: DeviceIndex,
     ) -> Result<bool, Hidpp10Error> {
         match chan.read_register(device_index, self.into(), [0; 3]).await {
             Ok(_) => Ok(true),
@@ -49,7 +50,7 @@ impl BatteryRegister {
 /// Reads [`BatteryRegister::Status`].
 pub async fn read_status(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<StatusReading, Hidpp10Error> {
     chan.read_register(device_index, BatteryRegister::Status.into(), [0; 3])
         .await?
@@ -59,7 +60,7 @@ pub async fn read_status(
 /// Reads [`BatteryRegister::Charge`].
 pub async fn read_charge(
     chan: &HidppChannel,
-    device_index: u8,
+    device_index: DeviceIndex,
 ) -> Result<ChargeReading, Hidpp10Error> {
     chan.read_register(device_index, BatteryRegister::Charge.into(), [0; 3])
         .await?
@@ -153,9 +154,8 @@ pub enum ChargingState {
 }
 
 impl ChargingState {
-    /// Decodes [`BatteryRegister::Status`]'s second byte. Its bits are
-    /// undocumented: Solaar tests the `0x21` mask (recharging) before `0x22`
-    /// (full), and so does this.
+    /// The second byte's bits are undocumented: Solaar tests the `0x21` mask
+    /// (recharging) before `0x22` (full), and so does this.
     fn from_status_byte(byte: u8) -> Result<Self, Hidpp10Error> {
         if byte == 0 {
             Ok(Self::Discharging)
@@ -168,7 +168,6 @@ impl ChargingState {
         }
     }
 
-    /// Decodes the high nibble of [`BatteryRegister::Charge`]'s third byte.
     fn from_charge_byte(byte: u8) -> Result<Self, Hidpp10Error> {
         match byte & 0xf0 {
             0x30 => Ok(Self::Discharging),
@@ -191,7 +190,10 @@ mod tests {
             HidppMessage,
             mock::{MockRawHidChannel, channel_with_reader},
         },
-        protocol::v10::{ErrorType, Hidpp10Error, MessageType},
+        protocol::{
+            DeviceIndex,
+            v10::{ErrorType, Hidpp10Error, MessageType},
+        },
     };
 
     #[test]
@@ -322,7 +324,7 @@ mod tests {
             handle.queue_response(register_reply(1, 0x07, [0x05, 0x00, 0x00]));
             assert!(
                 BatteryRegister::Status
-                    .is_implemented(&channel, 1)
+                    .is_implemented(&channel, DeviceIndex::new(1))
                     .await
                     .unwrap()
             );
@@ -330,7 +332,7 @@ mod tests {
             handle.queue_response(register_error(1, 0x0d, ErrorType::InvalidAddress));
             assert!(
                 !BatteryRegister::Charge
-                    .is_implemented(&channel, 1)
+                    .is_implemented(&channel, DeviceIndex::new(1))
                     .await
                     .unwrap()
             );
@@ -339,7 +341,9 @@ mod tests {
             // about which registers the device has.
             handle.queue_response(register_error(1, 0x0d, ErrorType::ResourceError));
             assert!(matches!(
-                BatteryRegister::Charge.is_implemented(&channel, 1).await,
+                BatteryRegister::Charge
+                    .is_implemented(&channel, DeviceIndex::new(1))
+                    .await,
                 Err(Hidpp10Error::RegisterAccess(ErrorType::ResourceError))
             ));
         });
@@ -352,7 +356,7 @@ mod tests {
             let channel = Arc::new(channel_with_reader(raw).await);
             handle.queue_response(register_reply(2, 0x07, [0x03, 0x00, 0x00]));
 
-            let reading = read_status(&channel, 2).await.unwrap();
+            let reading = read_status(&channel, DeviceIndex::new(2)).await.unwrap();
             assert_eq!(reading.level, Some(StatusLevel::Low));
             assert_eq!(reading.charging, ChargingState::Discharging);
         });

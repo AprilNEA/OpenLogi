@@ -1,60 +1,36 @@
-//! Native desktop coordinates from X11 or the GNOME Wayland companion.
-//! XWayland cannot see the pointer over native clients or move the seat.
+//! The session decides which backend sees the cursor.
+
+use std::sync::Arc;
+
+use tracing::debug;
+
+use super::foreground::{SessionKind, detect_session_kind};
+use crate::PointerProbe;
 
 mod gnome;
 mod x11;
 
-use super::foreground::{SessionKind, detect_session_kind};
-use crate::{DesktopPoint, DisplayBounds, PointerState, WarpError};
-
-pub(crate) enum Probe {
-    X11(Box<x11::Probe>),
-    Gnome(gnome::Probe),
+pub(crate) fn connect(_wake: Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn PointerProbe>> {
+    if detect_session_kind() == SessionKind::Wayland {
+        // Not X11 either: XWayland reports the cursor only over X11 windows, and
+        // `WarpPointer` there does not move the compositor's cursor.
+        if may_be_gnome() {
+            return Some(Box::new(gnome::Probe::default()));
+        }
+        debug!("Flow has no pointer probe for this Wayland desktop");
+        return None;
+    }
+    Some(Box::new(x11::Probe::connect()?))
 }
 
-impl Probe {
-    pub(crate) fn connect() -> Option<Self> {
-        if detect_session_kind() == SessionKind::Wayland {
-            // The extension can appear after login or after the agent starts.
-            // Only the GNOME backend can supply compositor-wide coordinates.
-            let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-            if desktop.is_empty()
-                || desktop
-                    .split(':')
-                    .any(|part| part.eq_ignore_ascii_case("GNOME"))
-            {
-                return Some(Self::Gnome(gnome::Probe::default()));
-            }
-            return None;
-        }
-        x11::Probe::connect().map(Box::new).map(Self::X11)
-    }
-
-    pub(crate) fn state(&mut self) -> Option<PointerState> {
-        match self {
-            Self::X11(p) => p.state(),
-            Self::Gnome(p) => p.state(),
-        }
-    }
-
-    pub(crate) fn displays(&mut self) -> Vec<DisplayBounds> {
-        match self {
-            Self::X11(p) => p.displays(),
-            Self::Gnome(p) => p.displays(),
-        }
-    }
-
-    pub(crate) fn generation(&self) -> Option<&str> {
-        match self {
-            Self::X11(_) => None,
-            Self::Gnome(p) => Some(p.generation()),
-        }
-    }
-
-    pub(crate) fn warp(&mut self, to: DesktopPoint) -> Result<(), WarpError> {
-        match self {
-            Self::X11(p) => p.warp(to),
-            Self::Gnome(p) => p.warp(to),
-        }
-    }
+/// An agent that a service manager started may not know its desktop. The GNOME
+/// probe shows no display until the Shell extension answers, so trying it does no
+/// harm elsewhere.
+fn may_be_gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").map_or(true, |desktops| {
+        desktops.is_empty()
+            || desktops
+                .split(':')
+                .any(|desktop| desktop.eq_ignore_ascii_case("GNOME"))
+    })
 }

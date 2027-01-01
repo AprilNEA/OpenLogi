@@ -1,6 +1,80 @@
 use super::*;
 
 #[test]
+fn installer_manifests_keep_their_exact_json_bytes() {
+    for (name, os, arch, format, content_type, minimum_os) in [
+        (
+            "OpenLogi-v1.2.3-macos-arm64.dmg",
+            "macos",
+            "arm64",
+            "dmg",
+            "application/x-apple-diskimage",
+            "13.0",
+        ),
+        (
+            "OpenLogi-v1.2.3-windows-x86_64.msi",
+            "windows",
+            "x86_64",
+            "msi",
+            "application/x-msi",
+            "10.0",
+        ),
+        (
+            "OpenLogi-v1.2.3-windows-arm64.zip",
+            "windows",
+            "arm64",
+            "zip",
+            "application/zip",
+            "10.0",
+        ),
+    ] {
+        let dist = tempfile::tempdir().unwrap();
+        fs_err::write(dist.path().join(name), b"artifact").unwrap();
+        fs_err::write(dist.path().join(format!("{name}.minisig")), b"signature").unwrap();
+        let manifest = Manifest {
+            schema_version: 1,
+            app_id: "org.openlogi.openlogi".into(),
+            version: "1.2.3".into(),
+            tag: "v1.2.3".into(),
+            channel: "stable".into(),
+            published_at: "2026-12-31T00:00:00Z".into(),
+            release_url: "https://github.com/AprilNEA/OpenLogi/releases/tag/v1.2.3".into(),
+            assets: collect_assets(dist.path(), "https://updates.example/releases/v1.2.3", true)
+                .unwrap(),
+        };
+        assert_eq!(
+            manifest.render().unwrap(),
+            format!(
+                r#"{{
+  "schema_version": 1,
+  "app_id": "org.openlogi.openlogi",
+  "version": "1.2.3",
+  "tag": "v1.2.3",
+  "channel": "stable",
+  "published_at": "2026-12-31T00:00:00Z",
+  "release_url": "https://github.com/AprilNEA/OpenLogi/releases/tag/v1.2.3",
+  "assets": [
+    {{
+      "name": "{name}",
+      "url": "https://updates.example/releases/v1.2.3/{name}",
+      "signature_url": "https://updates.example/releases/v1.2.3/{name}.minisig",
+      "os": "{os}",
+      "arch": "{arch}",
+      "format": "{format}",
+      "content_type": "{content_type}",
+      "size": 8,
+      "sha256": "c7c5c1d70c5dec4416ab6158afd0b223ef40c29b1dc1f97ed9428b94d4cadb1c",
+      "minimum_os_version": "{minimum_os}"
+    }}
+  ]
+}}
+"#
+            )
+        );
+    }
+}
+
+#[test]
 fn collect_assets_requires_minisign_signature_for_each_dmg() {
     let dist = tempfile::tempdir().unwrap();
     fs_err::write(dist.path().join("OpenLogi-v1.2.3-macos-arm64.dmg"), b"dmg").unwrap();

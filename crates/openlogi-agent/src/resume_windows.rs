@@ -1,12 +1,9 @@
-//! Native Windows suspend/resume notifications for the agent core.
-//!
-//! Mirrors the macOS workspace-wake observer in [`crate::tray`]: volatile
-//! HID++ settings (DPI, SmartShift, wheel mode, lighting) live in device RAM
-//! and clear when devices power-cycle across a system sleep, but the first
-//! post-wake inventory snapshot can look identical to the last pre-sleep one,
-//! so no per-device transition re-applies them (#393, #527). The inventory
-//! watcher's clock-gap heuristic only catches sleeps longer than a
-//! minute; the native notification covers the rest.
+//! Volatile HID++ settings (DPI, SmartShift, wheel mode, lighting) live in
+//! device RAM and clear when devices power-cycle across a system sleep, but the
+//! first post-wake inventory snapshot can look identical to the last pre-sleep
+//! one, so no per-device transition re-applies them (#393, #527). The inventory
+//! watcher's clock-gap heuristic only catches sleeps longer than a minute; the
+//! native notification covers the rest.
 //!
 //! `RegisterSuspendResumeNotification` with `DEVICE_NOTIFY_CALLBACK` rather
 //! than a `WM_POWERBROADCAST` window: it needs no message pump, and it fires
@@ -29,10 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
 };
 
-/// Register for suspend/resume notifications for the process lifetime; the
-/// system invokes [`on_power_event`] and updates the process-wide device-I/O
-/// gate. Failure is logged, never fatal — the clock-gap heuristic still covers
-/// long sleeps.
+/// Failure is never fatal — the clock-gap heuristic still covers long sleeps.
 pub fn register(signal: DeviceIoSignal) {
     // Retained for the process lifetime on successful registration: the
     // callback may notify the signal until process exit.
@@ -64,10 +58,9 @@ pub fn register(signal: DeviceIoSignal) {
     }
 }
 
-/// Whether a `PBT_*` power event means the system just resumed.
 /// `PBT_APMRESUMEAUTOMATIC` fires on every wake, `PBT_APMRESUMESUSPEND`
-/// additionally once user input confirms it — both can arrive for one wake,
-/// and the latest-state device-I/O channel coalesces them.
+/// additionally once user input confirms it — both can arrive for one wake, and
+/// the latest-state device-I/O channel coalesces them.
 fn is_resume_event(event: u32) -> bool {
     matches!(event, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND)
 }

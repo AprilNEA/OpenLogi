@@ -82,8 +82,7 @@ fn parses_stepped_dpi_ranges_gaming_example() {
 #[test]
 fn parses_dpi_ranges_split_across_pages() {
     // Spec example whose seventh word (0x03e8) straddles the page boundary: the
-    // MSB ends page 0 and the LSB starts page 1. The accumulated stream parses as
-    // five chained stepped ranges.
+    // MSB ends page 0 and the LSB starts page 1.
     let page0 = [
         0x00, 0x64, 0xe0, 0x01, 0x00, 0xc8, 0xe0, 0x02, 0x01, 0xf4, 0xe0, 0x05, 0x03,
     ];
@@ -91,7 +90,6 @@ fn parses_dpi_ranges_split_across_pages() {
         0xe8, 0xe0, 0x0a, 0x07, 0xd0, 0xe0, 0x14, 0x13, 0x88, 0x00, 0x00, 0x00, 0x00,
     ];
 
-    // The first page alone has no terminator, forcing a second page fetch.
     assert!(terminated_word_len(&page0).is_none());
 
     let mut stream = page0.to_vec();
@@ -312,7 +310,6 @@ fn keeps_event_with_unknown_lod() {
     assert_eq!(changed.sensor_index, 3);
 }
 
-/// Totality: a known event sub-id must decode for any enum-field byte value.
 #[test]
 fn known_sub_id_survives_any_field_byte() {
     for byte in 0..=u8::MAX {
@@ -360,12 +357,10 @@ fn rejects_out_of_range_calibration_corrections() {
     }
 }
 
-/// The sensor the per-sensor call tests ask about. Not `0`, so a reply
-/// that zero-fills its echo does not pass for one that names it.
+/// Not `0`, so a reply that zero-fills its echo does not pass for one that
+/// names it.
 const SENSOR: u8 = 1;
 
-/// The result of `call` when the device answers its one request, to
-/// function `function`, with `reply`.
 fn answer<T, F>(
     function: u8,
     call: impl FnOnce(super::ExtendedDpiFeature) -> F,
@@ -374,35 +369,12 @@ fn answer<T, F>(
 where
     F: Future<Output = Result<T, Hidpp20Error>>,
 {
-    use std::sync::Arc;
-
-    use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-    use crate::feature::CreatableFeature;
-    use crate::nibble::U4;
-    use crate::protocol::v20::MessageHeader;
-
-    futures::executor::block_on(async {
-        let (raw, handle) = MockRawHidChannel::new();
-        let channel = Arc::new(channel_with_reader(raw).await);
-        let mut pending = Box::pin(call(super::ExtendedDpiFeature::new(channel, 3, 8)));
-        assert!(futures::poll!(pending.as_mut()).is_pending());
-        let header = MessageHeader {
-            device_index: 3,
-            feature_index: 8,
-            function_id: U4::from_lo(function),
-            software_id: U4::from_lo(1),
-        };
-        handle.send_incoming(reply(header).into()).await;
-        pending.await
-    })
+    crate::channel::mock::feature_call(8, function, call, reply).0
 }
 
-/// Functions that take a sensor index and echo it in byte 0 of the reply.
 /// `getSensorDpiRanges` (function 2) checks its page echo separately.
 const PER_SENSOR_FUNCTIONS: [u8; 9] = [1, 3, 4, 5, 6, 7, 8, 9, 10];
 
-/// Issues the call for `function` about [`SENSOR`] and answers it with
-/// `reply`, dropping any decoded value.
 fn per_sensor_call(
     function: u8,
     reply: impl FnOnce(crate::protocol::v20::MessageHeader) -> crate::protocol::v20::Message,
@@ -460,9 +432,6 @@ fn per_sensor_call(
     )
 }
 
-/// A well-formed long reply to `function` for `sensor`: an 800 DPI list
-/// entry for function 3, a `Low` lift-off for function 4, 800 DPI for
-/// function 5, and zeros elsewhere.
 fn valid_reply(function: u8, sensor: u8) -> [u8; 16] {
     let mut payload = [0; 16];
     payload[0] = sensor;

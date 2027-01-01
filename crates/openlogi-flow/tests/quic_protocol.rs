@@ -11,6 +11,10 @@ use std::{
 };
 
 use openlogi_flow::{
+    clipboard::{
+        Announced, FetchError, Served, TEXT_MIME, TextOffer, fetch_text, serve_fetch,
+        text_sync_enabled,
+    },
     frame::{Envelope, FrameKind, MAX_PAYLOAD_LEN},
     generated as proto,
     pairing::{PairingState, PeerKeyStore, PersistPeerKeyError},
@@ -37,36 +41,49 @@ impl ConnectedPair {
             first_range,
             second_range,
             false,
-            &[],
+            (&[], &[]),
             EndpointLimits::default(),
         )
         .await
     }
 
     async fn pairing() -> TestResult<Self> {
-        Self::connect((1, 1), (1, 1), true, &[], EndpointLimits::default()).await
+        Self::connect((1, 1), (1, 1), true, (&[], &[]), EndpointLimits::default()).await
     }
 
     async fn trusted_clipboard() -> TestResult<Self> {
+        let text = &[proto::Capability::ClipboardText];
         Self::connect(
             (1, 1),
             (1, 1),
             false,
-            &[proto::Capability::ClipboardText],
+            (text, text),
+            EndpointLimits::default(),
+        )
+        .await
+    }
+
+    /// Only `first` lists clipboard text, as against a peer that predates it.
+    async fn clipboard_on_first_only() -> TestResult<Self> {
+        Self::connect(
+            (1, 1),
+            (1, 1),
+            false,
+            (&[proto::Capability::ClipboardText], &[]),
             EndpointLimits::default(),
         )
         .await
     }
 
     async fn trusted_with_limits(limits: EndpointLimits) -> TestResult<Self> {
-        Self::connect((1, 1), (1, 1), false, &[], limits).await
+        Self::connect((1, 1), (1, 1), false, (&[], &[]), limits).await
     }
 
     async fn connect(
         first_range: (u32, u32),
         second_range: (u32, u32),
         pairing: bool,
-        capabilities: &[proto::Capability],
+        (first_capabilities, second_capabilities): (&[proto::Capability], &[proto::Capability]),
         limits: EndpointLimits,
     ) -> TestResult<Self> {
         let first_identity = MachineIdentity::generate()?;
@@ -85,14 +102,14 @@ impl ConnectedPair {
             localhost(),
             first_identity.clone(),
             first_trust,
-            hello_with_capabilities(&first_identity, first_range, capabilities),
+            hello_with_capabilities(&first_identity, first_range, first_capabilities),
             limits,
         )?);
         let second = Arc::new(FlowEndpoint::bind_with_limits(
             localhost(),
             second_identity.clone(),
             second_trust,
-            hello_with_capabilities(&second_identity, second_range, capabilities),
+            hello_with_capabilities(&second_identity, second_range, second_capabilities),
             limits,
         )?);
         let (first_connection, second_connection) = dial(&first, &second).await?;
@@ -104,7 +121,6 @@ impl ConnectedPair {
         })
     }
 
-    /// Opens another connection between the same two endpoints.
     async fn reconnect(&self) -> TestResult<(FlowConnection, FlowConnection)> {
         dial(&self.first_endpoint, &self.second_endpoint).await
     }
@@ -463,7 +479,6 @@ async fn pairing_slot_is_claimed_only_by_completed_handshakes() -> TestResult {
     let (first_side, accepted) = dial(&first, &acceptor).await?;
     assert_eq!(pairing_trust.pairing_candidate(), Some(first.public_key()));
 
-    // A second unknown peer is refused while the first one holds the slot.
     let second = candidate((1, 1))?;
     let refused = {
         let acceptor = Arc::clone(&acceptor);
@@ -547,7 +562,7 @@ async fn quiet_pairing_connection_outlives_the_idle_timeout() -> TestResult {
         (1, 1),
         (1, 1),
         true,
-        &[],
+        (&[], &[]),
         EndpointLimits {
             idle_timeout,
             ..EndpointLimits::default()
@@ -637,7 +652,6 @@ async fn select_loop_over_stream_accepts_loses_no_request() -> TestResult {
     Ok(())
 }
 
-/// Runs a whole ceremony on two connections' state machines without I/O.
 fn pair_in_memory(
     first: &FlowConnection,
     second: &FlowConnection,
@@ -773,6 +787,185 @@ async fn bulk_rpc_streams_head_chunks_and_terminal_frame() -> TestResult {
     Ok(())
 }
 
+/// `exchange`, or an error when the other side leaves it waiting.
+async fn in_time<T>(exchange: impl Future<Output = T>) -> TestResult<T> {
+    Ok(tokio::time::timeout(Duration::from_secs(5), exchange).await?)
+}
+
+#[tokio::test]
+async fn clipboard_text_round_trips_through_announce_fetch_and_serve() -> TestResult {
+    let pair = ConnectedPair::trusted_clipboard().await?;
+    assert!(text_sync_enabled(&pair.first));
+    assert!(text_sync_enabled(&pair.second));
+    // Several chunks, with multi-byte characters straddling their boundaries.
+    let text = "Flow \u{2713} clipboard \u{2014} ".repeat(9_000);
+    let offer = TextOffer::new(1, text.clone())?;
+    pair.first
+        .notify(message_envelope(
+            FrameKind::ClipboardAnnounce,
+            &offer.announce(),
+        )?)
+        .await?;
+    let NotificationEvent::Notification(announce) =
+        in_time(pair.second.accept_notification()).await??
+    else {
+        return Err("ClipboardAnnounce was dropped".into());
+    };
+    let Announced::Text(announced) =
+        Announced::from_announce(&decode::<proto::ClipboardAnnounce>(&announce)?)
+    else {
+        return Err("the announce carried no fetchable text".into());
+    };
+    assert_eq!(announced.size_bytes(), text.len());
+
+    let serve = async {
+        let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+            return Err("ClipboardFetch was rejected".into());
+        };
+        TestResult::Ok(serve_fetch(rpc, Some(&offer)).await?)
+    };
+    let (served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_text(&pair.second, &announced)) }).await?;
+    assert_eq!(served?, Served::Sent { sequence: 1 });
+    assert_eq!(fetched?, text);
+    Ok(())
+}
+
+/// The text fits the send buffer, so writing it does not show that the peer is
+/// gone.
+#[tokio::test]
+async fn text_the_peer_never_received_does_not_count_as_sent() -> TestResult {
+    let pair = ConnectedPair::trusted_clipboard().await?;
+    let offer = TextOffer::new(1, "copied".to_owned())?;
+    let Announced::Text(announced) = Announced::from_announce(&offer.announce()) else {
+        return Err("the announce carried no fetchable text".into());
+    };
+
+    let event = in_time(async {
+        tokio::select! {
+            event = pair.first.accept_rpc() => TestResult::Ok(event?),
+            fetched = fetch_text(&pair.second, &announced) => {
+                Err(format!("nobody serves the fetch, got {fetched:?}").into())
+            }
+        }
+    });
+    let RpcEvent::Request(rpc) = event.await?? else {
+        return Err("ClipboardFetch was rejected".into());
+    };
+    pair.second.close();
+    let served = in_time(serve_fetch(rpc, Some(&offer))).await?;
+    assert!(
+        matches!(served, Err(TransportError::Write(_))),
+        "the peer did not get the text, got {served:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fetch_for_a_superseded_clipboard_generation_is_refused() -> TestResult {
+    let pair = ConnectedPair::trusted_clipboard().await?;
+    let stale = TextOffer::new(1, "older".to_owned())?;
+    let current = TextOffer::new(2, "newer".to_owned())?;
+    let Announced::Text(announced) = Announced::from_announce(&stale.announce()) else {
+        return Err("the announce carried no fetchable text".into());
+    };
+
+    let serve = async {
+        let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+            return Err("ClipboardFetch was rejected".into());
+        };
+        TestResult::Ok(serve_fetch(rpc, Some(&current)).await?)
+    };
+    let (served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_text(&pair.second, &announced)) }).await?;
+    assert_eq!(served?, Served::Refused);
+    assert!(
+        matches!(
+            fetched,
+            Err(FetchError::Refused(code)) if code.as_known() == Some(proto::ErrorCode::Invalid)
+        ),
+        "a superseded generation must be refused INVALID, got {fetched:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn clipboard_frames_need_both_peers_to_list_the_capability() -> TestResult {
+    let pair = ConnectedPair::clipboard_on_first_only().await?;
+    assert!(!text_sync_enabled(&pair.first));
+    assert!(!text_sync_enabled(&pair.second));
+
+    let offer = TextOffer::new(1, "not for a peer without clipboard sync".to_owned())?;
+    let announce = message_envelope(FrameKind::ClipboardAnnounce, &offer.announce())?;
+    assert!(matches!(
+        pair.first.notify(announce).await,
+        Err(TransportError::SendGated(FrameKind::ClipboardAnnounce))
+    ));
+    let Announced::Text(announced) = Announced::from_announce(&offer.announce()) else {
+        return Err("the announce carried no fetchable text".into());
+    };
+    assert!(matches!(
+        fetch_text(&pair.second, &announced).await,
+        Err(FetchError::Transport(TransportError::SendGated(
+            FrameKind::ClipboardFetch
+        )))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_transfer_longer_than_its_announce_is_rejected() -> TestResult {
+    let pair = ConnectedPair::trusted_clipboard().await?;
+    let announce = proto::ClipboardAnnounce {
+        sequence: 4,
+        formats: vec![proto::ClipboardFormat {
+            mime: TEXT_MIME.to_owned(),
+            size_bytes: 3,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let Announced::Text(announced) = Announced::from_announce(&announce) else {
+        return Err("the announce carried no fetchable text".into());
+    };
+
+    let serve = async {
+        let RpcEvent::Request(rpc) = pair.first.accept_rpc().await? else {
+            return Err("ClipboardFetch was rejected".into());
+        };
+        rpc.respond_bulk(
+            message_envelope(
+                FrameKind::ClipboardData,
+                &proto::ClipboardData {
+                    sequence: 4,
+                    mime: TEXT_MIME.to_owned(),
+                    total_size: 3,
+                    ..Default::default()
+                },
+            )?,
+            [message_envelope(
+                FrameKind::Chunk,
+                &proto::Chunk {
+                    data: b"abcdef".to_vec(),
+                    ..Default::default()
+                },
+            )?],
+            message_envelope(FrameKind::ChunkEnd, &proto::ChunkEnd::default())?,
+        )
+        .await?;
+        TestResult::Ok(())
+    };
+    // The fetcher stops reading at the first excess byte, so the serving side
+    // may see its stream stopped; only the fetcher's verdict matters here.
+    let (_served, fetched) =
+        in_time(async { tokio::join!(serve, fetch_text(&pair.second, &announced)) }).await?;
+    assert!(
+        matches!(fetched, Err(FetchError::Invalid(_))),
+        "excess text must fail the fetch, got {fetched:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn oversized_rpc_frame_is_answered_too_large() -> TestResult {
     let pair = ConnectedPair::trusted((1, 1), (1, 1)).await?;
@@ -842,6 +1035,32 @@ async fn assert_pin_failure(
     if accepted.await?.is_ok() {
         return Err("server accepted an incorrectly pinned client".into());
     }
+    Ok(())
+}
+
+#[test]
+fn handoff_revision_fields_preserve_legacy_bytes_and_distinguish_zero() -> TestResult {
+    use buffa::Message as _;
+
+    let mut request = proto::HandoffRequest::decode_from_slice(&[0x08, 7])?;
+    assert_eq!(request.state_revision, None);
+    assert_eq!(request.encode_to_vec(), [0x08, 7]);
+    request.state_revision = Some(0);
+    assert_eq!(request.encode_to_vec(), [0x08, 7, 0x28, 0]);
+    assert_eq!(
+        proto::HandoffRequest::decode_from_slice(&[0x08, 7, 0x28, 0])?.state_revision,
+        Some(0)
+    );
+
+    let mut arrival = proto::DeviceArrival::decode_from_slice(&[0x10, 1])?;
+    assert_eq!(arrival.state_revision, None);
+    assert_eq!(arrival.encode_to_vec(), [0x10, 1]);
+    arrival.state_revision = Some(0);
+    assert_eq!(arrival.encode_to_vec(), [0x10, 1, 0x20, 0]);
+    assert_eq!(
+        proto::DeviceArrival::decode_from_slice(&[0x10, 1, 0x20, 0])?.state_revision,
+        Some(0)
+    );
     Ok(())
 }
 

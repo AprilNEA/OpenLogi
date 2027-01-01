@@ -1,10 +1,9 @@
-//! Ownership of the watcher fleet during process replacement and terminal exit.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use openlogi_agent_core::watchers::shutdown::StopOutcome;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -22,12 +21,12 @@ pub(super) enum WatcherFleet {
     Running(HidppWatcherHandles),
     Replacing {
         request: Replacement,
-        teardown: BoxFuture<'static, bool>,
+        teardown: BoxFuture<'static, StopOutcome>,
     },
 }
 
 impl WatcherFleet {
-    /// Begin teardown without blocking the lifecycle's other event sources.
+    /// Does not block the lifecycle's other event sources.
     pub(super) fn begin_replacement(&mut self, request: Replacement) {
         match std::mem::replace(self, Self::Inactive) {
             Self::Running(handles) => {
@@ -46,9 +45,9 @@ impl WatcherFleet {
         }
     }
 
-    /// Poll the owned teardown in the main select loop. Losing a select race
-    /// drops only this borrow, not the managers' completion receivers.
-    pub(super) async fn replacement_ready(&mut self) -> (Replacement, bool) {
+    /// Losing a select race drops only this borrow, not the managers' completion
+    /// receivers.
+    pub(super) async fn replacement_ready(&mut self) -> (Replacement, StopOutcome) {
         let Self::Replacing { teardown, .. } = self else {
             return std::future::pending().await;
         };
@@ -59,8 +58,8 @@ impl WatcherFleet {
         }
     }
 
-    /// A terminal exit keeps polling the same drain, but no longer waits
-    /// indefinitely for disconnected hardware. Never use this for replacement.
+    /// Does not wait indefinitely for disconnected hardware. Never use this for
+    /// replacement.
     pub(super) async fn stop_for_exit(self) {
         let teardown = match self {
             Self::Inactive => return,
@@ -78,7 +77,11 @@ mod tests {
     use super::*;
     use crate::shutdown::{ShutdownRequest, request_channel};
 
-    fn replacing() -> (WatcherFleet, oneshot::Sender<bool>, oneshot::Receiver<()>) {
+    fn replacing() -> (
+        WatcherFleet,
+        oneshot::Sender<StopOutcome>,
+        oneshot::Receiver<()>,
+    ) {
         let (completed, completion) = oneshot::channel();
         let (retry, retried) = oneshot::channel();
         let fleet = WatcherFleet::Replacing {
@@ -131,7 +134,11 @@ mod tests {
 
     #[tokio::test]
     async fn losing_select_polls_retains_completion_and_its_failure_status() {
-        for stopped in [false, true] {
+        for stopped in [
+            StopOutcome::Unclean,
+            StopOutcome::CompletionLost,
+            StopOutcome::Stopped,
+        ] {
             let (mut fleet, completed, mut retried) = replacing();
             for _ in 0..3 {
                 assert!(fleet.replacement_ready().now_or_never().is_none());
@@ -156,10 +163,175 @@ mod tests {
         let started = tokio::time::Instant::now();
         let completion = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(1200)).await;
-            completed.send(true).unwrap();
+            completed.send(StopOutcome::Stopped).unwrap();
         });
         fleet.stop_for_exit().await;
         completion.await.unwrap();
         assert_eq!(started.elapsed(), Duration::from_millis(1200));
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the exit regression includes real inventory publication, watcher startup and a stalled native restore"
+    )]
+    #[tokio::test]
+    async fn terminal_exit_bounds_a_real_gesture_watchers_stalled_restore() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use openlogi_agent_core::observable::ObservableState;
+        use openlogi_agent_core::orchestrator::Orchestrator;
+        use openlogi_agent_core::receiver_access::ExclusiveAccessReason;
+        use openlogi_agent_core::runtime::ActionRuntime;
+        use openlogi_agent_core::runtime::scroll::ScrollRuntime;
+        use openlogi_agent_core::watchers::gesture::{self, GestureOutputs};
+        use openlogi_agent_core::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
+        use openlogi_core::device::{
+            Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
+            PairedDevice, ReceiverInfo,
+        };
+        use openlogi_device::test_support::publish_scripted_channel;
+        use openlogi_fixture::RequestMatch;
+
+        let mut orchestrator = Orchestrator::new(
+            openlogi_core::config::Config::default(),
+            Arc::new(ObservableState::new("test".into())),
+        );
+        let shared = orchestrator.shared();
+        let route = openlogi_device::DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb023,
+        };
+        let armed = Arc::new(tokio::sync::Notify::new());
+        let observed = armed.clone();
+        let refused = AtomicBool::new(false);
+        let (_, wire) = publish_scripted_channel(
+            &shared.channel_registry,
+            "exit-mouse",
+            route,
+            move |request| {
+                let mut response = vec![0; 20];
+                response[0] = 0x11;
+                response[1..4].copy_from_slice(&request[1..4]);
+                match (request[2], request[3] >> 4) {
+                    (0, 1) => {
+                        response[4] = 4;
+                        response[6] = request[6];
+                    }
+                    (0, 0) if request[4..6] == [0x1b, 0x04] => response[4] = 2,
+                    (2, 0) => response[4] = 1,
+                    (2, 1) => {
+                        response[4..6].copy_from_slice(&[0, 0xc3]);
+                        response[8] = 0x20;
+                        response[12] = 1;
+                    }
+                    (2, 2) => response[4..6].copy_from_slice(&request[4..6]),
+                    (2, 3) => {
+                        if request[6] & 1 != 0 {
+                            observed.notify_one();
+                        } else if !refused.swap(true, Ordering::SeqCst) {
+                            return Some(vec![0x10, request[1], 0xff, 2, request[3], 8, 0]);
+                        }
+                        return Some(request.to_vec());
+                    }
+                    _ => {}
+                }
+                Some(response)
+            },
+        )
+        .await;
+        orchestrator.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![DeviceInventory {
+                    receiver: ReceiverInfo {
+                        name: "exit-mouse".into(),
+                        vendor_id: 0x046d,
+                        product_id: 0xb023,
+                        unique_id: None,
+                    },
+                    paired: vec![PairedDevice {
+                        slot: openlogi_device::DIRECT_DEVICE_INDEX,
+                        codename: None,
+                        wpid: None,
+                        kind: DeviceKind::Mouse,
+                        online: true,
+                        battery: None,
+                        model_info: Some(DeviceModelInfo {
+                            entity_count: 1,
+                            serial_number: None,
+                            unit_id: [1, 2, 3, 4].into(),
+                            transports: DeviceTransports::default(),
+                            model_ids: [0xb023, 0, 0],
+                            extended_model_id: 0,
+                        }),
+                        capabilities: Some(Capabilities::presumed_from_kind(DeviceKind::Mouse)),
+                        settings_revision: 0,
+                        hidpp10: false,
+                    }],
+                }],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
+        let (ring, _ring_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut actions =
+            ActionRuntime::new(Arc::default(), Arc::default(), shared.device_access(), ring)
+                .unwrap();
+        let mut scroll = ScrollRuntime::spawn(shared.scroll_preferences.clone()).unwrap();
+        let watcher = gesture::spawn(
+            &shared.capture_plans,
+            shared.device_access(),
+            GestureOutputs::new(
+                actions.dispatcher(),
+                scroll.input(),
+                shared.hook_maps.clone(),
+            ),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), armed.notified())
+                .await
+                .is_ok(),
+            "plans: {:?}; reports: {:?}",
+            shared.capture_plans.borrow(),
+            wire.written_reports()
+        );
+        let mut request = [0; 20];
+        request[..7].copy_from_slice(&[0x11, 0xff, 2, 0x30, 0, 0xc3, 0x22]);
+        let native = wire.hold_next_write_completion(RequestMatch::Hidpp20, &request);
+        let (retry, _retried) = oneshot::channel();
+        let fleet = WatcherFleet::Replacing {
+            request: Replacement {
+                path: PathBuf::from("replacement-agent"),
+                retry,
+            },
+            teardown: async move { watcher.stop_and_wait("gesture").await }.boxed(),
+        };
+        let started = tokio::time::Instant::now();
+        let exit = tokio::spawn(fleet.stop_for_exit());
+        tokio::time::timeout(Duration::from_secs(2), native.write_accepted())
+            .await
+            .unwrap();
+        assert!(
+            !exit.is_finished(),
+            "the watcher must not falsely acknowledge a live native writer"
+        );
+        tokio::time::timeout(STOP_TIMEOUT + Duration::from_secs(1), exit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed() >= STOP_TIMEOUT);
+        native.release();
+        let lease = tokio::time::timeout(
+            Duration::from_secs(2),
+            shared
+                .receiver_access
+                .acquire_exclusive(ExclusiveAccessReason::Pairing),
+        )
+        .await
+        .unwrap();
+        drop(lease);
+        scroll.shutdown();
+        actions.shutdown();
     }
 }

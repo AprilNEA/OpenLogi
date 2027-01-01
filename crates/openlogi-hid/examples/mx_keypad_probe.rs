@@ -6,8 +6,7 @@
 //! page buttons, then:
 //!   WINDOW 1 (30 s): NO keepalive. Press page buttons AND grid keys.
 //!   WINDOW 2 (30 s): re-divert, then 1 s keepalive pump. Press again.
-//! Every report is logged with a timestamp so counts are unambiguous, and both
-//! buttons are restored to native reporting before exit.
+//! Every report is logged with a timestamp so counts are unambiguous.
 //!
 //! Quit any running OpenLogi agent/GUI first.
 
@@ -116,8 +115,8 @@ async fn window(
             keepalive_acks += 1;
             continue;
         }
-        // A notification carries a feature index != keepalive.
         let line = format!("    {t:6.1}s  {}", hex(&buf[..n]));
+        // The device index of a device without a receiver, so this is HID++.
         if buf[1] == 0xff {
             notes += 1;
             println!("NOTE  {line}");

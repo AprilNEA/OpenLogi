@@ -37,12 +37,9 @@ pub(in crate::linux) fn window_app_id(conn: &RustConnection, window: Window) -> 
         .map(str::to_owned)
 }
 
-/// What one `PropertyNotify` means for the published application id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PropertyChange {
-    /// The root's `_NET_ACTIVE_WINDOW` changed: another window may have focus.
     Focus,
-    /// The focused window rewrote its own `WM_CLASS` and kept focus.
     Class,
     /// Anything else: a title change on the focused window, a class change on
     /// a window that has lost focus, any other root property.
@@ -66,8 +63,6 @@ impl PropertyChange {
     }
 }
 
-/// Frontmost backend backed by X11 `_NET_ACTIVE_WINDOW` + `WM_CLASS`.
-///
 /// Works on an X11 session, and on a Wayland session for XWayland windows;
 /// native Wayland windows are invisible through this path and yield `None`.
 pub(in crate::linux) struct X11Source {
@@ -77,9 +72,8 @@ pub(in crate::linux) struct X11Source {
 }
 
 impl X11Source {
-    /// Connect to the X server and resolve the `_NET_ACTIVE_WINDOW` atom.
-    /// Returns `None` when no X display is reachable (a Wayland session without
-    /// XWayland, or `$DISPLAY` unset).
+    /// `None` when no X display is reachable (a Wayland session without XWayland,
+    /// or `$DISPLAY` unset).
     pub(in crate::linux) fn connect() -> Option<Self> {
         let (conn, screen_num) = RustConnection::connect(None)
             .map_err(|e| debug!("X11 not available, frontmost will return None: {e}"))
@@ -88,8 +82,6 @@ impl X11Source {
         Self::on_connection(conn, root)
     }
 
-    /// Resolve the `_NET_ACTIVE_WINDOW` atom on an open connection whose
-    /// screen root is `root`.
     fn on_connection(conn: RustConnection, root: Window) -> Option<Self> {
         let net_active_window = conn
             .intern_atom(false, b"_NET_ACTIVE_WINDOW")
@@ -128,7 +120,6 @@ impl X11Source {
         self.conn.flush().map_err(|error| error.to_string())
     }
 
-    /// The window `_NET_ACTIVE_WINDOW` names, or `None` when nothing has focus.
     fn active_window(&self) -> Option<Window> {
         let window: Window = self
             .conn
@@ -151,9 +142,7 @@ impl X11Source {
         (window != x11rb::NONE && window != self.root).then_some(window)
     }
 
-    /// Move the `WM_CLASS` watch to the focused window, then read its class.
-    ///
-    /// The selection is requested before the class read on the same
+    /// The `WM_CLASS` selection is requested before the class read on the same
     /// connection, and the server handles one client's requests in order, so a
     /// rewrite after the read queues a `PropertyNotify` instead of going unseen.
     fn refocus(&self, focused: &mut Option<Window>) -> Option<String> {
@@ -162,8 +151,6 @@ impl X11Source {
         window.and_then(|window| window_app_id(&self.conn, window))
     }
 
-    /// Move this client's `PropertyChange` selection from `*focused` to `next`.
-    ///
     /// Event selections are per client, so this never disturbs the masks the
     /// application or the window manager installed. Errors are discarded: the
     /// window can be destroyed between the focus change and these requests,
@@ -238,8 +225,8 @@ impl X11Source {
             // socket once a drain found nothing to act on.
             let deadline = changed.then(Instant::now);
             match poll_source_or_stop(
-                Some(self.conn.stream().as_raw_fd()),
-                stop.wake_fd(),
+                self.conn.stream().as_raw_fd(),
+                Some(stop.wake_fd()),
                 deadline,
             ) {
                 PollResult::StopRequested => {
@@ -247,7 +234,9 @@ impl X11Source {
                     self.unsubscribe();
                     return true;
                 }
-                PollResult::SourceReady | PollResult::DeadlineReached => {}
+                PollResult::SourceReady
+                | PollResult::SourceClosed
+                | PollResult::DeadlineReached => {}
                 PollResult::Error => return false,
             }
         }

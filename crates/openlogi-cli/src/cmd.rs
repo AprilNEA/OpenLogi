@@ -7,6 +7,7 @@ pub mod api;
 pub mod assets;
 pub mod backlight;
 pub mod camera;
+mod device_select;
 pub mod diag;
 pub mod fixture;
 #[cfg(target_os = "macos")]
@@ -42,10 +43,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// Dispatch the parsed subcommand and report the process exit status.
-    ///
     /// `list` distinguishes nothing connected; `api` emits its own JSON errors.
-    /// Other subcommands either succeed or fail outright.
     pub async fn run(self) -> Result<ExitCode> {
         match self {
             Self::Api(command) => return api::run(command).await,

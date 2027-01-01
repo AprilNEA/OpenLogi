@@ -1,0 +1,21 @@
+id: hidpp-dpi-range-owner
+language: rust
+severity: error
+message: Decode DPI hyphen words and expand DpiRange in hidpp::feature::extended_dpi::types; consumers must use the shared parser and DpiRange::expand.
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/openlogi-hidpp/src/feature/extended_dpi/types.rs
+rule:
+  any:
+    - pattern: $WORD >> 13
+    - pattern: $WORD & 0x1fff
+    - all:
+        - kind: match_expression
+        - has:
+            kind: match_block
+            has:
+              kind: match_arm
+              has:
+                field: pattern
+                regex: '^(Self|DpiRange)::Stepped'

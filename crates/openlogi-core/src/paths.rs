@@ -1,7 +1,6 @@
-//! Per-OS application directories, following the XDG Base Directory spec on
-//! **every** platform — including macOS, so configuration lives at the
-//! familiar `~/.config/openlogi/` rather than macOS's
-//! `~/Library/Application Support/`.
+//! The XDG Base Directory spec on **every** platform — including macOS, so
+//! configuration lives at the familiar `~/.config/openlogi/` rather than
+//! macOS's `~/Library/Application Support/`.
 //!
 //! | kind   | env override        | default                       |
 //! |--------|---------------------|-------------------------------|
@@ -19,31 +18,21 @@
 //! shipped in Windows artifacts, because moving it afterwards would strand
 //! every existing user's `config.toml` and the agent's first-run state.
 
-//! Local packaged macOS builds stamped with dev-channel identifiers use the
-//! same layout under an `openlogi-dev` app directory.
-
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use etcetera::{BaseStrategy, base_strategy::Xdg};
 use thiserror::Error;
 
-/// Production subdirectory created under each XDG base directory.
 const APP_DIR: &str = "openlogi";
-/// Local macOS dev builds use a separate profile so development agents
-/// cannot take over the installed app's socket, lock, config, or asset cache.
+/// Separate so development agents cannot take over the installed app's socket,
+/// lock, config, or asset cache.
 const DEV_APP_DIR: &str = "openlogi-dev";
 /// The user's configuration file, under [`config_dir`].
 pub const CONFIG_FILE: &str = "config.toml";
 
-/// Which of the two side-by-side installs a process belongs to.
-///
-/// Decides the per-profile directory under every XDG base, so a local dev
-/// build never touches the shipped app's socket, lock, config, or asset cache.
 /// Tooling that has to name a profile's files from outside a process of that
-/// profile — `xtask macos dev-bundle` waiting for the dev agent's socket, or
-/// remembering the developer's codesigning certificate — asks for that
-/// profile's paths by name instead of rebuilding them.
+/// profile asks for that profile's paths by name instead of rebuilding them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// The shipped app.
@@ -53,20 +42,14 @@ pub enum Profile {
 }
 
 impl Profile {
-    /// The profile this process runs under: forced by [`crate::env::PROFILE`],
-    /// or detected from the bundle the executable lives in. Memoized — the
-    /// answer cannot change within a process lifetime.
+    /// Memoized — the answer cannot change within a process lifetime.
     #[must_use]
     pub fn current() -> Self {
         static CURRENT: OnceLock<Profile> = OnceLock::new();
         *CURRENT.get_or_init(Self::detect)
     }
 
-    /// The launchd service label this profile's bundle declares — what its
-    /// embedded LaunchAgent plist carries, `SMAppService` registers, and
-    /// `launchctl` addresses. The dev variant is suffixed, so a dev
-    /// registration can never collide with the shipped one. Frozen once
-    /// shipped; see [`crate::brand::AGENT_SERVICE_LABEL`].
+    /// Frozen once shipped; see [`crate::brand::AGENT_SERVICE_LABEL`].
     #[must_use]
     pub fn agent_service_label(self) -> String {
         match self {
@@ -106,7 +89,6 @@ impl Profile {
         }
     }
 
-    /// The per-profile directory name under each XDG base.
     const fn app_dir(self) -> &'static str {
         match self {
             Self::Production => APP_DIR,
@@ -118,8 +100,7 @@ impl Profile {
 /// Failure resolving the per-user base directories.
 #[derive(Debug, Error)]
 pub enum PathsError {
-    /// No home directory could be determined for the current user, so none
-    /// of the XDG bases resolve.
+    /// No home directory could be determined for the current user.
     #[error("could not resolve a home directory for the current user")]
     HomeNotFound,
 }
@@ -166,39 +147,43 @@ fn current_bundle_identifier() -> Option<String> {
     None
 }
 
-/// The current user's home directory.
-///
-/// The plain home, not an XDG base — for callers placing files under
-/// OS-native locations (e.g. macOS `~/Library/LaunchAgents`).
+/// The plain home, not an XDG base — for callers placing files under OS-native
+/// locations (e.g. macOS `~/Library/LaunchAgents`).
 pub fn home_dir() -> Result<PathBuf, PathsError> {
     Ok(xdg()?.home_dir().to_path_buf())
 }
 
-/// The raw XDG config home directory (without the `openlogi` subdirectory).
-///
-/// Honours an absolute `$XDG_CONFIG_HOME`; falls back to `~/.config`.
-/// Useful when reading files that belong to another app's namespace under the
-/// same base. This tier is the user's own: generated files belong under
-/// [`xdg_data_home`] instead, which systemd and friends rank below it.
+/// Without the `openlogi` subdirectory, for files that belong to another app's
+/// namespace. Honours an absolute `$XDG_CONFIG_HOME`. This tier is the user's
+/// own: generated files belong under [`xdg_data_home`] instead, which systemd
+/// and friends rank below it.
 pub fn xdg_config_home() -> Result<PathBuf, PathsError> {
     Ok(xdg()?.config_dir())
 }
 
-/// The raw XDG data home directory (without the `openlogi` subdirectory).
-///
-/// Honours an absolute `$XDG_DATA_HOME`; falls back to `~/.local/share`.
-/// The counterpart to [`xdg_config_home`] for files that belong to another
-/// app's namespace under the same base — generated systemd user units at
-/// `$XDG_DATA_HOME/systemd/user/`, which is the tier systemd reserves for
-/// units installed on the user's behalf rather than authored by them.
+/// Without the `openlogi` subdirectory, for files that belong to another app's
+/// namespace — generated systemd user units at `$XDG_DATA_HOME/systemd/user/`,
+/// which is the tier systemd reserves for units installed on the user's behalf
+/// rather than authored by them. Honours an absolute `$XDG_DATA_HOME`.
 pub fn xdg_data_home() -> Result<PathBuf, PathsError> {
     Ok(xdg()?.data_dir())
 }
 
+/// XDG data search paths, with the user's data home first. Empty and relative
+/// entries are ignored; an unset or empty `XDG_DATA_DIRS` uses the XDG defaults.
+#[must_use]
+pub fn xdg_data_dirs() -> Vec<PathBuf> {
+    let shared = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    xdg_data_home()
+        .into_iter()
+        .chain(std::env::split_paths(&shared))
+        .filter(|dir| dir.is_absolute())
+        .collect()
+}
+
 /// Directory holding the user's `config.toml`.
-///
-/// `$XDG_CONFIG_HOME/openlogi`, default `~/.config/openlogi`.
-/// Local macOS dev builds use `openlogi-dev` instead.
 pub fn config_dir() -> Result<PathBuf, PathsError> {
     config_dir_for(Profile::current())
 }
@@ -213,20 +198,12 @@ pub fn config_path() -> Result<PathBuf, PathsError> {
     Ok(config_dir()?.join(CONFIG_FILE))
 }
 
-/// Directory for downloaded application data; the device-render asset cache
-/// lives under `data_dir()/assets`.
-///
-/// `$XDG_DATA_HOME/openlogi`, default `~/.local/share/openlogi`.
-/// Local macOS dev builds use `openlogi-dev` instead.
+/// Directory for downloaded application data.
 pub fn data_dir() -> Result<PathBuf, PathsError> {
     Ok(xdg()?.data_dir().join(app_dir()))
 }
 
-/// Directory for logs and other rebuildable process state — the agent's
-/// rotated log files live here.
-///
-/// `$XDG_STATE_HOME/openlogi`, default `~/.local/state/openlogi`.
-/// Local macOS dev builds use `openlogi-dev` instead.
+/// Directory for logs and other rebuildable process state.
 pub fn state_dir() -> Result<PathBuf, PathsError> {
     let xdg = xdg()?;
     Ok(xdg
@@ -248,14 +225,13 @@ pub fn runtime_dir_for(profile: Profile) -> Result<PathBuf, PathsError> {
     ))
 }
 
-/// Path to the background agent's Unix-domain IPC socket: the GUI connects here
-/// to reach the agent that owns device I/O.
+/// Path to the background agent's Unix-domain IPC socket.
 pub fn agent_socket_path() -> Result<PathBuf, PathsError> {
     agent_socket_path_for(Profile::current())
 }
 
-/// [`agent_socket_path`] for a named profile: where tooling waits for a dev
-/// agent it just started, without being a dev-profile process itself.
+/// Where tooling waits for a dev agent it just started, without being a
+/// dev-profile process itself.
 pub fn agent_socket_path_for(profile: Profile) -> Result<PathBuf, PathsError> {
     Ok(runtime_dir_for(profile)?.join("agent.sock"))
 }
@@ -264,6 +240,36 @@ pub fn agent_socket_path_for(profile: Profile) -> Result<PathBuf, PathsError> {
 #[cfg(unix)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdg_data_search_ignores_empty_and_relative_paths() {
+        const SHARED: &str = "/usr/share::relative:/opt/data:";
+        if std::env::var("XDG_DATA_DIRS").as_deref() != Ok(SHARED) {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "paths::tests::xdg_data_search_ignores_empty_and_relative_paths",
+                ])
+                .env("XDG_DATA_DIRS", SHARED)
+                .env("XDG_DATA_HOME", "relative-home")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
+        assert_eq!(
+            xdg_data_dirs(),
+            [
+                home_dir().unwrap().join(".local/share"),
+                PathBuf::from("/usr/share"),
+                PathBuf::from("/opt/data")
+            ]
+        );
+    }
 
     #[test]
     fn config_dir_keeps_openlogi_under_xdg_config_home() {

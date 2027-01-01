@@ -1,21 +1,14 @@
-//! Where OpenLogi's update feeds live on the update host.
-//!
-//! The host serves one directory per [`UpdateChannel`]. The app reads the
-//! built-in engine's manifest from it, packaging stamps the Sparkle feed URL
-//! from it, and xtask writes both feeds for it. All of them derive the
-//! location here, so the URL an installed app reads and the feed xtask writes
-//! for that URL cannot drift apart. xtask stages the channel files in the
-//! same layout, and the release workflow copies the staged tree to the host
-//! as it is.
+//! The app reads the built-in engine's manifest, packaging stamps the Sparkle
+//! feed URL, and xtask writes both feeds. All of them derive the location here,
+//! so the URL an installed app reads and the feed xtask writes for that URL
+//! cannot drift apart. xtask stages the channel files in the same layout, and
+//! the release workflow copies the staged tree to the host as it is.
 
 use serde::{Deserialize, Serialize};
 
-/// File name of the built-in update engine's manifest in a channel's
-/// directory.
+/// File name of the built-in update engine's manifest.
 pub const MANIFEST_FILE_NAME: &str = "latest.json";
 
-/// A release channel: the set of releases an installation is offered.
-///
 /// Settings persist the channel a user picks by its name, for example
 /// `update_channel = "beta"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,20 +25,17 @@ impl UpdateChannel {
     /// Every channel, in the order Settings offers them.
     pub const ALL: [Self; 2] = [Self::Stable, Self::Beta];
 
-    /// The channel an installation follows: `chosen`, the one the user picked,
-    /// or else the channel of `running_version`. Without a pick, a pre-release
-    /// such as `0.8.17-beta.12` follows beta and a final release follows
-    /// stable, so an unpicked beta that updates to a final release follows
-    /// stable from then on. A picked channel stays until the user changes it.
-    /// Every reader of the channel decides it here.
+    /// Without a pick, a pre-release such as `0.8.17-beta.12` follows beta and a
+    /// final release follows stable, so an unpicked beta that updates to a final
+    /// release follows stable from then on. Every reader of the channel decides it
+    /// here.
     #[must_use]
     pub fn followed(chosen: Option<Self>, running_version: &str) -> Self {
         chosen.unwrap_or_else(|| Self::of_version(running_version))
     }
 
-    /// The channel `version` comes from: a semantic-version pre-release is a
-    /// beta. The pre-release starts at the first `-` before any `+`, because
-    /// build metadata may contain `-` too.
+    /// The pre-release starts at the first `-` before any `+`, because build
+    /// metadata may contain `-` too.
     fn of_version(version: &str) -> Self {
         let without_build = version.split_once('+').map_or(version, |(head, _)| head);
         if without_build.contains('-') {
@@ -55,8 +45,7 @@ impl UpdateChannel {
         }
     }
 
-    /// The channel's name, as the feed layout and the feeds themselves spell
-    /// it.
+    /// As the feed layout and the feeds themselves spell it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -66,22 +55,18 @@ impl UpdateChannel {
     }
 
     /// This channel's directory, relative to the root of the update host.
-    /// Every feed of the channel is a file directly inside it.
     #[must_use]
     pub fn dir(self) -> String {
         format!("channels/{}", self.as_str())
     }
 
-    /// URL of this channel's directory ([`Self::dir`]) on the update host at
-    /// `base_url`. Trailing slashes on `base_url` are dropped, so
-    /// `https://host/` and `https://host` name the same directory.
+    /// URL of this channel's directory on the update host at `base_url`.
     #[must_use]
     pub fn dir_url(self, base_url: &str) -> String {
         format!("{}/{}", base_url.trim_end_matches('/'), self.dir())
     }
 
-    /// URL of the built-in update engine's manifest for this channel on the
-    /// update host at `base_url`.
+    /// URL of this channel's built-in engine manifest at `base_url`.
     #[must_use]
     pub fn manifest_url(self, base_url: &str) -> String {
         format!("{}/{MANIFEST_FILE_NAME}", self.dir_url(base_url))

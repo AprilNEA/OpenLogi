@@ -1,21 +1,16 @@
-//! Changing a device's saved settings from inside the agent, with the effect
-//! a change in the settings app has: the DPI, the SmartShift wheel, Fn lock,
-//! the disabled keys, a standalone light, and whether OpenLogi manages the
-//! device.
-//!
-//! An online device takes a change first, so a value it refuses is never
-//! saved and re-sent at every reconnect. `config.toml` then saves the change
-//! through [`DeviceEdit`] — only while the file is still at the revision read
-//! before the write — and the agent reloads the saved file through its one
-//! reload path, [`ConfigReload`]. An offline device's settings are only
-//! saved: the agent writes them when it reconnects.
+//! An online device takes a change first, so a value it refuses is never saved
+//! and re-sent at every reconnect. `config.toml` is saved only while the file
+//! is still at the revision read before the write. An offline device's settings
+//! are only saved: the agent writes them when it reconnects.
 
 use std::future::Future;
+
+use openlogi_core::device::UnitId;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use openlogi_core::config::{ConfigError, DeviceEdit, DeviceEditError, DeviceSetting};
-use openlogi_core::device_order::DeviceIdentity;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, Dpi, LightCommand, SmartShiftStatus, WriteError};
 use openlogi_ipc::ConfigReloadError;
 use thiserror::Error;
@@ -23,11 +18,9 @@ use tokio::sync::Mutex;
 
 use super::devices::stable_id;
 use super::{Orchestrator, SharedHandles, write_light, write_manual_light_power};
-use crate::hardware::known_unit;
 
-/// The agent's reload of `config.toml`, which every saved edit is followed
-/// by. The agent binary owns it, since a reload also restyles its menu-bar
-/// item and reconciles its launch at login.
+/// The agent binary owns the reload, since it also restyles its menu-bar item
+/// and reconciles its launch at login.
 pub trait ConfigReload: Send + Sync {
     /// Load `config.toml` into the running agent.
     fn reload_config_file(&self) -> impl Future<Output = Result<(), ConfigReloadError>> + Send;
@@ -36,8 +29,8 @@ pub trait ConfigReload: Send + Sync {
 /// Why a setting was not changed and saved.
 #[derive(Debug, Error)]
 pub enum SettingError {
-    /// The agent knows no device at the route, or knows another device there
-    /// than the one the change is for.
+    /// Also when the agent knows another device there than the one the change is
+    /// for.
     #[error("the device is not known at {0}")]
     UnknownDevice(DeviceRoute),
     /// The configuration cannot take the setting, or could not be read.
@@ -47,9 +40,9 @@ pub enum SettingError {
     /// The device did not take the setting. Nothing was saved.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// `config.toml` was not saved: another writer changed it since it was
-    /// read ([`ConfigError::Conflict`]), or writing it failed. An online
-    /// device keeps the setting it took.
+    /// Another writer changed the file since it was read
+    /// ([`ConfigError::Conflict`]), or writing it failed. An online device keeps
+    /// the setting it took.
     #[error("config.toml was not saved: {0}")]
     NotSaved(ConfigError),
     /// `config.toml` was saved, but the agent did not reload it.
@@ -57,16 +50,15 @@ pub enum SettingError {
     NotReloaded(ConfigReloadError),
 }
 
-/// A device at the route the agent reaches it by, told apart from another
-/// device later on that route, such as one paired into the same receiver
-/// slot, by the HID++ `0x0003` unit ID it reported. An all-zero unit ID,
-/// which a device never probed has, tells no device apart.
+/// The HID++ `0x0003` unit ID tells the device apart from another one later on
+/// that route, such as one paired into the same receiver slot. An all-zero unit
+/// ID, which a device never probed has, tells no device apart.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RoutedDevice {
     /// Where the agent reads and writes the device.
     pub route: DeviceRoute,
     /// Its `0x0003` unit ID.
-    pub unit: [u8; 4],
+    pub unit: UnitId,
 }
 
 /// Changes, saves and reloads the settings of the devices the agent knows.
@@ -76,7 +68,7 @@ pub struct DeviceSettings<R> {
     orchestrator: Arc<Mutex<Orchestrator>>,
     shared: SharedHandles,
     reload: R,
-    /// The config file saved; `None` saves the user's.
+    /// `None` saves the user's config file.
     path: Option<PathBuf>,
 }
 
@@ -93,7 +85,6 @@ impl<R: ConfigReload> DeviceSettings<R> {
         }
     }
 
-    /// [`Self::new`], saving the config at `path`.
     #[cfg(test)]
     pub(super) fn saving_to(self, path: PathBuf) -> Self {
         Self {
@@ -129,8 +120,8 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.save(edit).await
     }
 
-    /// Set whether OpenLogi manages `device` and save it. The reload puts it
-    /// into effect: a device no longer managed is left native.
+    /// The reload puts the change into effect: a device no longer managed is left
+    /// native.
     pub async fn set_enabled(
         &self,
         device: &RoutedDevice,
@@ -140,8 +131,7 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.save(edit).await
     }
 
-    /// Set Fn lock on the keyboard `device` and save it. A write a newer one
-    /// superseded saves nothing: the newer write decides.
+    /// A write a newer one superseded saves nothing: the newer write decides.
     pub async fn set_fn_lock(
         &self,
         device: &RoutedDevice,
@@ -156,10 +146,8 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.save(edit).await
     }
 
-    /// Disable the known keys in `disabled` on the keyboard `device`, and
-    /// enable the rest, then save the keys the keyboard confirms it disabled.
-    /// A disabled key this version does not know stays as the keyboard has
-    /// it, whatever `disabled` says of it.
+    /// A disabled key this version does not know stays as the keyboard has it,
+    /// whatever `disabled` says of it.
     pub async fn set_disabled_keys(
         &self,
         device: &RoutedDevice,
@@ -183,12 +171,9 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.save(edit).await
     }
 
-    /// Have the standalone light `device` take `command`, and save it in the
-    /// light's settings. A camera-linked light keeps its power as a manual
-    /// choice until the next camera transition, as the settings app's power
-    /// switch keeps it. Writes the light whether or not the agent saw it
-    /// online: a light answers only while it is. A light's route names the
-    /// light itself, so no other device can answer on it.
+    /// Writes the light whether or not the agent saw it online: a light answers
+    /// only while it is. A light's route names the light itself, so no other device
+    /// can answer on it.
     pub async fn set_light(
         &self,
         device: &RoutedDevice,
@@ -214,29 +199,23 @@ impl<R: ConfigReload> DeviceSettings<R> {
         self.save(edit).await
     }
 
-    /// The handles a write to `device` goes through, which refuse another
-    /// device on its route.
     fn reaching(&self, device: &RoutedDevice) -> SharedHandles {
         self.shared.reaching(device.unit)
     }
 
-    /// Whether the light at `route` turns on and off with the camera.
     async fn camera_linked(&self, route: &DeviceRoute) -> bool {
         let orchestrator = self.orchestrator.lock().await;
         orchestrator
             .devices
             .iter()
             .find(|device| device.route.as_ref() == Some(route))
-            .and_then(|device| orchestrator.config.light(&device.config_key))
+            .and_then(|device| orchestrator.config.device(&device.config_key).light)
             .is_some_and(|light| light.auto_camera)
     }
 
-    /// Read `config.toml` and change `setting` of `device` in it, under the
-    /// key the agent resolves that device's settings by. Also answers
-    /// whether the device is online. A device the agent now knows by another
-    /// unit ID on the route, such as one paired into the receiver slot
-    /// `device` left, is not `device`; a unit ID no probe read, on either
-    /// side, tells no device apart.
+    /// A device the agent now knows by another unit ID on the route, such as one
+    /// paired into the receiver slot `device` left, is not `device`; a unit ID no
+    /// probe read, on either side, tells no device apart.
     async fn stage(
         &self,
         device: &RoutedDevice,
@@ -251,17 +230,15 @@ impl<R: ConfigReload> DeviceSettings<R> {
                 .iter()
                 .find(|known| known.route.as_ref() == Some(route))
                 .ok_or_else(unknown)?;
-            if known_unit(device.unit)
-                .zip(known_unit(known.unit_id))
+            if device
+                .unit
+                .known()
+                .zip(known.unit_id.known())
                 .is_some_and(|(asked, found)| asked != found)
             {
                 return Err(unknown());
             }
-            (
-                stable_id(known),
-                DeviceIdentity::from_parts(known.serial.as_deref(), known.unit_id),
-                known.online,
-            )
+            (stable_id(known), known.identity(), known.online)
         };
         let path = self.path.clone();
         let edit = on_disk(move || {
@@ -289,8 +266,8 @@ impl<R: ConfigReload> DeviceSettings<R> {
     }
 }
 
-/// Run `io` — which reads or writes `config.toml`, and may wait out another
-/// writer's lock — off the async worker threads.
+/// `io` may wait out another writer's lock, so it runs off the async worker
+/// threads.
 async fn on_disk<T: Send + 'static>(io: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(io).await {
         Ok(value) => value,

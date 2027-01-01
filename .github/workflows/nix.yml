@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install upstream Nix
-        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Check Nix formatting
         working-directory: packaging
         run: >-
@@ -90,9 +90,9 @@ jobs:
       - name: Verify runner architecture
         run: test "$(uname -m)" = "${{ matrix.machine }}"
       - name: Install upstream Nix
-        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Restore and save Nix store paths
-        uses: DeterminateSystems/magic-nix-cache-action@908b263ff629f4cc17666315b7fd3ec127c6244d # v14
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
         with:
           use-gha-cache: enabled
           use-flakehub: disabled

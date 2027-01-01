@@ -3,8 +3,12 @@ use std::time::Duration;
 use super::*;
 use crate::watchers::retry::wait_for_deadline;
 use openlogi_core::binding::{Action, Binding, ButtonId, GestureDirection};
-use openlogi_core::config::{ThumbwheelSensitivity, VerticalScrollSensitivity};
+use openlogi_core::config::{ConfigKey, ThumbwheelSensitivity, VerticalScrollSensitivity};
+use openlogi_hid::reprog_controls::ControlId;
+use openlogi_hid::session::gesture::{CaptureRole, CapturedControl};
 use openlogi_hid::{CaptureChannelSlot, DeviceRoute};
+
+mod ownership;
 
 fn route() -> DeviceRoute {
     DeviceRoute::Direct {
@@ -18,7 +22,7 @@ fn physical_key() -> PhysicalDeviceKey {
 }
 
 fn session_id(epoch: u64) -> HidppSessionId {
-    HidppSessionId::with_epoch("mouse-a", epoch)
+    HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse-a"), epoch)
 }
 
 fn plan() -> DeviceCapturePlan {
@@ -26,7 +30,7 @@ fn plan() -> DeviceCapturePlan {
         &openlogi_core::config::Config::default(),
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -121,6 +125,7 @@ async fn retry_deadline_is_not_postponed_by_ready_input() {
 
 #[test]
 fn suspended_device_io_disables_retry_deadlines() {
+    let published = CapturePublication::from_plans(vec![plan()]);
     let retry_at = Instant::now() + RETRY_DELAY;
     let slots = HashMap::from([(
         physical_key(),
@@ -128,11 +133,11 @@ fn suspended_device_io_disables_retry_deadlines() {
     )]);
 
     assert_eq!(
-        next_deadline(&ReceiverRequestState::default(), true, &slots),
+        next_deadline(&ReceiverRequestState::default(), true, &slots, &published),
         Some(retry_at),
     );
     assert_eq!(
-        next_deadline(&ReceiverRequestState::default(), false, &slots),
+        next_deadline(&ReceiverRequestState::default(), false, &slots, &published),
         None,
         "capture retries must stay dormant until visible resume",
     );
@@ -140,6 +145,7 @@ fn suspended_device_io_disables_retry_deadlines() {
 
 #[tokio::test(start_paused = true)]
 async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
+    let published = CapturePublication::from_plans(vec![plan()]);
     let access = ReceiverAccess::default();
     let requests = access.subscribe_requests();
     let exclusive = access
@@ -151,13 +157,51 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
         GestureSlot::recovering(None, Some(restart_at)),
     )]);
 
-    assert_eq!(next_deadline(&requests.borrow(), true, &slots), None);
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &published),
+        None
+    );
     drop(exclusive);
     assert_eq!(
-        next_deadline(&requests.borrow(), true, &slots),
+        next_deadline(&requests.borrow(), true, &slots, &published),
         Some(restart_at),
         "release makes the retry actionable without adding another backoff"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_transition_does_not_disable_another_routes_recovery_deadline() {
+    use crate::receiver_access::ExclusiveAccessReason;
+
+    let published = CapturePublication::from_plans(vec![plan()]);
+    let access = ReceiverAccess::default();
+    let requests = access.subscribe_requests();
+    let other = DeviceRoute::Bolt {
+        receiver_uid: "other".into(),
+        slot: 2,
+    };
+    let exclusive = access
+        .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![other]))
+        .await;
+    let retry_at = Instant::now();
+    let slots = HashMap::from([(
+        physical_key(),
+        GestureSlot::recovering(None, Some(retry_at)),
+    )]);
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &published),
+        Some(retry_at),
+        "an unrelated host transition must not stop timed capture recovery"
+    );
+    drop(exclusive);
+    let exclusive = access
+        .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![route()]))
+        .await;
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &published),
+        None
+    );
+    drop(exclusive);
 }
 
 #[tokio::test(start_paused = true)]
@@ -180,7 +224,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             registry,
             receiver_access: access.clone(),
             device_io,
-            transport_turns: crate::hardware::TransportTurns::default(),
+            ..crate::test_support::device_access()
         };
         let mut actions = crate::runtime::ActionRuntime::new(
             Arc::default(),
@@ -204,8 +248,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
         }));
 
         for _ in 0..3 {
-            // Poll the actual manager and its detached forwarder/session tasks
-            // through repeated failures. Each poll must return to event wait.
+            // Through repeated failures, each poll must return to event wait.
             for _ in 0..4 {
                 assert!(poll_once(&mut manager).await.is_none());
                 tokio::task::yield_now().await;
@@ -282,9 +325,8 @@ async fn input_accepted_during_restoration_precedes_session_done() {
     }
 }
 
-/// #2158: the session's own forwarder tells the hook which buttons it
-/// diverted, before it forwards any press reported after that, and the hook
-/// gets them back once the session's inputs are drained.
+/// #2158: the hook must know a button's owner before the kernel's echo of its
+/// first press arrives.
 #[tokio::test]
 async fn diverted_buttons_are_published_before_the_sessions_presses() {
     let id = session_id(7);
@@ -468,11 +510,11 @@ fn an_active_session_refreshes_bindings_without_rearming_hardware() {
         ButtonId::Forward,
         [(GestureDirection::Click, Action::MissionControl)].into(),
     );
-    old_plan
-        .target
-        .spec
-        .divert_gesture_buttons
-        .push((0x0056, ButtonId::Forward));
+    old_plan.target.spec.controls.push(CapturedControl {
+        cid: ControlId(0x0056),
+        button: ButtonId::Forward,
+        role: CaptureRole::Gesture,
+    });
     let mut session = live_session_from_plan(7, old_plan.clone());
 
     let mut new_plan = old_plan;
@@ -506,11 +548,11 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
         ButtonId::Forward,
         [(GestureDirection::Click, Action::MissionControl)].into(),
     );
-    old_plan
-        .target
-        .spec
-        .divert_gesture_buttons
-        .push((0x0056, ButtonId::Forward));
+    old_plan.target.spec.controls.push(CapturedControl {
+        cid: ControlId(0x0056),
+        button: ButtonId::Forward,
+        role: CaptureRole::Gesture,
+    });
     let mut session = live_session_from_plan(7, old_plan.clone());
 
     let mut published_without_hook = old_plan;
@@ -521,8 +563,8 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
     published_without_hook
         .target
         .spec
-        .divert_gesture_buttons
-        .clear();
+        .controls
+        .retain(|control| control.role != CaptureRole::Gesture);
     assert_ne!(session.target(), &published_without_hook.target);
     assert_eq!(
         session.reconcile_with(
@@ -547,9 +589,10 @@ fn side_gesture_transition_keeps_the_retiring_plan_until_native_restore() {
         session
             .target()
             .spec
-            .divert_gesture_buttons
+            .controls
             .iter()
-            .any(|&(_, button)| button == ButtonId::Forward),
+            .any(|control| control.role == CaptureRole::Gesture
+                && control.button == ButtonId::Forward),
         "the retiring target must stay frozen while firmware diversion remains active"
     );
 }
@@ -561,7 +604,7 @@ fn capture_target_changes_schedule_the_old_session_for_retirement() {
         &openlogi_core::config::Config::default(),
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: session.target().route.clone(),
             layout: None,
         },
@@ -584,7 +627,7 @@ fn receiver_route_change_requests_a_firmware_handoff() {
     let old_plan = plan();
     let mut new_plan = old_plan.clone();
     let successor_route = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     new_plan.target.route.clone_from(&successor_route);
@@ -638,7 +681,7 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
     let old_plan = plan();
     let physical_key = old_plan.target.physical_key.clone();
     let mut adopted_plan = old_plan.clone();
-    adopted_plan.dispatch.config_key = "unit:00000001".to_owned();
+    adopted_plan.dispatch.config_key = ConfigKey::legacy_model("unit:00000001");
     assert_eq!(old_plan.target, adopted_plan.target);
 
     let mut sessions = HashMap::from([(physical_key.clone(), live_session_from_plan(7, old_plan))]);
@@ -656,7 +699,7 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
     );
     running.rekey(&wanted[&physical_key].dispatch.config_key);
     assert!(running.is_active());
-    assert_eq!(running.id().device_key(), "unit:00000001");
+    assert_eq!(running.id().device_key().as_str(), "unit:00000001");
     assert!(
         sessions.contains_key(&physical_key),
         "the old session must keep the one physical slot until ordered Done"
@@ -666,16 +709,16 @@ fn config_key_adoption_hot_refreshes_the_same_physical_capture_slot() {
 #[test]
 fn active_session_adopts_action_only_plan_changes_without_rearming() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_binding(
-        "mouse-a",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::Copy),
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::DpiToggle, Binding::Single(Action::Copy));
+    });
     let first = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -685,16 +728,16 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
     );
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.set_binding(
-        "mouse-a",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::Paste),
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::DpiToggle, Binding::Single(Action::Paste));
+    });
     let rebound = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -719,39 +762,27 @@ fn active_session_adopts_action_only_plan_changes_without_rearming() {
 #[test]
 fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_gesture_mode("mouse-a", ButtonId::GestureButton, true);
-    let first = crate::capture_plan::plan_for_device(
-        &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    );
+    let key = ConfigKey::legacy_model("mouse-a");
+    let device = || crate::capture_plan::PlanDevice {
+        physical_key: physical_key(),
+        config_key: &key,
+        route: route(),
+        layout: None,
+    };
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device.set_gesture_mode(ButtonId::GestureButton, true);
+    });
+    let first = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.set_gesture_direction(
-        "mouse-a",
-        ButtonId::GestureButton,
-        GestureDirection::Right,
-        Action::MissionControl,
-    );
-    let gestured = crate::capture_plan::plan_for_device(
-        &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device.set_gesture_direction(
+            ButtonId::GestureButton,
+            GestureDirection::Right,
+            Action::MissionControl,
+        );
+    });
+    let gestured = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     assert_eq!(first.target, gestured.target);
     assert_eq!(
         session.reconcile_with(
@@ -769,39 +800,24 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
         Some(&Action::MissionControl)
     );
 
-    config.set_binding(
-        "mouse-a",
-        ButtonId::DpiToggle,
-        Binding::Single(Action::Copy),
-    );
-    let base = crate::capture_plan::plan_for_device(
-        &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        None,
-        0,
-        true,
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::DpiToggle, Binding::Single(Action::Copy));
+    });
+    let base = crate::capture_plan::plan_for_device(&config, device(), None, 0, true);
     let mut session = live_session_from_plan(8, base.clone());
-    config.set_per_app_binding(
-        "mouse-a",
-        "com.example.Editor",
-        ButtonId::DpiToggle,
-        Some(Action::Paste),
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device.set_per_app_binding(
+            &"com.example.Editor".into(),
+            ButtonId::DpiToggle,
+            Some(Action::Paste),
+        );
+    });
     let per_app = crate::capture_plan::plan_for_device(
         &config,
-        crate::capture_plan::PlanDevice {
-            physical_key: physical_key(),
-            config_key: "mouse-a",
-            route: route(),
-            layout: None,
-        },
-        Some("com.example.Editor"),
+        device(),
+        Some(&"com.example.Editor".into()),
         0,
         true,
     );
@@ -822,16 +838,17 @@ fn active_session_adopts_gesture_and_per_app_dispatch_changes() {
 #[test]
 fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     let mut config = openlogi_core::config::Config::default();
-    config.set_binding(
-        "mouse-a",
-        ButtonId::ThumbwheelScrollUp,
-        Binding::Single(Action::NextTab),
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device.bindings.insert(
+            ButtonId::ThumbwheelScrollUp,
+            Binding::Single(Action::NextTab),
+        );
+    });
     let first = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -841,16 +858,17 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     let mut session = live_session_from_plan(7, first.clone());
 
-    config.set_binding(
-        "mouse-a",
-        ButtonId::ThumbwheelScrollUp,
-        Binding::Single(Action::VolumeUp),
-    );
+    config.edit_device(&ConfigKey::legacy_model("mouse-a"), |device| {
+        device.bindings.insert(
+            ButtonId::ThumbwheelScrollUp,
+            Binding::Single(Action::VolumeUp),
+        );
+    });
     let rebound = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -872,12 +890,15 @@ fn wheel_configuration_changes_refresh_without_rearming_hardware() {
     );
     assert!(session.is_active());
 
-    config.set_device_thumbwheel_sensitivity("mouse-a", Some(ThumbwheelSensitivity::MIN));
+    config.set_device_thumbwheel_sensitivity(
+        &ConfigKey::legacy_model("mouse-a"),
+        ThumbwheelSensitivity::MIN,
+    );
     let rescaled = crate::capture_plan::plan_for_device(
         &config,
         crate::capture_plan::PlanDevice {
             physical_key: physical_key(),
-            config_key: "mouse-a",
+            config_key: &ConfigKey::legacy_model("mouse-a"),
             route: route(),
             layout: None,
         },
@@ -902,67 +923,68 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
     use std::collections::BTreeMap;
 
     let stale = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let latest = DeviceRoute::Bolt {
-        receiver_uid: "receiver-c".to_owned(),
+        receiver_uid: "receiver-c".into(),
         slot: 1,
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
+    };
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let channels = SessionChannels {
+        events,
+        access,
+        hook_maps: SharedHookMaps::default(),
     };
     let key = physical_key();
     let recovering = |route: DeviceRoute| {
         HashMap::from([(
             key.clone(),
             GestureSlot::recovering(
-                Some(PendingRestore {
+                Some(GestureRestore::Ready(PendingRestore {
                     token: PendingCaptureRestore::detached(route),
                     retry_at: Instant::now(),
-                }),
+                })),
                 None,
             ),
         )])
-    };
-    let route_of = |slots: &HashMap<PhysicalDeviceKey, GestureSlot>| {
-        slots
-            .get(&key)
-            .and_then(GestureSlot::recovery)
-            .and_then(|recovery| recovery.pending_restore.as_ref())
-            .map(|pending| pending.token.route().clone())
     };
 
     let mut stuck = recovering(stale.clone());
     retry_pending_restores(
         &mut stuck,
-        &access,
+        &channels,
         &CapturePublication::default(),
         Instant::now(),
-    )
-    .await;
+    );
+    let SessionEvent::Restored(done) = event_rx.recv().await.unwrap() else {
+        panic!("the restore task must return its debt");
+    };
     assert_eq!(
-        route_of(&stuck),
-        Some(stale.clone()),
+        done.pending_restore.unwrap().route(),
+        &stale,
         "without a published route the owed restore stays on its last target"
     );
 
     let mut followed = recovering(stale);
     let publication =
         CapturePublication::new(Vec::new(), BTreeMap::from([(key.clone(), latest.clone())]));
-    retry_pending_restores(&mut followed, &access, &publication, Instant::now()).await;
+    retry_pending_restores(&mut followed, &channels, &publication, Instant::now());
+    let SessionEvent::Restored(done) = event_rx.recv().await.unwrap() else {
+        panic!("the restore task must return its debt");
+    };
     assert!(
         publication.plans().is_empty(),
         "capture stays disarmed while the device is disabled"
     );
     assert_eq!(
-        route_of(&followed),
-        Some(latest),
+        done.pending_restore.unwrap().route(),
+        &latest,
         "restore must follow the mouse onto the receiver inventory names now"
     );
 }
@@ -974,11 +996,8 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let (ring, _ring_rx) = mpsc::unbounded_channel();
     let device_access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let mut actions =
         crate::runtime::ActionRuntime::new(Arc::default(), Arc::default(), device_access, ring)
@@ -1025,7 +1044,6 @@ async fn a_pointer_only_plan_refresh_keeps_a_held_gesture() {
         "a pointer-only refresh must not end the hold that caused it"
     );
 
-    // A real binding change still ends every admitted press.
     let mut rebound = moved;
     rebound.dispatch.gesture_bindings.insert(
         ButtonId::GestureButton,
@@ -1083,16 +1101,13 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
     const WAIT: Duration = Duration::from_secs(2);
 
     let next = DeviceRoute::Bolt {
-        receiver_uid: "receiver-b".to_owned(),
+        receiver_uid: "receiver-b".into(),
         slot: 2,
     };
     let (_signal, device_io) = openlogi_hid::device_io_channel();
     let access = DeviceAccess {
-        channel: CaptureChannelSlot::default(),
-        registry: openlogi_hid::ChannelRegistry::default(),
-        receiver_access: ReceiverAccess::default(),
         device_io,
-        transport_turns: crate::hardware::TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     let registry = &access.registry;
     let mouse = |request: &[u8]| Some(middle_button_mouse(request));
@@ -1110,7 +1125,11 @@ async fn a_crossing_waits_for_the_restore_on_the_receiver_the_mouse_moved_to() {
         hook_maps: SharedHookMaps::default(),
     };
     let mut plan = plan();
-    plan.target.spec.divert_buttons = vec![(MIDDLE_BUTTON, ButtonId::MiddleClick)];
+    plan.target.spec.controls = vec![CapturedControl {
+        cid: ControlId(MIDDLE_BUTTON),
+        button: ButtonId::MiddleClick,
+        role: CaptureRole::Press,
+    }];
     let mut moved = plan.clone();
     moved.target.route.clone_from(&next);
     let lease = access

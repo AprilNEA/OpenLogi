@@ -3,9 +3,9 @@
 //! Every fact in [`AgentSnapshot`] already has an event source inside the
 //! agent — the inventory watcher, the camera watcher, the accessibility
 //! watcher, a config reload, the hook being installed or dropped. Holding the
-//! composed value here carries those edges across the process boundary: a write
-//! that changes nothing notifies nobody, so a reader can be told *when* to look
-//! instead of resampling on a timer.
+//! composed value here carries those edges across the process boundary. A config
+//! reload also reports an unchanged revision: a fresh disk read can settle a save
+//! the GUI made since the previous report. Other unchanged writes notify nobody.
 //!
 //! The cell has more than one writer — [`Orchestrator`](crate::orchestrator::Orchestrator)
 //! for the device and config facts, the agent binary for the hook ones — so it
@@ -23,6 +23,7 @@ use openlogi_core::brand::is_openlogi_foreground_id;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_hook::Hook;
+use openlogi_ipc::client::Stamped;
 use openlogi_ipc::{
     AgentSnapshot, AgentStatus, FlowEdgeOff, FlowPairingPhase, FlowPeerStatus, FlowStatus,
     ForegroundApps, Generation, InventoryHealth, OBSERVE_HOLD, Observation, ObservedLight,
@@ -33,23 +34,48 @@ use tokio::sync::watch;
 use crate::lock_keys::LockKeyIndicator;
 use crate::notices::NoticeBoard;
 
+/// The hook's permission and installation facts, published as one transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookState {
+    /// Accessibility is missing, so the hook cannot capture input.
+    PermissionMissing,
+    /// Accessibility is granted, but no hook is installed.
+    Available,
+    /// Accessibility is granted and the hook is installed.
+    Installed,
+}
+
+/// Keep the poll alive with an unchanged snapshot when no generation changes.
+pub(crate) async fn observe_change<T: Stamped + Clone>(
+    cell: &watch::Sender<T>,
+    since: Generation,
+) -> T {
+    let mut receiver = cell.subscribe();
+    match tokio::time::timeout(
+        OBSERVE_HOLD,
+        receiver.wait_for(|state| state.generation() != since),
+    )
+    .await
+    {
+        Ok(Ok(state)) => state.clone(),
+        Ok(Err(_)) | Err(_) => cell.borrow().clone(),
+    }
+}
+
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
-    /// What [`FlowStatus::edge_off`] is decided from besides the hook state
-    /// in the snapshot. Each writer holds it across its write, so the
-    /// published value always matches every fact it was decided from.
+    /// Each writer holds it across its write, so the published
+    /// [`FlowStatus::edge_off`] always matches every fact it was decided from.
     flow_edge: Mutex<FlowEdge>,
     notices: NoticeBoard,
     lock_keys: LockKeyIndicator,
 }
 
-/// The facts besides the hook state that decide [`FlowStatus::edge_off`].
 struct FlowEdge {
-    /// The last Flow generation found no pointer in this session. Only a
-    /// generation's own probe changes it, so one starting on Wayland does
-    /// not show Ready before its probe fails again, and one whose X11
-    /// display came back clears it.
+    /// Only a Flow generation's own probe changes this, so one starting on Wayland
+    /// does not show Ready before its probe fails again, and one whose X11 display
+    /// came back clears it.
     no_pointer: bool,
     /// `app_settings.capture_mouse_events` as the agent started with it.
     mouse_capture: bool,
@@ -72,14 +98,11 @@ impl FlowEdge {
 }
 
 impl ObservableState {
-    /// Seed the cell for a starting agent: nothing enumerated yet, no hook, and
-    /// the Accessibility trust this process currently holds.
-    ///
-    /// `agent_version` comes from the binary because only the binary knows
-    /// which version is serving. `launch_at_login` starts `false` and is
-    /// republished by [`Orchestrator::new`](crate::orchestrator::Orchestrator::new)
-    /// from the loaded config, which runs before the IPC socket is bound — no
-    /// reader can observe the placeholder.
+    /// `agent_version` comes from the binary because only the binary knows which
+    /// version is serving. `launch_at_login` starts `false` and is republished by
+    /// [`Orchestrator::new`](crate::orchestrator::Orchestrator::new) from the
+    /// loaded config, which runs before the IPC socket is bound — no reader can
+    /// observe the placeholder.
     #[must_use]
     pub fn new(agent_version: String) -> Self {
         let flow_edge = FlowEdge {
@@ -147,39 +170,24 @@ impl ObservableState {
         self.tx.borrow().snapshot.clone()
     }
 
-    /// Read part of the current state without cloning the rest. The closure
-    /// runs under the cell's read lock, so it must not block or await.
+    /// The closure runs under the cell's read lock, so it must not block or await.
     pub fn read<R>(&self, read: impl FnOnce(&AgentSnapshot) -> R) -> R {
         let state = self.tx.borrow();
         read(&state.snapshot)
     }
 
-    /// Observe changes. The receiver starts out seeing the current value as
-    /// already delivered, and is notified only when a write actually changes
-    /// something.
+    /// The receiver starts out seeing the current value as already delivered.
     #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<Observation> {
         self.tx.subscribe()
     }
 
-    /// Serve one [`Agent::observe`](openlogi_ipc::Agent::observe): wait until
-    /// the state differs from `since`, then answer with all of it. With nothing
-    /// to report the hold elapses and the caller gets the unchanged state, which
-    /// is how it learns the agent is still alive.
+    /// With nothing to report the hold elapses and the caller gets the unchanged
+    /// state, which is how it learns the agent is still alive.
     pub async fn observe(&self, since: Generation) -> Observation {
-        let mut rx = self.tx.subscribe();
-        let changed = rx.wait_for(|state| state.generation != since);
-        match tokio::time::timeout(OBSERVE_HOLD, changed).await {
-            Ok(Ok(state)) => state.clone(),
-            // The hold elapsed, or every sender is gone (the agent is shutting
-            // down). Answer with what we have; the caller compares generations.
-            Ok(Err(_)) | Err(_) => self.tx.borrow().clone(),
-        }
+        observe_change(&self.tx, since).await
     }
 
-    /// Apply `change`, and stamp the next generation if it reported a real
-    /// difference. A change that reports `false` notifies nobody — that is what
-    /// lets a reader block on this cell instead of resampling it.
     fn update(&self, change: impl FnOnce(&mut AgentSnapshot) -> bool) {
         self.tx.send_if_modified(|state| {
             if !change(&mut state.snapshot) {
@@ -190,12 +198,7 @@ impl ObservableState {
         });
     }
 
-    /// Publish where enumeration stands together with the device set it
-    /// produced — and whether that pass failed to open HID++ nodes — so none
-    /// of the three can be read from different generations.
-    ///
-    /// Reconciliations often carry the same devices as the last one; those
-    /// notify nobody.
+    /// One call for all of them, so none can be read from different generations.
     pub fn set_inventory(
         &self,
         health: InventoryHealth,
@@ -256,7 +259,7 @@ impl ObservableState {
         });
     }
 
-    /// Publish where Flow pairing stands, or `None` while it is closed.
+    /// `None` while pairing is closed.
     pub fn set_flow_pairing(&self, pairing: Option<FlowPairingPhase>) {
         self.update(|snapshot| {
             if snapshot.flow.pairing == pairing {
@@ -267,13 +270,10 @@ impl ObservableState {
         });
     }
 
-    /// Publish the revision of the `config.toml` the agent just loaded. A
-    /// reload of the same file notifies nobody.
+    /// Publish every completed config read, even at the same revision: the file
+    /// can change away and back while the GUI handles the previous report.
     pub fn set_config_revision(&self, revision: ConfigRevision) {
         self.update(|snapshot| {
-            if snapshot.config_revision == revision {
-                return false;
-            }
             snapshot.config_revision = revision;
             true
         });
@@ -290,15 +290,12 @@ impl ObservableState {
         });
     }
 
-    /// Publish an Accessibility trust change (as observed by
-    /// [`watchers::accessibility`](crate::watchers::accessibility)) together
-    /// with the hook state it produced. One generation on purpose: published
-    /// separately, a revoke would briefly serve a state claiming the hook is
-    /// installed without the permission it requires.
-    ///
-    /// Whether Flow can switch at a screen edge follows the hook in the same
-    /// generation.
-    pub fn set_accessibility_and_hook(&self, granted: bool, hook_installed: bool) {
+    /// One generation on purpose: published separately, a revoke would briefly
+    /// serve a state claiming the hook is installed without the permission it
+    /// requires.
+    pub fn set_hook_state(&self, state: HookState) {
+        let granted = state != HookState::PermissionMissing;
+        let hook_installed = state == HookState::Installed;
         let edge = self.flow_edge();
         self.update(|snapshot| {
             let edge_off = edge.edge_off(hook_installed);
@@ -315,17 +312,15 @@ impl ObservableState {
         });
     }
 
-    /// Record `app_settings.capture_mouse_events` as the agent started with
-    /// it, which tells a hook switched off apart from one that is missing.
+    /// Tells a hook switched off apart from one that is missing.
     pub fn set_mouse_capture(&self, capture: bool) {
         let mut edge = self.flow_edge();
         edge.mouse_capture = capture;
         self.publish_flow_edge(&edge);
     }
 
-    /// Record whether a Flow generation's pointer thread opened this
-    /// session's pointer. Without one, moving the pointer off an edge cannot
-    /// switch from this computer.
+    /// Without this session's pointer, moving it off an edge cannot switch from
+    /// this computer.
     pub fn set_flow_pointer(&self, found: bool) {
         let mut edge = self.flow_edge();
         edge.no_pointer = !found;
@@ -384,8 +379,6 @@ impl ObservableState {
         });
     }
 
-    /// Publish where the pairing session stands, or `None` for no session.
-    ///
     /// The value is a projection, not state of its own: the agent's pairing
     /// session owner publishes it after every transition, under its own lock,
     /// and decides how long a terminal result stays.
@@ -399,9 +392,6 @@ impl ObservableState {
         });
     }
 
-    /// Publish which application is frontmost, as observed by
-    /// [`watchers::foreground_app`](crate::watchers::foreground_app).
-    ///
     /// `current` mirrors the matcher exactly, OpenLogi's own processes
     /// included; the recent list filters them out, because a per-app profile
     /// for OpenLogi is never what a user means. The list grows only here, so a
@@ -428,7 +418,7 @@ impl ObservableState {
 
 #[cfg(test)]
 mod tests {
-    use super::ObservableState;
+    use super::{HookState, ObservableState};
     use openlogi_core::app::ForegroundApp;
     use openlogi_core::brand::APP_ID;
     use openlogi_core::device::{DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo};
@@ -441,7 +431,6 @@ mod tests {
         ObservableState::new("test".to_string())
     }
 
-    /// One directly attached mouse, `online` being the only thing a caller varies.
     fn inventory(online: bool) -> DeviceInventory {
         DeviceInventory {
             receiver: ReceiverInfo {
@@ -465,19 +454,17 @@ mod tests {
         }
     }
 
-    /// Drive the watcher's edge for one application id.
     fn front(state: &ObservableState, id: &str) {
-        state.set_foreground(Some(ForegroundApp::unnamed(id.to_string())));
+        state.set_foreground(Some(ForegroundApp::unnamed(id.into())));
     }
 
-    /// Identifiers of the recent list, newest first.
     fn recent(state: &ObservableState) -> Vec<String> {
         state
             .snapshot()
             .foreground
             .recent
             .into_iter()
-            .map(|app| app.id)
+            .map(|app| app.id.into_inner())
             .collect()
     }
 
@@ -501,7 +488,7 @@ mod tests {
 
         assert_eq!(
             state.snapshot().foreground.current.map(|app| app.id),
-            Some(APP_ID.to_string()),
+            Some(APP_ID.into()),
             "current mirrors the matcher, unfiltered"
         );
         assert_eq!(recent(&state), ["com.apple.Safari"]);
@@ -530,7 +517,7 @@ mod tests {
         rx.mark_unchanged();
 
         state.set_foreground(Some(ForegroundApp {
-            id: "com.example.App".to_string(),
+            id: "com.example.App".into(),
             display_name: "Renamed".to_string(),
         }));
 
@@ -550,7 +537,7 @@ mod tests {
         assert!(rx.has_changed().unwrap(), "the first enumeration is news");
         rx.mark_unchanged();
 
-        // What the inventory watcher does every couple of seconds on a steady desk.
+        // What each recovery scan of the inventory watcher does on a steady desk.
         state.set_inventory(InventoryHealth::Ready, &[inventory(true)], &[], false);
         assert!(
             !rx.has_changed().unwrap(),
@@ -588,7 +575,7 @@ mod tests {
         let state = state();
         state.set_inventory(InventoryHealth::Ready, &[inventory(true)], &[], false);
 
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
 
         let snapshot = state.snapshot();
         assert!(snapshot.status.hook_installed);
@@ -608,14 +595,13 @@ mod tests {
         assert_eq!(edge_off(), Some(FlowEdgeOff::MouseCaptureOff));
         state.set_mouse_capture(true);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoMouseHook));
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         assert_eq!(edge_off(), None);
         state.set_flow_pointer(false);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoPointer));
-        state.set_accessibility_and_hook(false, false);
+        state.set_hook_state(HookState::PermissionMissing);
         assert_eq!(edge_off(), Some(FlowEdgeOff::NoPointer));
-        // A later generation whose display came back clears the reason.
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         state.set_flow_pointer(true);
         assert_eq!(edge_off(), None);
     }
@@ -623,10 +609,10 @@ mod tests {
     #[test]
     fn a_revoke_retires_the_hook_in_the_same_generation() {
         let state = state();
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         let before = state.subscribe().borrow().generation;
 
-        state.set_accessibility_and_hook(false, false);
+        state.set_hook_state(HookState::PermissionMissing);
 
         let after = state.subscribe().borrow().generation;
         assert_eq!(
@@ -664,6 +650,21 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn reloading_the_same_revision_reports_a_fresh_disk_read() {
+        let state = state();
+        let revision = openlogi_core::config::ConfigRevision::of("the file returned to x");
+        state.set_config_revision(revision);
+        let previous = state.observe(0).await.generation;
+
+        state.set_config_revision(revision);
+        let observed = tokio::time::timeout(Duration::from_millis(1), state.observe(previous))
+            .await
+            .expect("a repeated revision must still tell the GUI to recheck disk");
+        assert!(observed.generation > previous);
+        assert_eq!(observed.snapshot.config_revision, revision);
+    }
+
     #[tokio::test]
     async fn a_stale_generation_gets_the_current_state_at_once() {
         let state = state();
@@ -680,7 +681,7 @@ mod tests {
         let writer = Arc::clone(&state);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            writer.set_accessibility_and_hook(true, true);
+            writer.set_hook_state(HookState::Installed);
         });
 
         let observed = state.observe(1).await;
@@ -691,8 +692,6 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn nothing_to_report_answers_with_the_unchanged_state() {
         let state = state();
-        // Up to date and nobody writes: the hold elapses and the caller learns
-        // the agent is alive without learning anything new.
         let observed = state.observe(1).await;
         assert_eq!(observed.generation, 1);
     }
@@ -700,12 +699,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_write_does_not_end_the_hold() {
         let state = Arc::new(state());
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         let writer = Arc::clone(&state);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
             // Same values: this must not be mistaken for news.
-            writer.set_accessibility_and_hook(true, true);
+            writer.set_hook_state(HookState::Installed);
         });
 
         let observed = state.observe(2).await;
@@ -715,13 +714,13 @@ mod tests {
     #[test]
     fn an_unchanged_flag_notifies_nobody() {
         let state = state();
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         let rx = state.subscribe();
 
-        state.set_accessibility_and_hook(true, true);
+        state.set_hook_state(HookState::Installed);
         assert!(!rx.has_changed().unwrap());
 
-        state.set_accessibility_and_hook(true, false);
+        state.set_hook_state(HookState::Available);
         assert!(rx.has_changed().unwrap());
     }
 }

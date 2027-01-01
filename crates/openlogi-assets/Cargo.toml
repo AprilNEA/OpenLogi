@@ -18,7 +18,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 backon = { workspace = true }
-atomic-write-file = "0.3.0"
+atomic-write-file.workspace = true
 
 [lints]
 workspace = true

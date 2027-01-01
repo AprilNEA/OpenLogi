@@ -11,9 +11,7 @@ use openlogi_core::hid::{
 };
 use openlogi_ipc::client::{ConnectError, ProtocolSkew};
 use openlogi_ipc::testing::in_memory_agent;
-use openlogi_ipc::{
-    AgentRequest, AgentResponse, AgentStatus, FlowStatus, ForegroundApps, InventoryHealth,
-};
+use openlogi_ipc::{AgentRequest, AgentResponse, InventoryHealth};
 
 use super::*;
 
@@ -24,19 +22,9 @@ mod report_rate;
 type Step = Box<dyn FnOnce(AgentRequest) -> AgentResponse + Send>;
 
 fn snapshot() -> AgentSnapshot {
+    let mut snapshot = openlogi_ipc::testing::snapshot();
+    snapshot.status.launch_at_login = true;
     AgentSnapshot {
-        status: AgentStatus {
-            accessibility_granted: false,
-            hook_installed: false,
-            launch_at_login: true,
-            inventory: InventoryHealth::Ready,
-            protocol_version: 0,
-            agent_version: "test-agent".into(),
-            input_monitoring_granted: true,
-            hid_open_failures: false,
-            secure_input: openlogi_ipc::SecureInput::Off,
-            virtual_keyboard: openlogi_ipc::VirtualKeyboardStatus::Unsupported,
-        },
         inventory: vec![DeviceInventory {
             receiver: ReceiverInfo {
                 name: "Test receiver".into(),
@@ -57,16 +45,7 @@ fn snapshot() -> AgentSnapshot {
                 hidpp10: false,
             }],
         }],
-        standalone: Vec::new(),
-        camera_active: false,
-        pairing: None,
-        foreground: ForegroundApps {
-            current: None,
-            recent: Vec::new(),
-        },
-        lights: Vec::new(),
-        flow: FlowStatus::default(),
-        config_revision: openlogi_core::config::ConfigRevision::default(),
+        ..snapshot
     }
 }
 

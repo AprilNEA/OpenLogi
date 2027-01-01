@@ -1,5 +1,5 @@
 use super::super::jobs::Job;
-use super::{JOB_NAMES_HELP, WIDTH, render};
+use super::{WIDTH, job_names_help, render};
 
 /// A job the table drops is a job a reader concludes CI does not have.
 #[test]
@@ -32,16 +32,16 @@ fn the_table_stays_within_its_width() {
 /// reader is a name the runner accepts.
 #[test]
 fn every_name_the_help_advertises_resolves() {
-    let names: Vec<&str> = JOB_NAMES_HELP
+    let help = job_names_help();
+    let names: Vec<&str> = help
         .lines()
-        .filter_map(|line| {
-            line.strip_prefix("Jobs:")
-                .or_else(|| line.strip_prefix("Also:"))
-        })
-        .flat_map(str::split_whitespace)
+        .filter_map(|line| line.strip_prefix("  \"")?.strip_suffix('"'))
         .collect();
     assert!(!names.is_empty(), "the help lists no job names");
-    for name in names {
+    for name in &names {
         assert!(Job::resolve(name).is_some(), "the help advertises {name}");
+    }
+    for job in Job::default_run().chain(Job::focused()) {
+        assert!(names.contains(&job.name()), "the help omits {job:?}");
     }
 }

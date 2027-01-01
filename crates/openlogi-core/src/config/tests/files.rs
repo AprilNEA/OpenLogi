@@ -7,7 +7,9 @@ fn canonical_configuration_example_parses() {
     let body = include_str!("../../../../../docs/config.example.toml");
     let config: Config = toml::from_str(body).expect("documented config must parse");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
-    let bindings = config.stored_bindings("receiver:aabbccdd:slot:1");
+    let bindings = &config
+        .device(&ConfigKey::legacy_model("receiver:aabbccdd:slot:1"))
+        .bindings;
     let Some(Binding::LongPress(long_press)) = bindings.get(&ButtonId::DpiToggle) else {
         panic!("documented long-press binding should keep its shape");
     };
@@ -15,14 +17,14 @@ fn canonical_configuration_example_parses() {
     assert_eq!(long_press.long(), &Action::MissionControl);
     assert_eq!(
         config
-            .momentum_scrolling("receiver:aabbccdd:slot:1")
+            .momentum_scrolling(&ConfigKey::legacy_model("receiver:aabbccdd:slot:1"))
             .glide_ms,
         600,
         "the documented device override wins"
     );
     assert!(
         config
-            .momentum_scrolling("receiver:aabbccdd:slot:2")
+            .momentum_scrolling(&ConfigKey::legacy_model("receiver:aabbccdd:slot:2"))
             .enabled,
         "a device without one follows the documented app-wide table"
     );
@@ -37,13 +39,13 @@ fn first_save_preserves_the_previous_config_for_recovery() {
     fs::write(&path, original).expect("write original config");
 
     let mut config = Config {
-        selected_device: Some("replacement".to_string()),
+        selected_device: Some(ConfigKey::legacy_model("replacement")),
         ..Config::default()
     };
     config.save_to_path(&path).expect("save replacement");
     assert_eq!(fs::read(&backup).expect("read backup"), original);
 
-    config.selected_device = Some("second-save".to_string());
+    config.selected_device = Some(ConfigKey::legacy_model("second-save"));
     config.save_to_path(&path).expect("save again");
     assert_eq!(
         fs::read(&backup).expect("read original backup"),
@@ -54,15 +56,12 @@ fn first_save_preserves_the_previous_config_for_recovery() {
 
 #[test]
 fn migrated_load_backs_up_the_pre_migration_source_exactly_once() {
-    // A key-rewriting migration touches every entry, so the pre-migration
-    // file is the user's only recovery path if the rewrite is wrong. The
-    // backup must hold the source exactly as loaded — not the migrated,
-    // re-serialized output — and must not be retaken on a later save from
-    // the same `ConfigFile` (`migrated_from` is consumed with `Option::take`).
+    // A key-rewriting migration touches every entry, so the pre-migration file is
+    // the user's only recovery path if the rewrite is wrong. The backup must hold
+    // the source exactly as loaded — not the migrated, re-serialized output — and
+    // must not be retaken on a later save from the same `ConfigFile`.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
-    // Appended to the full file name, not substituted for its extension:
-    // `config.toml` + `.v4.bak`, never `config.v4.bak`.
     let backup = dir.path().join("config.toml.v4.bak");
     let original =
         b"schema_version = 4\n\n[devices.\"direct:046d:c08d:unit:6be9d300\"]\ninvert_scroll = true\n";
@@ -81,17 +80,16 @@ fn migrated_load_backs_up_the_pre_migration_source_exactly_once() {
         "the backup preserves the pre-migration source, not the rewritten output"
     );
 
-    // Replace the backup with a sentinel that `original` never equals, so a
-    // second write is observable even though it would write the same bytes
-    // as the first: re-asserting against `original` here cannot distinguish
-    // "not rewritten" from "rewritten with identical content", which is
-    // exactly the regression this test exists to catch (`migrated_from`
-    // going from a consuming `Option::take` to a plain read).
+    // Replace the backup with a sentinel that `original` never equals, so a second
+    // write is observable even though it would write the same bytes as the first:
+    // re-asserting against `original` here cannot distinguish "not rewritten" from
+    // "rewritten with identical content", which is exactly the regression this test
+    // exists to catch (`migrated_from` left set after a successful save).
     let sentinel = b"sentinel: a second save must not touch this file";
     fs::write(&backup, sentinel).expect("overwrite backup with sentinel");
 
     let mut second = config.clone();
-    second.selected_device = Some("unit:6be9d300".to_string());
+    second.selected_device = Some(ConfigKey::legacy_model("unit:6be9d300"));
     file.save(&second)
         .expect("save again from the same ConfigFile");
     assert_eq!(
@@ -109,20 +107,16 @@ fn config_backups_rotate_between_generations() {
     super::backup_existing_config(&path, b"second").expect("back up second generation");
 
     assert_eq!(
-        fs::read(super::config_backup_path(&path, 1).expect("backup path"))
-            .expect("read newest backup"),
+        fs::read(super::config_backup_path(&path, 1)).expect("read newest backup"),
         b"second"
     );
     assert_eq!(
-        fs::read(super::config_backup_path(&path, 2).expect("backup path"))
-            .expect("read older backup"),
+        fs::read(super::config_backup_path(&path, 2)).expect("read older backup"),
         b"first"
     );
 }
 
-/// v8 adds wheel-hold bindings. A v7 file holds none, so it loads with its
-/// bindings unchanged, and a wheel hold saved into it stamps the file with the
-/// current schema and survives the reload.
+/// v8 adds wheel-hold bindings. A v7 file holds none.
 #[test]
 fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     use crate::binding::{LongPressBinding, WheelHoldBinding};
@@ -136,7 +130,7 @@ fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     )
     .expect("write v7 config");
     let mut cfg = Config::load_from_path(&path).expect("a v7 file loads");
-    let bindings = cfg.stored_bindings("2b042");
+    let bindings = &cfg.device(&ConfigKey::legacy_model("2b042")).bindings;
     assert_eq!(
         bindings.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
@@ -150,7 +144,9 @@ fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     );
 
     let wheel_hold = Binding::WheelHold(WheelHoldBinding::horizontal_scroll(Action::BrowserBack));
-    cfg.set_binding("2b042", ButtonId::Back, wheel_hold.clone());
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.bindings.insert(ButtonId::Back, wheel_hold.clone());
+    });
     cfg.save_to_path(&path).expect("save");
     let body = fs::read_to_string(&path).expect("read saved config");
     assert!(
@@ -159,7 +155,10 @@ fn a_v7_file_loads_unchanged_and_a_wheel_hold_saves_at_the_current_schema() {
     );
     let reloaded = Config::load_from_path(&path).expect("a current file loads");
     assert_eq!(
-        reloaded.stored_bindings("2b042").get(&ButtonId::Back),
+        reloaded
+            .device(&ConfigKey::legacy_model("2b042"))
+            .bindings
+            .get(&ButtonId::Back),
         Some(&wheel_hold)
     );
 }
@@ -176,11 +175,11 @@ fn missing_file_yields_default() {
 #[test]
 fn human_readable_toml_layout() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
     let body = toml::to_string_pretty(&cfg).expect("serialize");
 
     // The key only contains [A-Za-z0-9_], so TOML emits it as a bare-word
@@ -199,16 +198,19 @@ fn human_readable_toml_layout() {
 #[test]
 fn selected_device_roundtrips() {
     let mut cfg = Config::default();
-    assert_eq!(cfg.selected_device(), None);
-    cfg.set_selected_device(Some("2b042".into()));
+    assert_eq!(cfg.selected_device().map(ConfigKey::as_str), None);
+    cfg.set_selected_device(Some(ConfigKey::legacy_model("2b042")));
     let parsed = write_and_read(&cfg);
-    assert_eq!(parsed.selected_device(), Some("2b042"));
+    assert_eq!(
+        parsed.selected_device().map(ConfigKey::as_str),
+        Some("2b042")
+    );
 }
 
 #[test]
 fn cleared_selected_device_omits_field() {
     let mut cfg = Config::default();
-    cfg.set_selected_device(Some("2b042".into()));
+    cfg.set_selected_device(Some(ConfigKey::legacy_model("2b042")));
     cfg.set_selected_device(None);
     let body = toml::to_string_pretty(&cfg).expect("serialize");
     assert!(
@@ -219,10 +221,12 @@ fn cleared_selected_device_omits_field() {
 
 #[test]
 fn empty_device_block_is_skipped_in_output() {
-    // Inserting then clearing should not leave a [devices."x"] header
-    // with no bindings under it (skip_serializing_if on bindings).
     let mut cfg = Config::default();
-    cfg.set_binding("2b042", ButtonId::Back, Binding::Single(Action::Copy));
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
     cfg.devices
         .get_mut("2b042")
         .expect("entry")
@@ -245,7 +249,7 @@ fn tracked_save_preserves_comments_and_rejects_concurrent_edits() {
     )
     .expect("write");
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load tracked");
-    config.set_selected_device(Some("two".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("two")));
     file.save(&config).expect("save tracked");
     let saved = fs::read_to_string(&path).expect("read saved");
     assert!(saved.contains("# keep this comment"));
@@ -254,7 +258,7 @@ fn tracked_save_preserves_comments_and_rejects_concurrent_edits() {
 
     let external = format!("{saved}# external editor\n");
     fs::write(&path, &external).expect("external edit");
-    config.set_selected_device(Some("three".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("three")));
     assert_matches!(file.save(&config), Err(ConfigError::Conflict { .. }));
     assert_eq!(fs::read_to_string(path).expect("read conflict"), external);
 }
@@ -268,7 +272,7 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
     fs::write(&path, original).expect("write original");
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load");
     let (stale_config, mut stale_file) = ConfigFile::load_from_path(&path).expect("load stale");
-    config.set_selected_device(Some("replacement".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("replacement")));
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -290,14 +294,14 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
     assert_eq!(
         Config::load_from_path(&path)
             .expect("reload")
-            .selected_device(),
+            .selected_device()
+            .map(ConfigKey::as_str),
         Some("replacement")
     );
     assert_matches!(
         stale_file.save(&stale_config),
         Err(ConfigError::Conflict { .. })
     );
-    // Reopen the same persistent sidecar after both success and conflict.
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -306,8 +310,6 @@ fn tracked_save_respects_the_writer_lock_and_releases_it_after_errors() {
     lock.try_lock().expect("neither save leaked its lock");
 }
 
-/// A save another writer is in the middle of is not a conflict: an edit
-/// waits for it to finish, where a bare tracked save gives up at once.
 #[test]
 fn an_edit_waits_out_another_writers_save() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -321,7 +323,8 @@ fn an_edit_waits_out_another_writers_save() {
         .expect("open lock");
     lock.try_lock().expect("hold writer lock");
     let mut edit = ConfigEdit::load(&path).expect("load");
-    edit.config_mut().set_selected_device(Some("mouse".into()));
+    edit.config_mut()
+        .set_selected_device(Some(ConfigKey::legacy_model("mouse")));
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(10));
         drop(lock);
@@ -335,7 +338,8 @@ fn an_edit_waits_out_another_writers_save() {
     assert_eq!(
         Config::load_from_path(&path)
             .expect("reload")
-            .selected_device(),
+            .selected_device()
+            .map(ConfigKey::as_str),
         Some("mouse")
     );
 }
@@ -349,8 +353,6 @@ fn a_failed_backup_write_leaves_the_migration_backup_still_owed() {
     // ever exists.
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
-    // Appended to the full file name, not substituted for its extension:
-    // `config.toml` + `.v4.bak`, never `config.v4.bak`.
     let backup = dir.path().join("config.toml.v4.bak");
     let original =
         b"schema_version = 4\n\n[devices.\"direct:046d:c08d:unit:6be9d300\"]\ninvert_scroll = true\n";
@@ -392,7 +394,7 @@ fn saving_through_a_symlink_writes_the_target_and_keeps_the_link() {
     std::os::unix::fs::symlink("../../dotfiles/openlogi/config.toml", &link).expect("symlink");
 
     let (mut config, mut file) = ConfigFile::load_from_path(&link).expect("load through link");
-    config.set_selected_device(Some("two".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("two")));
     file.save(&config).expect("save through link");
     assert!(
         fs::symlink_metadata(&link).expect("stat link").is_symlink(),
@@ -401,7 +403,8 @@ fn saving_through_a_symlink_writes_the_target_and_keeps_the_link() {
     assert_eq!(
         Config::load_from_path(&target)
             .expect("read target")
-            .selected_device(),
+            .selected_device()
+            .map(ConfigKey::as_str),
         Some("two")
     );
     let backup = config_dir.join("config.toml.backup.1");
@@ -413,12 +416,13 @@ fn saving_through_a_symlink_writes_the_target_and_keeps_the_link() {
     assert!(!dotfiles.join("config.toml.backup.1").exists());
     assert!(!dotfiles.join("config.toml.v6.bak").exists());
 
-    config.set_selected_device(Some("three".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("three")));
     file.save(&config).expect("second save through link");
     assert_eq!(
         Config::load_from_path(&target)
             .expect("read second save")
-            .selected_device(),
+            .selected_device()
+            .map(ConfigKey::as_str),
         Some("three")
     );
     assert_eq!(
@@ -458,7 +462,7 @@ fn symlink_aliases_share_the_target_writer_lock() {
         ConfigFile::load_from_path(&first).expect("load first alias");
     let (stale_config, mut second_file) =
         ConfigFile::load_from_path(&second).expect("load second alias");
-    config.set_selected_device(Some("replacement".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("replacement")));
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -485,11 +489,7 @@ fn symlink_aliases_share_the_target_writer_lock() {
                 .expect("stat alias")
                 .is_symlink()
         );
-        assert!(
-            !super::config_backup_path(alias, 1)
-                .expect("backup path")
-                .exists()
-        );
+        assert!(!super::config_backup_path(alias, 1).exists());
         assert!(!alias.with_added_extension("v6.bak").exists());
     }
     drop(lock);
@@ -504,7 +504,8 @@ fn symlink_aliases_share_the_target_writer_lock() {
     assert_eq!(
         Config::load_from_path(&target)
             .expect("read saved target")
-            .selected_device(),
+            .selected_device()
+            .map(ConfigKey::as_str),
         Some("replacement")
     );
 }
@@ -522,7 +523,7 @@ fn saving_through_a_dangling_symlink_chain_creates_the_target() {
         .expect("target link");
     std::os::unix::fs::symlink("target.toml", &link).expect("config link");
     let (mut config, mut file) = ConfigFile::load_from_path(&link).expect("load dangling link");
-    config.set_selected_device(Some("new".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("new")));
 
     file.save(&config).expect("create target through links");
     for path in [&link, &intermediate] {
@@ -531,7 +532,8 @@ fn saving_through_a_dangling_symlink_chain_creates_the_target() {
     assert_eq!(
         Config::load_from_path(&target)
             .expect("read created target")
-            .selected_device(),
+            .selected_device()
+            .map(ConfigKey::as_str),
         Some("new")
     );
     assert!(!config_dir.join("config.toml.backup.1").exists());
@@ -560,15 +562,13 @@ fn symlink_resolution_follows_the_full_hop_limit() {
     );
 }
 
-/// A reader of a save agrees with its writer on the revision, and an edit
-/// after the save changes it.
 #[test]
 fn a_saved_file_reads_back_at_the_revision_of_its_save() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
     let (mut config, mut writer) = ConfigFile::load_from_path(&path).expect("a missing file loads");
     assert_eq!(writer.revision(), ConfigRevision::of(""));
-    config.selected_device = Some("saved".to_string());
+    config.selected_device = Some(ConfigKey::legacy_model("saved"));
     writer.save(&config).expect("save");
     assert_ne!(writer.revision(), ConfigRevision::of(""));
     assert_ne!(writer.revision(), ConfigRevision::default());
@@ -580,4 +580,16 @@ fn a_saved_file_reads_back_at_the_revision_of_its_save() {
     fs::write(&path, edited).expect("edit the save");
     let (_, reader) = ConfigFile::load_from_path(&path).expect("load the edit");
     assert_ne!(reader.revision(), writer.revision());
+}
+
+#[test]
+fn documented_config_schema() {
+    // The configuration guide states the schema version the build writes,
+    // so a bump that forgets the guide fails here.
+    let guide = include_str!("../../../../../docs/CONFIGURATION.md");
+    let stated = format!("`schema_version` is required and currently `{SCHEMA_VERSION}`");
+    assert!(
+        guide.contains(&stated),
+        "docs/CONFIGURATION.md must say: {stated}"
+    );
 }

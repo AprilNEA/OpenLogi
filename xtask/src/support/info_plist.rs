@@ -1,24 +1,17 @@
-//! Reading and stamping `Info.plist` keys.
-//!
 //! Every write here has to happen before signing: a signature seals the plists,
 //! so a later rewrite invalidates it.
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
+use openlogi_core::brand::{APP_NAME, DeeplinkCommand};
 use plist::{Dictionary, Value};
 
 use crate::support::release_tag::BuildVersion;
 use crate::support::update_feed::MACOS_MINIMUM_OS_VERSION;
 
-/// The scheme `openlogi://` deep links open the app with.
-const URL_SCHEME: &str = "openlogi";
-/// The URL type's `CFBundleURLName`: the bundle name, as cargo-bundle wrote it
-/// and the dev bundle's `Info.plist` declares it, so both register the type
-/// identically.
-const URL_TYPE_NAME: &str = "OpenLogi";
-
-/// Stamp `NSCameraUsageDescription` (cargo-bundle can't; matches the dev plist) so camera requests prompt instead of killing the app.
+/// Without `NSCameraUsageDescription`, a camera request kills the app instead
+/// of prompting. Both bundle paths stamp it here.
 pub(crate) fn stamp_privacy_usage_descriptions(app: &Path) -> Result<()> {
     println!("==> privacy usage descriptions");
     stamp_plist_strings(
@@ -30,13 +23,14 @@ pub(crate) fn stamp_privacy_usage_descriptions(app: &Path) -> Result<()> {
     )
 }
 
-/// Stamp the Launch Services keys `Cargo.toml` cannot carry for every
-/// cargo-bundle: the minimum macOS version and the `openlogi://` URL type,
-/// each read back. cargo-bundle 0.11 reads them only as flat `osx_*` keys and
-/// silently ignores the `[package.metadata.bundle.osx]` table that 0.12
-/// requires, rejecting the flat keys, so `Cargo.toml` declares neither.
+/// cargo-bundle 0.11 reads these keys only as flat `osx_*` keys and silently
+/// ignores the `[package.metadata.bundle.osx]` table that 0.12 requires,
+/// rejecting the flat keys, so `Cargo.toml` declares neither.
 pub(crate) fn stamp_launch_services_keys(app: &Path) -> Result<()> {
-    println!("==> Launch Services keys (macOS {MACOS_MINIMUM_OS_VERSION}+, {URL_SCHEME}://)");
+    println!(
+        "==> Launch Services keys (macOS {MACOS_MINIMUM_OS_VERSION}+, {}://)",
+        DeeplinkCommand::SCHEME
+    );
     let info_plist = app.join("Contents/Info.plist");
     let entries = launch_services_entries();
     stamp_plist_values(&info_plist, &entries)?;
@@ -55,11 +49,11 @@ pub(crate) fn stamp_launch_services_keys(app: &Path) -> Result<()> {
 /// and `osx_url_schemes`.
 fn launch_services_entries() -> [(&'static str, Value); 2] {
     let mut url_type = Dictionary::new();
-    url_type.insert("CFBundleURLName".into(), URL_TYPE_NAME.into());
+    url_type.insert("CFBundleURLName".into(), APP_NAME.into());
     url_type.insert("CFBundleTypeRole".into(), "Viewer".into());
     url_type.insert(
         "CFBundleURLSchemes".into(),
-        Value::Array(vec![URL_SCHEME.into()]),
+        Value::Array(vec![DeeplinkCommand::SCHEME.into()]),
     );
     [
         (
@@ -73,19 +67,16 @@ fn launch_services_entries() -> [(&'static str, Value); 2] {
     ]
 }
 
-/// The two versions every bundle's `Info.plist` carries.
 #[derive(Clone, Debug)]
 pub(crate) struct BundleVersions {
-    /// `CFBundleShortVersionString`: the release version people read, which
-    /// is the crate version.
+    /// `CFBundleShortVersionString`: the release version people read.
     pub(crate) short: String,
     /// `CFBundleVersion`: the numeric version Sparkle orders releases by.
     pub(crate) build: String,
 }
 
 impl BundleVersions {
-    /// This build's versions. `build` is the release's [`BuildVersion`];
-    /// without one, `CFBundleVersion` is the crate version too, which is a
+    /// Without a `build`, `CFBundleVersion` is the crate version too, which is a
     /// stable release's build version.
     pub(crate) fn of_build(build: Option<&BuildVersion>) -> Self {
         let short = env!("CARGO_PKG_VERSION").to_owned();
@@ -94,28 +85,17 @@ impl BundleVersions {
     }
 }
 
-/// Stamp `versions` into `info_plist`, replacing cargo-bundle's build
-/// timestamp in `CFBundleVersion`.
+/// Replaces cargo-bundle's build timestamp in `CFBundleVersion`.
 pub(crate) fn stamp_bundle_version(info_plist: &Path, versions: &BundleVersions) -> Result<()> {
-    let mut plist = Value::from_file(info_plist)
-        .with_context(|| format!("could not read {}", info_plist.display()))?;
-    let dict = plist
-        .as_dictionary_mut()
-        .with_context(|| format!("{} is not a plist dictionary", info_plist.display()))?;
-    dict.insert(
-        "CFBundleShortVersionString".into(),
-        Value::String(versions.short.clone()),
-    );
-    dict.insert(
-        "CFBundleVersion".into(),
-        Value::String(versions.build.clone()),
-    );
-    plist
-        .to_file_xml(info_plist)
-        .with_context(|| format!("could not write {}", info_plist.display()))
+    stamp_plist_strings(
+        info_plist,
+        &[
+            ("CFBundleShortVersionString", &versions.short),
+            ("CFBundleVersion", &versions.build),
+        ],
+    )
 }
 
-/// Read one string value from an `Info.plist`; `None` when the key is absent.
 pub(crate) fn read_plist_string(info_plist: &Path, key: &str) -> Result<Option<String>> {
     Ok(read_plist_value(info_plist, key)?
         .as_ref()
@@ -123,8 +103,6 @@ pub(crate) fn read_plist_string(info_plist: &Path, key: &str) -> Result<Option<S
         .map(str::to_owned))
 }
 
-/// Read one value of any type from an `Info.plist`; `None` when the key is
-/// absent.
 pub(crate) fn read_plist_value(info_plist: &Path, key: &str) -> Result<Option<Value>> {
     let plist = Value::from_file(info_plist)
         .with_context(|| format!("could not read {}", info_plist.display()))?;
@@ -142,7 +120,6 @@ pub(crate) fn stamp_plist_strings(info_plist: &Path, entries: &[(&str, &str)]) -
     stamp_plist_values(info_plist, &entries)
 }
 
-/// Stamp values of any type — strings, booleans — into an `Info.plist`.
 pub(crate) fn stamp_plist_values(info_plist: &Path, entries: &[(&str, Value)]) -> Result<()> {
     let mut plist = Value::from_file(info_plist)
         .with_context(|| format!("could not read {}", info_plist.display()))?;

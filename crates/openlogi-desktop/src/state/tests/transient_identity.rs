@@ -1,25 +1,55 @@
-//! Transient probe identities: folded into a known card, adopted or dropped, never persisted.
-
 use super::*;
+use openlogi_core::device::UnitId;
 
 #[test]
 fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     let resolver = AssetResolver::new();
-    let transient_inventory = direct_inventory([0; 4]);
+    let transient_inventory = direct_inventory(UnitId::UNKNOWN);
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[transient_inventory],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     let transient_key = "direct:046d:b023:unit:00000000";
 
     assert_eq!(state.devices().len(), 1);
-    assert!(state.config.device_identity(transient_key).is_none());
+    assert!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(transient_key))
+            .identity
+            .as_ref()
+            .is_none()
+    );
     let _ = state.commit_dpi(Dpi::new(2400));
-    assert!(state.config.dpi(transient_key).is_none());
+    assert!(
+        state
+            .config
+            .device(&ConfigKey::legacy_model(transient_key))
+            .dpi
+            .is_none()
+    );
+    let record_key = state.current_record().unwrap().record_identity();
+    let settings_key = state.current_record().unwrap().settings_key();
+    assert!(
+        settings_key.is_none(),
+        "transient devices cannot issue a persistence key"
+    );
+    if let Some(key) = settings_key {
+        let _ = state.commit_device_enabled(&key, false);
+        let _ = state.commit_device_thumbwheel_sensitivity(
+            &key,
+            openlogi_core::config::ThumbwheelSensitivity::MAX,
+        );
+        let _ = state.commit_device_custom_name(&record_key, &key, "Unidentified mouse");
+    }
+    assert!(
+        !state.config.devices.contains_key(transient_key),
+        "transient controls must not create persistent configuration"
+    );
 
     let stable_list = build_device_list(
-        &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         &[],
         &resolver,
         &state.config,
@@ -30,28 +60,51 @@ fn transient_identity_is_not_persisted_or_retained_after_resolution() {
     assert_eq!(merged.len(), 1);
     // The device's own unit id is known and online: the transport-free
     // identity key wins over the direct-route runtime key.
-    assert_eq!(merged[0].config_key, "unit:a393cae0");
+    assert_eq!(
+        merged[0].config_key,
+        ConfigKey::legacy_model("unit:a393cae0")
+    );
     assert!(merged[0].is_persistent());
+    let key = merged[0]
+        .settings_key()
+        .expect("resolved identity can persist");
+    let record_key = merged[0].record_identity();
+    state.devices.replace(merged, 0);
+    let _ = state.commit_device_enabled(&key, false);
+    let _ = state.commit_device_thumbwheel_sensitivity(
+        &key,
+        openlogi_core::config::ThumbwheelSensitivity::MAX,
+    );
+    let _ = state.commit_device_custom_name(&record_key, &key, "Resolved mouse");
+    assert!(!state.device_enabled(key.device_key()));
+    assert_eq!(
+        state.device_thumbwheel_sensitivity(key.device_key()),
+        openlogi_core::config::ThumbwheelSensitivity::MAX
+    );
+    assert_eq!(
+        state.config.device(key.device_key()).custom_name.as_deref(),
+        Some("Resolved mouse")
+    );
 }
 
 #[test]
 fn transient_probe_folds_into_its_known_card() {
-    // #482: a half-read probe (all-zero unit id) of the only known device
-    // with that vid/pid must not evict the known card or appear beside it —
-    // the card keeps its identity and takes the live volatile state.
+    // #482: a half-read probe (all-zero unit id) of the only known device with that
+    // vid/pid must not evict the known card or appear beside it.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
-    // The device's own unit id is known and online: the transport-free
-    // identity key wins over the direct-route runtime key.
     let stable_key = "unit:a393cae0";
-    assert_eq!(state.devices()[0].config_key, stable_key);
+    assert_eq!(
+        state.devices()[0].config_key,
+        ConfigKey::legacy_model(stable_key)
+    );
 
     let transient_list = build_device_list(
-        &[direct_inventory([0; 4])],
+        &[direct_inventory(UnitId::UNKNOWN)],
         &[],
         &resolver,
         &state.config,
@@ -60,7 +113,7 @@ fn transient_probe_folds_into_its_known_card() {
     let merged = state.merge_inventory_snapshot(transient_list);
 
     assert_eq!(merged.len(), 1, "no second card for the half-read probe");
-    assert_eq!(merged[0].config_key, stable_key);
+    assert_eq!(merged[0].config_key, ConfigKey::legacy_model(stable_key));
     assert!(merged[0].is_persistent());
     assert!(
         merged[0].is_online(),
@@ -71,19 +124,17 @@ fn transient_probe_folds_into_its_known_card() {
 
 #[test]
 fn transient_record_beside_its_live_device_is_dropped() {
-    // Both a full and a half-read probe of the same wire product in one
-    // snapshot: the transient record is probe noise, not a second device.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let both = build_device_list(
         &[
-            direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-            direct_inventory([0; 4]),
+            direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+            direct_inventory(UnitId::UNKNOWN),
         ],
         &[],
         &resolver,
@@ -94,28 +145,32 @@ fn transient_record_beside_its_live_device_is_dropped() {
     let merged = state.merge_inventory_snapshot(both);
 
     assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].config_key, "unit:a393cae0");
+    assert_eq!(
+        merged[0].config_key,
+        ConfigKey::legacy_model("unit:a393cae0")
+    );
     assert!(merged[0].is_online());
 }
 
 #[test]
 fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
-    // Two same-model devices; one probes complete, the other half-reads.
-    // The live twin must not get the transient discarded as its own noise:
-    // the half-read probe can only be the sibling, which keeps its card
-    // online and routed.
+    // The live twin must not get the transient discarded as its own noise: the
+    // half-read probe can only be the sibling.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[
-            direct_inventory([1, 1, 1, 1]),
-            direct_inventory([2, 2, 2, 2]),
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory([2, 2, 2, 2].into()),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
 
     let snapshot = build_device_list(
-        &[direct_inventory([1, 1, 1, 1]), direct_inventory([0; 4])],
+        &[
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory(UnitId::UNKNOWN),
+        ],
         &[],
         &resolver,
         &state.config,
@@ -124,9 +179,10 @@ fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
     let merged = state.merge_inventory_snapshot(snapshot);
 
     assert_eq!(merged.len(), 2, "no third card for the half-read probe");
-    // The sibling's own unit id is known and online: the transport-free
-    // identity key wins over the direct-route runtime key.
-    let Some(sibling) = merged.iter().find(|r| r.config_key == "unit:02020202") else {
+    let Some(sibling) = merged
+        .iter()
+        .find(|r| r.config_key == ConfigKey::legacy_model("unit:02020202"))
+    else {
         panic!("the sibling card must survive under its physical key");
     };
     assert!(
@@ -138,21 +194,20 @@ fn transient_probe_adopts_the_absent_sibling_of_a_live_twin() {
 
 #[test]
 fn ambiguous_transient_probe_is_not_adopted() {
-    // Two same-model devices are known; a half-read probe could be either,
-    // so neither card may steal it.
+    // A half-read probe could be either device, so neither card may steal it.
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let mut state = AppState::new(Sources {
         inventories: &[
-            direct_inventory([1, 1, 1, 1]),
-            direct_inventory([2, 2, 2, 2]),
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory([2, 2, 2, 2].into()),
         ],
-        ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+        ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     assert_eq!(state.devices().len(), 2);
 
     let transient_list = build_device_list(
-        &[direct_inventory([0; 4])],
+        &[direct_inventory(UnitId::UNKNOWN)],
         &[],
         &resolver,
         &state.config,
@@ -170,21 +225,16 @@ fn ambiguous_transient_probe_is_not_adopted() {
 
 #[test]
 fn a_route_shared_by_two_online_twins_is_never_adopted() {
-    // #482 corollary: `route_key` for a Direct route strips the device's own
-    // identity, so two same-model direct devices online in the same
-    // snapshot report the *same* route key. `Config::adopt_route` is
-    // exclusive per route, so adopting it for either twin would just get it
-    // stolen back by the other on the very next tick — a persist-and-reload
-    // storm. The route cannot be attributed to either by route alone, so
-    // neither claims it, and nothing is persisted or reloaded.
+    // #482 corollary: the route cannot be attributed to either twin by route alone,
+    // so neither claims it.
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
 
     let _ = state.refresh_inventories(
         &[
-            direct_inventory([1, 1, 1, 1]),
-            direct_inventory([2, 2, 2, 2]),
+            direct_inventory([1, 1, 1, 1].into()),
+            direct_inventory([2, 2, 2, 2].into()),
         ],
         &[],
         &resolver,
@@ -208,14 +258,24 @@ fn a_route_shared_by_two_online_twins_is_never_adopted() {
 }
 
 #[test]
-fn historical_transient_lighting_is_not_exposed_without_a_live_record() {
+fn historical_transient_lighting_is_not_exposed_for_a_transient_record() {
     let transient_key = "direct:046d:b023:unit:00000000";
-    let mut config = Config::ephemeral();
-    config.set_lighting(transient_key, Lighting::default());
-    assert!(config.lighting(transient_key).is_some());
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model(transient_key), |device| {
+        device.lighting = Some(Lighting::default());
+    });
+    assert!(
+        config
+            .device(&ConfigKey::legacy_model(transient_key))
+            .lighting
+            .as_ref()
+            .is_some()
+    );
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let state = AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands));
+    let state = AppState::new(Sources {
+        inventories: &[direct_inventory(UnitId::UNKNOWN)],
+        ..Sources::in_memory(config, &AssetResolver::new(), commands)
+    });
 
-    assert!(state.devices().is_empty());
-    assert!(state.lighting_for(transient_key, transient_key).is_none());
+    assert!(state.lighting_for(&state.devices()[0]).is_none());
 }

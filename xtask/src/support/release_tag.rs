@@ -17,22 +17,33 @@ use anyhow::{Context as _, Result, bail, ensure};
 use openlogi_core::update_feed::UpdateChannel;
 use semver::Version;
 
-/// The pre-release identifier of a beta tag, before its number.
 const BETA_PREFIX: &str = "beta.";
 
-/// The variable a release build's [`BuildVersion`] is passed to packaging in,
-/// as `release version` prints it.
 pub(crate) const BUILD_VERSION_ENV: &str = "OPENLOGI_BUILD_VERSION";
 
-/// A parsed release tag: `vX.Y.Z` or `vX.Y.Z-beta.N`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReleaseTag {
     version: Version,
 }
 
 impl ReleaseTag {
-    /// Parse `tag`. Any shape other than `vX.Y.Z` and `vX.Y.Z-beta.N` is an
-    /// error, including build metadata and other pre-release identifiers.
+    pub(crate) fn from_version(version: &Version) -> Result<Self> {
+        Self::parse(&format!("v{version}"))
+    }
+
+    /// Git and GitHub lists may include unrelated tags. Keep only release tags,
+    /// sorted oldest first with duplicates removed.
+    pub(crate) fn list(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<Self> {
+        let mut tags: Vec<_> = names
+            .into_iter()
+            .filter_map(|name| Self::parse(name.as_ref()).ok())
+            .collect();
+        tags.sort_unstable();
+        tags.dedup();
+        tags
+    }
+
+    /// Build metadata and any pre-release identifier but `beta.N` are errors.
     pub(crate) fn parse(tag: &str) -> Result<Self> {
         let Some(version) = tag.strip_prefix('v') else {
             bail!("release tag {tag:?} does not start with `v`");
@@ -51,9 +62,6 @@ impl ReleaseTag {
         Ok(parsed)
     }
 
-    /// The beta tag `v<release>-beta.<number>`: beta `number` of the stable
-    /// release `release` will be. Fails unless `release` is `X.Y.Z` and
-    /// `number` is at least 1, the shapes [`Self::parse`] accepts.
     pub(crate) fn beta(release: &Version, number: u64) -> Result<Self> {
         ensure!(
             release.pre.is_empty() && release.build.is_empty(),
@@ -62,8 +70,7 @@ impl ReleaseTag {
         Self::parse(&format!("v{release}-{BETA_PREFIX}{number}"))
     }
 
-    /// The version of a stable release tag; `None` for a beta tag or any
-    /// other tag.
+    /// `None` also for a tag that is not a release tag.
     pub(crate) fn stable_version(tag: &str) -> Option<Version> {
         Self::parse(tag)
             .ok()
@@ -71,7 +78,6 @@ impl ReleaseTag {
             .map(|parsed| parsed.version)
     }
 
-    /// The channel the release publishes to.
     pub(crate) fn channel(&self) -> UpdateChannel {
         if self.version.pre.is_empty() {
             UpdateChannel::Stable
@@ -80,78 +86,62 @@ impl ReleaseTag {
         }
     }
 
-    /// The release version the tag names, `X.Y.Z` or `X.Y.Z-beta.N`. The
-    /// tagged commit's workspace version is
-    /// [`Self::tagged_workspace_version`], which differs for a beta.
+    /// Differs from [`Self::tagged_workspace_version`] for a beta.
     pub(crate) fn version(&self) -> &Version {
         &self.version
     }
 
-    /// For a beta, the stable release it follows: the newest stable release
-    /// tag in `merged_tags`, the tags reachable from the beta. `None` for a
-    /// stable tag.
-    pub(crate) fn beta_base(&self, merged_tags: &[String]) -> Result<Option<BetaBase>> {
+    /// `merged_tags` are the tags reachable from the beta. `None` for a stable tag.
+    pub(crate) fn beta_base(&self, merged_tags: &[Self]) -> Result<Option<BetaBase>> {
         if self.beta_number().is_none() {
             return Ok(None);
         }
-        let (version, tag) = merged_tags
+        let tag = merged_tags
             .iter()
-            .filter_map(|merged| Some((Self::stable_version(merged)?, merged)))
+            .filter(|merged| merged.channel() == UpdateChannel::Stable)
             .max()
             .with_context(|| {
                 format!("no stable release tag is reachable from {self}; a beta follows one")
             })?;
         ensure!(
-            version < self.version,
+            tag.version < self.version,
             "{self} does not lead past {tag}, the stable release before it"
         );
-        Ok(Some(BetaBase {
-            tag: tag.clone(),
-            version,
-        }))
+        Ok(Some(BetaBase { tag: tag.clone() }))
     }
 
-    /// The release tag this release's notes compare with: the newest release
-    /// tag in `merged_tags`, the tags reachable from this one, that is older
-    /// than this one. A stable release skips betas, so its notes cover every
-    /// change since the stable release before it; a beta compares with the
-    /// release just before it, beta or stable. Tags that are not release tags
-    /// are skipped. `None` when no older release tag is reachable.
-    pub(crate) fn notes_base<'a>(&self, merged_tags: &'a [String]) -> Option<&'a str> {
+    /// `merged_tags` are the tags reachable from this one. A stable release skips
+    /// betas, so its notes cover every change since the stable release before it; a
+    /// beta compares with the release just before it, beta or stable.
+    pub(crate) fn notes_base<'a>(&self, merged_tags: &'a [Self]) -> Option<&'a Self> {
         merged_tags
             .iter()
-            .filter_map(|merged| Some((Self::parse(merged).ok()?, merged.as_str())))
-            .filter(|(merged, _)| merged.version < self.version)
-            .filter(|(merged, _)| {
+            .filter(|merged| merged.version < self.version)
+            .filter(|merged| {
                 self.channel() == UpdateChannel::Beta || merged.channel() == UpdateChannel::Stable
             })
-            .max_by(|(left, _), (right, _)| left.version.cmp(&right.version))
-            .map(|(_, tag)| tag)
+            .max()
     }
 
-    /// The workspace version the tagged commit carries. A stable tag is on
-    /// release-plz's version bump, so it is the tag's own version. A beta tags
-    /// `master` between releases, so it is `base`'s, the stable release the
-    /// beta follows (from [`Self::beta_base`]); the beta's own version is
-    /// stamped for its build only.
+    /// A stable tag is on release-plz's version bump, so this is the tag's own
+    /// version. A beta tags `master` between releases, so it is `base`'s; the
+    /// beta's own version is stamped for its build only.
     pub(crate) fn tagged_workspace_version<'a>(
         &'a self,
         base: Option<&'a BetaBase>,
     ) -> &'a Version {
-        base.map_or(&self.version, |base| &base.version)
+        base.map_or(&self.version, |base| base.tag.version())
     }
 
-    /// The version a build of this tag stamps into the workspace before it
-    /// compiles, with `release stamp-version`; `None` when the tagged commit
-    /// already carries the tag's own version. A beta's tagged commit carries
-    /// the stable release it follows, so its build stamps the beta's version,
-    /// and every `CARGO_PKG_VERSION` in it reports the beta.
+    /// `None` when the tagged commit already carries the tag's own version. A
+    /// beta's carries the stable release it follows, so its build stamps the beta's
+    /// version, and every `CARGO_PKG_VERSION` in it reports the beta.
     pub(crate) fn stamp_version<'a>(&'a self, base: Option<&'a BetaBase>) -> Option<&'a Version> {
         (self.tagged_workspace_version(base) != &self.version).then_some(&self.version)
     }
 
-    /// `N` of a beta tag; `None` for a stable tag. `N` is at least 1: Sparkle
-    /// pads a missing field with 0, so `B.0` would equal `B`.
+    /// `N` is at least 1: Sparkle pads a missing field with 0, so `B.0` would equal
+    /// `B`.
     fn beta_number(&self) -> Option<u64> {
         let number = self.version.pre.as_str().strip_prefix(BETA_PREFIX)?;
         if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -161,12 +151,9 @@ impl ReleaseTag {
     }
 }
 
-/// The stable release a beta follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BetaBase {
-    /// Its tag, for example `v0.8.16`.
-    pub(crate) tag: String,
-    version: Version,
+    pub(crate) tag: ReleaseTag,
 }
 
 impl fmt::Display for ReleaseTag {
@@ -201,9 +188,8 @@ pub(crate) struct BuildVersion {
 const MSI_FIELD_LIMITS: [u64; 4] = [255, 255, 65_535, 65_535];
 
 impl BuildVersion {
-    /// The build version of `tag`. A beta also needs `beta`: the stable
-    /// release it follows, from [`ReleaseTag::beta_base`], and the number of
-    /// commits from that release to the beta, which `N` must equal.
+    /// A beta also needs the stable release it follows and the number of commits
+    /// from that release to the beta, which `N` must equal.
     pub(crate) fn of(tag: &ReleaseTag, beta: Option<(&BetaBase, u64)>) -> Result<Self> {
         let build = match (tag.beta_number(), beta) {
             (None, None) => Self {
@@ -217,7 +203,7 @@ impl BuildVersion {
                     base.tag
                 );
                 Self {
-                    base: numeric_fields(&base.version),
+                    base: numeric_fields(base.tag.version()),
                     beta: Some(number),
                 }
             }
@@ -235,9 +221,6 @@ impl BuildVersion {
         Ok(build)
     }
 
-    /// Check that a release tagged `tag` can carry this build version: a
-    /// stable release's is its own version, and a beta's ends in the beta's
-    /// `N`, after a stable release older than the beta.
     pub(crate) fn ensure_fits(&self, tag: &ReleaseTag) -> Result<()> {
         let tagged = numeric_fields(tag.version());
         match tag.beta_number() {
@@ -303,9 +286,6 @@ impl fmt::Display for BuildVersion {
 impl FromStr for BuildVersion {
     type Err = anyhow::Error;
 
-    /// Parse a build version as [`fmt::Display`] writes it: three or four
-    /// numeric fields without leading zeros, within the MSI limits, and a
-    /// fourth field of at least 1.
     fn from_str(text: &str) -> Result<Self> {
         let fields = text
             .split('.')

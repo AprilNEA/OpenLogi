@@ -1,0 +1,37 @@
+id: gui-profile-presentation-owner
+language: rust
+severity: error
+message: Use ProfileScope::bar, ProfileTab, and profiles::app_profile_summary; only ProfileCoverage::choices may project the installed-app catalog on demand.
+files:
+  - crates/openlogi-desktop/src/features/**/*.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: $BUTTON.role(Role::Tab)
+    - all:
+        - kind: string_literal
+          regex: '^"profiles\.app_profile_(no_overrides|single_override|override_count)"$'
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^app_profile_summary$'
+    - all:
+        - pattern: $CATALOG.available_profiles($$$)
+        - not:
+            inside:
+              kind: function_item
+              stopBy: end
+              has:
+                field: name
+                regex: '^choices$'
+    - all:
+        - pattern: ProfileScopeShell::new($$$)
+        - not:
+            inside:
+              pattern: impl ProfileScope { $$$ }
+              stopBy: end

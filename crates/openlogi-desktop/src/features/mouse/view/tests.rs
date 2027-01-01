@@ -23,7 +23,7 @@ fn install_app_state(cx: &mut TestAppContext) {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let state =
-            cx.new(|_| AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands)));
+            cx.new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
         AppState::set_global(state, cx);
     });
 }
@@ -38,7 +38,6 @@ fn thumbwheel_presets_open(view: &MouseModelView) -> bool {
         .is_some_and(Selection::thumbwheel_presets_open)
 }
 
-/// The open picker's drafts; panics while the picker is closed.
 fn picker_drafts(view: &MouseModelView) -> PickerDrafts {
     *view.mode.drafts().expect("the picker is open")
 }
@@ -49,9 +48,8 @@ fn click_picker_control(cx: &mut VisualTestContext, selector: &'static str) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Press `key` with Cmd+Shift held, in the order GPUI's platforms report a
-/// shifted digit or symbol: a modifier change that holds Shift, then the
-/// shifted character without Shift (#2121).
+/// In the order GPUI's platforms report a shifted digit or symbol: a modifier
+/// change that holds Shift, then the shifted character without Shift (#2121).
 fn press_shifted_symbol(cx: &mut VisualTestContext, key: &str) {
     let cmd = Modifiers {
         platform: true,
@@ -102,7 +100,6 @@ fn long_bindings_stay_inside_their_label_card(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1200.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    // Selectors are `label-card-{MouseControlId:?}` / `label-value-row-{MouseControlId:?}`.
     for (card_selector, row_selector) in [
         (
             "label-card-Button(Forward)",
@@ -131,9 +128,8 @@ fn long_bindings_stay_inside_their_label_card(cx: &mut TestAppContext) {
 }
 
 /// At the smallest window with cards the synthetic model shrinks by its width
-/// until its five cards no longer fit beside it. The canvas grows to hold the
-/// ones that reach past the model, rather than leaving them over its edge
-/// where the clipped tab can cut them off.
+/// until its five cards no longer fit beside it, and over the canvas edge the
+/// clipped tab can cut them off.
 #[gpui::test]
 fn cards_that_reach_past_a_shrunk_model_stay_on_the_canvas(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -279,8 +275,7 @@ fn action_picker_renders_after_opening_through_the_inspector(cx: &mut TestAppCon
     cx.run_until_parked();
 }
 
-/// #2117: Record fills the custom shortcut field from the next key press, and
-/// Add commits the field as before.
+/// #2117: Record fills the custom shortcut field from the next key press.
 #[gpui::test]
 fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -339,8 +334,7 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
             .is_some()
     );
 
-    // #2121: Cmd+Shift+] arrives as Cmd+`}`. Record refuses it and leaves
-    // the field as it was.
+    // #2121: Cmd+Shift+] arrives as Cmd+`}`.
     click_picker_control(cx, "inspector-action-custom-shortcut-record");
     press_shifted_symbol(cx, "}");
     view.read_with(cx, |view, _| {
@@ -378,10 +372,9 @@ fn record_fills_the_custom_shortcut_from_the_next_key_press(cx: &mut TestAppCont
 
 actions!(mouse_view_test, [CloseProbe]);
 
-/// Two mice, with the mouse view recording Forward's custom shortcut, and
-/// the count of Cmd+W presses that reach `CloseProbe`, bound app-wide as the
-/// app binds closing the window: the chord a recording that outlived its
-/// picker would swallow. Callers hold `LOCALE_LOCK` in English.
+/// The count is of Cmd+W presses that reach `CloseProbe`, bound app-wide as the
+/// app binds closing the window: the chord a recording that outlived its picker
+/// would swallow. Callers hold `LOCALE_LOCK` in English.
 fn recording_forward(
     cx: &mut TestAppContext,
 ) -> (
@@ -397,16 +390,16 @@ fn recording_forward(
         cx.on_action(move |_: &CloseProbe, _| counter.set(counter.get() + 1));
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut other = crate::state::tests::direct_inventory([0x11, 0x22, 0x33, 0x44]);
+        let mut other = crate::state::tests::direct_inventory([0x11, 0x22, 0x33, 0x44].into());
         other.receiver.product_id = 0xb037;
         let mice = [
-            crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
+            crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
             other,
         ];
         let state = cx.new(|_| {
             AppState::new(Sources {
                 inventories: &mice,
-                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                ..Sources::in_memory(Config::default(), &resolver, commands)
             })
         });
         AppState::set_global(state, cx);
@@ -429,8 +422,7 @@ fn recording_forward(
     (view, closed, cx)
 }
 
-/// Switching devices ends the editor's mode, a recording included. The
-/// other mouse has a Forward button too, so a recording that survived would
+/// The other mouse has a Forward button too, so a recording that survived would
 /// keep its Record area, and the focus in it, and swallow the next Cmd+W.
 #[gpui::test]
 fn a_device_switch_ends_a_recording(cx: &mut TestAppContext) {
@@ -461,8 +453,6 @@ fn a_device_switch_ends_a_recording(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// Closing the picker, as picking an action or resetting the button does,
-/// ends its recording rather than leaving it to intercept key presses.
 #[gpui::test]
 fn closing_the_picker_ends_its_recording(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -490,8 +480,7 @@ fn closing_the_picker_ends_its_recording(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// #2122: a mouse button can be bound to a shell command from the picker, the
-/// way the Actions Ring and keyboard editors already allow.
+/// #2122: the Actions Ring and keyboard editors already allow this.
 #[gpui::test]
 fn the_action_picker_binds_a_button_to_a_shell_command(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -572,7 +561,9 @@ fn a_selected_gesture_can_render_in_the_binding_inspector(cx: &mut TestAppContex
                 gesture_maps: &gesture_maps,
                 dpi_gestures: false,
                 virtual_thumbwheel: false,
+                drag_hold_capable: false,
                 wheel_hold: &BTreeSet::new(),
+                drag_hold: &BTreeMap::new(),
                 editing_app: None,
                 overridden: None,
                 press_force: None,
@@ -881,14 +872,24 @@ fn fallback_model_only_adds_thumbwheel_when_capability_is_measured() {
     );
 }
 
-/// Installs the known mouse, with or without raw wheel on Back/Forward, and
-/// opens the mouse view on it with `button` selected. Callers hold
-/// `LOCALE_LOCK` in English: a locale change from another test between a
-/// click's mouse-down redraw and its mouse-up reflows the inspector, and the
-/// release then misses the switch.
+/// Callers hold `LOCALE_LOCK` in English: a locale change from another test
+/// between a click's mouse-down redraw and its mouse-up reflows the inspector,
+/// and the release then misses the row.
 fn wheel_hold_view(
     cx: &mut TestAppContext,
     raw_wheel: bool,
+    config: Config,
+    button: ButtonId,
+) -> (Entity<MouseModelView>, &mut VisualTestContext) {
+    held_mode_view(cx, raw_wheel, false, config, button)
+}
+
+/// [`wheel_hold_view`], also choosing whether the mouse reports raw XY on
+/// Back/Forward, which hold and drag needs.
+fn held_mode_view(
+    cx: &mut TestAppContext,
+    raw_wheel: bool,
+    raw_xy: bool,
     config: Config,
     button: ButtonId,
 ) -> (Entity<MouseModelView>, &mut VisualTestContext) {
@@ -896,12 +897,13 @@ fn wheel_hold_view(
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
-        inventory.paired[0]
+        let mut inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
+        let capabilities = inventory.paired[0]
             .capabilities
             .as_mut()
-            .expect("the fixture mouse has capabilities")
-            .virtual_thumbwheel = raw_wheel;
+            .expect("the fixture mouse has capabilities");
+        capabilities.virtual_thumbwheel = raw_wheel;
+        capabilities.drag_hold = raw_xy;
         let state = cx.new(|_| {
             AppState::new(Sources {
                 inventories: &[inventory],
@@ -926,21 +928,34 @@ fn holds_the_wheel(cx: &mut VisualTestContext, button: ButtonId) -> bool {
     })
 }
 
+fn drag_hold_of(
+    cx: &mut VisualTestContext,
+    button: ButtonId,
+) -> Option<openlogi_core::binding::HeldDrag> {
+    cx.update(|_, cx| {
+        AppState::try_read(cx)
+            .expect("state is installed")
+            .drag_hold_buttons()
+            .get(&button)
+            .copied()
+    })
+}
+
 #[gpui::test]
-fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut TestAppContext) {
+fn the_mode_list_turns_holding_back_into_sideways_scrolling(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = wheel_hold_view(cx, true, Config::ephemeral(), ButtonId::Back);
+    let (view, cx) = wheel_hold_view(cx, true, Config::default(), ButtonId::Back);
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
-        "Back offers the switch on a mouse that reports raw wheel"
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_some(),
+        "Back offers sideways scrolling on a mouse that reports raw wheel"
     );
     assert!(!holds_the_wheel(cx, ButtonId::Back));
 
-    click_picker_control(cx, "inspector-wheel-hold-row-control");
+    click_picker_control(cx, "inspector-mode-scroll-sideways");
     assert!(holds_the_wheel(cx, ButtonId::Back));
 
-    click_picker_control(cx, "inspector-wheel-hold-row-control");
+    click_picker_control(cx, "inspector-mode-single");
     assert!(!holds_the_wheel(cx, ButtonId::Back));
 
     view.update(cx, |view, _| {
@@ -948,7 +963,11 @@ fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut Tes
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
+        cx.debug_bounds("inspector-mode-list").is_some(),
+        "Middle click still has a single action and gestures to choose from"
+    );
+    assert!(
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
         "only Back and Forward can hold the wheel"
     );
     drop(view);
@@ -960,10 +979,10 @@ fn the_wheel_hold_switch_turns_holding_back_into_sideways_scrolling(cx: &mut Tes
 fn a_mouse_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = wheel_hold_view(cx, false, Config::ephemeral(), ButtonId::Forward);
+    let (view, cx) = wheel_hold_view(cx, false, Config::default(), ButtonId::Forward);
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
-        "no switch where holding cannot scroll"
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
+        "no sideways mode where holding cannot scroll"
     );
     drop(view);
     cx.update(|window, _| window.remove_window());
@@ -974,24 +993,25 @@ fn a_mouse_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
 fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
-    config.set_wheel_hold(
-        crate::state::tests::KNOWN_MOUSE_KEY,
-        ButtonId::Forward,
-        true,
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
+        |device| {
+            device.set_wheel_hold(ButtonId::Forward, true);
+        },
     );
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
-        "a setting from another mouse stays visible so it can be turned off"
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_some(),
+        "a setting from another mouse stays listed so it can be left"
     );
 
-    click_picker_control(cx, "inspector-wheel-hold-row-control");
+    click_picker_control(cx, "inspector-mode-single");
 
     assert!(!holds_the_wheel(cx, ButtonId::Forward));
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
-        "once off, it cannot be turned back on here"
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
+        "once left, it cannot be picked again here"
     );
     drop(view);
     cx.update(|window, _| window.remove_window());
@@ -1002,8 +1022,13 @@ fn a_carried_over_wheel_hold_can_still_be_turned_off(cx: &mut TestAppContext) {
 fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
-    config.set_wheel_hold(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
+        |device| {
+            device.set_wheel_hold(ButtonId::Back, true);
+        },
+    );
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     assert!(cx.debug_bounds("inspector-wheel-hold-app-note").is_none());
 
@@ -1015,8 +1040,8 @@ fn an_app_profile_explains_that_an_action_replaces_wheel_hold(cx: &mut TestAppCo
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
-        "the switch is device-wide, so an app profile does not show it"
+        cx.debug_bounds("inspector-mode-list").is_none(),
+        "modes are device-wide, so an app profile does not list them"
     );
     assert!(
         cx.debug_bounds("inspector-wheel-hold-app-note").is_some(),
@@ -1061,8 +1086,13 @@ fn in_gesture_mode(cx: &mut VisualTestContext, button: ButtonId) -> bool {
 fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
-    config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
+        |device| {
+            device.set_gesture_mode(ButtonId::Back, true);
+        },
+    );
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     view.update(cx, |view, _| {
         view.select_gesture_direction(GestureDirection::Up);
@@ -1070,11 +1100,11 @@ fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAp
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(in_gesture_mode(cx, ButtonId::Back));
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
-        "the gesture inspector offers the switch too"
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_some(),
+        "the gesture inspector lists the modes too"
     );
 
-    click_picker_control(cx, "inspector-wheel-hold-row-control");
+    click_picker_control(cx, "inspector-mode-scroll-sideways");
 
     assert!(holds_the_wheel(cx, ButtonId::Back));
     assert!(
@@ -1088,8 +1118,8 @@ fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAp
         );
     });
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_some(),
-        "the single-action inspector shows the switch, now on"
+        cx.debug_bounds("inspector-mode-gestures").is_some(),
+        "the list stays, so gestures can be picked again"
     );
     drop(view);
     cx.update(|window, _| window.remove_window());
@@ -1100,31 +1130,128 @@ fn a_gesture_button_offers_wheel_hold_and_leaves_gestures_for_it(cx: &mut TestAp
 fn a_gesture_button_without_raw_wheel_offers_no_wheel_hold(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
-    config.set_gesture_mode(
-        crate::state::tests::KNOWN_MOUSE_KEY,
-        ButtonId::Forward,
-        true,
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
+        |device| {
+            device.set_gesture_mode(ButtonId::Forward, true);
+        },
     );
     let (view, cx) = wheel_hold_view(cx, false, config, ButtonId::Forward);
     assert!(in_gesture_mode(cx, ButtonId::Forward));
     assert!(
-        cx.debug_bounds("inspector-wheel-hold-row").is_none(),
-        "no switch where holding cannot scroll"
+        cx.debug_bounds("inspector-mode-scroll-sideways").is_none(),
+        "no sideways mode where holding cannot scroll"
     );
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn a_carried_over_swipe_can_be_left_but_not_changed(cx: &mut TestAppContext) {
+    use openlogi_core::binding::HeldDrag;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
+        |device| {
+            device.set_drag_hold(ButtonId::Back, Some(HeldDrag::ThreeFingerSwipe));
+        },
+    );
+    let (view, cx) = held_mode_view(cx, false, false, config, ButtonId::Back);
+    assert!(
+        cx.debug_bounds("inspector-mode-hold-and-drag").is_some(),
+        "the mode stays listed while the button is in it"
+    );
+    for swipe in ["inspector-drag-hold-two", "inspector-drag-hold-three"] {
+        assert!(
+            cx.debug_bounds(swipe).is_none(),
+            "{swipe} would do nothing on a mouse without raw XY"
+        );
+    }
+
+    click_picker_control(cx, "inspector-mode-single");
+    assert_eq!(drag_hold_of(cx, ButtonId::Back), None);
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
+/// Hold and drag and sideways scrolling are two shapes of one binding. The
+/// list moves between them in one pick and keeps the click action, where
+/// the old sideways switch quietly ended hold and drag.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_mode_list_moves_between_hold_and_drag_and_sideways_scrolling(cx: &mut TestAppContext) {
+    use openlogi_core::binding::HeldDrag;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("en");
+    let (view, cx) = held_mode_view(cx, true, true, Config::default(), ButtonId::Back);
+    cx.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_binding(ButtonId::Back, Action::Copy)
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    click_picker_control(cx, "inspector-mode-hold-and-drag");
+    assert_eq!(
+        drag_hold_of(cx, ButtonId::Back),
+        Some(HeldDrag::ThreeFingerSwipe),
+        "Back starts on Spaces, as Mac Mouse Fix sets it up"
+    );
+    click_picker_control(cx, "inspector-drag-hold-two");
+    assert_eq!(
+        drag_hold_of(cx, ButtonId::Back),
+        Some(HeldDrag::TwoFingerSwipe)
+    );
+    click_picker_control(cx, "inspector-mode-hold-and-drag");
+    assert_eq!(
+        drag_hold_of(cx, ButtonId::Back),
+        Some(HeldDrag::TwoFingerSwipe),
+        "picking the current mode keeps the chosen swipe"
+    );
+
+    click_picker_control(cx, "inspector-mode-scroll-sideways");
+    assert!(holds_the_wheel(cx, ButtonId::Back));
+    assert_eq!(drag_hold_of(cx, ButtonId::Back), None);
+    assert!(
+        cx.debug_bounds("inspector-drag-hold-two").is_none(),
+        "the swipe choice belongs to hold and drag only"
+    );
+
+    click_picker_control(cx, "inspector-mode-single");
+    assert!(!holds_the_wheel(cx, ButtonId::Back));
+    cx.update(|_, cx| {
+        let state = AppState::try_read(cx).expect("state is installed");
+        assert_eq!(
+            state.button_bindings().get(&ButtonId::Back),
+            Some(&Action::Copy),
+            "every move keeps the click action"
+        );
+    });
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 /// An app profile replaces a gesture button's gestures with a button binding,
-/// which gets a release, so its picker offers the held actions too.
+/// which gets a release.
 #[gpui::test]
 fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let mut config = Config::ephemeral();
-    config.set_gesture_mode(crate::state::tests::KNOWN_MOUSE_KEY, ButtonId::Back, true);
+    let mut config = Config::default();
+    config.edit_device(
+        &ConfigKey::legacy_model(crate::state::tests::KNOWN_MOUSE_KEY),
+        |device| {
+            device.set_gesture_mode(ButtonId::Back, true);
+        },
+    );
     let (view, cx) = wheel_hold_view(cx, true, config, ButtonId::Back);
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
@@ -1146,9 +1273,7 @@ fn an_inherited_gesture_button_offers_the_held_actions(cx: &mut TestAppContext) 
     cx.run_until_parked();
 }
 
-/// Card metrics for values whose widest measures `widest` on one line and
-/// splits evenly onto more, with the card chrome and line height the default
-/// rem size gives.
+/// The card chrome and line height are what the default rem size gives.
 fn values(widest: f32) -> ValueMetrics {
     ValueMetrics {
         fit_w: [widest, widest / 2., widest / 3.],
@@ -1157,7 +1282,6 @@ fn values(widest: f32) -> ValueMetrics {
     }
 }
 
-/// Every card sits inside the canvas, apart from its neighbours.
 fn assert_cards_on_the_canvas(layout: &ModelLayout) {
     let card_h = layout.card.h;
     for side in [Side::Left, Side::Right] {
@@ -1182,11 +1306,9 @@ fn assert_cards_on_the_canvas(layout: &ModelLayout) {
     }
 }
 
-/// The smallest window with cards shrinks a G502's fallback model by its
-/// width to about 315 px, short of what its nine cards on one side need.
-/// They reach past the model into the tab's height, closing their gaps,
-/// instead of running off the canvas. Two-line cards would not fit at all,
-/// so a value too long for its card keeps one line.
+/// The smallest window with cards shrinks a G502's fallback model by its width
+/// to about 315 px, short of what its nine cards on one side need. Two-line
+/// cards would not fit at all.
 #[test]
 fn a_crowded_side_keeps_every_card_on_the_canvas() {
     let room = size(416., 526.);
@@ -1201,8 +1323,8 @@ fn a_crowded_side_keeps_every_card_on_the_canvas() {
     }
 }
 
-/// The fallback silhouette shrinks on a small window, but its cards keep
-/// their height, so they must be placed at the scaled size, not scaled after.
+/// The cards keep their height, so they must be placed at the scaled size, not
+/// scaled after.
 #[test]
 fn a_shrunk_fallback_model_keeps_its_cards_apart() {
     let target_h = MOUSE_MODEL_SIZE.1 * 0.776;
@@ -1260,9 +1382,7 @@ fn english_values_fit_on_one_line_beside_a_model_that_fits_the_room() {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// A value no card is wide enough for — "DPI-Voreinstellungen
-/// durchschalten" in German — wraps onto a second line in the widest card
-/// the room allows, and the taller cards still fit beside the model.
+/// The value stands for "DPI-Voreinstellungen durchschalten" in German.
 #[test]
 fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
     let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values(267.));
@@ -1288,11 +1408,9 @@ fn a_value_too_long_for_the_widest_card_wraps_to_two_lines() {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// The MX Master's six values in Russian with its thumb wheel on the
-/// desktop preset: "Предыдущий / следующий рабочий стол", the longest value
-/// its controls show in any shipped catalog, wraps past two lines even in the
-/// widest card the default window allows. Its card takes a third line instead
-/// of cutting the value off, and the taller cards still fit beside the model.
+/// The MX Master's thumb wheel is on the desktop preset: "Предыдущий /
+/// следующий рабочий стол" is the longest value its controls show in any
+/// shipped catalog.
 #[gpui::test]
 fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -1310,7 +1428,6 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     let (layout, lines_needed) = cx.update(|window, _| {
         let values = ValueMetrics::measure(shown, window);
         let layout = model_layout(None, None, DEFAULT_ROOM, 1256., true, values);
-        // How the value text wraps the longest value at the card's width.
         let wrapped = window
             .text_system()
             .shape_text(
@@ -1340,8 +1457,7 @@ fn the_longest_translated_value_wraps_to_three_lines(cx: &mut TestAppContext) {
     assert_cards_on_the_canvas(&layout);
 }
 
-/// The mouse view below tall chrome, as the app's header, profile bar and
-/// status line together are.
+/// As tall as the app's header, profile bar and status line together are.
 struct UnderChrome {
     model: Entity<MouseModelView>,
 }
@@ -1410,8 +1526,6 @@ fn the_model_and_full_values_fit_the_canvas_area_below_the_chrome(cx: &mut TestA
     cx.run_until_parked();
 }
 
-/// The mouse view with the fixture mouse and `config`, the thumb wheel
-/// selected and its picker closed, at `window` size.
 fn thumbwheel_view(
     cx: &mut TestAppContext,
     config: Config,
@@ -1421,7 +1535,7 @@ fn thumbwheel_view(
     cx.update(|cx| {
         let resolver = AssetResolver::new();
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+        let inventory = crate::state::tests::direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
         let state = cx.new(|_| {
             AppState::new(Sources {
                 inventories: &[inventory],
@@ -1449,8 +1563,6 @@ fn thumbwheel_binding(cx: &mut VisualTestContext, button: ButtonId) -> Option<Ac
     })
 }
 
-/// Pick Copy for `direction` through the Custom section, the way the user
-/// does: open the picker from the card, choose the direction, click the row.
 fn pick_copy_for(cx: &mut VisualTestContext, direction: &'static str) {
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     click_picker_control(cx, direction);
@@ -1462,7 +1574,7 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
     // Tall enough for the presets, the Custom section and the Copy row.
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(1200.), px(4000.)));
+    let (view, cx) = thumbwheel_view(cx, Config::default(), size(px(1200.), px(4000.)));
     let up = thumbwheel_binding(cx, ButtonId::ThumbwheelScrollUp);
 
     pick_copy_for(cx, "inspector-thumbwheel-direction-down");
@@ -1477,7 +1589,6 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
         "the other direction keeps its action"
     );
 
-    // An app profile takes the pick as its own override of that direction.
     cx.update(|_, cx| {
         AppState::apply(cx, |state| {
             state.set_editing_app(Some("com.apple.Safari".into()))
@@ -1505,13 +1616,12 @@ fn thumbwheel_custom_picker_commits_selected_direction(cx: &mut TestAppContext) 
     cx.run_until_parked();
 }
 
-/// A wheel turn fires its action once, so the wheel's picker leaves out the
-/// actions that last as long as a press, and the shortcut editor's Hold mode.
+/// A wheel turn fires its action once.
 #[gpui::test]
 fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(1200.), px(1000.)));
+    let (view, cx) = thumbwheel_view(cx, Config::default(), size(px(1200.), px(1000.)));
 
     click_picker_control(cx, "inspector-current-thumbwheel-preset");
     assert!(
@@ -1527,7 +1637,6 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
             .is_none()
     );
 
-    // A button's picker still offers both.
     view.update(cx, |view, _| {
         view.close_action_picker();
         view.select(MouseControlId::Button(ButtonId::Forward));
@@ -1542,13 +1651,12 @@ fn thumbwheel_picker_excludes_held_actions(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// At the main window's minimum size and the 125% interface scale, the
-/// inspector scrolls far enough to show the wheel picker's last action.
+/// The main window's minimum size at the 125% interface scale.
 #[gpui::test]
 fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("en");
-    let (view, cx) = thumbwheel_view(cx, Config::ephemeral(), size(px(720.), px(680.)));
+    let (view, cx) = thumbwheel_view(cx, Config::default(), size(px(720.), px(680.)));
     cx.update(|window, cx| {
         crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
         window.draw(cx).clear(cx);
@@ -1592,4 +1700,65 @@ fn thumbwheel_picker_reaches_its_last_action_in_a_scaled_minimum_window(cx: &mut
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
+}
+
+#[test]
+fn a_drag_hold_callout_names_its_swipe_like_a_gesture_callout() {
+    use openlogi_core::binding::HeldDrag;
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let bindings = BTreeMap::from([(ButtonId::Back, Action::Paste)]);
+    let drags = BTreeMap::from([(ButtonId::Back, HeldDrag::ThreeFingerSwipe)]);
+    let back = MouseControlId::Button(ButtonId::Back);
+
+    let label = super::labels::binding_label_for_control(back, &bindings, &[], &drags);
+    assert_eq!(label.text, tr!("actions.drag_swipe_spaces"));
+
+    // Without a drag hold the callout shows the click action.
+    let plain = super::labels::binding_label_for_control(back, &bindings, &[], &BTreeMap::new());
+    assert_eq!(
+        plain.text,
+        crate::ui::action::localized_action_label(&Action::Paste)
+    );
+}
+
+#[test]
+fn drag_hold_callout_app_override() {
+    use openlogi_core::binding::{GestureDirection, HeldDrag};
+
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let no_gestures: BTreeMap<ButtonId, BTreeMap<GestureDirection, Action>> = BTreeMap::new();
+    let drags = BTreeMap::from([
+        (ButtonId::Back, HeldDrag::ThreeFingerSwipe),
+        (ButtonId::Forward, HeldDrag::TwoFingerSwipe),
+    ]);
+    // The app maps Back to Copy and leaves Forward to the global profile.
+    let overrides = BTreeMap::from([(ButtonId::Back, Action::Copy)]);
+    let label = |button, editing_app| {
+        let (gestures, shown) =
+            super::labels::callout_held_modes(&no_gestures, &drags, editing_app, Some(&overrides));
+        super::labels::binding_label_for_control(
+            MouseControlId::Button(button),
+            &overrides,
+            &gestures,
+            &shown,
+        )
+        .text
+    };
+
+    assert_eq!(
+        label(ButtonId::Back, true),
+        crate::ui::action::localized_action_label(&Action::Copy),
+        "an overridden button shows the app's action"
+    );
+    assert_eq!(
+        label(ButtonId::Forward, true),
+        tr!("actions.drag_swipe_pages"),
+        "an inherited button still shows its swipe"
+    );
+    assert_eq!(
+        label(ButtonId::Back, false),
+        tr!("actions.drag_swipe_spaces"),
+        "the global profile shows the swipe"
+    );
 }

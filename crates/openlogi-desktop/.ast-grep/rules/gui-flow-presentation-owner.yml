@@ -1,0 +1,18 @@
+id: gui-flow-presentation-owner
+language: rust
+severity: error
+message: Use windows::flow's EDGES and caption; the Flow window owns edge order and caption styling.
+files:
+  - crates/openlogi-desktop/src/windows/flow/*.rs
+rule:
+  any:
+    - all:
+        - kind: const_item
+        - has:
+            field: name
+            regex: '^EDGES$'
+    - all:
+        - kind: function_item
+        - has:
+            field: name
+            regex: '^caption$'

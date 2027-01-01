@@ -1,11 +1,11 @@
 use super::home::{ConnectionGlyph, connection_glyph, ordered_device_indices};
 use super::{DetailTab, DeviceKind, DeviceRecord};
 use crate::services::assets::ResolvedAsset;
-use crate::state::{Link, Presence};
+use crate::state::{ConfigKey, Link, Presence};
 use crate::ui::battery::battery_charging_no_reading;
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, LightValueRange, LightValueUnit,
+    LightCapabilities, LightValueRange, LightValueUnit, UnitId,
 };
 use openlogi_core::hid::{DeviceRoute, ReceiverBrand};
 
@@ -28,7 +28,7 @@ fn config_error_folder_button_opens_from_the_active_window(cx: &mut gpui::TestAp
             AppState::new(Sources {
                 persistence: ConfigPersistence::ReadOnly("invalid config".into()),
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -77,7 +77,7 @@ fn main_window_renders_profile_confirmation_dialogs(cx: &mut gpui::TestAppContex
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ))
@@ -112,8 +112,7 @@ fn main_window_renders_profile_confirmation_dialogs(cx: &mut gpui::TestAppContex
     assert!(cx.debug_bounds("profile-confirmation").is_none());
 }
 
-/// The device rename dialog must paint its own Save and Cancel buttons: a
-/// plain gpui-component dialog draws only the footer it is given.
+/// A plain gpui-component dialog draws only the footer it is given.
 #[gpui::test]
 fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, Modifiers};
@@ -134,11 +133,16 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
-            AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
-                &resolver,
-                commands,
-            ))
+            AppState::new(Sources {
+                inventories: &[crate::state::tests::direct_inventory(
+                    [0xa3, 0x93, 0xca, 0xe0].into(),
+                )],
+                ..Sources::in_memory(
+                    openlogi_core::config::Config::default(),
+                    &resolver,
+                    commands,
+                )
+            })
         });
         AppState::set_global(state, cx);
     });
@@ -147,10 +151,15 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
         Root::new(view, window, cx)
     });
     cx.update(|window, cx| {
+        let state = AppState::try_read(cx).unwrap();
+        let record = state.current_record().unwrap();
+        let key = record.settings_key().unwrap();
+        let record_key = record.record_identity();
         open_rename_dialog(
             window,
             cx,
-            "direct:046d:b35b:unit:a393cae0".to_owned(),
+            record_key,
+            key,
             String::new(),
             "MX Keys".to_owned(),
         );
@@ -173,9 +182,7 @@ fn the_device_rename_dialog_offers_save_and_cancel(cx: &mut gpui::TestAppContext
     );
 }
 
-/// Open the main window on the detail screen of `inventory`'s first device,
-/// past the connecting frame and the accessibility gate, and return its root
-/// view. Callers hold `LOCALE_LOCK`.
+/// Callers hold `LOCALE_LOCK`.
 fn open_device_detail(
     cx: &mut gpui::TestAppContext,
     inventory: openlogi_core::device::DeviceInventory,
@@ -230,7 +237,6 @@ fn open_device_detail(
     (app_view, cx)
 }
 
-/// Show the Device tab of the known mouse in a window of `size`.
 fn open_device_tab(
     cx: &mut gpui::TestAppContext,
     size: gpui::Size<gpui::Pixels>,
@@ -239,8 +245,8 @@ fn open_device_tab(
 
     let (app_view, cx) = open_device_detail(
         cx,
-        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        openlogi_core::config::Config::default(),
     );
     cx.simulate_resize(size);
     cx.update(|window, cx| {
@@ -253,8 +259,7 @@ fn open_device_tab(
     cx
 }
 
-/// The photo fills the card's height beside the facts, and moves above them in
-/// the minimum window, where the two do not fit side by side.
+/// In the minimum window the photo and the facts do not fit side by side.
 #[gpui::test]
 fn the_device_photo_sits_beside_the_facts_where_both_fit(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
@@ -312,9 +317,6 @@ fn the_device_page_renames_its_device(cx: &mut gpui::TestAppContext) {
     assert_eq!(name.as_deref(), Some("Desk"));
 }
 
-/// The Pointer tab's Scrolling card carries the smooth-wheel switch, shows the
-/// saved setting (a smooth wheel turned on earlier switches off) and knows this
-/// link has `0x2121` (so it switches back on).
 #[gpui::test]
 fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, px, size};
@@ -324,14 +326,16 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
 
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
         .expect("the fixture mouse has capabilities")
         .hires_wheel = true;
-    let mut config = openlogi_core::config::Config::ephemeral();
-    config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+    let mut config = openlogi_core::config::Config::default();
+    config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+        device.smooth_wheel = true;
+    });
     let (app_view, cx) = open_device_detail(cx, inventory, config);
     cx.simulate_resize(size(px(1280.), px(900.)));
     cx.update(|window, cx| {
@@ -364,10 +368,9 @@ fn the_pointer_tab_offers_the_smooth_wheel(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// Each detail tab opens at its top. One call site builds every tab's
-/// scrolling body, so with a shared scroll position the Actions Ring opened
-/// as far down as the Pointer tab had been scrolled, its title hidden under
-/// the profile bar.
+/// One call site builds every tab's scrolling body, so with a shared scroll
+/// position the Actions Ring opened as far down as the Pointer tab had been
+/// scrolled, its title hidden under the profile bar.
 #[gpui::test]
 fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppContext) {
     use gpui::{Bounds, Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
@@ -378,8 +381,8 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     let _locale = LOCALE_LOCK.lock().unwrap();
     let (_view, cx) = open_device_detail(
         cx,
-        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        openlogi_core::config::Config::default(),
     );
     // Short enough that both tabs scroll: a tab that fits clamps any offset
     // to zero and would hide a shared one.
@@ -415,9 +418,7 @@ fn a_tab_opens_at_its_top_after_another_tab_scrolled(cx: &mut gpui::TestAppConte
     );
 }
 
-/// A section name too long for the fixed-width rail takes a second line inside
-/// its row. The Spanish Actions Ring is one: cut to a single line, it reads
-/// "Anillo de acc…".
+/// The Spanish Actions Ring, cut to a single line, reads "Anillo de acc…".
 #[gpui::test]
 fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     use crate::services::i18n::LOCALE_LOCK;
@@ -426,8 +427,8 @@ fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
     let (_view, cx) = open_device_detail(
         cx,
-        direct_inventory([0xa3, 0x93, 0xca, 0xe0]),
-        openlogi_core::config::Config::ephemeral(),
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        openlogi_core::config::Config::default(),
     );
     rust_i18n::set_locale("es");
     cx.update(|window, cx| {
@@ -450,8 +451,7 @@ fn a_long_section_name_wraps_inside_the_rail(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// The wrapped name makes the rail taller. At 125% in the minimum window, the
-/// rail still fits: its last section is on screen and a click opens it.
+/// The wrapped name makes the rail taller.
 #[gpui::test]
 fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
     cx: &mut gpui::TestAppContext,
@@ -465,9 +465,13 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
 
     let _locale = LOCALE_LOCK.lock().unwrap();
     let window_size = size(px(720.), px(680.));
-    let mut config = Config::ephemeral();
+    let mut config = Config::default();
     config.app_settings.ui_scale = UiScale::ExtraLarge;
-    let (view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    let (view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        config,
+    );
     rust_i18n::set_locale("es");
     cx.simulate_resize(window_size);
     cx.update(|window, cx| {
@@ -504,10 +508,9 @@ fn the_last_section_opens_below_a_wrapped_name_in_the_minimum_window(
     assert_eq!(after, DetailTab::Device, "the click opens the last section");
 }
 
-/// #2506: a profile strip wider than the window scrolls inside its bar. With
-/// the Buttons tab at its automatic minimum width, the strip's full width
-/// became the tab's, which ran past the window's right edge and cut off the
-/// inspector and the Add app button.
+/// #2506: with the Buttons tab at its automatic minimum width, the strip's full
+/// width became the tab's, which ran past the window's right edge and cut off
+/// the inspector and the Add app button.
 #[gpui::test]
 fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
@@ -517,16 +520,21 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     use crate::state::tests::{KNOWN_MOUSE_KEY, direct_inventory};
 
     let _locale = LOCALE_LOCK.lock().unwrap();
-    let mut config = openlogi_core::config::Config::ephemeral();
+    let mut config = openlogi_core::config::Config::default();
     for index in 0..30 {
-        config.set_per_app_binding(
-            KNOWN_MOUSE_KEY,
-            &format!("com.example.Application{index:02}"),
-            ButtonId::Back,
-            Some(Action::Undo),
-        );
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.set_per_app_binding(
+                &format!("com.example.Application{index:02}").into(),
+                ButtonId::Back,
+                Some(Action::Undo),
+            );
+        });
     }
-    let (app_view, cx) = open_device_detail(cx, direct_inventory([0xa3, 0x93, 0xca, 0xe0]), config);
+    let (app_view, cx) = open_device_detail(
+        cx,
+        direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()),
+        config,
+    );
     let window_w = px(1280.);
     cx.simulate_resize(size(window_w, px(900.)));
     cx.update(|window, cx| {
@@ -560,22 +568,19 @@ fn a_long_profile_strip_keeps_the_buttons_inspector_in_the_window(cx: &mut gpui:
     );
 }
 
-/// "Charging" replaces the bogus percentage only when charging *and* the
-/// reading is still 0% or absent with no level (cold start, no cached
-/// pre-charge value). A non-zero charge, a real 0% while discharging, or a
-/// level-only reading keeps something to show.
+/// A reported percentage remains a reading even at zero while charging.
 #[test]
-fn charging_without_reading_suppresses_percentage() {
+fn charging_without_reading_requires_an_unknown_level_and_no_percentage() {
     let b = |percentage, status| BatteryInfo {
         percentage,
         level: BatteryLevel::Good,
         status,
     };
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::Charging
     )));
-    assert!(battery_charging_no_reading(&b(
+    assert!(!battery_charging_no_reading(&b(
         Some(0),
         BatteryStatus::ChargingSlow
     )));
@@ -587,7 +592,6 @@ fn charging_without_reading_suppresses_percentage() {
         Some(0),
         BatteryStatus::Discharging
     )));
-    // A level-only device that is charging still has its level to show.
     assert!(!battery_charging_no_reading(&b(
         None,
         BatteryStatus::Charging
@@ -599,26 +603,23 @@ fn charging_without_reading_suppresses_percentage() {
     }));
 }
 
-/// Builds a [`DeviceModelInfo`] with `transports` and the packed per-transport
-/// PIDs a real device would report for them (ascending bit order: Bluetooth,
-/// BTLE, eQuad, USB — see [`DeviceModelInfo::model_ids`]), so tests can probe
-/// `connection_glyph` with a `Direct` route's product id matching one of
-/// the live slots.
+/// `pids` are packed as a real device would report them, in ascending bit
+/// order: Bluetooth, BTLE, eQuad, USB (see [`DeviceModelInfo::model_ids`]).
 fn model_with_pids(transports: DeviceTransports, pids: &[u16]) -> DeviceModelInfo {
     let mut model_ids = [0u16; 3];
     model_ids[..pids.len()].copy_from_slice(pids);
     DeviceModelInfo {
         entity_count: 1,
         serial_number: None,
-        unit_id: [0, 0, 0, 0],
+        unit_id: UnitId::UNKNOWN,
         transports,
         model_ids,
         extended_model_id: 0,
     }
 }
 
-/// Nano and Lightspeed receivers ride the Unifying route but are not
-/// Unifying receivers, so they never wear the Unifying logo.
+/// Nano and Lightspeed receivers ride the Unifying route but are not Unifying
+/// receivers.
 #[test]
 fn nano_and_lightspeed_receivers_get_the_dongle_icon() {
     let route = DeviceRoute::Unifying {
@@ -672,7 +673,6 @@ fn connection_icon_matches_route() {
         connection_glyph(Some(&uni), None, None, None),
         ConnectionGlyph::Unifying
     );
-    // The matching USB PID selects the cable icon.
     let direct_wired_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xb019,
@@ -705,10 +705,6 @@ fn connection_icon_matches_route() {
         ),
         ConnectionGlyph::Cable
     );
-    // An all-false table is a 0x0003 v0 snapshot: no transport bits at all.
-    // On a live direct route that is an old wired product (the G302), so it
-    // reads as a cable rather than Bluetooth. See
-    // `connection_icon_reads_an_all_false_transport_table_as_a_live_cable`.
     let direct_unknown_pid = DeviceRoute::Direct {
         vendor_id: 0x046d,
         product_id: 0xc07f,
@@ -738,7 +734,6 @@ fn connection_icon_matches_route() {
         connection_glyph(Some(&direct_unknown_pid), None, None, None),
         ConnectionGlyph::Bluetooth
     );
-    // No route and no model information means the default icon.
     assert_eq!(
         connection_glyph(None, None, None, None),
         ConnectionGlyph::Unknown
@@ -774,10 +769,9 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
     use crate::services::assets::AssetResolver;
     use crate::state::{AppState, Sources};
 
-    let mut config = Config::ephemeral();
-    config.set_device_identity(
-        "unit:01020304",
-        DeviceIdentity {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+        device.set_identity(DeviceIdentity {
             display_name: "Wired keyboard".into(),
             model_info: Some(model_with_pids(
                 DeviceTransports {
@@ -792,8 +786,8 @@ fn connection_icon_preserves_saved_wired_device_without_live_route() {
             light_capabilities: None,
             driver_id: None,
             registry_model_id: None,
-        },
-    );
+        });
+    });
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources::in_memory(config, &resolver, commands));
@@ -873,7 +867,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
             },
             &pids,
         );
-        model.unit_id = [1, 2, 3, 4];
+        model.unit_id = [1, 2, 3, 4].into();
         let inventory = openlogi_core::device::DeviceInventory {
             receiver: ReceiverInfo {
                 name: name.into(),
@@ -898,7 +892,7 @@ fn disconnected_gaming_keyboards_keep_the_observed_usb_icon() {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
             inventories: std::slice::from_ref(&inventory),
-            ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+            ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         let record = state.current_record().expect("connected keyboard");
         assert!(record.is_online());
@@ -971,11 +965,10 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
         (&["direct:046d:c355:extra"], "action-icons/circle-dot.svg"),
     ];
     for (links, expected) in cases {
-        let mut config = Config::ephemeral();
+        let mut config = Config::default();
         let key = PhysicalDeviceKey::parse("unit:01020304").expect("synthetic identity");
-        config.set_device_identity(
-            key.as_str(),
-            DeviceIdentity {
+        config.edit_device(key.as_ref(), |device| {
+            device.set_identity(DeviceIdentity {
                 display_name: "G515 LS TKL".into(),
                 model_info: Some(model_with_pids(
                     DeviceTransports {
@@ -992,8 +985,8 @@ fn disconnected_keyboard_icon_uses_only_unambiguous_saved_links() {
                 light_capabilities: None,
                 driver_id: None,
                 registry_model_id: None,
-            },
-        );
+            });
+        });
         for link in *links {
             config.adopt_route(&key, link, None);
         }
@@ -1123,7 +1116,7 @@ fn assert_keyboard_modes(
 
     let resolver = AssetResolver::new();
     let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+    let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
     let mut original_key = None;
     for (inventory, icon) in observations.iter().chain(observations.iter()) {
         let before = state
@@ -1140,7 +1133,9 @@ fn assert_keyboard_modes(
         }
         if original_key.is_none() {
             original_key = Some(key.clone());
-            let _ = state.commit_device_custom_name(&key, "My keyboard");
+            let settings_key = record.settings_key().unwrap();
+            let record_key = record.record_identity();
+            let _ = state.commit_device_custom_name(&record_key, &settings_key, "My keyboard");
             let _ = state.commit_binding(ButtonId::control(0x00c0), Action::Screenshot);
         }
         assert_keyboard_profile(&state, original_key.as_deref().unwrap(), icon);
@@ -1182,8 +1177,7 @@ fn keyboard_mode_switches_keep_one_profile_and_update_the_icon() {
         ),
         (8, ModelTransport::Usb, 0xc370, "action-icons/usb.svg"),
     ];
-    // HID++ packs at most three enabled transport slots. Exercise every valid
-    // combination, with both serial-backed and unit-only physical identities.
+    // HID++ packs at most three enabled transport slots.
     for mask in (1u8..16).filter(|mask| mask.count_ones() <= 3) {
         let active_slots: Vec<_> = slots.iter().filter(|(bit, ..)| mask & bit != 0).collect();
         let pids: Vec<_> = active_slots.iter().map(|(_, _, pid, _)| *pid).collect();
@@ -1197,7 +1191,7 @@ fn keyboard_mode_switches_keep_one_profile_and_update_the_icon() {
                 },
                 &pids,
             );
-            model.unit_id = [1, 2, 3, 4];
+            model.unit_id = [1, 2, 3, 4].into();
             model.serial_number = serial.map(str::to_string);
             let observations: Vec<_> = active_slots
                 .iter()
@@ -1229,7 +1223,7 @@ fn incomplete_keyboard_probes_preserve_the_last_observed_connection() {
         },
         &[0xb702, 0xc370],
     );
-    model.unit_id = [1, 2, 3, 4];
+    model.unit_id = [1, 2, 3, 4].into();
     let usb = keyboard_inventory_for_mode(&model, ModelTransport::Usb, 0xc370);
     let bluetooth = keyboard_inventory_for_mode(&model, ModelTransport::Btle, 0xb702);
 
@@ -1275,7 +1269,7 @@ fn keyboard_bolt_and_bluetooth_switch_does_not_duplicate_the_profile() {
         },
         &[0xb702, 0xc370],
     );
-    model.unit_id = [1, 2, 3, 4];
+    model.unit_id = [1, 2, 3, 4].into();
     let usb = keyboard_inventory_for_mode(&model, ModelTransport::Usb, 0xc370);
     let bluetooth = keyboard_inventory_for_mode(&model, ModelTransport::Btle, 0xb702);
     let mut bolt = bluetooth.clone();
@@ -1311,7 +1305,7 @@ fn keyboard_bolt_and_bluetooth_switch_does_not_duplicate_the_profile() {
 
 fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord {
     DeviceRecord {
-        config_key: "test".to_string(),
+        config_key: ConfigKey::legacy_model("test"),
         canonical_key: None,
         persistent: true,
         route_key: "test".to_string(),
@@ -1323,13 +1317,12 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,
         receiver_brand: None,
-        capture_id: None,
-        camera_pan_tilt: None,
+        camera: None,
         kind,
         capabilities,
         hidpp10: false,
@@ -1343,7 +1336,7 @@ fn record(kind: DeviceKind, capabilities: Option<Capabilities>) -> DeviceRecord 
 }
 
 /// An `svg` without its own text color paints nothing, which left the list
-/// row's transport glyph blank. Every transport must carry the corner color.
+/// row's transport glyph blank.
 #[gpui::test]
 fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppContext) {
     use gpui::{Hsla, Styled as _, rgb};
@@ -1391,8 +1384,6 @@ fn home_transport_icon_paints_in_its_transport_color(cx: &mut gpui::TestAppConte
     }
 }
 
-/// Every Home grid card takes one column's width, so a short last row lines
-/// up under the rows above instead of stretching its cards.
 #[gpui::test]
 fn home_grid_cards_share_one_column_width(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, px, size};
@@ -1409,13 +1400,13 @@ fn home_grid_cards_share_one_column_width(cx: &mut gpui::TestAppContext) {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let inventories: Vec<_> = (1..=5)
-            .map(|unit| direct_inventory([0xa3, 0x93, 0xca, unit]))
+            .map(|unit| direct_inventory([0xa3, 0x93, 0xca, unit].into()))
             .collect();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources {
                 inventories: &inventories,
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -1471,40 +1462,16 @@ fn gallery_order_moves_connected_devices_first_stably() {
     assert_eq!(ordered_device_indices(&records), vec![1, 3, 0, 2]);
 }
 
-/// #1699: unlike the #127 scenario below, kind resolution itself can stay
-/// wrong (a Bluetooth-direct MX Master 3S kept kind=Keyboard despite
-/// measuring real buttons+pointer capabilities) — the panel choice has to
-/// tolerate that directly, not just rely on kind having been corrected
-/// upstream. A measured pointer capability must win Buttons over Keys even
-/// then, and Keys must not also show for the same record.
+/// #1699: unlike the #127 scenario below, kind resolution itself can stay wrong
+/// (a Bluetooth-direct MX Master 3S kept kind=Keyboard despite measuring real
+/// buttons+pointer capabilities) — the panel choice has to tolerate that
+/// directly, not just rely on kind having been corrected upstream.
 #[test]
 fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1517,39 +1484,15 @@ fn tabs_prefer_buttons_when_a_keyboard_kind_measures_a_pointer() {
     );
 }
 
-/// Tabs follow measured capabilities, not kind — the core of the #127 fix.
-/// A device the Bolt register mislabels as Keyboard but whose 0x0005 probe
-/// returns Mouse ends up with kind=Mouse; measured caps drive the tabs.
+/// The core of the #127 fix: a device the Bolt register mislabels as Keyboard
+/// but whose 0x0005 probe returns Mouse ends up with kind=Mouse.
 #[test]
 fn tabs_follow_capabilities_not_kind() {
     let caps = Some(Capabilities {
         buttons: true,
         pointer: true,
-        lighting: false,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
-    // After 0x0005 kind-correction the record has kind=Mouse, not Keyboard.
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
     assert!(tabs.contains(&DetailTab::Buttons));
     assert!(tabs.contains(&DetailTab::Pointer));
@@ -1607,37 +1550,14 @@ fn pointer_scaling_shows_pointer_tab_without_adjustable_dpi() {
     );
 }
 
-/// A keyboard that exposes ReprogControls (buttons=true) but has no resolved
-/// asset should not get the mouse-model Buttons panel — the generic mouse
-/// hotspot layout (Middle Click, DPI Toggle, …) is wrong for a keyboard.
+/// The generic mouse hotspot layout (Middle Click, DPI Toggle, …) is wrong for
+/// a keyboard.
 #[test]
 fn keyboard_without_asset_hides_buttons_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Keyboard, caps));
     assert!(
@@ -1651,30 +1571,8 @@ fn keyboard_without_asset_hides_buttons_tab() {
 fn keyboard_with_buttons_shows_keys_tab() {
     let caps = Some(Capabilities {
         buttons: true,
-        pointer: false,
         lighting: true,
-        scroll_inversion: false,
-        hires_wheel: false,
-        thumbwheel: false,
-        haptic_feedback: false,
-        haptic_panel: false,
-        dpi_gestures: false,
-        fn_lock: false,
-        os_layout: false,
-        report_rate: false,
-        backlight: false,
-        easy_switch: false,
-        virtual_thumbwheel: false,
-        pointer_scaling: false,
-        force_sensing: false,
-        disable_keys: false,
-        onboard_profiles: false,
-        button_spy: false,
-        sidetone: false,
-        g_keys: false,
-        m_keys: false,
-        macro_record: false,
-        change_host: false,
+        ..Capabilities::default()
     });
     let keyboard = record(DeviceKind::Keyboard, caps);
     let tabs = DetailTab::tabs_for(&keyboard);
@@ -1683,14 +1581,13 @@ fn keyboard_with_buttons_shows_keys_tab() {
     // A key can be bound to the Actions Ring action, so the ring needs its
     // own editor tab even on a keyboard that has no mouse model (#1833).
     assert!(tabs.contains(&DetailTab::ActionsRing));
-    // Keys stays the keyboard's opening tab: adding the ring editor must not
-    // reassign `default_for` away from the main keyboard screen.
+    // Adding the ring editor must not reassign `default_for` away from the main
+    // keyboard screen.
     assert_eq!(DetailTab::default_for(&keyboard), DetailTab::Keys);
 }
 
-/// A numpad is keyboard-like: the MX Creative Keypad (kind Numpad, buttons
-/// measured from its 0x1b04 table) shows Keys with neither the mouse Buttons
-/// panel nor Pointer.
+/// As on the MX Creative Keypad: kind Numpad, buttons measured from its 0x1b04
+/// table.
 #[test]
 fn numpad_with_buttons_shows_keys_tab() {
     let caps = Some(Capabilities {
@@ -1704,9 +1601,9 @@ fn numpad_with_buttons_shows_keys_tab() {
     assert!(!tabs.contains(&DetailTab::Pointer));
 }
 
-/// A sleeping keyboard whose slot was never probed has no capability data,
-/// but a resolved depot already says which controls it has: the Keys tab
-/// shows them so bindings can be set before the keyboard wakes.
+/// A sleeping keyboard whose slot was never probed has no capability data, but
+/// a resolved depot already says which controls it has, so bindings can be set
+/// before the keyboard wakes.
 #[test]
 fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
     let mut keyboard = record(DeviceKind::Keyboard, None);
@@ -1718,16 +1615,13 @@ fn keyboard_with_a_depot_but_no_capabilities_shows_keys_tab() {
         hero_image_path: None,
         glow: None,
         metadata: openlogi_assets::Metadata::default(),
-        png_width: 1872,
-        png_height: 728,
+        image_size: crate::services::assets::ImageSize::new(1872, 728),
         side_view: None,
     });
     assert!(DetailTab::tabs_for(&keyboard).contains(&DetailTab::Keys));
     assert!(!DetailTab::tabs_for(&record(DeviceKind::Keyboard, None)).contains(&DetailTab::Keys));
 }
 
-/// Each panel is independent: a lighting-only device (e.g. a keyboard with
-/// RGB but no remappable keys yet) shows only Lighting + Device.
 #[test]
 fn lighting_only_device_shows_only_lighting() {
     let caps = Some(Capabilities {
@@ -1755,7 +1649,7 @@ fn light_tab_follows_light_capabilities() {
     );
 }
 
-/// A G535 measures sidetone and nothing else, so it opens on the Audio tab.
+/// A G535 measures sidetone and nothing else.
 #[test]
 fn a_sidetone_headset_opens_on_the_audio_tab() {
     let caps = Some(Capabilities {
@@ -1770,8 +1664,6 @@ fn a_sidetone_headset_opens_on_the_audio_tab() {
     assert_eq!(DetailTab::default_for(&headset), DetailTab::Audio);
 }
 
-/// An unprobed (offline) device has no measured capabilities and falls back
-/// to a kind presumption, so a sleeping mouse keeps its button/pointer tabs.
 #[test]
 fn unprobed_mouse_falls_back_to_presumed_capabilities() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Mouse, None));
@@ -1800,8 +1692,7 @@ fn hidpp10_device_gets_only_host_side_tabs() {
     assert!(!DetailTab::tabs_for(&keyboard).contains(&DetailTab::Lighting));
 }
 
-/// An unprobed, unidentified device presumes nothing — only the info tab,
-/// rather than guessing wrong panels (the old Unknown+Direct→lighting bug).
+/// Guards the old Unknown+Direct→lighting bug, which guessed wrong panels.
 #[test]
 fn unprobed_unknown_device_shows_only_device_tab() {
     let tabs = DetailTab::tabs_for(&record(DeviceKind::Unknown, None));
@@ -1810,8 +1701,6 @@ fn unprobed_unknown_device_shows_only_device_tab() {
 
 mod corpus;
 
-/// A receiver-paired card names its slot, as a slot rather than the
-/// device's Easy-Switch channel; a direct device has no slot to name.
 #[test]
 fn receiver_slot_is_named_only_for_receiver_routes() {
     use openlogi_core::hid::ReceiverBrand;
@@ -1823,7 +1712,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     rust_i18n::set_locale("en");
     let mut bolt = record(DeviceKind::Keyboard, None);
     bolt.route = Some(DeviceRoute::Bolt {
-        receiver_uid: "OL-BOLT-UID-0001".to_string(),
+        receiver_uid: "OL-BOLT-UID-0001".into(),
         slot: 4,
     });
     bolt.slot = 4;
@@ -1832,7 +1721,7 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
 
     let mut compatible = bolt.clone();
     compatible.route = Some(DeviceRoute::Unifying {
-        receiver_uid: "OL-RECEIVER-UID-0001".to_string(),
+        receiver_uid: "OL-RECEIVER-UID-0001".into(),
         slot: 4,
     });
     for (brand, label) in [
@@ -1855,7 +1744,6 @@ fn receiver_slot_is_named_only_for_receiver_routes() {
     assert_eq!(connection_summary(&direct), "Direct connection");
 }
 
-/// A healthy status — hook live — with `secure_input` as given.
 fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentStatus {
     openlogi_ipc::AgentStatus {
         accessibility_granted: true,
@@ -1873,7 +1761,7 @@ fn status_with(secure_input: openlogi_ipc::SecureInput) -> openlogi_ipc::AgentSt
 
 fn terminal_holds_secure_input() -> openlogi_ipc::SecureInput {
     openlogi_ipc::SecureInput::On(Some(openlogi_core::app::ForegroundApp {
-        id: "com.apple.Terminal".to_string(),
+        id: "com.apple.Terminal".into(),
         display_name: "Terminal".to_string(),
     }))
 }
@@ -1919,8 +1807,6 @@ fn secure_input_needs_attention_only_while_it_pauses_a_key_binding() {
     );
 }
 
-/// Open the main window with Terminal holding Secure Input, F1 bound when
-/// `bind_a_key`, and return its root view.
 fn open_main_window_with_secure_input(
     cx: &mut gpui::TestAppContext,
     bind_a_key: bool,
@@ -1941,7 +1827,7 @@ fn open_main_window_with_secure_input(
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
-        let mut config = openlogi_core::config::Config::ephemeral();
+        let mut config = openlogi_core::config::Config::default();
         if bind_a_key {
             config.keyboard.bindings.insert(f1(), Action::VolumeUp);
         }
@@ -1971,7 +1857,6 @@ fn f1() -> openlogi_core::config::KeyTrigger {
     "f1".parse().expect("parse key trigger")
 }
 
-/// Draw a frame and report whether the attention bar names Secure Input.
 fn secure_input_notice_drawn(cx: &mut gpui::VisualTestContext) -> bool {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.debug_bounds("secure-input-notice").is_some()
@@ -2001,7 +1886,7 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
 
     use openlogi_core::binding::Action;
 
-    use crate::state::{AppState, DeviceKey, StateEvent};
+    use crate::state::{AppState, ConfigKey, StateEvent};
 
     let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (view, cx) = open_main_window_with_secure_input(cx, false);
@@ -2011,13 +1896,12 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
         let repainted = Rc::clone(&repainted);
         cx.observe(&view, move |_, _| repainted.set(true))
     });
-    // What the Keys tab does: commit the binding and report the change
-    // against the device on screen.
+    // As the Keys tab does it.
     let edit_f1 = |cx: &mut gpui::VisualTestContext, action: Option<Action>| {
         cx.update(|_, cx| {
             AppState::apply(cx, |state| {
                 let _ = state.commit_keyboard_binding(f1(), action);
-                StateEvent::BindingsChanged(DeviceKey::from("unit:00000001")).into()
+                StateEvent::BindingsChanged(ConfigKey::legacy_model("unit:00000001")).into()
             });
         });
         cx.run_until_parked();
@@ -2038,7 +1922,6 @@ fn a_key_binding_edit_repaints_the_secure_input_notice(cx: &mut gpui::TestAppCon
     assert!(!secure_input_notice_drawn(cx));
 }
 
-/// Whether the menu bar's Add Device can be chosen.
 fn menu_offers_add_device(cx: &mut gpui::VisualTestContext) -> bool {
     use gpui::OwnedMenuItem;
 
@@ -2057,11 +1940,6 @@ fn menu_offers_add_device(cx: &mut gpui::VisualTestContext) -> bool {
     })
 }
 
-/// A lost agent first marks the window's last state as reconnecting, and
-/// every Add Device entry shuts: the header's, the empty state's, and the
-/// menu bar's. Once it is unreachable, the notice replaces only the content:
-/// the header keeps Settings usable, and Retry asks the IPC client to try
-/// again now.
 #[gpui::test]
 fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, Modifiers};
@@ -2081,7 +1959,7 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ));
@@ -2168,9 +2046,6 @@ fn an_unreachable_agent_keeps_the_header_and_offers_retry(cx: &mut gpui::TestApp
     );
 }
 
-/// While the window reconnects, a device the agent last reported connected
-/// is shown as reconnecting — on its card in every Home layout and in the
-/// detail header — and one it reported offline stays offline.
 #[gpui::test]
 fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppContext) {
     use std::{cell::RefCell, rc::Rc};
@@ -2190,14 +2065,14 @@ fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppCo
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
-        let mut asleep = direct_inventory([0xa3, 0x93, 0xca, 0xe1]);
+        let mut asleep = direct_inventory([0xa3, 0x93, 0xca, 0xe1].into());
         asleep.paired[0].online = false;
-        let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0xe0]), asleep];
+        let inventories = [direct_inventory([0xa3, 0x93, 0xca, 0xe0].into()), asleep];
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources {
                 inventories: &inventories,
                 ..Sources::in_memory(
-                    openlogi_core::config::Config::ephemeral(),
+                    openlogi_core::config::Config::default(),
                     &resolver,
                     commands,
                 )
@@ -2270,8 +2145,6 @@ fn a_lost_agent_marks_connected_devices_as_reconnecting(cx: &mut gpui::TestAppCo
     );
 }
 
-/// The header's Flow button opens the Flow window once; pressing it again
-/// focuses that window instead of opening another.
 #[gpui::test]
 fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext as _, Modifiers};
@@ -2292,7 +2165,7 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ));
@@ -2323,10 +2196,8 @@ fn the_flow_button_opens_one_flow_window(cx: &mut gpui::TestAppContext) {
     );
 }
 
-/// A G-series mouse carries the gaming control tables and no `0x1b04`. The
-/// OS hook still remaps its middle/back/forward, so it gets the Buttons panel,
-/// with or without a layout for the model (#392, #730, #877). It gets no
-/// Actions Ring, so its buttons are not offered one either.
+/// A G-series mouse carries the gaming control tables and no `0x1b04`, but the
+/// OS hook still remaps its middle/back/forward (#392, #730, #877).
 #[test]
 fn a_mouse_without_reprogcontrols_gets_buttons_but_no_ring() {
     let caps = Some(Capabilities::from_feature_ids(&[0x2201, 0x8100, 0x8110]));
@@ -2344,10 +2215,8 @@ fn a_mouse_without_reprogcontrols_gets_buttons_but_no_ring() {
     }
 }
 
-/// The function-row remapper has no OS-hook fallback: it diverts every key
-/// over `0x1b04`. A gaming keyboard has the gaming tables and no
-/// ReprogControls, so Keys would open a panel whose capture session cannot
-/// start. The feature list is a real G713 dump (#886).
+/// Without `0x1b04` only a depot's OS-hook F-row earns the Keys tab, and this
+/// record has no depot. The feature list is a real G713 dump (#886).
 #[test]
 fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     let g713 = Capabilities::from_feature_ids(&[

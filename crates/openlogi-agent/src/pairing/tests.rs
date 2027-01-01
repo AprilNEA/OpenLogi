@@ -52,7 +52,7 @@ async fn start_session(
 
 fn device_route() -> DeviceRoute {
     DeviceRoute::Bolt {
-        receiver_uid: "cafe".to_owned(),
+        receiver_uid: "cafe".into(),
         slot: 1,
     }
 }
@@ -200,6 +200,26 @@ fn admission_is_owned_and_rolled_back_by_session_identity() {
         ),
         "a stale rollback must leave the newer admission in place"
     );
+}
+
+#[tokio::test]
+async fn a_dead_watcher_keeps_the_result_shown_while_the_next_session_is_admitted() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let session = start_session(&manager, &mut ctrl_rx).await;
+    apply_session_event(
+        PairingSessionEvent {
+            session,
+            event: PairingEvent::Paired { slot: 2 },
+        },
+        &manager.session,
+    );
+    let _admission =
+        SessionAdmission::new(Arc::clone(&manager.session)).expect("the owner is idle");
+
+    manager.session.transition(SessionOwner::abort);
+
+    assert_eq!(published(&manager), Some(PairingPhase::Paired { slot: 2 }));
 }
 
 #[tokio::test]
@@ -621,4 +641,68 @@ async fn unpair_is_refused_while_a_pairing_session_holds_the_receiver() {
         manager.unpair(&route).await,
         Err(PairingFailure::ReceiverBusy)
     );
+}
+
+#[tokio::test]
+async fn finishing_waits_for_the_receiver_and_starts_nothing_until_resumed() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let session = start_session(&manager, &mut ctrl_rx).await;
+    let mut finish = std::pin::pin!(manager.finish());
+    assert!(
+        futures::poll!(&mut finish).is_pending(),
+        "the agent must not leave before the receiver is restored"
+    );
+    assert!(matches!(
+        ctrl_rx.try_recv(),
+        Ok(PairingControl::Cancel { session: cancelled }) if cancelled == session
+    ));
+    apply_session_event(
+        PairingSessionEvent {
+            session,
+            event: PairingEvent::Failed(PairingError::Cancelled),
+        },
+        &manager.session,
+    );
+    finish.await;
+
+    assert_eq!(
+        manager.start(ReceiverSelector::First).await,
+        Err(PairingCommandError::ReceiverBusy)
+    );
+    manager.resume();
+    start_session(&manager, &mut ctrl_rx).await;
+}
+
+#[tokio::test]
+async fn a_start_waiting_for_the_receiver_does_not_outlive_finishing() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    let held = manager
+        .shared
+        .receiver_access
+        .acquire_exclusive(ExclusiveAccessReason::Pairing)
+        .await;
+    let mut start = std::pin::pin!(manager.start(ReceiverSelector::First));
+    assert!(futures::poll!(&mut start).is_pending());
+
+    manager.finish().await;
+    drop(held);
+
+    assert!(start.await.is_err());
+    assert!(
+        ctrl_rx.try_recv().is_err(),
+        "no session may open the receiver once the agent is leaving"
+    );
+    assert!(!receiver_requested(&manager));
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_gives_up_on_a_receiver_that_does_not_answer() {
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+    let manager = manager_with_ctrl(ctrl_tx);
+    start_session(&manager, &mut ctrl_rx).await;
+    let started = tokio::time::Instant::now();
+    manager.finish().await;
+    assert_eq!(started.elapsed(), FINISH_BUDGET);
 }

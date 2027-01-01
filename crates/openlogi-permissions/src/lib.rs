@@ -5,8 +5,8 @@
 //! owns the resource: the agent raises the Accessibility prompt because it owns
 //! the event tap, and opens HID itself. A prompt from the wrong process records
 //! the grant against the wrong code-signing identity (issue #214), so this
-//! crate exposes only the non-prompting half plus [`open_pane`] — which is also
-//! why no general-purpose macOS permission crate fits: they assume one app
+//! crate exposes only non-prompting reads plus macOS System Settings links.
+//! No general-purpose macOS permission crate fits: those crates assume one app
 //! asking for itself.
 //!
 //! ## macOS
@@ -21,12 +21,12 @@
 //!
 //! ## Linux
 //!
-//! Access is device-file permissions rather than consent dialogs: write to
-//! `/dev/uinput` (the evdev/uinput hook's virtual devices) and read/write to
-//! `/dev/hidraw*` (HID++ to the Bolt receiver or a direct connection). Both
-//! come from the OpenLogi udev rules, which the `udev` module installs on
-//! request — the one remedy here that changes the system, and only when the
-//! user asks.
+//! Access is device-file permissions rather than consent dialogs: read/write to
+//! `/dev/uinput` (the evdev/uinput hook's virtual devices) and to `/dev/hidraw*`
+//! (HID++ to the Bolt receiver or a direct connection), and read to the mouse's
+//! `/dev/input/event*` node (the hook). All come from the OpenLogi udev rules,
+//! which the `udev` module installs on request — the one remedy here that
+//! changes the system, and only when the user asks.
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -52,28 +52,21 @@ pub enum PermissionStatus {
 }
 
 /// A privacy permission with a platform action (deep-link or install guide).
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub enum Permission {
     /// macOS: Accessibility (event tap for button remapping).
     Accessibility,
     /// macOS: Input Monitoring (HID device access via IOHIDManager).
-    #[cfg(target_os = "macos")]
     InputMonitoring,
     /// macOS: CoreBluetooth authorization.
-    #[cfg(target_os = "macos")]
     Bluetooth,
     /// macOS: Camera (AVFoundation) authorization for the webcam preview.
-    #[cfg(target_os = "macos")]
     Camera,
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{bluetooth, camera, input_monitoring, open_pane};
+pub use macos::{bluetooth, camera, open_pane};
 
 #[cfg(target_os = "linux")]
 pub use linux::input_device_access;
-
-/// No-op: Linux has no pane to open — the udev-rules guide is shown inline in
-/// the Settings window instead.
-#[cfg(not(target_os = "macos"))]
-pub fn open_pane(_permission: Permission) {}

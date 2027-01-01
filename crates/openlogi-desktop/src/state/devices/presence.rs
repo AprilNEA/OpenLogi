@@ -1,6 +1,3 @@
-//! A device record's liveness: where it stands against the latest inventory
-//! merge, and the decisions every consumer derives from that.
-
 use openlogi_core::device::DeviceKind;
 use openlogi_core::hid::DeviceRoute;
 
@@ -12,33 +9,25 @@ use super::DeviceRecord;
 /// disappear mid-interaction.
 pub(in crate::state) const INVENTORY_MISS_GRACE: u8 = 2;
 
-/// Whether a device answered when the device list last listed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Link {
-    /// It answered.
     Online,
-    /// Listed but not answering: asleep, out of range, switched to another
-    /// computer, or a placeholder restored from configuration.
+    /// Asleep, out of range, switched to another computer, or a placeholder
+    /// restored from configuration.
     Offline,
 }
 
-/// Where a [`DeviceRecord`] stands against the latest inventory merge.
-///
-/// The only writers are the record's sources — each snapshot, camera scan
-/// and configuration placeholder lists a record afresh — and
-/// [`Self::missed`], which the merge applies to a record the snapshot left
-/// out.
+/// The only writers are the record's sources — each snapshot, camera scan and
+/// configuration placeholder lists a record afresh — and [`Self::missed`],
+/// which the merge applies to a record the snapshot left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Presence {
-    /// The latest build of the device list listed the device.
     Listed(Link),
-    /// The latest snapshots omitted the device. Its card stays as its last
-    /// listing left it until the grace runs out.
+    /// The card stays as its last listing left it until the grace runs out.
     GraceKept(Grace),
 }
 
-/// A grace-kept record's last listed link and how many snapshots in a row
-/// omitted it, from 1 to [`INVENTORY_MISS_GRACE`]. Only [`Presence::missed`]
+/// `misses` runs from 1 to [`INVENTORY_MISS_GRACE`]. Only [`Presence::missed`]
 /// makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Grace {
@@ -47,13 +36,11 @@ pub(crate) struct Grace {
 }
 
 impl Presence {
-    /// A source listing the device, with the source's own `online` flag.
     pub(super) fn listed(online: bool) -> Self {
         Self::Listed(if online { Link::Online } else { Link::Offline })
     }
 
-    /// The presence after one more snapshot omitted the device, or `None`
-    /// once that exceeds [`INVENTORY_MISS_GRACE`] and the card goes.
+    /// `None` means the card goes.
     #[must_use]
     fn missed(self) -> Option<Self> {
         let grace = match self {
@@ -66,57 +53,48 @@ impl Presence {
         (grace.misses <= INVENTORY_MISS_GRACE).then_some(Self::GraceKept(grace))
     }
 
-    /// The link the card shows. A grace-kept card shows its last listing, so
-    /// a probe that missed a device in use leaves it as it was.
+    /// A grace-kept card shows its last listing, so a probe that missed a device in
+    /// use leaves it as it was.
     fn link(self) -> Link {
         match self {
             Self::Listed(link) | Self::GraceKept(Grace { last: link, .. }) => link,
         }
     }
 
-    /// Whether the card shows the device online. See [`Self::link`].
     fn is_online(self) -> bool {
         self.link() == Link::Online
     }
 
-    /// Whether the latest snapshot itself read the device online. Never a
-    /// grace-kept presence, whatever it shows: nothing was read of it.
+    /// Never a grace-kept presence, whatever it shows: nothing was read of it.
     fn sighted(self) -> bool {
         self == Self::Listed(Link::Online)
     }
 }
 
 impl DeviceRecord {
-    /// Whether the card shows the device online. See [`Presence::is_online`].
     pub(crate) fn is_online(&self) -> bool {
         self.presence.is_online()
     }
 
-    /// The route a write reaches the device on now: its route while it is
-    /// shown online. `None` for an offline device — a receiver keeps an
-    /// asleep device's route, but nothing answers on it — and for an online
-    /// device with no route of its own, a camera or the demo keyboard.
+    /// `None` for an offline device — a receiver keeps an asleep device's route,
+    /// but nothing answers on it — and for an online device with no route of its
+    /// own, a camera or the demo keyboard.
     pub(crate) fn addressable_route(&self) -> Option<&DeviceRoute> {
         self.route.as_ref().filter(|_| self.is_online())
     }
 
-    /// The config key what the latest snapshot read of this device may be
-    /// recorded under: its identity, and the route it was reached by.
-    ///
-    /// `Some` only for a persistent record the snapshot itself listed
-    /// online. An offline route/identity pairing would be a guess, and a
-    /// grace-kept record was not read at all — even one still shown online,
-    /// and even one naming a key a route adoption has just retired.
-    pub(in crate::state) fn sighting_key(&self) -> Option<&str> {
+    /// An offline route/identity pairing would be a guess, and a grace-kept record
+    /// was not read at all — even one still shown online, and even one naming a key
+    /// a route adoption has just retired.
+    pub(in crate::state) fn sighting_key(&self) -> Option<&openlogi_core::config::ConfigKey> {
         self.presence
             .sighted()
             .then(|| self.persistent_config_key())
             .flatten()
     }
 
-    /// Whether this record's card shows the same as `other`'s: equal in
-    /// everything but how many snapshots in a row omitted the device, which
-    /// nothing renders.
+    /// Ignores how many snapshots in a row omitted the device, which nothing
+    /// renders.
     pub(in crate::state) fn shows_as(&self, other: &Self) -> bool {
         self.presence.link() == other.presence.link()
             && *self
@@ -126,14 +104,11 @@ impl DeviceRecord {
                 }
     }
 
-    /// This record as the merge keeps it after a snapshot omitted it, or
-    /// `None` once it goes.
-    ///
-    /// Two kinds never earn grace. An all-zero direct unit id is only a
-    /// transient probe result: if the next snapshot resolves a physical
-    /// serial/unit key, keeping this record through the miss grace would show
-    /// both cards. And a camera reappears under a new capture id after a port
-    /// change, so a stale `cam-live` record would sit beside the new one.
+    /// Two kinds never earn grace. An all-zero direct unit id is only a transient
+    /// probe result: if the next snapshot resolves a physical serial/unit key,
+    /// keeping this record through the miss grace would show both cards. And a
+    /// camera reappears under a new capture id after a port change, so a stale
+    /// `cam-live` record would sit beside the new one.
     pub(in crate::state) fn missed(&self) -> Option<Self> {
         if !self.is_persistent() || self.kind == DeviceKind::Camera {
             return None;
@@ -147,6 +122,7 @@ impl DeviceRecord {
 
 #[cfg(test)]
 mod tests {
+    use openlogi_core::config::ConfigKey;
     use openlogi_core::device::DeviceKind;
     use openlogi_core::hid::DeviceRoute;
 
@@ -155,7 +131,7 @@ mod tests {
 
     fn bolt_route() -> DeviceRoute {
         DeviceRoute::Bolt {
-            receiver_uid: "82839805".to_string(),
+            receiver_uid: "82839805".into(),
             slot: 1,
         }
     }
@@ -166,9 +142,6 @@ mod tests {
         assert_eq!(Presence::listed(false), Presence::Listed(Link::Offline));
     }
 
-    /// A missed device keeps showing its last link for exactly
-    /// [`INVENTORY_MISS_GRACE`] misses, is never a sighting meanwhile, and
-    /// goes on the next miss.
     #[test]
     fn a_missed_presence_keeps_its_last_link_through_the_grace() {
         for last in [Link::Online, Link::Offline] {
@@ -188,8 +161,6 @@ mod tests {
         }
     }
 
-    /// Every decision the record derives from its presence, its route and
-    /// its persistence, against each combination.
     #[test]
     fn record_decisions_follow_presence_route_and_persistence() {
         let grace_kept = |last| Presence::Listed(last).missed().expect("in grace");
@@ -215,7 +186,7 @@ mod tests {
                         "{case}"
                     );
                     assert_eq!(
-                        record.sighting_key(),
+                        record.sighting_key().map(ConfigKey::as_str),
                         (sighted && persistent).then_some("unit:6be9d300"),
                         "{case}"
                     );

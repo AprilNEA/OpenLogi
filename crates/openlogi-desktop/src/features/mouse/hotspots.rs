@@ -1,15 +1,11 @@
-//! Mouse hotspot geometry. Bounds are authored in model-local pixels (the
-//! SVG canvas is 420×560 — see [`MOUSE_MODEL_SIZE`]) and
-//! stored as plain `f32` tuples so this module stays purely data and doesn't
-//! drag in `gpui` types.
+//! Bounds are stored as plain `f32`s so this module stays purely data and
+//! doesn't drag in `gpui` types.
 
 use openlogi_core::binding::ButtonId;
 
-/// One visual target in the mouse diagram.
-///
-/// Most targets correspond to one physical button. Thumb-wheel rotation is a
-/// single visual target backed by two directional bindings, so it has its own
-/// identity rather than pretending to be either direction or the wheel click.
+/// Thumb-wheel rotation is a single visual target backed by two directional
+/// bindings, so it has its own identity rather than pretending to be either
+/// direction or the wheel click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::From)]
 pub(crate) enum MouseControlId {
     Button(ButtonId),
@@ -17,7 +13,6 @@ pub(crate) enum MouseControlId {
 }
 
 impl MouseControlId {
-    /// Return the physical button when this target represents one.
     #[must_use]
     pub(crate) const fn button(self) -> Option<ButtonId> {
         match self {
@@ -26,7 +21,6 @@ impl MouseControlId {
         }
     }
 
-    /// Collapse either live thumb-wheel direction into the one diagram target.
     #[must_use]
     pub(crate) const fn from_active_button(button: ButtonId) -> Self {
         match button {
@@ -46,10 +40,10 @@ impl MouseControlId {
     }
 }
 
-/// The size of the mouse model canvas. Hotspot coords are relative to this.
+/// Hotspot coords are relative to this.
 pub const MOUSE_MODEL_SIZE: (f32, f32) = (420., 560.);
 
-/// Hotspot rectangle in mouse-model-local coordinates.
+/// In mouse-model-local coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hotspot {
     pub(crate) id: MouseControlId,
@@ -68,9 +62,6 @@ impl Hotspot {
     }
 }
 
-/// Where the silhouette places a G-series button it has no hotspot for, when
-/// the mouse has no artwork: the wheel tilts beside the wheel, G7/G8 by the
-/// left click, G9 behind the wheel and G6 on the side.
 pub(super) fn gaming_fallback_hotspot(button: ButtonId) -> Option<Hotspot> {
     let (x, y, w, h) = match button {
         ButtonId::WheelTiltLeft => (138., 120., 38., 70.),
@@ -90,9 +81,8 @@ pub(super) fn gaming_fallback_hotspot(button: ButtonId) -> Option<Hotspot> {
     })
 }
 
-/// Fallback hotspot layout for the no-asset path (synthetic silhouette).
-/// Primary L/R click are intentionally absent — Logi doesn't expose them
-/// as remappable and we follow the same rule everywhere.
+/// Primary L/R click are intentionally absent — Logi doesn't expose them as
+/// remappable.
 #[must_use]
 pub fn default_hotspots(thumbwheel: bool) -> Vec<Hotspot> {
     let mut hotspots = vec![
