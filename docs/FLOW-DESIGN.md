@@ -504,10 +504,11 @@ An outgoing transfer (`flow/runtime/sender.rs`) has two phases:
    cancel the transfer; otherwise wait for the peer's result.
 
    The mouse is written first. A keyboard is written once no modifier key is
-   held, or when that window is about to close. A keyboard that leaves with a
-   modifier down cannot report its release here, so the key would stay down on
-   this computer. With `require_modifier` on, Control is down at every crossing.
-   When a peer sends devices here during that wait, the keyboard stays.
+   held, or when that window has only 250 ms left for each device still to be
+   written. A keyboard that leaves with a modifier down cannot report its release
+   here, so the key would stay down on this computer. With `require_modifier` on,
+   Control is down at every crossing. When a peer sends devices here during that
+   wait, the keyboard stays.
 
 A host sends one transfer at a time and receives one at a time. While the
 pointing device of an incoming transfer is on its way, crossings here are

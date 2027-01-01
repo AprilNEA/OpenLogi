@@ -119,7 +119,7 @@ impl KeyboardHold {
             _ = self.recalled.wait_for(|recalled| *recalled) => false,
             released = tokio::time::timeout_at(until, self.modifiers.released()) => {
                 if released.is_err() {
-                    debug!("a modifier is still held; the keyboard leaves with it");
+                    debug!("a modifier is still held at the end of the wait");
                 }
                 true
             }
@@ -285,9 +285,10 @@ pub(super) async fn negotiate<S: Switch>(
     let schedule = SwitchSchedule::new(requested_at, accepted_at, &accept);
     let mut outcomes = Vec::with_capacity(switches.len());
     let mut unwritten = proto::HandoffCancelReason::SwitchFailed;
-    for (identity, switch) in switches {
+    let unwritten_devices = (1..=switches.len()).rev();
+    for ((identity, switch), left) in switches.into_iter().zip(unwritten_devices) {
         let leaves = names_pointing_device(&identity)
-            || keyboard.lets_go(schedule.wait_until(), &mut stop).await;
+            || keyboard.lets_go(schedule.wait_until(left), &mut stop).await;
         if *stop.borrow_and_update() {
             unwritten = proto::HandoffCancelReason::Shutdown;
         } else if !leaves || withdrawn() {

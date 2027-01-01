@@ -630,7 +630,7 @@ computers reconnect.
 
 A keyboard follows the mouse once you let go of Shift, Control, Alt, and the
 Windows or Command key, so none of them stays pressed on the computer it leaves.
-It waits up to about 1.5 seconds and then switches anyway.
+It waits up to about a second and then switches anyway.
 
 A keyboard that is asleep when you move the pointer to another computer cannot
 be switched. It wakes on the computer it was on, and Flow then sends it on while
