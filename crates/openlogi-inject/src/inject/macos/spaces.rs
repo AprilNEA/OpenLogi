@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use core_graphics::display::CGDisplay;
-use objc2::msg_send;
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::{msg_send, sel};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification};
 use objc2_core_foundation::{
     CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFUUID,
@@ -178,7 +178,8 @@ impl Observer {
         let center = workspace.notificationCenter();
         let block: RcBlock<dyn Fn(NonNull<NSNotification>)> = RcBlock::new(move |_| {
             // Deliberately coalesce wakeups; the authoritative state is queried
-            // after every wake. No locks, blocking, or panics in this callback.
+            // after every wake. Never wait for the worker or panic here: AppKit
+            // runs this callback on the thread that posts the notification.
             let _ = send.try_send(());
         });
         // SAFETY: immutable AppKit notification name, exact block ABI, and a
@@ -516,6 +517,19 @@ struct HidSwipe {
 impl HidSwipe {
     fn new(natural: bool) -> Option<Self> {
         let class = AnyClass::get(c"HIDEvent")?;
+        // IOKit has the class, but HID.framework adds these methods to it, so the
+        // class alone does not prove that they exist. Sending a missing one
+        // raises an Objective-C exception, which aborts the agent.
+        let sent = [
+            sel!(initWithType:timestamp:senderID:),
+            sel!(setOptions:),
+            sel!(setIntegerValue:forField:),
+            sel!(setDoubleValue:forField:),
+            sel!(appendEvent:),
+        ];
+        if !sent.into_iter().all(|selector| class.responds_to(selector)) {
+            return None;
+        }
         let attach = app_services::sky_light_symbol(c"SLEventSetIOHIDEvent")?;
         // SAFETY: the resolved SPI has the `void(CGEventRef, IOHIDEventRef)` ABI.
         let attach = unsafe { std::mem::transmute::<*mut c_void, SetHidEvent>(attach) };
@@ -549,7 +563,9 @@ impl HidSwipe {
         )?;
         let event = CGEvent::new(None)?;
         CGEvent::set_type(Some(&event), CGEventType(30));
-        // SAFETY: both objects are live; SkyLight retains the HID event.
+        // SAFETY: both objects are live for the call, and `HIDEvent` is the
+        // Objective-C form of `IOHIDEventRef`. The CGEvent keeps its own
+        // reference or copy, so `hid` may drop afterwards.
         unsafe { (self.attach)(&raw const *event, Retained::as_ptr(&hid).cast()) };
         CGEvent::set_integer_value_field(
             Some(&event),

@@ -155,8 +155,9 @@ break in an edit that still compiles:
 - `inject/macos/spaces.rs` — any SkyLight symbol can be absent: report the switch
   as unavailable, never unwrap it. Adopt each Copy- or Create-rule result exactly
   once as `CFRetained`, and downcast every value read from the managed-display
-  dictionaries. The active-Space callback only coalesces a wake: it must not lock,
-  block, or panic.
+  dictionaries. The active-Space callback only coalesces a wake: it must not wait for
+  the worker or panic. `HID.framework` adds the methods of `HIDEvent` that build a
+  swipe, so `HidSwipe::new` checks each selector: add a selector there before you send it.
 - `inject/macos/virtual_keyboard/device.rs` — the device is never scheduled on a
   dispatch queue, so it needs no `Activate` / `Cancel` pair: releasing it removes
   it.
