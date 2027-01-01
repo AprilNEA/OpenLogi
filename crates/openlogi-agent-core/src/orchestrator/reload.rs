@@ -84,7 +84,10 @@ impl Orchestrator {
             {
                 self.shared.write_orders.disabled_keys.retire(route);
             }
-            if self.sync_disabled_keys_policy(dev)
+            let policy_changed = self.sync_disabled_keys_policy(dev);
+            if !was_enabled && enabled && dev.online {
+                self.reapply_volatile_settings(dev, &self.devices);
+            } else if policy_changed
                 && dev.online
                 && let Some(route) = &dev.route
             {

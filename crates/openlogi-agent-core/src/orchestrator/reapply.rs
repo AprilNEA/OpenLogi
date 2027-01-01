@@ -84,6 +84,10 @@ pub(super) struct Reapply {
     /// Rearm epochs belong to exact routes. Discovery or wake on one link
     /// must not retire a still-running capture on another link.
     pub(super) capture_generations: RouteEpochs,
+    /// System resumes so far. A keyboard's capture follows this count instead of
+    /// [`Self::capture_generations`], which also advance when a keyboard comes
+    /// back from a nap its session outlives.
+    pub(super) resumes: u64,
     /// Advanced with every re-apply of the route's volatile settings: the LCD
     /// images live in device RAM like them, and a reconnect the snapshot cannot
     /// show (a `0x1d4b` broadcast, a replaced channel) re-applies settings without
@@ -139,7 +143,11 @@ impl Reapply {
     }
 
     pub(super) fn take_forced(&mut self) -> ForcedReapply {
-        std::mem::take(&mut self.forced)
+        let forced = std::mem::take(&mut self.forced);
+        if forced.rearms_every_capture() {
+            self.resumes = self.resumes.wrapping_add(1);
+        }
+        forced
     }
 
     pub(super) fn carry_disabled_keys_recovery(

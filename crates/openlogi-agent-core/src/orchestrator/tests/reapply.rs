@@ -5,6 +5,115 @@ use openlogi_core::device::UnitId;
 
 use crate::orchestrator::reapply::ForcedReapply;
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+use openlogi_core::color::Rgb;
+use openlogi_core::config::{Lighting, SmartShift, WheelMode};
+use openlogi_device::test_support::publish_scripted_channel;
+use tokio::sync::mpsc;
+
+#[tokio::test]
+async fn re_enabling_an_online_device_restores_unchanged_volatile_settings() {
+    let key = ConfigKey::legacy_model("serial:mouse");
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device.enabled = false;
+        device.dpi = Some(Dpi::new(1600));
+        device.report_rate = Some(ReportRate::new(1000));
+        device.smartshift = Some(SmartShift {
+            mode: WheelMode::Free,
+            auto_disengage: openlogi_hid::SmartShiftAutoDisengage::try_from(30).unwrap(),
+            tunable_torque: None,
+        });
+        device.lighting = Some(Lighting {
+            enabled: true,
+            color: Rgb::new(0x24, 0x68, 0xac),
+            brightness: openlogi_core::hid::Percent::clamped(50),
+        });
+    });
+    let mut orch = orchestrator(config.clone());
+    let mut mouse = dev("serial:mouse", 1, true);
+    mouse.serial = Some("mouse".into());
+    mouse.capabilities = Some(Capabilities {
+        pointer: true,
+        report_rate: true,
+        ..Capabilities::default()
+    });
+    orch.devices = vec![mouse];
+    orch.rebuild();
+    let (written, mut writes) = mpsc::unbounded_channel();
+    let mut_dpi = std::sync::Mutex::new(800u16);
+    let mut_rate = std::sync::Mutex::new(8u8);
+    publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "reenabled-mouse",
+        orch.devices[0].route.clone().unwrap(),
+        move |request| {
+            let call = (request[2], request[3] >> 4);
+            let mut reply = vec![0; 20];
+            reply[..4].copy_from_slice(&request[..4]);
+            reply[0] = 0x11;
+            match call {
+                (0, 1) => reply[4] = 4,
+                (0, 0) => {
+                    reply[4] = match &request[4..6] {
+                        [0x22, 0x01] => 2,
+                        [0x21, 0x10] => 3,
+                        [0x80, 0x60] => 4,
+                        [0x80, 0x81] => 5,
+                        _ => 0,
+                    }
+                }
+                (2, 0) => reply[4] = 1,
+                (2, 1) => reply[5..11].copy_from_slice(&[0x03, 0x20, 0x06, 0x40, 0, 0]),
+                (2, 2) => reply[5..7].copy_from_slice(&mut_dpi.lock().unwrap().to_be_bytes()),
+                (2, 3) => *mut_dpi.lock().unwrap() = u16::from_be_bytes([request[5], request[6]]),
+                (3, 0) => reply[4..7].copy_from_slice(&[2, 10, 0]),
+                (4, 0) => reply[4] = 0x81,
+                (4, 1) => reply[4] = *mut_rate.lock().unwrap(),
+                (4, 2) => *mut_rate.lock().unwrap() = request[4],
+                (5, 0) => {
+                    reply[4..6].copy_from_slice(&request[4..6]);
+                    if request[5] == 0 {
+                        reply[6] = 2;
+                    }
+                }
+                (3, 1) | (5, 6 | 7) => reply[..request.len()].copy_from_slice(request),
+                _ => panic!("unexpected request: {request:02x?}"),
+            }
+            if matches!(call, (2, 3) | (3, 1) | (4, 2) | (5, 6)) {
+                written.send((request[2], request[4..7].to_vec())).unwrap();
+            }
+            Some(reply)
+        },
+    )
+    .await;
+
+    // No value changes: only the device's enabled state moves.
+    config.edit_device(&key, |device| device.enabled = true);
+    orch.reload_config(config.clone());
+    let mut restored = Vec::new();
+    for _ in 0..4 {
+        let write = tokio::time::timeout(Duration::from_secs(2), writes.recv())
+            .await
+            .expect("reenabling must write DPI, SmartShift, report rate, and RGB");
+        restored.push(write.unwrap());
+    }
+    restored.sort();
+    assert_eq!(
+        restored,
+        vec![
+            (2, vec![0, 0x06, 0x40]),
+            (3, vec![1, 30, 0]),
+            (4, vec![1, 0, 0]),
+            (5, vec![0x12, 0x34, 0x56]),
+        ]
+    );
+    orch.reload_config(config);
+    tokio::time::timeout(Duration::from_millis(20), writes.recv())
+        .await
+        .expect_err("an unrelated reload must not replay volatile settings");
+}
 
 #[test]
 fn direct_identity_enrichment_carries_the_spent_followup_budget() {
