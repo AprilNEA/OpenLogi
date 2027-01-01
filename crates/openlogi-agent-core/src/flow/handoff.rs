@@ -99,6 +99,9 @@ struct PendingIncoming {
 #[derive(Debug)]
 struct PendingDevice {
     key: PhysicalDeviceKey,
+    /// What either computer takes it for. A receiver can fail to read the kind of a
+    /// device that is away, and then lists it as something else.
+    pointing: bool,
     identity: proto::DeviceIdentity,
     arrived: Option<(Duration, u64)>,
 }
@@ -120,9 +123,7 @@ impl PendingIncoming {
     }
 
     fn pointing(&self) -> impl Iterator<Item = &PendingDevice> {
-        self.devices
-            .iter()
-            .filter(|device| names_pointing_device(&device.identity))
+        self.devices.iter().filter(|device| device.pointing)
     }
 
     fn given_up_at(&self) -> Instant {
@@ -251,6 +252,7 @@ impl IncomingLedger {
             }
             matched.push(PendingDevice {
                 key: key.clone(),
+                pointing: names_pointing_device(requested) || names_pointing_device(identity),
                 identity: identity.clone(),
                 arrived: None,
             });

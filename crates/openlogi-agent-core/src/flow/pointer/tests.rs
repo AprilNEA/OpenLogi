@@ -241,6 +241,35 @@ fn a_burst_across_displays_never_leaves_them() {
     assert_eq!(fake.warps(), [(2.0, 475.0), (2.0, 475.0)]);
 }
 
+/// The hold ends by itself: nothing tells this computer that the cursor rests.
+#[test]
+fn a_cursor_that_stops_at_an_edge_while_it_is_held_back_still_crosses() {
+    let (fake, mut state) = desktop_between_two_peers();
+    state.configure(PointerSettings {
+        sides: ArmedSides::from_sides([FlowEdge::Left]),
+        require_modifier: false,
+    });
+    fake.at(0.0, 540.0, false);
+    assert!(state.sample(ms(2_000)).is_none());
+    assert_eq!(state.next_sample(), Some(ms(2_050)), "the hold ends");
+    assert!(state.sample(ms(2_050)).is_none());
+    assert_eq!(state.next_sample(), Some(ms(2_300)), "the dwell ends");
+    let crossing = state.sample(ms(2_300)).expect("it goes back");
+    assert_eq!(crossing.side, FlowEdge::Left);
+}
+
+/// A Bluetooth mouse takes seconds to connect, and a display can go meanwhile.
+#[test]
+fn a_burst_after_the_entry_display_is_gone_is_left_alone() {
+    let fake = FakeSession::with_displays(&[(0.0, 0.0, 1_000.0, 1_000.0)]);
+    let mut state = pointer_loop(&fake);
+    state.place(&entry(proto::Side::Left, 0.5));
+    fake.set_displays(&[(1_000.0, 0.0, 1_000.0, 1_000.0)]);
+    fake.at(1_900.0, 500.0, false);
+    assert!(state.sample(ms(10)).is_none());
+    assert_eq!(fake.warps().len(), 1, "only placed");
+}
+
 /// An arrival at a corner must not touch the neighboring edge: sliding along
 /// it would start a dwell and send the devices on to another peer.
 #[test]
@@ -447,7 +476,7 @@ fn a_silent_session_ends_the_dwell_but_does_not_allow_another_crossing() {
     assert!(state.sample(ms(0)).is_none());
     fake.update(|state| state.silent = true);
     assert!(state.sample(ms(250)).is_none());
-    assert_eq!(state.dwell_deadline(), None);
+    assert_eq!(state.next_sample(), None);
     fake.update(|state| state.silent = false);
     assert!(state.sample(ms(300)).is_none(), "the dwell starts over");
     assert!(state.sample(ms(550)).is_some());

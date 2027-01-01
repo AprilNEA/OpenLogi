@@ -239,8 +239,8 @@ fn run(
         } else if settled {
             settle_at = None;
         }
-        let dwell_due = state.dwell_deadline().is_some_and(|due| due <= now);
-        if (motion || settled || dwell_due)
+        let sample_due = state.next_sample().is_some_and(|due| due <= now);
+        if (motion || settled || sample_due)
             && let Some(crossing) = state.sample(now)
             && crossings.try_send(crossing).is_err()
         {
@@ -249,7 +249,7 @@ fn run(
         let modifiers_due = state.answer_release().then(|| now + MODIFIER_POLL);
         // A wake that lands between the swap and the park leaves a token, so
         // the park returns at once.
-        let wake_at = [state.dwell_deadline(), settle_at, modifiers_due]
+        let wake_at = [state.next_sample(), settle_at, modifiers_due]
             .into_iter()
             .flatten()
             .fold(state.next_refresh(), Duration::min);
@@ -257,30 +257,33 @@ fn run(
     }
 }
 
-/// The cursor waits at an entry point for the mouse that is on its way.
-#[derive(Clone, Copy)]
-struct Arrival {
-    entry: DesktopPoint,
-    moving_since: Option<Duration>,
+/// A mouse on its way here. Only [`PointerLoop::place`] and
+/// [`PointerLoop::arrives`] change it.
+#[derive(Clone, Copy, Default)]
+enum Arrival {
+    #[default]
+    Over,
+    /// The cursor waits at `entry` for it.
+    Waiting { entry: DesktopPoint },
+    /// It moves the cursor. Until then that can be motion it gathered on the way.
+    Holding {
+        entry: DesktopPoint,
+        until: Duration,
+    },
 }
 
-impl Arrival {
-    fn is_waiting(&self, position: DesktopPoint) -> bool {
-        self.moving_since.is_none() && self.travelled(position) <= PLACEMENT_ERROR
-    }
+fn distance(from: DesktopPoint, to: DesktopPoint) -> f64 {
+    (to.x - from.x).hypot(to.y - from.y)
+}
 
-    fn travelled(&self, position: DesktopPoint) -> f64 {
-        (position.x - self.entry.x).hypot(position.y - self.entry.y)
-    }
-
-    /// Where a cursor at `position` belongs when it went too far for a hand.
-    fn held_back(&self, position: DesktopPoint) -> Option<DesktopPoint> {
-        let share = ARRIVAL_REACH / self.travelled(position);
-        (share < 1.0).then_some(DesktopPoint {
-            x: self.entry.x + (position.x - self.entry.x) * share,
-            y: self.entry.y + (position.y - self.entry.y) * share,
-        })
-    }
+/// Where a cursor at `position` belongs when it went too far from `entry` for a
+/// hand.
+fn held_back(entry: DesktopPoint, position: DesktopPoint) -> Option<DesktopPoint> {
+    let share = ARRIVAL_REACH / distance(entry, position);
+    (share < 1.0).then_some(DesktopPoint {
+        x: entry.x + (position.x - entry.x) * share,
+        y: entry.y + (position.y - entry.y) * share,
+    })
 }
 
 /// Time is a duration from the thread's own epoch, passed in so tests control
@@ -294,7 +297,7 @@ struct PointerLoop {
     /// Whether the session showed its displays when last asked.
     sees_edges: bool,
     detector: EdgeDetector,
-    arrival: Option<Arrival>,
+    arrival: Arrival,
     gate_open: bool,
     warned_unreadable_keys: bool,
     awaiting_release: Vec<oneshot::Sender<()>>,
@@ -311,7 +314,7 @@ impl PointerLoop {
             edges: ExposedEdges::default(),
             sees_edges: false,
             detector: EdgeDetector::new(ExposedEdges::default(), ArmedSides::NONE, params),
-            arrival: None,
+            arrival: Arrival::Over,
             gate_open: true,
             warned_unreadable_keys: false,
             awaiting_release: Vec::new(),
@@ -345,8 +348,13 @@ impl PointerLoop {
         self.next_refresh
     }
 
-    fn dwell_deadline(&self) -> Option<Duration> {
-        self.detector.dwell_deadline()
+    /// When to sample next without motion: a cursor at rest can have to cross, or
+    /// to stop being held back.
+    fn next_sample(&self) -> Option<Duration> {
+        match self.arrival {
+            Arrival::Holding { until, .. } => Some(until),
+            Arrival::Over | Arrival::Waiting { .. } => self.detector.dwell_deadline(),
+        }
     }
 
     fn refresh(&mut self, now: Duration) {
@@ -403,29 +411,39 @@ impl PointerLoop {
     /// Returns whether the mouse is still arriving. Its first motion is no
     /// approach to an edge, and must not carry the cursor across the screen.
     fn arrives(&mut self, now: Duration) -> bool {
-        let Some(mut arrival) = self.arrival.take() else {
-            return false;
+        let (entry, holding) = match std::mem::take(&mut self.arrival) {
+            Arrival::Over => return false,
+            Arrival::Waiting { entry } => (entry, None),
+            Arrival::Holding { entry, until } => (entry, Some(until)),
         };
         let Some(Sighting::At(PointerState { position, .. })) = self.probe.observe() else {
             return false;
         };
-        if !arrival.is_waiting(position) {
-            let since = *arrival.moving_since.get_or_insert(now);
-            if now.saturating_sub(since) >= ARRIVAL_BURST {
+        if holding.is_none() && distance(entry, position) <= PLACEMENT_ERROR {
+            self.arrival = Arrival::Waiting { entry };
+            return true;
+        }
+        let until = holding.unwrap_or(now + ARRIVAL_BURST);
+        if now >= until {
+            return false;
+        }
+        if let Some(nearer) = held_back(entry, position) {
+            let displays = self.probe.displays();
+            let on_display = |point: &DesktopPoint| {
+                displays.iter().any(|display| {
+                    (display.x..display.x + display.width).contains(&point.x)
+                        && (display.y..display.y + display.height).contains(&point.y)
+                })
+            };
+            // The display of the entry point can be gone by now.
+            let Some(target) = [nearer, entry].into_iter().find(on_display) else {
                 return false;
-            }
-            if let Some(nearer) = arrival.held_back(position) {
-                let on_display = self.probe.displays().iter().any(|display| {
-                    (display.x..display.x + display.width).contains(&nearer.x)
-                        && (display.y..display.y + display.height).contains(&nearer.y)
-                });
-                let target = if on_display { nearer } else { arrival.entry };
-                if let Err(error) = self.probe.warp(target) {
-                    debug!(%error, "Flow could not hold the cursor back");
-                }
+            };
+            if let Err(error) = self.probe.warp(target) {
+                debug!(%error, "Flow could not hold the cursor back");
             }
         }
-        self.arrival = Some(arrival);
+        self.arrival = Arrival::Holding { entry, until };
         true
     }
 
@@ -481,10 +499,7 @@ impl PointerLoop {
             // The jump is not motion: start the next approach from here.
             Ok(()) => {
                 self.detector.forget_approach();
-                self.arrival = Some(Arrival {
-                    entry: target,
-                    moving_since: None,
-                });
+                self.arrival = Arrival::Waiting { entry: target };
             }
             Err(error @ WarpError::Unsupported) => debug!(%error, "the cursor stays"),
             Err(error) => warn!(%error, "Flow could not place the cursor"),

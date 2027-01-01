@@ -228,6 +228,23 @@ fn a_keyboard_alone_leaves_the_cursor_alone() {
     );
 }
 
+/// A Bolt receiver here can list a mouse that is away as a keyboard.
+#[test]
+fn a_mouse_listed_as_a_keyboard_places_the_cursor() {
+    let listed = config(vec![configured(MOUSE, Some(1))]);
+    let here = [record(MOUSE, DeviceKind::Keyboard, 0x0a, false)];
+    let mut request = request(2, &[0x0a]);
+    request.devices[0].category = proto::DeviceCategory::Mouse.into();
+    let mut ledger = IncomingLedger::default();
+    let devices = LocalDevices::join(&listed, &here);
+    let decision = ledger.arm(SENDER, &request, &devices, true, Instant::now());
+    assert!(
+        matches!(decision, ArmDecision::Armed { entry: Some(_), .. }),
+        "{decision:?}"
+    );
+    assert!(ledger.awaits_pointer());
+}
+
 /// The user can go back as soon as the mouse is here. While the mouse is on
 /// its way, a crossing would only send away what already arrived.
 #[test]
