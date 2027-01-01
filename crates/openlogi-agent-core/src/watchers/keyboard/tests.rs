@@ -22,6 +22,7 @@ fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
         resumes: 0,
         online: true,
         wanted: dispatch(Action::MissionControl).keys.controls,
+        bound: dispatch(Action::MissionControl).keys.bound,
         grid: dispatch(Action::MissionControl).keys.grid,
         gaming: GamingWanted::default(),
         gaming_mode: GamingKeyMode::default(),
@@ -47,6 +48,7 @@ fn dispatch(action: Action) -> KeyboardDispatchPlan {
         gaming_mode: GamingKeyMode::default(),
         keys: KeyboardWanted {
             controls: BTreeSet::from([ControlId(0x00d4)]),
+            bound: BTreeSet::from([ControlId(0x00d4)]),
             grid: BTreeSet::new(),
             gaming: GamingWanted::default(),
         },

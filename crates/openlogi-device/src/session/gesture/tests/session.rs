@@ -1154,17 +1154,15 @@ async fn thumbwheel_restore_keeps_the_native_inversion_found_before_capture() {
 }
 
 #[tokio::test]
-async fn thumbwheel_found_diverted_is_handed_back_diverted() {
-    // Diverted before capture, e.g. by another HID++ client: teardown returns
-    // that mode and that sign rather than switching the wheel to native.
-    assert_eq!(
-        arm_then_restore_thumbwheel([0x01, 0x01]).await,
-        vec![[0x01, 0x00], [0x01, 0x01]]
-    );
-    assert_eq!(
-        arm_then_restore_thumbwheel([0x01, 0x00]).await,
-        vec![[0x01, 0x00], [0x01, 0x00]]
-    );
+async fn thumbwheel_returns_native_after_abandoned_update() {
+    // An agent replaced while the mouse slept left the wheel diverted, with the
+    // sign its divert chose. Handing that state back would keep the wheel dead.
+    for leftover in [[0x01, 0x01], [0x01, 0x00]] {
+        assert_eq!(
+            arm_then_restore_thumbwheel(leftover).await,
+            vec![[0x01, 0x00], [0x00, 0x00]]
+        );
+    }
 }
 
 /// Without `getThumbwheelInfo` the wheel's diverted reports have no known sign

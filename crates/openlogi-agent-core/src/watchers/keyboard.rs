@@ -65,6 +65,8 @@ pub struct KeyboardSpec {
     /// the app in front binds no key of a keyboard that binds keys for other
     /// apps.
     pub wanted: BTreeSet<ControlId>,
+    /// `0x1b04` controls bound in any profile, whatever app is in front.
+    pub bound: BTreeSet<ControlId>,
     /// Keypad grid keys for exactly the
     /// bound keys. These change no firmware state.
     pub grid: BTreeSet<GridKey>,
@@ -295,6 +297,7 @@ fn wanted_sessions(
                     gaming_mode: spec.gaming_mode,
                     keys: KeyboardWanted {
                         controls: spec.wanted.clone(),
+                        bound: spec.bound.clone(),
                         grid: spec.grid.clone(),
                         gaming: spec.gaming.clone(),
                     },

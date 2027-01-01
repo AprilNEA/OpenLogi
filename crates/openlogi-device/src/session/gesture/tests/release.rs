@@ -482,7 +482,16 @@ pub(super) async fn stale_keyboard() -> (ChannelRegistry, ReplayChannelHandle) {
     (registry, handle)
 }
 
+/// The gesture session without a bound key, else the keyboard session.
 pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -> Session {
+    let keys = bound.map(|cid| KeyboardWanted {
+        controls: BTreeSet::from([reprog_controls::ControlId(cid)]),
+        ..KeyboardWanted::default()
+    });
+    capture_keys(registry, keys)
+}
+
+fn capture_keys(registry: &ChannelRegistry, keys: Option<KeyboardWanted>) -> Session {
     let (shutdown, shutdown_rx) = oneshot::channel();
     let registry = registry.clone();
     let task = tokio::spawn(async move {
@@ -495,11 +504,8 @@ pub(super) fn capture_keyboard(registry: &ChannelRegistry, bound: Option<u16>) -
             registry: &registry,
             device_io,
         };
-        if let Some(cid) = bound {
-            let (_wanted, wanted) = watch::channel(KeyboardWanted {
-                controls: BTreeSet::from([reprog_controls::ControlId(cid)]),
-                ..KeyboardWanted::default()
-            });
+        if let Some(keys) = keys {
+            let (_wanted, wanted) = watch::channel(keys);
             run_keyboard_capture_session(TEST_ROUTE, wanted, host).await
         } else {
             let spec = CaptureSpec {
@@ -590,4 +596,34 @@ async fn a_running_keyboard_session_keeps_its_key_from_the_release() {
             (STALE_VOLUME_DOWN.cid, RELEASED),
         ]
     );
+}
+
+/// The keyboard slept through an update while an app that binds Mute was in
+/// front, and wakes up in one that binds only Volume Down. A key no profile
+/// binds is not the keyboard session's to release.
+#[tokio::test]
+async fn a_key_bound_only_for_another_app_is_handed_back_at_arm() {
+    for bound in [
+        vec![STALE_MUTE.cid, STALE_VOLUME_DOWN.cid],
+        vec![STALE_VOLUME_DOWN.cid],
+    ] {
+        let (registry, handle) = stale_keyboard().await;
+        let mute_is_bound = bound.contains(&STALE_MUTE.cid);
+        let keyboard = capture_keys(
+            &registry,
+            Some(KeyboardWanted {
+                controls: BTreeSet::from([reprog_controls::ControlId(STALE_VOLUME_DOWN.cid)]),
+                bound: bound.into_iter().map(reprog_controls::ControlId).collect(),
+                ..KeyboardWanted::default()
+            }),
+        );
+        wait_until_armed(&handle, 1).await;
+
+        let mut expected = vec![(STALE_VOLUME_DOWN.cid, KEY_DIVERTED)];
+        if mute_is_bound {
+            expected.insert(0, (STALE_MUTE.cid, RELEASED));
+        }
+        assert_eq!(reporting_writes(&handle), expected);
+        keyboard.stop().await;
+    }
 }

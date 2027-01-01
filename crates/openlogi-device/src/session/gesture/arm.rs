@@ -9,7 +9,7 @@ use std::sync::Arc;
 use hidpp::feature::{
     CreatableFeature as _,
     gestures2::Gestures2Feature,
-    hires_wheel::HiResWheelFeature,
+    hires_wheel::{self, HiResWheelFeature},
     thumbwheel::{
         ThumbwheelCapabilities, ThumbwheelDirection, ThumbwheelFeature, ThumbwheelInfo,
         ThumbwheelReportingMode, ThumbwheelStatus,
@@ -36,7 +36,7 @@ use crate::session::capture_restore::{
 };
 use crate::session::host_switch::host_channel;
 use crate::session::restore::rollback_start;
-use crate::thumbwheel::WheelResolution;
+use crate::thumbwheel::{WheelResolution, status_to_restore};
 use crate::{ChannelRegistry, DeviceRoute, SharedChannel};
 
 #[derive(Default)]
@@ -219,10 +219,16 @@ pub(super) async fn arm_controls(
         Ok((device, plan))
     })
     .await?;
-    if spec.release_leaks
-        && let Some(rc) = &armed.reprog
-    {
-        release_unarmed_controls(shared.route(), rc.feature(), &plan, shutdown).await?;
+    if spec.release_leaks {
+        let answers = match &armed.reprog {
+            Some(rc) => {
+                release_unarmed_controls(shared.route(), rc.feature(), &plan, shutdown).await?
+            }
+            None => true,
+        };
+        if answers {
+            release_unarmed_wheels(&device, chan, slot, spec, shutdown).await?;
+        }
         // A stop that came during the last release has no later read to end.
         read_until_stopped(shutdown, async { Ok(()) }).await?;
     }
@@ -466,8 +472,7 @@ async fn arm_thumbwheel(
     {
         debug!("thumb wheel reports no single tap — click not capturable");
     }
-    // Read before the first divert: teardown hands back the reporting state
-    // found here.
+    // Read before the first divert: teardown hands back the sign found here.
     let original = match feature.get_thumbwheel_status().await {
         Ok(status) => Some(status),
         Err(e) => {
@@ -476,7 +481,7 @@ async fn arm_thumbwheel(
         }
     };
     if original.is_some_and(|status| status.reporting_mode == ThumbwheelReportingMode::Diverted) {
-        debug!("thumb wheel was already diverted before arming; restore will keep it diverted");
+        debug!("thumb wheel was already diverted before arming; restore will select native");
     }
     // Store ownership before the write: a transport error cannot prove
     // whether firmware applied diversion, so rollback must cover it too.
@@ -580,15 +585,27 @@ async fn release_unarmed_controls(
     rc: &ReprogControlsV4,
     plan: &DivertPlan,
     shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
-) -> Result<(), CaptureError> {
-    for &control in &plan.controls {
-        let cid = control.cid;
-        let owned = plan
+) -> Result<bool, CaptureError> {
+    let unarmed = plan.controls.iter().filter(|control| {
+        !plan
             .diverts
             .iter()
-            .any(|divert| divert.reporting.cid == cid)
-            || host_channel(control).is_some();
-        if !control.flags.is_divertable() || owned {
+            .any(|divert| divert.reporting.cid == control.cid)
+    });
+    release_controls(route, rc, unarmed, shutdown).await
+}
+
+/// See [`release_unarmed_controls`] for what ends the pass. Returns whether the
+/// device still answers.
+pub(crate) async fn release_controls(
+    route: &DeviceRoute,
+    rc: &ReprogControlsV4,
+    controls: impl Iterator<Item = &CidInfo>,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+) -> Result<bool, CaptureError> {
+    for &control in controls {
+        let cid = control.cid;
+        if !control.flags.is_divertable() || host_channel(control).is_some() {
             continue;
         }
         let found = read_until_stopped(shutdown, async { Ok(rc.get_cid_reporting(cid).await) });
@@ -617,11 +634,131 @@ async fn release_unarmed_controls(
                 "release not confirmed — the control may still be diverted"
             );
             if matches!(error, Hidpp20Error::Channel(_)) {
-                break;
+                return Ok(false);
             }
         }
     }
+    Ok(true)
+}
+
+/// The wheels' counterpart of [`release_unarmed_controls`]: a wheel this session
+/// does not divert may still be diverted by one that never handed it back, and
+/// would then not scroll. As there, a failure costs the session nothing, a
+/// device that does not answer ends the pass, and a stop ends it at a read.
+async fn release_unarmed_wheels(
+    device: &Device,
+    chan: &Arc<HidppChannel>,
+    slot: DeviceIndex,
+    spec: &CaptureSpec,
+    shutdown: &mut oneshot::Receiver<CaptureSessionStop>,
+) -> Result<(), CaptureError> {
+    if !spec.capture_thumbwheel {
+        let found = read_until_stopped(shutdown, async {
+            Ok(LeakedWheel::find_thumbwheel(device, chan, slot).await)
+        });
+        if !release_wheel(found.await?).await {
+            return Ok(());
+        }
+    }
+    if spec.divert_main_wheel.is_none() {
+        let found = read_until_stopped(shutdown, async {
+            Ok(LeakedWheel::find_main_wheel(device, chan, slot).await)
+        });
+        release_wheel(found.await?).await;
+    }
     Ok(())
+}
+
+/// A wheel found diverted that the arming session does not divert.
+enum LeakedWheel {
+    Thumbwheel(ThumbwheelFeature),
+    Gesture46(Gestures2Feature),
+    Main {
+        feature: HiResWheelFeature,
+        native: hires_wheel::WheelResolution,
+    },
+}
+
+impl LeakedWheel {
+    async fn find_thumbwheel(
+        device: &Device,
+        chan: &Arc<HidppChannel>,
+        slot: DeviceIndex,
+    ) -> Result<Option<Self>, Hidpp20Error> {
+        if let Some(info) = device.root().get_feature(ThumbwheelFeature::ID).await? {
+            let feature = ThumbwheelFeature::new(Arc::clone(chan), slot, info.index);
+            let status = feature.get_thumbwheel_status().await?;
+            return Ok((status.reporting_mode == ThumbwheelReportingMode::Diverted)
+                .then_some(Self::Thumbwheel(feature)));
+        }
+        let Some(info) = device.root().get_feature(Gestures2Feature::ID).await? else {
+            return Ok(None);
+        };
+        let feature = Gestures2Feature::new(Arc::clone(chan), slot, info.index);
+        let diverted = feature.thumbwheel_diverted().await?;
+        Ok((diverted == Some(true)).then_some(Self::Gesture46(feature)))
+    }
+
+    async fn find_main_wheel(
+        device: &Device,
+        chan: &Arc<HidppChannel>,
+        slot: DeviceIndex,
+    ) -> Result<Option<Self>, Hidpp20Error> {
+        let Some(info) = device.root().get_feature(HiResWheelFeature::ID).await? else {
+            return Ok(None);
+        };
+        let feature = HiResWheelFeature::new(Arc::clone(chan), slot, info.index);
+        let mode = feature.get_wheel_mode().await?;
+        Ok(
+            (mode.target == hires_wheel::WheelEventTarget::Diverted).then(|| Self::Main {
+                feature,
+                native: main_wheel::native_resolution(mode),
+            }),
+        )
+    }
+
+    async fn release(&self) -> Result<(), Hidpp20Error> {
+        match self {
+            Self::Thumbwheel(feature) => {
+                let native = status_to_restore(None);
+                feature
+                    .set_thumbwheel_reporting(native.mode, native.invert_direction)
+                    .await
+            }
+            Self::Gesture46(feature) => feature.set_thumbwheel_diverted(false).await.map(drop),
+            Self::Main { feature, native } => main_wheel::undivert(feature, Some(*native)).await,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Thumbwheel(_) | Self::Gesture46(_) => "thumb wheel",
+            Self::Main { .. } => "main wheel",
+        }
+    }
+}
+
+/// Whether the device still answers.
+async fn release_wheel(found: Result<Option<LeakedWheel>, Hidpp20Error>) -> bool {
+    let released = match found {
+        Ok(None) => return true,
+        Ok(Some(wheel)) => {
+            info!(
+                wheel = wheel.name(),
+                "releasing a diversion no session owns"
+            );
+            wheel.release().await
+        }
+        Err(error) => Err(error),
+    };
+    let Err(error) = released else {
+        return true;
+    };
+    warn!(
+        ?error,
+        "release not confirmed — the wheel may still be diverted"
+    );
+    !matches!(error, Hidpp20Error::Channel(_))
 }
 
 /// Units a high-resolution report carries per notch. `None` when the device has

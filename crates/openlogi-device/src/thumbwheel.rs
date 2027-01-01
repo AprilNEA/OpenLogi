@@ -20,20 +20,18 @@ pub struct ThumbwheelReporting {
     pub invert_direction: bool,
 }
 
-/// Return the borrowed mode and sign, including pre-existing diversion.
-/// An unreadable baseline restores native reporting with the default sign.
+/// Always native reporting, with the sign found. A wheel found diverted was left
+/// so by a session that never handed it back, which also chose its sign, so
+/// neither is the user's: like an unreadable baseline, it restores the default
+/// sign.
 #[must_use]
 pub fn status_to_restore(original: Option<ThumbwheelStatus>) -> ThumbwheelReporting {
-    original.map_or(
-        ThumbwheelReporting {
-            mode: ThumbwheelReportingMode::Native,
-            invert_direction: false,
-        },
-        |status| ThumbwheelReporting {
-            mode: status.reporting_mode,
-            invert_direction: status.direction_inverted,
-        },
-    )
+    ThumbwheelReporting {
+        mode: ThumbwheelReportingMode::Native,
+        invert_direction: original.is_some_and(|status| {
+            status.reporting_mode == ThumbwheelReportingMode::Native && status.direction_inverted
+        }),
+    }
 }
 
 /// What one revolution of the wheel measures in each reporting mode.

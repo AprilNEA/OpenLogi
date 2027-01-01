@@ -54,10 +54,11 @@ impl Orchestrator {
             .filter(|d| self.config.device(&d.config_key).enabled)
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
-                if !gaming.take_g_row && !binds_keys_in_some_profile(&self.config, &dev.config_key)
-                {
+                let profiles = divert_sets_of_every_profile(&self.config, &dev.config_key);
+                if !gaming.take_g_row && profiles.iter().all(KeyboardDivertSet::captures_nothing) {
                     return None;
                 }
+                let bound = profiles.into_iter().flat_map(|set| set.wanted).collect();
                 let route = dev.route.clone()?;
                 let stored = self.foreground_key_bindings(&dev.config_key);
                 let divert = keyboard_divert_set(&stored);
@@ -67,6 +68,7 @@ impl Orchestrator {
                         dev,
                         bindings,
                         divert,
+                        bound,
                         gaming,
                     },
                     route,
@@ -103,6 +105,7 @@ impl Orchestrator {
                 route,
                 online: chosen.dev.online,
                 wanted: chosen.divert.wanted,
+                bound: chosen.bound,
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,
                 gaming_mode: self.config.device(&chosen.dev.config_key).gaming_key_mode,
@@ -194,6 +197,7 @@ struct KeyboardCandidate<'a> {
     dev: &'a AgentDevice,
     bindings: BTreeMap<ButtonId, Binding>,
     divert: KeyboardDivertSet,
+    bound: BTreeSet<ControlId>,
     gaming: GamingWanted,
 }
 
@@ -288,19 +292,21 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 /// else bound. A per-app override replaces the whole button with a single
 /// action, so its presence captures the key exactly as the same device-wide
 /// binding does.
-fn binds_keys_in_some_profile(config: &Config, config_key: &ConfigKey) -> bool {
+fn divert_sets_of_every_profile(config: &Config, config_key: &ConfigKey) -> Vec<KeyboardDivertSet> {
     let device_wide = button_bindings_for(config, Some(config_key), None, None);
-    !keyboard_divert_set(&device_wide).captures_nothing()
-        || config
-            .device(config_key)
-            .per_app_bindings
-            .keys()
-            .filter_map(|app| config.device(config_key).per_app_overrides(app))
-            .any(|overrides| {
-                let overrides = overrides
-                    .iter()
-                    .map(|(button, action)| (*button, Binding::Single(action.clone())))
-                    .collect();
-                !keyboard_divert_set(&overrides).captures_nothing()
-            })
+    let device = config.device(config_key);
+    let per_app = device
+        .per_app_bindings
+        .keys()
+        .filter_map(|app| device.per_app_overrides(app))
+        .map(|overrides| {
+            let overrides = overrides
+                .iter()
+                .map(|(button, action)| (*button, Binding::Single(action.clone())))
+                .collect();
+            keyboard_divert_set(&overrides)
+        });
+    std::iter::once(keyboard_divert_set(&device_wide))
+        .chain(per_app)
+        .collect()
 }
