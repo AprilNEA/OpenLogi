@@ -458,6 +458,7 @@ impl CaptureManager for KeyboardManagerState {
         &self,
         requests: &ReceiverRequestState,
         device_io_allowed: bool,
+        _published: &Self::Published,
     ) -> Option<tokio::time::Instant> {
         next_deadline(requests, device_io_allowed, &self.slots, &self.rearm)
     }

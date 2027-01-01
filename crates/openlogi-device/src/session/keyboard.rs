@@ -785,16 +785,22 @@ impl ArmedCapture for ArmedKeys {
         self.gaming().interrupt();
     }
 
-    async fn rearm(&self) -> Result<(), CaptureError> {
+    async fn rearm(&self, withdrawn: impl Future<Output = ()>) -> Result<(), CaptureError> {
+        let mut withdrawn = std::pin::pin!(withdrawn);
         if let Some(controls) = &self.controls {
-            controls.rearm().await?;
+            controls.rearm(withdrawn.as_mut()).await?;
         }
         // The keyboard forgets a taken row when it power-cycles. Left onboard,
         // every G-key would run its onboard action instead of its binding, so
         // a failed retake ends the session and capture arms again.
         let retake = self.gaming().row.claimed();
         if let Some(index) = retake {
-            self.g_key_feature(index).take_row().await?;
+            let feature = self.g_key_feature(index);
+            tokio::select! {
+                biased;
+                () = withdrawn => return Err(CaptureError::DeviceNotFound),
+                taken = feature.take_row() => taken?,
+            }
         }
         Ok(())
     }
@@ -1342,12 +1348,12 @@ mod tests {
         };
 
         armed
-            .rearm()
+            .rearm(std::future::pending())
             .await
             .expect("successful diversion keeps capture active");
         divert_fails.store(true, Ordering::Relaxed);
         std::assert_matches!(
-            armed.rearm().await,
+            armed.rearm(std::future::pending()).await,
             Err(_),
             "a native key must restart capture"
         );
@@ -1402,16 +1408,19 @@ mod tests {
         armed.gaming().set_row(GRow::Taken { index: G });
 
         armed
-            .rearm()
+            .rearm(std::future::pending())
             .await
             .expect("a retaken row keeps the session");
         take_fails.store(true, Ordering::Relaxed);
         std::assert_matches!(
-            armed.rearm().await,
+            armed.rearm(std::future::pending()).await,
             Err(_),
             "a row left onboard ends the session"
         );
         armed.gaming().set_row(GRow::ReleaseOwed { index: G });
-        armed.rearm().await.expect("a row owed back is not retaken");
+        armed
+            .rearm(std::future::pending())
+            .await
+            .expect("a row owed back is not retaken");
     }
 }

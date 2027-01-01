@@ -840,7 +840,7 @@ impl UnreachableKeyboard {
         );
         let deadline = self
             .state
-            .deadline(&ReceiverRequestState::default(), true)
+            .deadline(&ReceiverRequestState::default(), true, &specs.borrow())
             .expect("the failed attempt is retried");
         deadline - tokio::time::Instant::now()
     }

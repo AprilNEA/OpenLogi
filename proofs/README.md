@@ -6,7 +6,8 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 
 | Module | Claim | Holds when |
 |---|---|---|
-| `DeviceLocks` | Device reads and writes never deadlock, for any number of devices and requests | Device I/O has a deadline, and the other assumptions listed in `Model.lean` hold |
+| `DeviceLocks` | Device reads and writes never wait for each other in a circle, for any number of devices and requests | The assumptions listed in `Model.lean` hold. A device write that never returns can still keep others waiting |
+| `CaptureOwnership` | While a mouse session runs, no other mouse session or restore can hand back its controls, and a restore that is stuck does not stop mice on other routes | A write that the system accepted finishes before its session ends. Keyboard sessions are not covered |
 | `Leaders/Mouse` | The leader lines on one side of the mouse never cross, and every control gets a card | Every control is on the model, and no two cards share a height |
 | `Leaders/Keyboard` | The leader lines of a keyboard never cross, and every key gets a card | Every key is on the image, and the measurements satisfy `Board.Valid` |
 | `Leaders/Above` | A leader line passes a row of keys at least `KEY_CLEARANCE` to the side of each of them, or half of the narrowest gap between them where that is less | Always |
