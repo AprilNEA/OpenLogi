@@ -1404,20 +1404,18 @@ pub(crate) fn restore_dpi_in_background(
                 &ticket,
                 &turn,
                 || async move {
-                    let Some(dpi) = restore() else {
-                        return Ok(Some(None));
-                    };
+                    let target = restore().map_or(DpiTarget::Default, DpiTarget::Value);
                     let started = tokio::time::Instant::now();
                     let shared = op.resolve()?;
-                    op.access
+                    let dpi = op.access
                         .sensor_dpis
-                        .write(&shared, DpiTarget::Value(dpi))
+                        .write(&shared, target)
                         .await?;
                     if let Some(on) = led {
                         show_precision_led(&shared, on, started).await;
                     }
                     before.clear();
-                    Ok(Some(Some(dpi)))
+                    Ok(Some(dpi))
                 },
                 || async { Ok(None) },
             )
@@ -1430,7 +1428,10 @@ pub(crate) fn restore_dpi_in_background(
                     debug!(index, %dpi, "DPI restored");
                     on_restored();
                 }
-                Some(None) => debug!(index, "no DPI to restore"),
+                Some(None) => {
+                    warn!(index, "mouse reports no default DPI — DPI left as it is; set a DPI to leave the shifted one");
+                    on_restored();
+                }
                 None => debug!(index, "DPI restore superseded by a newer write"),
             });
             if failed {

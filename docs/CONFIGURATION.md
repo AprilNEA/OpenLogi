@@ -725,6 +725,8 @@ After an agent restart, precision mode is off. A mouse with a saved speed gets
 that speed when the agent connects to it. A mouse without one keeps the
 slowest speed until precision mode is switched on and off again.
 
+`DpiShift` uses the lowest configured DPI preset while held and restores the previous DPI on release. Starting a shift ends precision mode. If no DPI was saved or selected before precision mode began, release restores the sensor's default DPI, including after a quick tap. A failed release restore remains pending and runs again when the mouse reconnects, even with no saved DPI. If the sensor reports no default, OpenLogi leaves the DPI unchanged and logs a warning; save a DPI to give it an explicit restore target.
+
 `EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
 **Easy-Switch Channel 1** to **3** in the action list) move a device to one of
 its Easy-Switch channels, as its own channel key does (HID++ `0x1814`). Bind

@@ -24,7 +24,7 @@ impl SensorDpis {
         *reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The mouse is back at its onboard DPI. A write still running keeps the
+    /// The new connection's DPI is unknown. A write still running keeps the
     /// reading of the connection it started on, so it cannot fill the new one.
     pub(crate) fn reconnected(&self, route: &DeviceRoute) {
         self.lock().remove(route);

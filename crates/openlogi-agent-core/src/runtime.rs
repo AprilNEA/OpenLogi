@@ -581,7 +581,11 @@ struct HeldDpiShift {
 
 impl HeldDpiShift {
     fn restore_to(&self, cycles: &DpiCycles) -> Option<Dpi> {
-        cycles.current(&self.key).or_else(|| self.before.get())
+        let dpi = cycles.current(&self.key).or_else(|| self.before.get());
+        if let Some(dpi) = dpi {
+            self.before.set(dpi);
+        }
+        dpi
     }
 }
 
@@ -615,10 +619,15 @@ impl HeldDpiShifts {
         let own_restore = write.precision.restore().cloned();
         // The DPI the shift starts from stays its fallback: a rejected panel
         // write during the hold clears `current`.
-        if let Some(dpi) = current {
+        let read_before = if let Some(dpi) = current {
             before.set(dpi);
-        }
-        executor.write_speed_reading(write, current.is_none().then(|| before.clone()));
+            None
+        } else {
+            write
+                .precision
+                .before_shift(&executor.pointer_speeds, before.clone())
+        };
+        executor.write_speed_reading(write, read_before);
         self.by_device.insert(
             device,
             HeldDpiShift {
@@ -651,6 +660,7 @@ impl HeldDpiShifts {
             &held.key,
             &held.route,
             held.own_restore.as_ref(),
+            held.before.clone(),
         )
         else {
             // Precision mode sets the DPI now, so the reading is stale.
@@ -1626,6 +1636,138 @@ mod tests {
         held.end(&executor, &press);
         next_request(&mut received).await;
         assert_eq!(sensor(&executor), Some(Dpi::new(1600)), "shift released");
+    }
+
+    #[tokio::test]
+    async fn a_shift_from_unsaved_precision_restores_the_sensor_default() {
+        for quick in [false, true] {
+            let mut executor = dpi_shift_executor(None);
+            let key = ConfigKey::legacy_model("mouse");
+            let route = executor.dpi_cycle.read().unwrap().by_key["mouse"]
+                .target
+                .clone();
+            let mouse = crate::test_support::dpi_mouse(|| true);
+            openlogi_device::test_support::publish_scripted_channel(
+                &executor.access.registry,
+                "default-dpi",
+                route.clone(),
+                move |request| {
+                    let mut response = mouse(request)?;
+                    if request[2] == 0 && request[3] >> 4 == 0 && request[4..6] == [0x22, 0x01] {
+                        response[6] = 1;
+                    }
+                    if request[2] == 4 && request[3] >> 4 == 2 {
+                        response[7..9].copy_from_slice(&1600u16.to_be_bytes());
+                    }
+                    Some(response)
+                },
+            )
+            .await;
+            executor.pointer_speeds.publish(
+                None,
+                [crate::pointer_speed::SpeedMouse {
+                    key: key.clone(),
+                    route: route.clone(),
+                    saved: crate::pointer_speed::SavedSpeed::Dpi(None),
+                }],
+            );
+            executor.dpi_cycle.write().unwrap().by_key.insert(
+                key.clone(),
+                DpiCycleState::new(vec![Dpi::new(800), Dpi::new(1600)], route.clone()),
+            );
+            let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+            executor.requests = requests;
+            executor.dispatch(&Action::TogglePrecisionMode, Some(&key));
+            next_request(&mut received).await;
+            assert_eq!(executor.access.sensor_dpis.get(&route), Some(Dpi::new(800)));
+
+            let blocked = if quick {
+                Some(
+                    executor
+                        .access
+                        .receiver_access
+                        .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing)
+                        .await,
+                )
+            } else {
+                None
+            };
+            let press = PressToken::hook_for_test(1, ButtonId::G6);
+            let mut held = HeldDpiShifts::default();
+            held.start(&executor, &press, Some(&key));
+            if !quick {
+                next_request(&mut received).await;
+            }
+            held.end(&executor, &press);
+            drop(blocked);
+            next_request(&mut received).await;
+            assert_eq!(
+                executor.access.sensor_dpis.get(&route),
+                Some(Dpi::new(1600)),
+                "quick: {quick}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_shift_restore_is_reapplied_after_reconnection() {
+        let writes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&writes);
+        let (executor, mut received, route) = answered_dpi_executor(None, move || {
+            !matches!(counted.fetch_add(1, Ordering::SeqCst), 1 | 3)
+        })
+        .await;
+        let key = ConfigKey::legacy_model("mouse");
+        executor.pointer_speeds.publish(
+            None,
+            [crate::pointer_speed::SpeedMouse {
+                key: key.clone(),
+                route: route.clone(),
+                saved: crate::pointer_speed::SavedSpeed::Dpi(None),
+            }],
+        );
+        executor.dpi_cycle.write().unwrap().by_key.insert(
+            key.clone(),
+            DpiCycleState::new(vec![Dpi::new(800), Dpi::new(1600)], route.clone()),
+        );
+        executor
+            .access
+            .sensor_dpis
+            .write(
+                &executor.access.registry.lookup(&route).unwrap(),
+                openlogi_hid::DpiTarget::Value(Dpi::new(1600)),
+            )
+            .await
+            .unwrap();
+        writes.store(0, Ordering::SeqCst);
+        let press = PressToken::hook_for_test(1, ButtonId::G6);
+        let mut held = HeldDpiShifts::default();
+        for _ in 0..2 {
+            held.start(&executor, &press, Some(&key));
+            next_request(&mut received).await;
+            assert_eq!(executor.access.sensor_dpis.get(&route), Some(Dpi::new(800)));
+            held.end(&executor, &press);
+            next_request(&mut received).await;
+        }
+        executor.dpi_cycle.write().unwrap().reconnected(&key);
+        executor.access.sensor_dpis.reconnected(&route);
+        let restore = executor
+            .pointer_speeds
+            .reapply(&key, &route, crate::pointer_speed::SavedSpeed::Dpi(None))
+            .expect("the failed release still owes its restore");
+        assert_eq!(
+            restore.dpi(),
+            Some(Dpi::new(1600)),
+            "the pre-shift reading survives reconnect"
+        );
+        executor.write_speed(restore);
+        next_request(&mut received).await;
+        assert_eq!(writes.load(Ordering::SeqCst), 5);
+        assert!(!executor.pointer_speeds.restore_pending(&key));
+        assert_eq!(
+            executor.access.sensor_dpis.get(&route),
+            Some(Dpi::new(1600))
+        );
     }
 
     /// A lost LED reply holds the write open for seconds after the sensor changed.
