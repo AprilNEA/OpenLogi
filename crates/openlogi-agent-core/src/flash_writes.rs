@@ -37,11 +37,11 @@ use openlogi_core::binding::{
 };
 use openlogi_core::config::ConfigKey;
 use openlogi_core::hid::ReportRate;
-use openlogi_hid::{DeviceRoute, G700DpiSave, G700Edit, G700Job};
+use openlogi_hid::{DeviceRoute, G700DpiSave, G700Edit, G700Job, WriteError};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use self::records::FlashRecords;
 use crate::hardware::{DeviceAccess, WriteOrder};
@@ -578,6 +578,18 @@ struct Book {
     records_file: Option<PathBuf>,
 }
 
+impl Book {
+    fn accepts(&self, route: &DeviceRoute) -> Result<(), WriteError> {
+        if self.closing {
+            Err(WriteError::AgentUnavailable)
+        } else if self.queue.is_refused(route) {
+            Err(WriteError::DeviceDisabled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
     book: Mutex<Book>,
@@ -678,17 +690,37 @@ impl FlashWrites {
         book.records_file = Some(path);
     }
 
-    /// Ask that `route`'s flash be brought to `job` (see [`FlashQueue::request`]).
-    /// Refused once the agent is leaving.
+    /// Ask that `route`'s flash be brought to `job` (see
+    /// [`FlashQueue::request`]), for a request nobody waits on: one that is
+    /// refused ([`Self::try_request`]) is dropped.
     pub fn request(&self, route: DeviceRoute, job: FlashJob) {
+        if let Err(reason) = self.try_request(route, job) {
+            debug!(%reason, "flash write not queued");
+        }
+    }
+
+    /// Like [`Self::request`], for a caller that reports the answer.
+    ///
+    /// # Errors
+    /// [`Self::accepts`]'s; nothing was queued.
+    pub fn try_request(&self, route: DeviceRoute, job: FlashJob) -> Result<(), WriteError> {
         {
             let mut book = self.shared.book();
-            if book.closing {
-                return;
-            }
+            book.accepts(&route)?;
             book.queue.request(route, job, Instant::now());
         }
         self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// Whether a request for `route` would be queued now.
+    ///
+    /// # Errors
+    /// [`WriteError::DeviceDisabled`] for a mouse that may not be written
+    /// ([`Self::refuse`]), [`WriteError::AgentUnavailable`] once the agent
+    /// is leaving.
+    pub fn accepts(&self, route: &DeviceRoute) -> Result<(), WriteError> {
+        self.shared.book().accepts(route)
     }
 
     /// Write none of `routes` — the devices the user disabled — and every

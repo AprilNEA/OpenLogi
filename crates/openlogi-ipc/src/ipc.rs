@@ -46,7 +46,8 @@ pub use succession::Identity;
 ///      `Agent::{read_flash_bindings, read_flash_profiles, edit_flash_profiles}`
 ///      appended, with [`FlashProfiles`] and [`FlashProfileEdit`] — the G700's
 ///      onboard profiles and their DPI modes, edited in its flash.
-///      `HidppOperation::SelectOnboardProfile` appended.
+///      `HidppOperation::SelectOnboardProfile` and
+///      `WriteError::DeviceDisabled` appended.
 pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the

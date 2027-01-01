@@ -407,7 +407,8 @@ impl SharedHandles {
     }
 
     /// Apply `edit` to the flash mouse at `route`: a profile selection at
-    /// once, anything else checked and queued with its other flash writes.
+    /// once, anything else checked and queued with its other flash writes, or
+    /// refused when they are ([`crate::flash_writes::FlashWrites::accepts`]).
     pub async fn edit_flash_profiles(
         &self,
         route: &DeviceRoute,
@@ -417,6 +418,7 @@ impl SharedHandles {
             return self.select_flash_profile(route, profile).await;
         }
         openlogi_hid::check_g700_edit(&edit).map_err(WriteError::from)?;
+        self.flash_writes.accepts(route)?;
         // Aimed at a page now: the slot an edit names moves when an earlier
         // queued edit disables a profile, and the played profile changes
         // with the mouse's profile button.
@@ -429,8 +431,7 @@ impl SharedHandles {
             })
             .await?;
         self.flash_writes
-            .request(route.clone(), FlashJob::edit(aimed));
-        Ok(())
+            .try_request(route.clone(), FlashJob::edit(aimed))
     }
 
     async fn select_flash_profile(

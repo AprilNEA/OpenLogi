@@ -289,6 +289,34 @@ fn disable_g700_before_flash_admission_boundary() {
     );
 }
 
+/// The flash of a disabled mouse is not written, so a profile edit asked of
+/// it is refused rather than accepted and dropped: the settings app would
+/// wait for a copy that never lands.
+#[tokio::test]
+async fn disabled_g700_copy_refusal_boundary() {
+    for enabled in [false, true] {
+        let mut config = config_binding(ButtonId::G6, Action::Copy);
+        config.edit_device(&g700_key(), |device| device.enabled = enabled);
+        let mut orch = orchestrator(config);
+        refresh(&mut orch, &[g700_inventory(true)]);
+        let route = route(&orch);
+        let first = ProfileIndex::new(1).expect("profile 1");
+
+        let result = orch
+            .shared
+            .edit_flash_profiles(&route, FlashProfileEdit::Duplicate(first))
+            .await;
+
+        // Enabled, the edit goes on to the mouse, and there is none here.
+        let expected = if enabled {
+            openlogi_hid::WriteError::DeviceNotFound
+        } else {
+            openlogi_hid::WriteError::DeviceDisabled
+        };
+        assert_eq!(result, Err(expected), "enabled: {enabled}");
+    }
+}
+
 /// A profile selection asked while a flash write of the same mouse is queued
 /// ahead of it waits for that write: both take the mouse's flash write order,
 /// so neither lands on a profile the other was about to change.

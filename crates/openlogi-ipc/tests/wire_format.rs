@@ -1596,6 +1596,7 @@ fn force_sensing_dtos_and_errors() {
     assert_wire(&HidppOperation::ReadForceSensing, "18");
     assert_wire(&HidppOperation::WriteForceSensing, "19");
     assert_wire(&WriteError::ForceSensingUnchangeable, "1a");
+    assert_wire(&WriteError::DeviceDisabled, "20");
     assert_wire(
         &WriteError::ForceSensingNotApplied {
             requested: 4500,
