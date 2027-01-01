@@ -296,4 +296,400 @@ theorem device_has_newest {s : State Value} (h : Reachable s) (hwaiting : s.wait
 
 end NewestWins
 
+/-! ### Confirmed Disable Keys policy
+
+Rust sources: `hardware/write_order.rs`, `hardware/disable_keys.rs`,
+`orchestrator/reload.rs`, `orchestrator/reapply.rs`, and `orchestrator/inventory.rs`.
+
+The model follows one managed route after its initial policy is installed. `choice n` is the
+value carried by intent `n`; values need not be distinct. The saved policy detects config changes;
+every replay takes its ticket and value from `committed`. A result may remain buffered across any
+number of requests, failures, saves, and reconnects. Confirming it checks `next`, not `latest`.
+
+`repair` abstracts the union of volatile followups, recovery budgets, and their dispatched workers.
+It survives `finish_recovery`, which may run before the last worker finishes. Discharging this
+obligation requires a successful attempt for the still-committed ticket. `exhaust` also permits
+the real scheduler to give up without one, and records this in the ghost flag `exhausted`.
+The quiet-state theorem excludes that case; online alone does not imply successful I/O.
+Failed attempts may have changed the device.
+
+Native admission, mutation, and completion are separate steps. The worker holds the setting turn
+until native completion, including on cancellation. Dropping a result happens only after that
+completion; receiving a successful result is a separate step. The model omits read-only I/O and
+superseded queued attempts: they change none of this state. `startRetry` accepts a previously
+captured ticket only while it is current, as the worker checks after acquiring its guards.
+
+Assumptions outside the model: counters do not overflow; all writes use this queue; no external
+writer changes the mask except a modeled reset; device readback is truthful; resets are eventually
+observed and arm reapply; one route denotes one physical keyboard for the managed lifecycle.
+Two identical direct keyboards share a Rust route and queue, so the last assumption excludes
+their simultaneous independent use. Retirement, agent restart, and failed initial application
+start a new managed lifecycle rather than preserving an unsaved choice across lifecycles.
+-/
+
+namespace ConfirmedPolicy
+
+variable {Value : Type*}
+
+/-- `Recovery` in the Rust queue. -/
+inductive Recovery where
+  /-- No recovery scheduler is armed. -/
+  | quiet
+  /-- An abandoned request notified inventory. -/
+  | requested
+  /-- Inventory owns the bounded recovery ladder. -/
+  | scheduled
+  deriving DecidableEq
+
+/-- One managed route; `completed` records buffered successful native results. -/
+structure State (Value : Type*) where
+  /-- Last allocated intent number, including failed requests. -/
+  next : ℕ
+  /-- Last accepted manual choice or changed config policy. -/
+  committed : ℕ
+  /-- The last observed saved policy's identity. -/
+  policy : ℕ
+  /-- Pending owners, including buffered results. -/
+  pending : Finset ℕ
+  /-- Successful results not yet accepted or dropped. -/
+  completed : Finset ℕ
+  /-- Native worker retaining the setting turn. -/
+  active : Option ℕ
+  /-- The physical mask, restricted to the managed bits. -/
+  device : Value
+  /-- Recovery scheduling phase, distinct from outstanding physical work. -/
+  recovery : Recovery
+  /-- Outstanding reapply work, including the last dispatched attempt. -/
+  repair : Bool
+  /-- Whether the keyboard is online. -/
+  online : Bool
+  /-- Ghost history: a reapply obligation was abandoned without a useful successful attempt. -/
+  exhausted : Bool
+
+/-- `State::latest`: the greatest committed or pending intent. -/
+def State.Current (s : State Value) (n : ℕ) : Prop :=
+  s.committed ≤ n ∧ (n = s.committed ∨ n ∈ s.pending) ∧ ∀ p ∈ s.pending, p ≤ n
+
+/-- Work that can still account for a mask different from the committed choice. -/
+def State.Debt (s : State Value) : Prop :=
+  s.repair = true ∨ s.recovery = .requested ∨ ∃ n ∈ s.pending, s.committed < n
+
+/-- Events that affect policy or the physical mask. -/
+inductive Step (choice : ℕ → Value) : State Value → State Value → Prop
+  /-- `begin` allocates an intent before dispatch. -/
+  | begin (s) : Step choice s
+      { s with next := s.next + 1, pending := insert (s.next + 1) s.pending }
+  /-- Manual admission after the reservation, setting turn, and receiver lease. -/
+  | startManual (s) (n) (hp : n ∈ s.pending) (hc : s.Current n)
+      (hnew : n ∉ s.completed) (ha : s.active = none) :
+      Step choice s { s with active := some n }
+  /-- A captured `policy()` ticket starts only if it is still current. -/
+  | startRetry (s) (n) (hticket : n = s.committed) (hc : s.Current n)
+      (ha : s.active = none) : Step choice s { s with active := some n }
+  /-- Native mutation may precede a timeout or a lost reply. -/
+  | land (s) (n) (ha : s.active = some n) :
+      Step choice s { s with device := choice n }
+  /-- Native success buffers the result without confirming the choice. -/
+  | nativeSuccess (s) (n) (ha : s.active = some n) (hp : n ∈ s.pending)
+      (hr : s.device = choice n ∨ s.repair = true) :
+      Step choice s { s with active := none, completed := insert n s.completed }
+  /-- Failure, cancellation, or a lost reply drains native I/O but accepts nothing. -/
+  | nativeFailure (s) : Step choice s { s with active := none }
+  /-- `confirm`, followed by its `Drop`, accepts only the last allocated request. -/
+  | confirm (s) (n) (hb : n ∈ s.completed) (hn : n = s.next) :
+      Step choice s { s with
+        committed := n
+        pending := s.pending.erase n
+        completed := s.completed.erase n
+        recovery := .quiet }
+  /-- `PendingWrite::drop`; a native worker still owns its pending value. -/
+  | abandon (s) (n) (hp : n ∈ s.pending) (ha : s.active ≠ some n) :
+      Step choice s { s with
+        pending := s.pending.erase n
+        completed := s.completed.erase n
+        recovery := if s.committed < n then .requested else s.recovery }
+  /-- `sync_policy` acknowledges a save without allocating a new intent. -/
+  | acknowledge (s) : Step choice s { s with policy := s.committed }
+  /-- Unchanged saved config and failed saves/reloads change no queue state. -/
+  | unchanged (s) : Step choice s s
+  /-- A different config value becomes a new accepted policy and queues reapply. -/
+  | reload (s) (hc : choice (s.next + 1) ≠ choice s.committed)
+      (hp : choice (s.next + 1) ≠ choice s.policy) :
+      Step choice s { s with
+        next := s.next + 1
+        committed := s.next + 1
+        policy := s.next + 1
+        recovery := .quiet
+        repair := true }
+  /-- A reconnect or wake resets the physical mask and owes volatile reapply. -/
+  | reset (s) (v) (online) :
+      Step choice s { s with device := v, online := online, repair := true }
+  /-- `schedule_recovery` does not consume recovery while any result owner remains. -/
+  | schedule (s) (hp : s.pending = ∅) (hr : s.recovery = .requested) :
+      Step choice s { s with recovery := .scheduled, repair := true }
+  /-- `finish_recovery` does not revoke dispatched tickets or finish their I/O. -/
+  | finishRecovery (s) (hr : s.recovery = .scheduled) :
+      Step choice s { s with recovery := .quiet }
+  /-- The useful retry succeeds before the ladder drains. Other attempts may fail. -/
+  | repaired (s) (n) (ha : s.active = some n) (hc : n = s.committed)
+      (hr : s.device = choice n) :
+      Step choice s { s with active := none, repair := false }
+  /-- The bounded ladder can end with failed attempts and leave the mask wrong. -/
+  | exhaust (s) : Step choice s { s with repair := false, exhausted := true }
+
+/-- A later success does not erase the theorem's history of exhausted obligations. -/
+theorem Step.exhausted_mono {choice : ℕ → Value} {s t : State Value}
+    (h : Step choice s t) (he : s.exhausted = true) : t.exhausted = true := by
+  cases h <;> first | exact he | rfl
+
+/-- The installed baseline is intent zero. -/
+def initial (choice : ℕ → Value) : State Value :=
+  ⟨0, 0, 0, ∅, ∅, none, choice 0, .quiet, false, true, false⟩
+
+/-- All finite executions, without a bound on requests or result delay. -/
+inductive Reachable (choice : ℕ → Value) : State Value → Prop
+  | initial : Reachable choice (initial choice)
+  | step {s t} : Reachable choice s → Step choice s t → Reachable choice t
+
+private structure Ok (choice : ℕ → Value) (s : State Value) : Prop where
+  committed_le : s.committed ≤ s.next
+  policy_le : s.policy ≤ s.committed
+  pending_le : ∀ n ∈ s.pending, n ≤ s.next
+  committed_not_pending : s.committed ∉ s.pending
+  completed_pending : ∀ n ∈ s.completed, n ∈ s.pending
+  active_le : ∀ n ∈ s.active, n ≤ s.next
+  completed_before_active : ∀ n ∈ s.completed, ∀ a ∈ s.active, n < a
+  buffered : ∀ n ∈ s.completed, n = s.next → s.device = choice n ∨ s.repair = true
+  physical : s.device = choice s.committed ∨ s.Debt
+  active : ∀ n ∈ s.active, n = s.committed ∨ s.Debt
+
+private theorem debt_begin {s : State Value} (h : s.committed ≤ s.next) :
+    ({ s with next := s.next + 1, pending := insert (s.next + 1) s.pending }).Debt :=
+  Or.inr (Or.inr ⟨_, Finset.mem_insert_self _ _, by dsimp; omega⟩)
+
+private theorem debt_abandon {s : State Value} {n : ℕ} (h : s.Debt) :
+    ({ s with
+      pending := s.pending.erase n
+      completed := s.completed.erase n
+      recovery := if s.committed < n then .requested else s.recovery }).Debt := by
+  rcases h with h | h | ⟨p, hp, hlt⟩
+  · exact Or.inl h
+  · exact Or.inr (Or.inl (by split <;> simp_all))
+  · by_cases hn : p = n
+    · subst p
+      exact Or.inr (Or.inl (by change (if _ then _ else _) = _; simp [hlt]))
+    · exact Or.inr (Or.inr ⟨p, Finset.mem_erase.mpr ⟨hn, hp⟩, hlt⟩)
+
+private theorem Reachable.ok {choice : ℕ → Value} {s : State Value}
+    (h : Reachable choice s) : s.exhausted = false → Ok choice s := by
+  induction h with
+  | initial => intro _; constructor <;> simp [ConfirmedPolicy.initial]
+  | @step s t _ step ih =>
+    intro hgood
+    have hprev : s.exhausted = false := by
+      cases he : s.exhausted
+      · rfl
+      · have := step.exhausted_mono he
+        simp_all
+    have h := ih hprev
+    cases step with
+    | begin =>
+      refine ⟨h.committed_le.trans (Nat.le_succ _), h.policy_le,
+        ?_, ?_, ?_, ?_, h.completed_before_active,
+        ?_, Or.inr (debt_begin h.committed_le), fun _ _ ↦ Or.inr (debt_begin h.committed_le)⟩
+      · intro n hn
+        rcases Finset.mem_insert.mp hn with rfl | hn
+        · exact le_rfl
+        · exact (h.pending_le n hn).trans (Nat.le_succ _)
+      · simp only [Finset.mem_insert, not_or]
+        exact ⟨by have := h.committed_le; dsimp; omega, h.committed_not_pending⟩
+      · exact fun n hn ↦ Finset.mem_insert_of_mem (h.completed_pending n hn)
+      · exact fun n hn ↦ (h.active_le n hn).trans (Nat.le_succ _)
+      · intro n hn heq
+        have := h.pending_le n (h.completed_pending n hn)
+        dsimp at heq
+        omega
+    | startManual n hp hc hnew ha =>
+      refine ⟨h.committed_le, h.policy_le, h.pending_le, h.committed_not_pending,
+        h.completed_pending, ?_, ?_, h.buffered, h.physical, ?_⟩
+      · simpa using h.pending_le n hp
+      · intro p hb a ha'
+        have heqa : a = n := Option.some.inj ha'.symm
+        subst a
+        have := hc.2.2 p (h.completed_pending p hb)
+        have : p ≠ n := fun heq ↦ hnew (heq ▸ hb)
+        omega
+      · intro a ha'
+        have heqa : a = n := Option.some.inj ha'.symm
+        subst a
+        by_cases heq : n = s.committed
+        · exact Or.inl heq
+        · exact Or.inr (Or.inr (Or.inr ⟨n, hp, by have := hc.1; dsimp; omega⟩))
+    | startRetry n ht hc ha =>
+      subst n
+      refine ⟨h.committed_le, h.policy_le, h.pending_le, h.committed_not_pending,
+        h.completed_pending, ?_, ?_, h.buffered, h.physical, by simp⟩
+      · simpa using h.committed_le
+      · intro p hb a ha'
+        obtain rfl : a = s.committed := Option.some.inj ha'.symm
+        have := hc.2.2 p (h.completed_pending p hb)
+        have : p ≠ s.committed := fun heq ↦
+          h.committed_not_pending (heq ▸ h.completed_pending p hb)
+        omega
+    | land n ha =>
+      refine ⟨h.committed_le, h.policy_le, h.pending_le, h.committed_not_pending,
+        h.completed_pending, h.active_le, h.completed_before_active, ?_, ?_, h.active⟩
+      · intro p hp heq
+        have := h.completed_before_active p hp n ha
+        have := h.active_le n ha
+        dsimp at heq
+        omega
+      · rcases h.active n ha with heq | hd
+        · exact Or.inl (congrArg choice heq)
+        · exact Or.inr hd
+    | nativeSuccess n ha hp hr =>
+      refine ⟨h.committed_le, h.policy_le, h.pending_le, h.committed_not_pending,
+        ?_, by simp, by simp, ?_, h.physical, by simp⟩
+      · intro p hb
+        rcases Finset.mem_insert.mp hb with rfl | hb
+        exacts [hp, h.completed_pending p hb]
+      · intro p hb heq
+        rcases Finset.mem_insert.mp hb with rfl | hb
+        exacts [hr, h.buffered p hb heq]
+    | nativeFailure =>
+      exact ⟨h.committed_le, h.policy_le, h.pending_le, h.committed_not_pending,
+        h.completed_pending, by simp, by simp, h.buffered, h.physical, by simp⟩
+    | confirm n hb hn =>
+      have ha : s.active = none := by
+        cases heq : s.active with
+        | none => rfl
+        | some a =>
+          have := h.completed_before_active n hb a heq
+          have := h.active_le a heq
+          omega
+      have hr := h.buffered n hb hn
+      refine ⟨by dsimp; omega, by have := h.policy_le.trans h.committed_le; dsimp; omega,
+        ?_, by simp, ?_, by simp [ha],
+        by simp [ha], ?_, ?_, by simp [ha]⟩
+      · exact fun p hp ↦ h.pending_le p (Finset.mem_of_mem_erase hp)
+      · intro p hp
+        obtain ⟨hne, hp⟩ := Finset.mem_erase.mp hp
+        exact Finset.mem_erase.mpr ⟨hne, h.completed_pending p hp⟩
+      · intro p hp heq
+        obtain ⟨hne, _⟩ := Finset.mem_erase.mp hp
+        exact False.elim (hne (heq.trans hn.symm))
+      · exact hr.imp_right Or.inl
+    | abandon n hp ha =>
+      refine ⟨h.committed_le, h.policy_le, ?_, ?_, ?_, h.active_le,
+        ?_, ?_, ?_, ?_⟩
+      · exact fun p hp ↦ h.pending_le p (Finset.mem_of_mem_erase hp)
+      · exact fun hp ↦ h.committed_not_pending (Finset.mem_of_mem_erase hp)
+      · intro p hp
+        obtain ⟨hne, hp⟩ := Finset.mem_erase.mp hp
+        exact Finset.mem_erase.mpr ⟨hne, h.completed_pending p hp⟩
+      · exact fun p hp ↦ h.completed_before_active p (Finset.mem_of_mem_erase hp)
+      · exact fun p hp ↦ h.buffered p (Finset.mem_of_mem_erase hp)
+      · exact h.physical.imp_right debt_abandon
+      · exact fun p hp ↦ (h.active p hp).imp_right debt_abandon
+    | acknowledge => exact { h with policy_le := le_rfl }
+    | unchanged => exact h
+    | reload hc hp =>
+      refine ⟨le_rfl, le_rfl, ?_, ?_, h.completed_pending, ?_,
+        h.completed_before_active, ?_, Or.inr (Or.inl rfl), fun _ _ ↦ Or.inr (Or.inl rfl)⟩
+      · exact fun p hp ↦ (h.pending_le p hp).trans (Nat.le_succ _)
+      · intro hp
+        have := h.pending_le _ hp
+        dsimp at this
+        omega
+      · exact fun n hn ↦ (h.active_le n hn).trans (Nat.le_succ _)
+      · exact fun _ _ _ ↦ Or.inr rfl
+    | reset v online =>
+      exact { h with
+        buffered := fun _ _ _ ↦ Or.inr rfl
+        physical := Or.inr (Or.inl rfl)
+        active := fun _ _ ↦ Or.inr (Or.inl rfl) }
+    | schedule hp hr =>
+      exact { h with
+        buffered := fun _ _ _ ↦ Or.inr rfl
+        physical := Or.inr (Or.inl rfl)
+        active := fun _ _ ↦ Or.inr (Or.inl rfl) }
+    | finishRecovery hr =>
+      exact { h with
+        physical := by simpa [State.Debt, hr] using h.physical
+        active := by simpa [State.Debt, hr] using h.active }
+    | repaired n ha hc hr =>
+      subst n
+      refine ⟨h.committed_le, h.policy_le, h.pending_le, h.committed_not_pending,
+        h.completed_pending, by simp, by simp, ?_, Or.inl hr, by simp⟩
+      intro p hp heq
+      have := h.completed_before_active p hp s.committed ha
+      have := h.committed_le
+      dsimp at heq
+      omega
+    | exhaust => simp at hgood
+
+/-- Once requests, recovery, and reapply have drained, the physical mask is committed. -/
+theorem device_has_committed {choice : ℕ → Value} {s : State Value}
+    (h : Reachable choice s) (hp : s.pending = ∅) (hr : s.recovery = .quiet)
+    (hw : s.repair = false) (he : s.exhausted = false) :
+    s.device = choice s.committed := by
+  rcases (h.ok he).physical with h | h | h | ⟨n, hn, _⟩
+  · exact h
+  · simp_all
+  · simp_all
+  · simp_all
+
+/-- A pending newer choice prevents admission of a retry of the accepted choice. -/
+theorem pending_choice_blocks_retry {s : State Value} {n : ℕ}
+    (hp : n ∈ s.pending) (hn : s.committed < n) : ¬s.Current s.committed := by
+  intro hc
+  have := hc.2.2 n hp
+  omega
+
+/-- A successful result still eligible for acceptance cannot overlap native writes.
+Together with `pending_choice_blocks_retry`, this rules out an older retry landing after acceptance.
+-/
+theorem confirm_requires_drained_native {choice : ℕ → Value} {s : State Value}
+    (h : Reachable choice s) (he : s.exhausted = false) {n : ℕ}
+    (hb : n ∈ s.completed) (hn : n = s.next) : s.active = none := by
+  cases ha : s.active with
+  | none => rfl
+  | some a =>
+    have := (h.ok he).completed_before_active n hb a ha
+    have := (h.ok he).active_le a ha
+    omega
+
+/-- Intent allocation never moves backwards, even when a request fails or a result is delayed. -/
+theorem Step.next_mono {choice : ℕ → Value} {s t : State Value}
+    (h : Step choice s t) : s.next ≤ t.next := by
+  cases h <;> first | exact le_rfl | exact Nat.le_succ _
+
+/-- A queued ticket older than the accepted intent cannot enter the transport. -/
+theorem stale_retry_has_no_turn {s : State Value} {n : ℕ}
+    (hn : n < s.committed) : ¬s.Current n := by
+  intro hc
+  have := hc.1
+  omega
+
+/-- A successful current retry restores the accepted value without allocating intent. -/
+theorem successful_replay_restores {choice : ℕ → Value} {s : State Value}
+    (h : Reachable choice s) (hc : s.Current s.committed) (ha : s.active = none) :
+    ∃ t, Reachable choice t ∧ t.device = choice s.committed ∧ t.committed = s.committed ∧
+      t.next = s.next ∧ t.pending = s.pending ∧ t.active = none ∧ t.repair = false := by
+  exact ⟨_, Reachable.step
+    (Reachable.step (Reachable.step h (Step.startRetry s s.committed rfl hc ha))
+      (Step.land _ s.committed rfl))
+    (Step.repaired _ s.committed rfl rfl rfl), rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Exhausting failed retries invalidates the unconditional quiet-state claim, even online. -/
+theorem failed_ladder_can_leave_wrong_mask : ∃ s : State Bool,
+    Reachable (fun _ ↦ false) s ∧ s.pending = ∅ ∧ s.active = none ∧
+      s.recovery = .quiet ∧ s.repair = false ∧ s.online = true ∧
+      s.device ≠ false ∧ s.exhausted = true := by
+  let s := initial (fun _ ↦ false)
+  exact ⟨_, Reachable.step (Reachable.step Reachable.initial (Step.reset s true true))
+    (Step.exhaust _), by simp [s, initial]⟩
+
+end ConfirmedPolicy
+
 end OpenLogi.WriteOrder
