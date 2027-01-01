@@ -834,6 +834,7 @@ fn key_editor_hints_follow_language(cx: &mut gpui::TestAppContext) {
 fn the_preview_of_a_live_key_shows_its_source() {
     use openlogi_core::config::{LiveKey, LiveSource};
 
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
     let (mut state, _commands) = crate::state::tests::keypad_pages::keypad_state();
     let (battery_of, name) = state
         .live_battery_devices()
