@@ -2,9 +2,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openlogi_core::device::UnitId;
+use openlogi_device::test_support::ScriptedRawHidHandle;
 use openlogi_hid::{ChannelRegistry, DeviceRoute};
 
 pub(crate) const UNIT: UnitId = UnitId::new([0x12, 0x34, 0x56, 0x78]);
+
+/// Feature index for the optional `0x1300` in the scripted DPI mouse.
+pub(crate) const DPI_MOUSE_LED_INDEX: u8 = 5;
 
 /// Isolated handles for tests; struct updates retain each scenario's shared handles.
 pub(crate) fn device_access() -> crate::hardware::DeviceAccess {
@@ -61,18 +65,47 @@ pub(crate) async fn publish_dpi_mouse(
     route: DeviceRoute,
     accept: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Arc<Mutex<UnitId>> {
+    publish_dpi_mouse_with_handle(registry, route, accept)
+        .await
+        .0
+}
+
+/// As [`publish_dpi_mouse`], also providing barriers for response timing tests.
+pub(crate) async fn publish_dpi_mouse_with_handle(
+    registry: &ChannelRegistry,
+    route: DeviceRoute,
+    accept: impl Fn() -> bool + Send + Sync + 'static,
+) -> (Arc<Mutex<UnitId>>, ScriptedRawHidHandle) {
+    publish_scripted_dpi_mouse(registry, route, dpi_mouse(accept)).await
+}
+
+/// A mouse that also has one software-controlled DPI LED.
+pub(crate) async fn publish_dpi_mouse_with_led(
+    registry: &ChannelRegistry,
+    route: DeviceRoute,
+) -> ScriptedRawHidHandle {
+    publish_scripted_dpi_mouse(registry, route, with_dpi_led(dpi_mouse(|| true)))
+        .await
+        .1
+}
+
+async fn publish_scripted_dpi_mouse(
+    registry: &ChannelRegistry,
+    route: DeviceRoute,
+    responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> (Arc<Mutex<UnitId>>, ScriptedRawHidHandle) {
     let unit = Arc::new(Mutex::new(UNIT));
-    in_time(
+    let (_, handle) = in_time(
         "publishing the mouse",
         openlogi_device::test_support::publish_scripted_channel(
             registry,
             "dpi-mouse",
             route,
-            reporting_unit(Arc::clone(&unit), dpi_mouse(accept)),
+            reporting_unit(Arc::clone(&unit), responder),
         ),
     )
     .await;
-    unit
+    (unit, handle)
 }
 
 /// Starts at 800 DPI and lists only 800 and 1600; `accept` says whether it takes
@@ -107,6 +140,25 @@ pub(crate) fn dpi_mouse(
                 response[2..6].copy_from_slice(&[0xff, DPI, request[3], INVALID_ARGUMENT]);
             }
             _ => return None,
+        }
+        Some(response)
+    }
+}
+
+/// Answers `0x1300` with one LED, software control already enabled.
+fn with_dpi_led(
+    responder: impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static,
+) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
+    move |request| {
+        let mut response = vec![0; 20];
+        response[..4].copy_from_slice(request.get(..4)?);
+        response[0] = 0x11;
+        match (request[2], request[3] >> 4) {
+            (0, 0) if request.get(4..6)? == [0x13, 0x00] => response[4] = DPI_MOUSE_LED_INDEX,
+            (DPI_MOUSE_LED_INDEX, 0 | 2) => response[4] = 1,
+            (DPI_MOUSE_LED_INDEX, 1) => response[4..9].copy_from_slice(&[0, 2, 1, 0, 3]),
+            (DPI_MOUSE_LED_INDEX, 5) => {}
+            _ => return responder(request),
         }
         Some(response)
     }

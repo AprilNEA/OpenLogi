@@ -167,6 +167,14 @@ optional physical device key.
   `middle_right`, `bottom_left`, `bottom_center`, and `bottom_right`. The badge
   appears on each display. An app's own software mute may not change this
   property, and an unreadable property hides the badge.
+- On Windows, `dpi_notifications` defaults to `false`. **Settings → General →
+  DPI change notifications** shows a silent Windows notification with the mouse
+  name and its confirmed DPI. It covers manual changes in the Pointer panel and
+  DPI preset actions assigned to keys or buttons. Reconnects, temporary DPI
+  shifts, and application focus changes do not post notifications. A recent
+  notification for the same mouse is replaced and expires quickly. Windows
+  notification settings, including Do not disturb, control banner visibility.
+  This feature uses the Start menu identity registered by the Windows MSI.
 - `animate_desktop_switch` (default `true`, macOS only): Previous Desktop and
   Next Desktop slide to the neighbouring Space. The agent types the "Move left
   a space" or "Move right a space" shortcut from System Settings → Keyboard →

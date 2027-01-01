@@ -326,6 +326,12 @@ impl SharedHandles {
         Arc::clone(&self.pointer_speeds)
     }
 
+    /// The native notification backend's source of confirmed DPI changes.
+    #[must_use]
+    pub fn dpi_notifications(&self) -> Arc<crate::dpi_notifications::DpiNotifications> {
+        Arc::clone(&self.pointer_speeds.dpi_notifications)
+    }
+
     /// The write ends the mouse's precision mode, so the pointer moves at the speed
     /// the settings app shows. It is ordered with the precision button and the
     /// reconnect reapply as [`Self::set_report_rate`] is ordered: a write
@@ -415,17 +421,21 @@ impl SharedHandles {
             cycles.reapplied_at(route, dpi);
         }
         let speeds = Arc::clone(&self.pointer_speeds);
-        let sensor_dpis = self.sensor_dpis.clone();
-        let result = self
+        let device = self
             .device(route)
+            .notifying_dpi_changes_with_probe(&speeds.dpi_notifications);
+        let (device, write_ticket) = (&device, &ticket);
+        let result = device
             .run_in_turn(
                 HidppOperation::WriteDpi,
-                &ticket,
+                write_ticket,
                 |c| async move {
                     let started = tokio::time::Instant::now();
-                    sensor_dpis.write(&c, DpiTarget::Value(dpi)).await?;
+                    device
+                        .write_dpi(&c, write_ticket, DpiTarget::Value(dpi), None)
+                        .await?;
                     if let Some(on) = precision.led() {
-                        show_precision_led(&c, on, started).await;
+                        device.show_precision_led_after_write(&c, on, started).await;
                     }
                     precision.applied(&speeds);
                     Ok(())

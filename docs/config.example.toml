@@ -30,6 +30,8 @@ animate_desktop_switch = true
 microphone_mute_indicator = false
 microphone_indicator_show_text = true
 microphone_indicator_position = "top_right"
+# Show a silent notification with the new DPI after a manual change (Windows MSI).
+dpi_notifications = false
 
 # Momentum scrolling for every mouse whose smooth_wheel is on. A device's own
 # momentum_scrolling table overrides it.

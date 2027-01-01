@@ -1,21 +1,28 @@
 //! The DPI each mouse's sensor counts at, as far as the writes that reached
 //! it tell.
 //!
-//! [`SensorDpis::write`] is the only way to write a DPI here, so a reading
-//! also follows precision mode and a held DPI shift.
+//! [`SensorDpis::write`] and [`ConnectedSensor::write_tracking_change`] are the
+//! only ways to write a DPI here, so a reading also follows precision mode and
+//! a held DPI shift.
 //! [`DpiCycles`](crate::DpiCycles) keeps the DPI that config or an action
 //! chose, which those two leave alone.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use openlogi_hid::write::{DpiChangeSource, DpiWriteOutcome, set_dpi_target_tracking_change_on};
 use openlogi_hid::{DeviceRoute, Dpi, DpiTarget, SharedChannel, WriteError};
 
 /// What one connection of a mouse took last.
 type Reading = Arc<Mutex<Option<Dpi>>>;
 
 #[derive(Clone, Default)]
-pub(crate) struct SensorDpis(Arc<Mutex<HashMap<DeviceRoute, Reading>>>);
+pub(crate) struct SensorDpis {
+    readings: Arc<Mutex<HashMap<DeviceRoute, Reading>>>,
+    /// A reading is also forgotten when settings are only confirmed, which
+    /// does not end a connection.
+    connections: Arc<Mutex<HashMap<DeviceRoute, Arc<()>>>>,
+}
 
 impl SensorDpis {
     /// `None` until a write reaches the mouse after it connects.
@@ -30,6 +37,11 @@ impl SensorDpis {
         self.lock().remove(route);
     }
 
+    /// The mouse may have reset its DPI.
+    pub(crate) fn connection_ended(&self, route: &DeviceRoute) {
+        self.lock_connections().remove(route);
+    }
+
     /// Returns the DPI written, or `None` when [`DpiTarget::Default`] finds no
     /// default.
     pub(crate) async fn write(
@@ -37,16 +49,74 @@ impl SensorDpis {
         shared: &SharedChannel,
         target: DpiTarget,
     ) -> Result<Option<Dpi>, WriteError> {
-        let reading = Arc::clone(self.lock().entry(shared.route().clone()).or_default());
+        let sensor = self.connected(shared);
         let written = openlogi_hid::set_dpi_target_on(shared, target).await?;
-        if let Some(dpi) = written {
-            *reading.lock().unwrap_or_else(PoisonError::into_inner) = Some(dpi);
-        }
+        sensor.record(written);
         Ok(written)
     }
 
+    /// Taken before a write, so the write stays with its own connection.
+    pub(crate) fn connected(&self, shared: &SharedChannel) -> ConnectedSensor {
+        let route = shared.route().clone();
+        let reading = Arc::clone(self.lock().entry(route.clone()).or_default());
+        let connection = Arc::clone(self.lock_connections().entry(route.clone()).or_default());
+        ConnectedSensor {
+            sensors: self.clone(),
+            route,
+            connection,
+            reading,
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<DeviceRoute, Reading>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.readings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_connections(&self) -> MutexGuard<'_, HashMap<DeviceRoute, Arc<()>>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One connection of a mouse. A receiver keeps its channel when a mouse
+/// behind it reconnects, so the channel cannot tell two connections apart.
+#[derive(Clone)]
+pub(crate) struct ConnectedSensor {
+    sensors: SensorDpis,
+    route: DeviceRoute,
+    connection: Arc<()>,
+    reading: Reading,
+}
+
+impl ConnectedSensor {
+    pub(crate) fn is_current(&self) -> bool {
+        self.sensors
+            .lock_connections()
+            .get(&self.route)
+            .is_some_and(|connection| Arc::ptr_eq(connection, &self.connection))
+    }
+
+    pub(crate) fn is_same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.connection, &other.connection)
+    }
+
+    /// As [`SensorDpis::write`], also reporting the change the sensor confirmed.
+    pub(crate) async fn write_tracking_change(
+        &self,
+        shared: &SharedChannel,
+        target: DpiTarget,
+        source: DpiChangeSource<'_>,
+    ) -> Result<DpiWriteOutcome, WriteError> {
+        let outcome = set_dpi_target_tracking_change_on(shared, target, source).await?;
+        self.record(outcome.written);
+        Ok(outcome)
+    }
+
+    fn record(&self, written: Option<Dpi>) {
+        if let Some(dpi) = written {
+            *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = Some(dpi);
+        }
     }
 }
 

@@ -28,7 +28,7 @@ pub(crate) use self::button::{CaptureEpoch, HidppSessionId, PressToken};
 pub(crate) use self::pointer::{FocusBinding, PointerPress, PointerSelection};
 use crate::dpi::DpiBeforeShift;
 use crate::hardware::{
-    DeviceAccess, restore_dpi_in_background, step_dpi_in_background,
+    DeviceAccess, DeviceOp, restore_dpi_in_background, step_dpi_in_background,
     toggle_smartshift_in_background, write_pointer_speed_in_background,
 };
 use crate::pointer_speed::{PrecisionPress, Restore, SpeedPlace, SpeedWrite};
@@ -288,12 +288,18 @@ impl ActionExecutor {
     }
 
     fn write_speed_reading(&self, write: SpeedWrite, before: Option<DpiBeforeShift>) {
-        self.write_speed_then(write, before, || {});
+        let op = self.access.op(&write.route);
+        self.write_speed_then(op, write, before, || {});
     }
 
     fn write_preset(&self, route: &DeviceRoute, dpi: Dpi) {
         let rejected = self.preset_rejected(route.clone());
+        let op = self
+            .access
+            .op(route)
+            .notifying_dpi_changes_with_probe(&self.pointer_speeds.dpi_notifications);
         self.write_speed_then(
+            op,
             self.pointer_speeds.preset_write(route, dpi),
             None,
             move || {
@@ -315,6 +321,7 @@ impl ActionExecutor {
 
     fn write_speed_then(
         &self,
+        op: DeviceOp,
         write: SpeedWrite,
         before: Option<DpiBeforeShift>,
         on_failed: impl FnOnce() + Send + 'static,
@@ -329,7 +336,7 @@ impl ActionExecutor {
         let applied = self.announce_written(&route);
         let failed = self.announce_written(&route);
         write_pointer_speed_in_background(
-            self.access.op(&route),
+            op,
             ticket,
             target,
             precision.led(),
@@ -419,7 +426,9 @@ impl ActionExecutor {
         let failed = self.announce_written(&route);
         let rejected = self.preset_rejected(route.clone());
         step_dpi_in_background(
-            self.access.op(&route),
+            self.access
+                .op(&route)
+                .notifying_dpi_changes(&self.pointer_speeds.dpi_notifications),
             ticket,
             precision.led(),
             move |reading| {
@@ -1543,6 +1552,9 @@ mod tests {
     #[tokio::test]
     async fn a_dpi_step_from_the_mouse_reading_is_announced() {
         let (executor, mut received, route) = answered_dpi_executor(None, || true).await;
+        let notifications = &executor.pointer_speeds.dpi_notifications;
+        let mut notices = notifications.subscribe();
+        notifications.set_enabled(true);
 
         executor.dispatch(
             &Action::NextDpiPreset,
@@ -1551,8 +1563,144 @@ mod tests {
 
         assert_eq!(
             next_request(&mut received).await,
-            ActionRequest::SettingsWritten { route }
+            ActionRequest::SettingsWritten {
+                route: route.clone()
+            }
         );
+        let notice = notices.try_recv().unwrap();
+        assert_eq!(notice.route, route);
+        assert_eq!(notice.dpi, Dpi::new(1600));
+    }
+
+    /// As [`answered_dpi_executor`], with notifications on and the mouse's
+    /// barriers.
+    async fn notifying_dpi_executor(
+        current: Option<Dpi>,
+    ) -> (
+        ActionExecutor,
+        tokio::sync::mpsc::UnboundedReceiver<ActionRequest>,
+        DeviceRoute,
+        openlogi_device::test_support::ScriptedRawHidHandle,
+    ) {
+        let mut executor = dpi_shift_executor(current);
+        let route = executor.dpi_cycle.read().unwrap().by_key["mouse"]
+            .target
+            .clone();
+        let (_, mouse) = crate::test_support::publish_dpi_mouse_with_handle(
+            &executor.access.registry,
+            route.clone(),
+            || true,
+        )
+        .await;
+        let (requests, received) = tokio::sync::mpsc::unbounded_channel();
+        executor.requests = requests;
+        executor.pointer_speeds.dpi_notifications.set_enabled(true);
+        (executor, received, route, mouse)
+    }
+
+    /// The repeated write finds the mouse at the new DPI already.
+    #[tokio::test]
+    async fn a_preset_interrupted_after_it_reached_the_mouse_is_notified_once() {
+        const SET_1600: [u8; 7] = [0x10, 1, 4, 0x30, 0, 0x06, 0x40];
+        for (reconnects, notified) in [(false, Some(Dpi::new(1600))), (true, None)] {
+            let (executor, mut received, route, mouse) =
+                notifying_dpi_executor(Some(Dpi::new(400))).await;
+            let mut notices = executor.pointer_speeds.dpi_notifications.subscribe();
+            let answer =
+                mouse.hold_next_response(openlogi_fixture::RequestMatch::Hidpp20, &SET_1600);
+
+            executor.dispatch(
+                &Action::CycleDpiPresets,
+                Some(&ConfigKey::legacy_model("mouse")),
+            );
+            crate::test_support::in_time("the first attempt", answer.request_written()).await;
+            let exclusive = crate::test_support::in_time(
+                "the exclusive operation",
+                executor
+                    .access
+                    .receiver_access
+                    .acquire_exclusive(crate::receiver_access::ExclusiveAccessReason::Pairing),
+            )
+            .await;
+            // A settings confirmation does this much; a reconnect does both.
+            executor.access.sensor_dpis.reconnected(&route);
+            if reconnects {
+                executor.access.sensor_dpis.connection_ended(&route);
+            }
+            answer.release();
+            drop(exclusive);
+
+            assert_eq!(
+                next_request(&mut received).await,
+                ActionRequest::SettingsWritten { route }
+            );
+            let writes = mouse
+                .written_reports()
+                .iter()
+                .filter(|report| report[2] == 4 && report[3] >> 4 == 3)
+                .count();
+            assert_eq!(writes, 2, "the write ran again");
+            assert_eq!(notices.try_recv().ok().map(|notice| notice.dpi), notified);
+            assert!(notices.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dpi_step_does_not_compare_with_a_reading_from_before_a_reconnect() {
+        const GET: [u8; 7] = [0x10, 1, 4, 0x20, 0, 0, 0];
+        let (executor, mut received, route, mouse) = notifying_dpi_executor(None).await;
+        let mut notices = executor.pointer_speeds.dpi_notifications.subscribe();
+        let answer = mouse.hold_next_response(openlogi_fixture::RequestMatch::Hidpp20, &GET);
+
+        executor.dispatch(
+            &Action::NextDpiPreset,
+            Some(&ConfigKey::legacy_model("mouse")),
+        );
+        crate::test_support::in_time("the reading", answer.request_written()).await;
+        executor.access.sensor_dpis.connection_ended(&route);
+        answer.release();
+
+        assert_eq!(
+            next_request(&mut received).await,
+            ActionRequest::SettingsWritten {
+                route: route.clone()
+            }
+        );
+        assert_eq!(
+            executor.access.sensor_dpis.get(&route),
+            Some(Dpi::new(1600)),
+            "the step still lands"
+        );
+        assert!(notices.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn dpi_preset_notifications_follow_success_and_opt_in() {
+        for (enabled, accepted) in [(false, true), (true, false), (true, true)] {
+            let (executor, mut received, route) =
+                answered_dpi_executor(Some(Dpi::new(400)), move || accepted).await;
+            let notifications = &executor.pointer_speeds.dpi_notifications;
+            let mut notices = notifications.subscribe();
+            notifications.set_enabled(enabled);
+            executor.dispatch(
+                &Action::CycleDpiPresets,
+                Some(&ConfigKey::legacy_model("mouse")),
+            );
+            assert_eq!(
+                next_request(&mut received).await,
+                ActionRequest::SettingsWritten {
+                    route: route.clone()
+                }
+            );
+            let notice = notices
+                .try_recv()
+                .ok()
+                .map(|change| (change.route, change.dpi));
+            assert_eq!(
+                notice,
+                (enabled && accepted).then_some((route, Dpi::new(1600)))
+            );
+        }
     }
 
     #[tokio::test]
