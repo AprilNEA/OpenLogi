@@ -117,10 +117,8 @@ impl EdgeSegment {
         self.end - self.start
     }
 
-    /// The part between the corners, where the cursor can leave. It is at least
-    /// half of the edge.
-    #[must_use]
-    pub const fn between_corners(self) -> Self {
+    /// Without the corner at each end. At least half of it is left.
+    const fn between_corners(self) -> Self {
         let corner = (self.length() * CORNER_SHARE)
             .max(MIN_CORNER)
             .min(self.length() / 4.0);
@@ -155,6 +153,7 @@ impl EdgeSegment {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExposedEdges {
     segments: Vec<EdgeSegment>,
+    open: Vec<EdgeSegment>,
 }
 
 impl ExposedEdges {
@@ -191,6 +190,12 @@ impl ExposedEdges {
                 ));
             }
         }
+        // Before the merge: each display of a stack has corners of its own.
+        let open = segments
+            .iter()
+            .copied()
+            .map(EdgeSegment::between_corners)
+            .collect();
         let mut segments = merge_collinear(segments);
         segments.sort_by(|left, right| {
             left.side
@@ -199,13 +204,23 @@ impl ExposedEdges {
                 .then_with(|| left.coordinate.total_cmp(&right.coordinate))
                 .then_with(|| left.end.total_cmp(&right.end))
         });
-        Self { segments }
+        Self {
+            segments,
+            open: merge_collinear(open),
+        }
     }
 
     /// Every exposed segment in deterministic side order.
     #[must_use]
     pub fn segments(&self) -> &[EdgeSegment] {
         &self.segments
+    }
+
+    /// The parts of [`Self::segments`] where the cursor can leave: all but the
+    /// corners of each display.
+    #[must_use]
+    pub fn open(&self) -> &[EdgeSegment] {
+        &self.open
     }
 
     /// Exposed segments for one side, in normalization order.

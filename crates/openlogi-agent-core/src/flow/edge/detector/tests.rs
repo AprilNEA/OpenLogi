@@ -258,6 +258,37 @@ fn a_cursor_in_a_corner_never_crosses() {
     assert!(left_at(540.0).is_some());
 }
 
+/// The lower of two stacked displays has its close button beside the upper one, in
+/// the middle of the edge that they share.
+#[test]
+fn a_cursor_in_a_corner_between_two_displays_never_crosses() {
+    let detector = || {
+        EdgeDetector::new(
+            ExposedEdges::from_displays(&[
+                rect(0.0, 0.0, 1920.0, 1080.0),
+                rect(0.0, 1080.0, 1920.0, 1080.0),
+            ]),
+            ArmedSides::from_sides([FlowEdge::Right]),
+            EdgeDetectorParams::default(),
+        )
+    };
+    let mut throw = vec![(1_800.0, 1_110.0)];
+    throw.extend([(1_919.0, 1_090.0); 60]);
+    assert!(!crosses(&mut detector(), &throw));
+    let left_at = |y| detector().crossing_at(FlowEdge::Right, point(1_919.0, y));
+    assert!(left_at(1_090.0).is_none());
+
+    // From the upper display, and fast enough to overshoot the corner.
+    assert!(!crosses(
+        &mut detector(),
+        &[(1_800.0, 960.0), (1_919.0, 990.0), (1_919.0, 1_050.0)]
+    ));
+    assert!(crosses(
+        &mut detector(),
+        &[(1_800.0, 1_620.0), (1_919.0, 1_600.0)]
+    ));
+}
+
 /// Such a throw is stopped by the edge first and goes on along it.
 #[test]
 fn a_throw_that_slides_into_a_corner_does_not_cross() {

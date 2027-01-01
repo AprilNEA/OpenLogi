@@ -200,12 +200,34 @@ fn collinear_segments_with_a_gap_stay_separate() {
 fn corners_scale_with_the_edge_between_a_minimum_and_a_quarter() {
     let middle = |length: f64| {
         let edges = ExposedEdges::from_displays(&[rect(0.0, 100.0, 500.0, length)]);
-        let segment = edges.for_side(FlowEdge::Right).next().unwrap();
-        let middle = segment.between_corners();
-        assert_eq!(middle.coordinate(), segment.coordinate());
-        (middle.start(), middle.end())
+        let right = |segment: &&EdgeSegment| segment.side() == FlowEdge::Right;
+        let open = edges.open().iter().find(right).unwrap();
+        assert!((open.coordinate() - 500.0).abs() < 1e-9);
+        (open.start(), open.end())
     };
     assert_eq!(middle(2_000.0), (200.0, 2_000.0));
     assert_eq!(middle(800.0), (148.0, 852.0));
     assert_eq!(middle(100.0), (125.0, 175.0));
+}
+
+/// A maximized window on the lower display has its close button where the two meet.
+#[test]
+fn each_display_of_a_stack_has_its_own_corners() {
+    let edges = ExposedEdges::from_displays(&[
+        rect(0.0, 0.0, 1_920.0, 1_000.0),
+        rect(0.0, 1_000.0, 1_920.0, 2_000.0),
+    ]);
+    assert_eq!(
+        side_segments(&edges, FlowEdge::Right),
+        vec![(1_920.0, 0.0, 3_000.0)]
+    );
+    let open = edges
+        .open()
+        .iter()
+        .filter(|segment| segment.side() == FlowEdge::Right)
+        .map(|segment| (segment.start(), segment.end()));
+    assert_eq!(
+        open.collect::<Vec<_>>(),
+        [(50.0, 950.0), (1_100.0, 2_900.0)]
+    );
 }

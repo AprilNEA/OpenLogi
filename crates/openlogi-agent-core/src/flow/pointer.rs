@@ -262,11 +262,10 @@ impl PointerLoop {
     fn arm(&mut self) {
         let armed: Vec<EdgeSegment> = self
             .edges
-            .segments()
+            .open()
             .iter()
             .copied()
-            .filter(|segment| self.settings.sides.contains(segment.side()))
-            .map(EdgeSegment::between_corners)
+            .filter(|open| self.settings.sides.contains(open.side()))
             .collect();
         self.probe.arm(&armed);
     }
