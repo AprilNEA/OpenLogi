@@ -671,6 +671,45 @@ async fn nonplayed_profile_save_retry_boundary() {
     assert!(job.rate.is_empty());
 }
 
+/// The played profile's save is stored and its page write reset the live
+/// values, then another profile's page does not read. The live values come
+/// back before the job fails: its retry no longer holds the save, and would
+/// take the reset ones for what the mouse ran at.
+#[tokio::test]
+async fn played_profile_live_restore_retry_boundary() {
+    let (shared, _handle, flash) = g700(dumped()).await;
+    let thousand = u16::from(raw_from_dpi(1000));
+    {
+        let mut flash = flash.lock().unwrap();
+        flash.resolution = [thousand; 2];
+        flash.fail_read = Some((2, 1));
+    }
+    let save = DpiSave {
+        from: dpi(800),
+        to: dpi(1000),
+    };
+    let mut job = G700Job {
+        dpi: BTreeMap::from([(PLAYED_PAGE, save)]),
+        rate: BTreeMap::from([(2, ReportRate::new(1000))]),
+        ..G700Job::default()
+    };
+
+    let failed = sync_g700_on(&shared, &mut job).await;
+    assert!(
+        matches!(failed, Err(G700Error::PageRead { page: 2, .. })),
+        "{failed:?}"
+    );
+    let live = |flash: &Mutex<Flash>| {
+        let flash = flash.lock().unwrap();
+        (flash.resolution, flash.interval)
+    };
+    assert_eq!(live(&flash), ([thousand; 2], 4));
+
+    sync_g700_on(&shared, &mut job).await.unwrap();
+    assert_eq!(live(&flash), ([thousand; 2], 4));
+    assert_eq!(page(&flash, 2).report_interval_millis, 1);
+}
+
 #[tokio::test]
 async fn a_dpi_save_from_a_dpi_no_mode_holds_writes_nothing() {
     let (shared, handle, _flash) = g700(dumped()).await;

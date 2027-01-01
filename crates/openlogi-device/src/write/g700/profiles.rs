@@ -473,10 +473,11 @@ pub async fn activate_g700_profile_on(
 ///
 /// A page write plays the factory profile and then the previous one again,
 /// and the mouse resets its live DPI and report rate whenever it selects a
-/// profile. So when a job writes and the mouse still plays the profile it
-/// played before, the live values come back afterwards: the DPI saved, or
-/// the one the mouse ran at, and likewise the rate. A DPI whose mode an edit
-/// removed does not: the mouse takes the mode the profile starts in.
+/// profile. So when the mouse still plays the profile it played before, the
+/// live values come back afterwards: the DPI saved, or the one the mouse ran
+/// at, and likewise the rate. A DPI whose mode an edit removed does not: the
+/// mouse takes the mode the profile starts in. They come back from a job
+/// that failed too, whose retry would take the reset ones for the mouse's.
 ///
 /// The G700's register phase is held throughout. A write cannot be
 /// abandoned midway without leaving the mouse on its factory profile, so
@@ -488,34 +489,78 @@ pub async fn sync_g700_on(
     let link = G700Link::on_shared(shared)
         .await?
         .ok_or(G700Error::Device(WriteError::DeviceNotFound))?;
-    let (chan, index) = (link.chan(), link.device_index());
     let started_on = played_page(&link).await?;
-    let live_resolution = read_current_resolution(chan, index)
-        .await
-        .map_err(|source| G700Error::RegisterRead {
-            register: G700Register::CurrentResolution,
-            source,
-        })?;
-    let live_interval =
-        read_report_interval(chan, index)
-            .await
-            .map_err(|source| G700Error::RegisterRead {
-                register: G700Register::ReportInterval,
-                source,
-            })?;
-
-    let modes_replaced = job
+    let mut live = LiveValues::read(&link).await?;
+    live.modes_replaced = job
         .edits
         .iter()
         .any(|edit| matches!(edit, G700Edit::DpiModes { page, .. } if Some(*page) == started_on));
+    let result = run_job(&link, job, &mut live).await;
+    let plays = match &result {
+        Ok(sync) => sync.page.filter(|_| sync.written),
+        Err(_) => played_page(&link).await.ok().flatten(),
+    };
+    if let Some(page) = plays.filter(|_| plays == started_on) {
+        restore_live(&link, page, live).await;
+    }
+    result
+}
+
+/// What the mouse should run at when a job ends, if it still plays the
+/// profile it played when the job began.
+#[derive(Clone, Copy, Debug)]
+struct LiveValues {
+    resolution: Resolution,
+    interval: ReportInterval,
+    /// Whether the job replaces that profile's DPI modes, so that
+    /// `resolution` may name none of them any more.
+    modes_replaced: bool,
+}
+
+impl LiveValues {
+    /// What the mouse runs at now.
+    async fn read(link: &G700Link) -> Result<Self, G700Error> {
+        let (chan, index) = (link.chan(), link.device_index());
+        let failed = |register| move |source| G700Error::RegisterRead { register, source };
+        Ok(Self {
+            resolution: read_current_resolution(chan, index)
+                .await
+                .map_err(failed(G700Register::CurrentResolution))?,
+            interval: read_report_interval(chan, index)
+                .await
+                .map_err(failed(G700Register::ReportInterval))?,
+            modes_replaced: false,
+        })
+    }
+
+    /// Take the values a job stored in the played profile.
+    fn saved(&mut self, dpi: Option<DpiSave>, rate: Option<ReportRate>) {
+        if let Some(save) = dpi {
+            let raw = u16::from(raw_from_dpi(save.to.into_inner()));
+            self.resolution = Resolution { x: raw, y: raw };
+        }
+        if let Some(interval) = rate.and_then(interval_of_rate) {
+            self.interval = interval;
+        }
+    }
+}
+
+/// The work of [`sync_g700_on`]: `live` takes the values it saves to the
+/// played profile, and is left for the caller to put back.
+async fn run_job(
+    link: &G700Link,
+    job: &mut G700Job,
+    live: &mut LiveValues,
+) -> Result<G700Sync, G700Error> {
+    let (chan, index) = (link.chan(), link.device_index());
     let mut written = false;
     while let Some(edit) = job.edits.front() {
-        apply_edit(&link, edit).await?;
+        apply_edit(link, edit).await?;
         written = true;
         job.edits.pop_front();
     }
 
-    let current = current_profile(&link).await?;
+    let current = current_profile(link).await?;
     let directory = g700::parse_directory(&read(chan, index, DIRECTORY_PAGE).await?);
     let entries = directory.entries();
     let Some(played) = played_entry(current, entries) else {
@@ -569,15 +614,9 @@ pub async fn sync_g700_on(
 
     job.dpi.remove(&entry.page);
     job.rate.remove(&entry.page);
-    written |= save_elsewhere(&link, entries, job).await?;
+    live.saved(played_dpi, played_rate);
+    written |= save_elsewhere(link, entries, job).await?;
 
-    if written && started_on == Some(entry.page) {
-        let resolution = resolution_after(&profile, live_resolution, played_dpi, modes_replaced);
-        let interval = played_rate
-            .and_then(interval_of_rate)
-            .unwrap_or(live_interval);
-        restore_live(&link, resolution, interval).await;
-    }
     Ok(G700Sync {
         profile: u8::try_from(played).ok(),
         page: Some(entry.page),
@@ -651,26 +690,6 @@ async fn played_page(link: &G700Link) -> Result<Option<u8>, G700Error> {
         .map(|position| directory.entries()[position].page))
 }
 
-/// The resolution a job leaves the mouse at: the DPI saved, or `live`, the
-/// one it ran at. Once an edit replaced the modes of `profile`, only one a
-/// mode still holds; otherwise the mode the profile starts in.
-fn resolution_after(
-    profile: &G700Profile,
-    live: Resolution,
-    saved: Option<DpiSave>,
-    modes_replaced: bool,
-) -> Resolution {
-    let running = saved.map_or(live, |save| {
-        let raw = u16::from(raw_from_dpi(save.to.into_inner()));
-        Resolution { x: raw, y: raw }
-    });
-    if modes_replaced && !holds_resolution(profile, running) {
-        start_resolution(profile).unwrap_or(running)
-    } else {
-        running
-    }
-}
-
 /// Whether a mode of `profile` runs at the DPI `resolution` does.
 fn holds_resolution(profile: &G700Profile, resolution: Resolution) -> bool {
     u8::try_from(resolution.x)
@@ -699,18 +718,41 @@ fn start_resolution(profile: &G700Profile) -> Option<Resolution> {
         })
 }
 
-/// Puts the live DPI and report interval back after a page write reset
-/// them. Best effort: the flash already holds what the job wrote, so a
-/// failure here only leaves the mouse on its profile's start values.
-async fn restore_live(link: &G700Link, resolution: Resolution, interval: ReportInterval) {
+/// Puts `live` back where a page write reset it on the mouse, which plays
+/// the profile on `page`. Best effort: the flash already holds what the job
+/// wrote, so a failure here only leaves the mouse on its profile's start
+/// values.
+async fn restore_live(link: &G700Link, page: u8, live: LiveValues) {
     let (chan, index) = (link.chan(), link.device_index());
-    if let Err(error) = write_current_resolution(chan, index, resolution).await {
+    let now = LiveValues::read(link).await.ok();
+    let resolution = if live.modes_replaced {
+        match read_trusted(chan, index, page).await {
+            Ok(stored) => {
+                let profile = G700Profile::parse(&stored);
+                Some(live.resolution)
+                    .filter(|resolution| holds_resolution(&profile, *resolution))
+                    .or_else(|| start_resolution(&profile))
+            }
+            Err(error) => {
+                warn!(?error, "the G700's new DPI modes did not read");
+                None
+            }
+        }
+    } else {
+        Some(live.resolution)
+    };
+    if let Some(resolution) =
+        resolution.filter(|wanted| now.map(|now| now.resolution) != Some(*wanted))
+        && let Err(error) = write_current_resolution(chan, index, resolution).await
+    {
         warn!(
             ?error,
             "the G700's live DPI did not come back after the write"
         );
     }
-    if let Err(error) = write_report_interval(chan, index, interval).await {
+    if now.map(|now| now.interval) != Some(live.interval)
+        && let Err(error) = write_report_interval(chan, index, live.interval).await
+    {
         warn!(
             ?error,
             "the G700's live report rate did not come back after the write"
