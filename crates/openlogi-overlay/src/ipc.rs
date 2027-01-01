@@ -160,6 +160,7 @@ const fn backlight_lost() -> BacklightObservation {
         current_level: openlogi_core::hid::BacklightLevel::OFF,
         levels: 0,
         visible: false,
+        effect: None,
     }
 }
 

@@ -761,8 +761,11 @@ impl Running {
         // happen — so pairing and ring sessions may start again.
         self.pairing.resume();
         self.ring_haptics.resume();
-        self.hidpp_watchers =
-            WatcherFleet::Running(startup::spawn_hidpp_watchers(&self.shared, &self.inputs));
+        self.hidpp_watchers = WatcherFleet::Running(startup::spawn_hidpp_watchers(
+            &self.shared,
+            &self.inputs,
+            self.backlight_overlay.clone(),
+        ));
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

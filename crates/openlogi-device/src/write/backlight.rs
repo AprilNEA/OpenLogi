@@ -1,8 +1,9 @@
 use hidpp::feature::{
     CreatableFeature,
     backlight::{
-        BacklightConfig, BacklightFeature, BacklightInfo, BacklightMode as FirmwareMode,
-        BacklightOptions, BacklightStatus as FirmwareStatus, SetBacklightConfig,
+        BacklightConfig, BacklightEffect, BacklightEffectList, BacklightFeature, BacklightInfo,
+        BacklightMode as FirmwareMode, BacklightOptions, BacklightStatus as FirmwareStatus,
+        SetBacklightConfig,
     },
 };
 use tracing::debug;
@@ -87,10 +88,14 @@ fn controls_from(options: BacklightOptions, version: u8, nb_levels: u8) -> Backl
 
 async fn read_raw(
     feature: &BacklightFeature,
+    version: u8,
 ) -> Result<(BacklightConfig, BacklightInfo), WriteError> {
-    let config = feature.get_backlight_config().await.map_err(|e| {
-        classify_hidpp_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID)
-    })?;
+    let config = feature
+        .get_backlight_config_versioned(version)
+        .await
+        .map_err(|e| {
+            classify_hidpp_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID)
+        })?;
     let info = feature.get_backlight_info().await.map_err(|e| {
         classify_hidpp_error(e, HidppOperation::ReadBacklight, BacklightFeature::ID)
     })?;
@@ -183,8 +188,13 @@ fn carries(
     config: &BacklightConfig,
     change: BacklightChange,
     held: Option<BacklightLevel>,
+    version: u8,
 ) -> bool {
     let mode = mode_from_firmware(config.mode);
+    // v4 firmware keeps the options byte's mode bits cleared (see
+    // `update_backlight_on`); a held level must verify against that too.
+    let manual_held = mode == BacklightMode::PermanentManual
+        || (version >= 4 && mode == BacklightMode::None);
     match change {
         BacklightChange::Enabled(enabled) => config.enabled == enabled,
         BacklightChange::Automatic(true) => {
@@ -194,8 +204,7 @@ fn carries(
             )
         }
         BacklightChange::Automatic(false) | BacklightChange::Level(_) => {
-            mode == BacklightMode::PermanentManual
-                && held.is_none_or(|level| config.current_level == level.into_inner())
+            manual_held && held.is_none_or(|level| config.current_level == level.into_inner())
         }
         BacklightChange::PowerSave(on) => config.options.contains(BacklightOptions::PWR_SAVE) == on,
         BacklightChange::Duration(duration) => {
@@ -221,7 +230,7 @@ pub async fn get_backlight(
 pub async fn get_backlight_on(shared: &SharedChannel) -> Result<BacklightState, WriteError> {
     let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
-    let (config, info) = read_raw(&feature).await?;
+    let (config, info) = read_raw(&feature, version).await?;
     Ok(state_from(&config, &info, version))
 }
 
@@ -257,24 +266,96 @@ pub async fn update_backlight_on(
     let index = shared.device_index();
     let mut device = shared.open().await?;
     let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
-    let (config, info) = read_raw(&feature).await?;
+    let (config, info) = read_raw(&feature, version).await?;
     let before = state_from(&config, &info, version);
     if !before.accepts(change) {
         return Err(WriteError::BacklightChangeUnsupported { change });
     }
     let held = held_level(change, &info, before.controls);
+    let mut request = request_for(&config, change, held);
+    if version >= 4 {
+        // Measured v4 firmware (Signature Mechanical K868) rejects any write
+        // whose options byte carries mode bits; keep the mode byte as read —
+        // the level, duration and effect bytes still apply.
+        request.mode = FirmwareMode::None;
+    }
     feature
-        .set_backlight_config(request_for(&config, change, held))
+        .set_backlight_config(request)
         .await
         .map_err(|e| {
             classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID)
         })?;
     debug!(index = index.get(), %change, "wrote backlight config");
-    let (config, info) = read_raw(&feature).await?;
-    if !carries(&config, change, held) {
+    let (config, info) = read_raw(&feature, version).await?;
+    if !carries(&config, change, held, version) {
         return Err(WriteError::BacklightNotApplied { change });
     }
     Ok(state_from(&config, &info, version))
+}
+
+/// The predefined effects the cycle walks, in Logi Options+ order. `None`
+/// (v3 effect byte 1) is excluded: it is the "no effect" sentinel, not a
+/// mode. A v3 `getConfig` effect list narrower than the full set narrows the
+/// walk; a v4 device (whose `getConfig` carries no list) or a list without
+/// any known effect walks the full measured set.
+fn effect_cycle_list(config: &BacklightConfig) -> Vec<BacklightEffect> {
+    const ALL: [BacklightEffect; 6] = [
+        BacklightEffect::Static,
+        BacklightEffect::Breathing,
+        BacklightEffect::Contrast,
+        BacklightEffect::Reaction,
+        BacklightEffect::Random,
+        BacklightEffect::Waves,
+    ];
+    const FLAGS: [BacklightEffectList; 6] = [
+        BacklightEffectList::STATIC,
+        BacklightEffectList::BREATHING,
+        BacklightEffectList::CONTRAST,
+        BacklightEffectList::REACTION,
+        BacklightEffectList::RANDOM,
+        BacklightEffectList::WAVES,
+    ];
+    if config.effect_list.is_empty() {
+        return ALL.into();
+    }
+    let listed: Vec<BacklightEffect> = ALL
+        .into_iter()
+        .zip(FLAGS)
+        .filter(|(_, flag)| config.effect_list.contains(*flag))
+        .map(|(effect, _)| effect)
+        .collect();
+    if listed.is_empty() {
+        ALL.into()
+    } else {
+        listed
+    }
+}
+
+/// Cycles the predefined backlight effect on an already-open channel: static →
+/// breathing → contrast → reaction → random → waves → static, as the F6 key of
+/// the Signature Mechanical K868 does under Logi Options+. The firmware has no
+/// onboard cycle, so software owns it: the current effect comes from
+/// `getBacklightInfo`, the next one is written with `setBacklightEffect`
+/// (volatile, RAM-only — a firmware-set effect never clobbers the stored
+/// config). Returns the applied effect's byte.
+pub async fn cycle_backlight_effect_on(shared: &SharedChannel) -> Result<u8, WriteError> {
+    let index = shared.device_index();
+    let mut device = shared.open().await?;
+    let (feature, version) = open_feature_with_version::<BacklightFeature>(&mut device).await?;
+    let (config, info) = read_raw(&feature, version).await?;
+    let list = effect_cycle_list(&config);
+    let current = u8::from(info.effect);
+    let next = list
+        .iter()
+        .copied()
+        .find(|effect| u8::from(*effect) > current)
+        .unwrap_or(list[0]);
+    feature
+        .set_backlight_effect(next)
+        .await
+        .map_err(|e| classify_hidpp_error(e, HidppOperation::WriteBacklight, BacklightFeature::ID))?;
+    debug!(index = index.get(), effect = u8::from(next), "cycled backlight effect");
+    Ok(next.into())
 }
 
 #[cfg(test)]

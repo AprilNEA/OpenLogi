@@ -58,7 +58,9 @@ mod sidetone;
 mod smartshift;
 mod unit_id;
 
-pub use backlight::{get_backlight, get_backlight_on, update_backlight_on};
+pub use backlight::{
+    cycle_backlight_effect_on, get_backlight, get_backlight_on, update_backlight_on,
+};
 pub use button_spy::{ButtonSpyError, ButtonSpyWatch, watch_button_spy};
 pub use diagnostics::{
     FeatureEntry, FirmwareEntity, FirmwareEntityInfo, RAW_BATTERY_FEATURES, RAW_FEATURE_PARAMS,

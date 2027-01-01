@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use openlogi_core::app::AppContext;
-use openlogi_core::binding::{ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
+use openlogi_core::binding::{Action, ActionRingIcon, Binding, ButtonId, GridKey, KeypadPage, ModeKey};
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::config::{Config, ConfigKey, GKeyOwner, GamingKeyMode};
 use openlogi_hid::reprog_controls::ControlId;
@@ -53,12 +53,33 @@ impl Orchestrator {
             .filter(|d| self.config.device(&d.config_key).enabled)
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
-                if !gaming.take_g_row && !binds_keys_in_some_profile(&self.config, &dev.config_key)
+                // A keyboard with HID++ `0x1982` always publishes its session:
+                // the F6 backlight-effect cycle is bound in code (below), not
+                // in the config, so `binds_keys_in_some_profile` cannot see it.
+                let software_backlight = dev
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|capabilities| capabilities.backlight);
+                if !gaming.take_g_row
+                    && !software_backlight
+                    && !binds_keys_in_some_profile(&self.config, &dev.config_key)
                 {
                     return None;
                 }
                 let route = dev.route.clone()?;
-                let stored = self.foreground_key_bindings(&dev.config_key);
+                let mut stored = self.foreground_key_bindings(&dev.config_key);
+                if software_backlight {
+                    // The Signature Mechanical K868's F6 cycles backlight
+                    // effects only in software (Logi Options+ owns the cycle;
+                    // the firmware has no onboard one). Bind the key here so
+                    // it diverts and dispatches even with an otherwise empty
+                    // config. The session skips the control when the device
+                    // does not report it as divertable, so a keyboard without
+                    // that key degrades to no binding rather than an error.
+                    stored
+                        .entry(ButtonId::control(0x01b1))
+                        .or_insert(Binding::Single(Action::CycleBacklightEffect));
+                }
                 let divert = keyboard_divert_set(&stored);
                 let bindings = self.current_page_of(&dev.config_key, &stored);
                 Some((

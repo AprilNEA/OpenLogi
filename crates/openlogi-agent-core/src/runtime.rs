@@ -522,6 +522,17 @@ impl ActionExecutor {
                 }
                 return;
             }
+            Action::CycleBacklightEffect => {
+                // Keyboard capture sessions run this action against their own
+                // route (watchers::keyboard). A binding that reaches this
+                // runtime path has no keyboard route, so there is no device
+                // to write — the OS hook never sees the action either.
+                debug!(
+                    action = %action.label(),
+                    "backlight effect cycle outside a keyboard capture session — ignored"
+                );
+                return;
+            }
             other => {
                 openlogi_inject::execute(other);
                 return;

@@ -20,6 +20,23 @@ impl BacklightView {
 
 impl Render for BacklightView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // An effect cycle reports the mode the firmware just switched to, the
+        // way the keyboard's own F6 does under Logi Options+; a plain
+        // observation keeps the level bar.
+        if let Some(effect) = self.observation.effect {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .w(px(280.0))
+                .h(px(88.0))
+                .rounded(px(12.0))
+                .bg(neutral(0.08, 0.94))
+                .text_color(neutral(0.96, 1.0))
+                .child(effect_caption(effect));
+        }
         let max_level = max_backlight_level(self.observation.levels);
         // The settings app's own "Backlight" label, already translated in every
         // catalog.
@@ -60,6 +77,22 @@ impl Render for BacklightView {
                     ),
             )
     }
+}
+
+/// The predefined-effect byte (HID++ `0x1982` `setBacklightEffect`), named like
+/// Logi Options+ does. An unmodelled byte falls back to the bare label.
+fn effect_caption(effect: u8) -> String {
+    let label = rust_i18n::t!("overlay.backlight_effect");
+    let name = match effect {
+        0 => "overlay.backlight_effect_static",
+        2 => "overlay.backlight_effect_breathing",
+        3 => "overlay.backlight_effect_contrast",
+        4 => "overlay.backlight_effect_reaction",
+        5 => "overlay.backlight_effect_random",
+        6 => "overlay.backlight_effect_waves",
+        _ => return format!("{label} {effect}"),
+    };
+    format!("{label}: {}", rust_i18n::t!(name))
 }
 
 fn relative_level(level: BacklightLevel, max_level: BacklightLevel) -> f32 {

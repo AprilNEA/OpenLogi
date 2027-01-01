@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use openlogi_core::binding::{Binding, ButtonId, GKeyProfile, GridKey};
+use openlogi_core::binding::{Action, Binding, ButtonId, GKeyProfile, GridKey};
 use openlogi_core::bindings::{GamingPress, gaming_press};
 use openlogi_core::config::{ConfigKey, GamingKeyMode};
 use openlogi_hid::reprog_controls::ControlId;
@@ -34,6 +34,7 @@ use super::capture_session::{
 use super::retry::RETRY_DELAY;
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::hardware::DeviceAccess;
+use crate::hardware::cycle_backlight_effect_in_background;
 use crate::receiver_access::{ReceiverRequestState, SessionReceiverLease};
 use crate::runtime::{ActionDispatcher, CaptureEpoch, HidppSessionId};
 
@@ -130,6 +131,11 @@ struct KeyboardManagerState {
     /// A route's slot holds only what its session owes the firmware, never a
     /// restart deadline.
     rearm: RearmPacing,
+    /// Device I/O for keyboard-side actions that never reach the OS hook —
+    /// the backlight-effect cycle writes to the device itself.
+    access: DeviceAccess,
+    /// Reports each applied backlight effect, for the overlay's indicator.
+    backlight_effects: mpsc::UnboundedSender<u8>,
 }
 
 type RouteKeys = HashMap<DeviceRoute, watch::Sender<KeyboardWanted>>;
@@ -152,6 +158,7 @@ struct KeyboardManagerContext {
     access: DeviceAccess,
     receiver_requests: watch::Receiver<ReceiverRequestState>,
     dispatcher: ActionDispatcher,
+    backlight_effects: mpsc::UnboundedSender<u8>,
     shutdown: oneshot::Receiver<()>,
 }
 
@@ -163,6 +170,7 @@ pub fn spawn(
     specs: &SharedKeyboardSpecs,
     access: DeviceAccess,
     dispatcher: ActionDispatcher,
+    backlight_effects: mpsc::UnboundedSender<u8>,
 ) -> WatcherHandle {
     let specs = specs.clone();
     let receiver_requests = access.receiver_access.subscribe_requests();
@@ -172,6 +180,7 @@ pub fn spawn(
             access,
             receiver_requests,
             dispatcher,
+            backlight_effects,
             shutdown,
         })
     })
@@ -425,13 +434,19 @@ fn next_deadline(
 }
 
 impl KeyboardManagerState {
-    fn new(dispatcher: ActionDispatcher) -> Self {
+    fn new(
+        dispatcher: ActionDispatcher,
+        access: DeviceAccess,
+        backlight_effects: mpsc::UnboundedSender<u8>,
+    ) -> Self {
         Self {
             slots: HashMap::new(),
             dispatcher,
             keys: HashMap::new(),
             profiles: GKeyProfiles::default(),
             rearm: RearmPacing::default(),
+            access,
+            backlight_effects,
         }
     }
 
@@ -581,7 +596,24 @@ impl CaptureManager for KeyboardManagerState {
                     input.input,
                 ) {
                     Resolved::Dispatch(resolved) => {
-                        dispatch_input(running.id(), resolved, dispatch, &self.dispatcher);
+                        // A device-side action never reaches the OS hook: the
+                        // backlight-effect cycle writes to the keyboard itself,
+                        // and only a ButtonDown edge carries it.
+                        if device_io_allowed
+                            && let CapturedInput::ButtonDown(button) = &resolved
+                            && dispatch.bindings.get(button).map(Binding::click_action)
+                                == Some(Action::CycleBacklightEffect)
+                        {
+                            info!(button = %button, "keyboard key → cycling backlight effect");
+                            let effects = self.backlight_effects.clone();
+                            cycle_backlight_effect_in_background(self.access.op(route), move |effect| {
+                                // Unbounded and low-frequency: a full channel
+                                // only means the indicator host is gone.
+                                let _ = effects.send(effect);
+                            });
+                        } else {
+                            dispatch_input(running.id(), resolved, dispatch, &self.dispatcher);
+                        }
                     }
                     // G-keys held under the old profile would release as the
                     // new profile's: end them here instead. Other keys are
@@ -702,14 +734,18 @@ async fn manage(context: KeyboardManagerContext) -> ManagerCompletion {
         access,
         receiver_requests,
         dispatcher,
+        backlight_effects,
         shutdown,
     } = context;
     let (events, event_rx) = mpsc::unbounded_channel::<KeyboardSessionEvent>();
     let registry_changes = access.registry.subscribe();
     let device_io = access.device_io.clone();
-    let channels = KeyboardSessionChannels { access, events };
+    let channels = KeyboardSessionChannels {
+        access: access.clone(),
+        events,
+    };
     capture_manager::run(
-        KeyboardManagerState::new(dispatcher),
+        KeyboardManagerState::new(dispatcher, access, backlight_effects),
         ManagerInputs {
             channels,
             published: specs,

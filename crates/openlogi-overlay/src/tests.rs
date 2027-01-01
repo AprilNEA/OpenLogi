@@ -220,6 +220,7 @@ fn all_four_overlay_windows_are_named_in_the_active_language(cx: &mut gpui::Test
         current_level: 3.into(),
         levels: 7,
         visible: true,
+        effect: None,
     };
     let lock_change = LockKeyChange {
         key: LockKey::CapsLock,

@@ -296,6 +296,33 @@ impl BacklightConfig {
             duration_not_powered: u16::from_le_bytes([payload[12], payload[13]]),
         })
     }
+
+    /// Version 4 layout (measured on the Signature Mechanical K868):
+    /// `[enabled, options, nb_levels, current_level, hands_out, hands_in,
+    /// powered, not_powered]` — the effect list is gone and `nb_levels` sits
+    /// where v3 carries the options' high byte. The measured keyboard reports
+    /// `nb_levels` as `0xff`, so the options word still reads the byte pair
+    /// as-is: the high byte degrades into capability bits, which is what v3
+    /// callers already tolerate.
+    fn from_payload_v4(payload: &[u8; 16]) -> Result<Self, Hidpp20Error> {
+        let raw_options = u16::from_le_bytes([payload[1], payload[2]]);
+        Ok(Self {
+            enabled: payload[0] & 1 != 0,
+            options: BacklightOptions::from_bits_retain(raw_options & !MODE_MASK),
+            // v4 firmware refuses mode bits on write, so anything beyond the
+            // zero ("no mode selected") value the measured firmware reports
+            // degrades to `None` and a round-trip write never sets rejected
+            // bits.
+            mode: BacklightMode::try_from(((raw_options & MODE_MASK) >> MODE_SHIFT) as u8)
+                .unwrap_or(BacklightMode::None),
+            effect_list: BacklightEffectList::empty(),
+            current_level: payload[3],
+            duration_hands_out: u16::from_le_bytes([payload[4], payload[5]]),
+            duration_hands_in: u16::from_le_bytes([payload[6], payload[7]]),
+            duration_powered: u16::from_le_bytes([payload[8], payload[9]]),
+            duration_not_powered: u16::from_le_bytes([payload[10], payload[11]]),
+        })
+    }
 }
 
 impl SetBacklightConfig {
@@ -347,6 +374,25 @@ impl BacklightFeature {
         BacklightConfig::from_payload(&payload)
     }
 
+    /// `get_backlight_config` for the device's own reported feature version.
+    /// Version 4 reshuffles `getConfig` (measured on the Signature Mechanical
+    /// K868): the effect list is gone — effects report through
+    /// `getBacklightInfo` — and a `nb_levels` byte sits where v3 carries the
+    /// second options byte.
+    pub async fn get_backlight_config_versioned(
+        &self,
+        version: u8,
+    ) -> Result<BacklightConfig, Hidpp20Error> {
+        let v20::Message::Long(_, payload) = self.endpoint.call(0, [0; 3]).await? else {
+            return Err(Hidpp20Error::UnsupportedResponse);
+        };
+        if version >= 4 {
+            BacklightConfig::from_payload_v4(&payload)
+        } else {
+            BacklightConfig::from_payload(&payload)
+        }
+    }
+
     /// Writes the backlight configuration persistently (to non-volatile memory).
     pub async fn set_backlight_config(
         &self,
@@ -364,10 +410,11 @@ impl BacklightFeature {
         Ok(BacklightInfo {
             nb_levels: payload[0],
             current_level: payload[1],
-            status: BacklightStatus::try_from(payload[2])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            effect: BacklightEffect::try_from(payload[3])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
+            // Feature v4 reports status bytes v3 never defined (the K868 sends
+            // 6 while an effect runs); an unknown value degrades to the
+            // firmware's out-of-box status instead of failing the whole read.
+            status: BacklightStatus::try_from(payload[2]).unwrap_or(BacklightStatus::AlsAutomatic),
+            effect: BacklightEffect::try_from(payload[3]).unwrap_or(BacklightEffect::Static),
             oob_duration_hands_out: u16::from_le_bytes([payload[4], payload[5]]),
             oob_duration_hands_in: u16::from_le_bytes([payload[6], payload[7]]),
             oob_duration_powered: u16::from_le_bytes([payload[8], payload[9]]),
@@ -387,10 +434,10 @@ impl BacklightInfoUpdate {
         Ok(Self {
             nb_levels: payload[0],
             current_level: payload[1],
-            status: BacklightStatus::try_from(payload[2])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
-            effect: BacklightEffect::try_from(payload[3])
-                .map_err(|_| Hidpp20Error::UnsupportedResponse)?,
+            // Same leniency as `get_backlight_info`: a v4 status byte the v3
+            // vocabulary does not model must not fail the event.
+            status: BacklightStatus::try_from(payload[2]).unwrap_or(BacklightStatus::AlsAutomatic),
+            effect: BacklightEffect::try_from(payload[3]).unwrap_or(BacklightEffect::Static),
         })
     }
 }

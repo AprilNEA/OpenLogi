@@ -20,6 +20,7 @@ impl Default for BacklightOverlayManager {
             current_level: BacklightLevel::OFF,
             levels: 0,
             visible: false,
+            effect: None,
         };
         let (published, _) = watch::channel(initial);
         Self { published }
@@ -29,14 +30,39 @@ impl Default for BacklightOverlayManager {
 impl BacklightOverlayManager {
     /// Show the latest event and hide it after the transient display lifetime.
     pub fn show(&self, current_level: BacklightLevel, levels: u8, visible: bool) {
+        self.publish(BacklightObservation {
+            generation: 0,
+            current_level,
+            levels,
+            visible,
+            effect: None,
+        });
+    }
+
+    /// Show the predefined effect the firmware just switched to. The effect
+    /// card carries no level bar, so the last reported level stays as-is.
+    pub fn show_effect(&self, effect: u8) {
+        let mut published = &self.published;
+        let (current_level, levels) = {
+            let state = published.borrow();
+            (state.current_level, state.levels)
+        };
+        self.publish(BacklightObservation {
+            generation: 0,
+            current_level,
+            levels,
+            visible: true,
+            effect: Some(effect),
+        });
+    }
+
+    fn publish(&self, observation: BacklightObservation) {
         let mut generation = 0;
         self.published.send_modify(|state| {
             generation = state.generation.wrapping_add(1);
             *state = BacklightObservation {
                 generation,
-                current_level,
-                levels,
-                visible,
+                ..observation
             };
         });
         let published = self.published.clone();
@@ -48,6 +74,7 @@ impl BacklightOverlayManager {
                 }
                 observation.generation = observation.generation.wrapping_add(1);
                 observation.visible = false;
+                observation.effect = None;
                 true
             });
         });
@@ -62,6 +89,26 @@ impl BacklightOverlayManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_effect_showing_expires_and_carries_the_last_level() {
+        let manager = BacklightOverlayManager::default();
+        manager.show(4.into(), 7, true);
+        tokio::task::yield_now().await;
+        tokio::time::advance(DISPLAY_LIFETIME).await;
+
+        manager.show_effect(2);
+        let shown = manager.observe(0).await;
+        assert!(shown.visible);
+        assert_eq!(shown.effect, Some(2));
+        assert_eq!(shown.current_level.into_inner(), 4);
+
+        tokio::task::yield_now().await;
+        tokio::time::advance(DISPLAY_LIFETIME).await;
+        let hidden = manager.observe(shown.generation).await;
+        assert!(!hidden.visible);
+        assert_eq!(hidden.effect, None);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_new_press_after_expiry_has_a_new_generation() {

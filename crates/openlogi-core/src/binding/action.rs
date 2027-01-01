@@ -237,6 +237,12 @@ pub enum Action {
     MouseButton8,
     /// Extra mouse button 9; see [`Action::MouseButton6`].
     MouseButton9,
+    /// Cycle the keyboard's predefined backlight effect (HID++ `0x1982`
+    /// `setBacklightEffect`): static → breathing → contrast → reaction →
+    /// random → waves → static. The Signature Mechanical K868's F6 does this
+    /// under Logi Options+; software owns the cycle because the firmware has
+    /// no onboard one.
+    CycleBacklightEffect,
 }
 
 /// Which of a held chord's keys stay down for the lifetime of the press.
@@ -334,6 +340,7 @@ macro_rules! for_each_unit_action {
             PreviousDpiPreset "Previous DPI Preset" "pointer.previous_dpi_preset" Dpi ArrowDown,
             DpiShift "DPI Shift (Hold)" "pointer.dpi_shift" Dpi Gauge not_pickable,
             ToggleSmartShift "Toggle SmartShift" "pointer.toggle_smartshift" Dpi Refresh,
+            CycleBacklightEffect "Cycle Backlight Effect" "lighting.cycle_backlight_effect" System Refresh,
             TogglePrecisionMode "Precision Mode" "pointer.precision_mode" Dpi Gauge,
             ScrollUp "Scroll Up" "actions.scroll_up" Scroll ArrowUp,
             ScrollDown "Scroll Down" "actions.scroll_down" Scroll ArrowDown,

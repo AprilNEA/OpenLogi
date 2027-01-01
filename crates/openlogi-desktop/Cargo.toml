@@ -33,6 +33,8 @@ swr-gpui = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "process"] }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+tracing-appender = "0.2.5"
+tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }

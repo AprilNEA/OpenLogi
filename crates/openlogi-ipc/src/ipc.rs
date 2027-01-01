@@ -38,10 +38,13 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
+/// v50: `BacklightObservation.effect` appended — the agent reports the
+///      predefined effect a keyboard just switched to, for the overlay's
+///      indicator.
 /// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
 ///      swipe while held and dragged.
 ///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent
@@ -680,6 +683,10 @@ pub struct BacklightObservation {
     pub levels: u8,
     /// Whether the firmware reports a visible backlight state.
     pub visible: bool,
+    /// The predefined effect the firmware just switched to, as the raw
+    /// `0x1982` effect byte. `None` when the observation reports a plain
+    /// brightness change rather than an effect cycle.
+    pub effect: Option<u8>,
 }
 
 /// Observed mute state of the default microphone.

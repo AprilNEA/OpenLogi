@@ -687,6 +687,7 @@ mod tests {
                                 current_level: 1.into(),
                                 levels: 3,
                                 visible: true,
+                                effect: None,
                             })
                         }
                         AgentRequest::ObserveLockKeys { since } => {

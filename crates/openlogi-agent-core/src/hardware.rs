@@ -747,6 +747,29 @@ pub fn toggle_smartshift_in_background(op: DeviceOp) {
     );
 }
 
+/// Schedule a background write that steps the keyboard backlight to the next
+/// predefined effect (HID++ `0x1982` `setBacklightEffect`) — the software
+/// counterpart of the Signature Mechanical K868's F6 under Logi Options+.
+/// Failures (no backlight feature, no known effects, a refused write) are
+/// logged. `on_effect` runs with the applied effect's byte once the write
+/// succeeded, so the caller can surface an on-screen indicator.
+pub fn cycle_backlight_effect_in_background(
+    op: DeviceOp,
+    on_effect: impl FnOnce(u8) + Send + 'static,
+) {
+    let index = op.route.device_index();
+    op.spawn_write(
+        "backlight effect cycle",
+        |c| async move { openlogi_hid::cycle_backlight_effect_on(&c).await },
+        move |result| {
+            log_outcome(index, "backlight effect cycle", result, |effect| {
+                debug!(index, effect, "backlight effect cycled");
+                on_effect(effect);
+            });
+        },
+    );
+}
+
 /// None of the requests is skipped: a device that leaves this computer on the
 /// first switch must not have a later request land before it.
 ///

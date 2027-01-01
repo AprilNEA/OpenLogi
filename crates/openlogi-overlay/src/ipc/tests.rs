@@ -401,6 +401,7 @@ fn multiplexed_test_agent(
                             current_level: 3.into(),
                             levels: 7,
                             visible: true,
+                            effect: None,
                         }))
                     }
                     AgentRequest::ObserveNotices { since: 0 } => {

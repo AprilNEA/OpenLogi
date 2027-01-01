@@ -395,6 +395,7 @@ async fn recovery_manager_waits_for_control_events_and_shutdown_between_retries(
             receiver_requests: access.subscribe_requests(),
             access: device_access,
             dispatcher: actions.dispatcher(),
+            backlight_effects: mpsc::unbounded_channel().0,
             shutdown,
         }));
 
@@ -438,10 +439,14 @@ async fn each_published_keyboard_runs_its_own_session() {
     .unwrap();
     let (events, _event_rx) = mpsc::unbounded_channel();
     let channels = KeyboardSessionChannels {
-        access: device_access,
+        access: device_access.clone(),
         events,
     };
-    let mut state = KeyboardManagerState::new(actions.dispatcher());
+    let mut state = KeyboardManagerState::new(
+        actions.dispatcher(),
+        device_access.clone(),
+        mpsc::unbounded_channel().0,
+    );
     let both = Arc::new(vec![
         spec_at(&ConfigKey::legacy_model("keyboard-a"), target().route),
         spec_at(&ConfigKey::legacy_model("keypad"), keypad_route()),
@@ -574,7 +579,7 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     .unwrap();
     let (events, mut event_rx) = mpsc::unbounded_channel();
     let channels = KeyboardSessionChannels {
-        access: device_access,
+        access: device_access.clone(),
         events,
     };
     let published = Arc::new(vec![spec_at(
@@ -583,7 +588,11 @@ async fn a_restore_owed_to_a_republished_channel_lands_and_rearms() {
     )]);
     let (_spec_tx, specs) = watch::channel(published.clone());
     let requests = access.subscribe_requests();
-    let mut state = KeyboardManagerState::new(actions.dispatcher());
+    let mut state = KeyboardManagerState::new(
+        actions.dispatcher(),
+        device_access.clone(),
+        mpsc::unbounded_channel().0,
+    );
     let wait = Duration::from_secs(5);
 
     tokio::time::timeout(wait, state.reconcile(&idle, &published, &channels))
@@ -792,7 +801,11 @@ impl UnreachableKeyboard {
         .unwrap();
         let (events, event_rx) = mpsc::unbounded_channel();
         Self {
-            state: KeyboardManagerState::new(actions.dispatcher()),
+            state: KeyboardManagerState::new(
+                actions.dispatcher(),
+                device_access.clone(),
+                mpsc::unbounded_channel().0,
+            ),
             channels: KeyboardSessionChannels {
                 access: device_access,
                 events,

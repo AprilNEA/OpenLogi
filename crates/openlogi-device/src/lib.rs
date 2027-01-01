@@ -101,6 +101,7 @@ pub use write::{
     set_smartshift, set_smartshift_on, set_smartshift_sensitivity, set_smartshift_torque,
     set_wheel_mode, set_wheel_mode_on, toggle_smartshift, toggle_smartshift_on,
     update_backlight_on, watch_button_spy, watch_litra, write_key_image_on,
+    cycle_backlight_effect_on,
 };
 
 /// Scripted transport helpers for tests in higher layers.

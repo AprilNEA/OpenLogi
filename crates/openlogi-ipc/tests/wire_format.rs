@@ -121,7 +121,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 49);
+    assert_eq!(PROTOCOL_VERSION, 50);
 }
 
 #[test]
@@ -613,8 +613,21 @@ fn action_ring_types() {
             current_level: 3.into(),
             levels: 8,
             visible: true,
+            effect: None,
         },
-        "07030801",
+        "0703080100",
+    );
+    // Appended with the effect-cycle indicator: `None` is the empty tag, and a
+    // known effect rides behind its tag.
+    assert_wire(
+        &BacklightObservation {
+            generation: 7,
+            current_level: 3.into(),
+            levels: 8,
+            visible: true,
+            effect: Some(2),
+        },
+        "070308010102",
     );
     assert_wire(&ActionRingCommandError::SessionNotFound, "00");
     assert_wire(&ActionRingCommandError::SlotEmpty, "01");
