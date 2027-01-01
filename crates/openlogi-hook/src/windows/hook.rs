@@ -234,9 +234,10 @@ fn hook_thread(
     let thread_id = create_message_queue();
 
     // SAFETY: `mouse_proc` is a valid HOOKPROC with the matching `extern "system"`
-    // signature; a null module handle plus thread id 0 install a global
-    // low-level mouse hook, the documented usage for WH_MOUSE_LL. Returns null
-    // on failure, checked below.
+    // signature. Microsoft warns that a null module handle with thread id 0 may
+    // fail. Windows accepts the pair for WH_MOUSE_LL, which it calls on this
+    // thread instead of injecting a module into other processes. A failure
+    // returns null, checked below.
     let mouse_hook = unsafe {
         SetWindowsHookExW(
             WH_MOUSE_LL,
@@ -246,13 +247,15 @@ fn hook_thread(
         )
     };
     if mouse_hook.is_null() {
+        // Read the error before dropping the callback can overwrite it.
+        let error = last_error("SetWindowsHookExW(WH_MOUSE_LL)");
         clear_callback();
-        let _ = ready.send(Err(last_error("SetWindowsHookExW(WH_MOUSE_LL)")));
+        let _ = ready.send(Err(error));
         return;
     }
 
     // SAFETY: same contract as the mouse hook above, with `keyboard_proc` as
-    // the HOOKPROC — the documented usage for WH_KEYBOARD_LL.
+    // the HOOKPROC.
     let keyboard_hook = unsafe {
         SetWindowsHookExW(
             WH_KEYBOARD_LL,
@@ -293,8 +296,9 @@ fn hook_thread(
     // Clear callback ownership before unhooking so even a stray native call
     // during teardown can only pass through.
     clear_callback();
-    // SAFETY: both handles are the live ones returned by SetWindowsHookExW,
-    // each unhooked exactly once here as the thread exits.
+    // SAFETY: SetWindowsHookExW returned both handles to this thread, which
+    // unhooks each exactly once. Windows may already have removed a hook whose
+    // procedure timed out, without notice; the call then only returns an error.
     unsafe {
         UnhookWindowsHookEx(keyboard_hook);
         UnhookWindowsHookEx(mouse_hook);

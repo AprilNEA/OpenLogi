@@ -87,7 +87,9 @@ fn is_desktop(window: HWND) -> bool {
 
 fn class_name(window: HWND) -> Option<String> {
     let mut class = [0u16; 128];
-    // SAFETY: class is a live buffer of 128 code units, window is a native handle.
+    // SAFETY: class is a live buffer of 128 code units. window can be null or
+    // already closed: this process never dereferences it, and a failed call
+    // returns 0, checked below.
     let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), 128) };
     let len = usize::try_from(len).ok().filter(|len| *len > 0)?;
     Some(String::from_utf16_lossy(&class[..len]))
