@@ -720,6 +720,61 @@ async fn dpi_modes_replace_the_played_profile_modes() {
     }
 }
 
+/// The mouse runs at the mode an edit removes: the write leaves it in the
+/// profile's start mode, not at a DPI no mode holds, which the next change
+/// could not be saved from. A DPI the new modes still hold stays live.
+#[tokio::test]
+async fn removing_current_flash_dpi_mode_boundary() {
+    // The last default names no mode, as on a real G700.
+    for (live, default_mode, left_at) in [(400, 0, 800), (1200, 0, 1200), (400, 0x82, 800)] {
+        let mut flash = dumped();
+        let mut played = G700Profile::parse(&Page::from_bytes(flash.pages[4]));
+        played.default_dpi_mode = default_mode;
+        flash.pages[4] = *played.to_page().as_bytes();
+        let (shared, _handle, flash) = g700(flash).await;
+        flash.lock().unwrap().resolution = [raw_from_dpi(live).into(); 2];
+
+        edit(
+            &shared,
+            vec![FlashProfileEdit::DpiModes(vec![dpi(800), dpi(1200)])],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            flash.lock().unwrap().resolution,
+            [u16::from(raw_from_dpi(left_at)); 2],
+            "from {live} dpi, default {default_mode}"
+        );
+
+        // The slider then moves the mouse to 1000 dpi.
+        flash.lock().unwrap().resolution = [raw_from_dpi(1000).into(); 2];
+        let synced = sync_g700_on(
+            &shared,
+            &mut G700Job {
+                dpi: BTreeMap::from([(
+                    PLAYED_PAGE,
+                    DpiSave {
+                        from: dpi(left_at),
+                        to: dpi(1000),
+                    },
+                )]),
+                ..G700Job::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(synced.written, "from {live} dpi, default {default_mode}");
+        assert!(
+            page(&flash, 4)
+                .dpi_modes
+                .iter()
+                .any(|mode| mode.x == raw_from_dpi(1000)),
+            "from {live} dpi, default {default_mode}"
+        );
+    }
+}
+
 #[test]
 fn edits_that_cannot_be_stored_are_refused_before_any_read() {
     let check = |edit| check_g700_edit(&edit);

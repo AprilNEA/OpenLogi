@@ -34,7 +34,7 @@ use hidpp::register::{
         Page, READ_CHUNK,
         directory::{DIRECTORY_PAGE, DirectoryEntry, ProfileDirectory},
         g700::{
-            self, DPI_MODE_COUNT, G700Profile, PROFILE_COUNT, dpi_from_raw, encode_name,
+            self, DPI_MODE_COUNT, DpiMode, G700Profile, PROFILE_COUNT, dpi_from_raw, encode_name,
             raw_from_dpi,
         },
         read_memory,
@@ -475,7 +475,8 @@ pub async fn activate_g700_profile_on(
 /// and the mouse resets its live DPI and report rate whenever it selects a
 /// profile. So when a job writes and the mouse still plays the profile it
 /// played before, the live values come back afterwards: the DPI saved, or
-/// the one the mouse ran at, and likewise the rate.
+/// the one the mouse ran at, and likewise the rate. A DPI whose mode an edit
+/// removed does not: the mouse takes the mode the profile starts in.
 ///
 /// The G700's register phase is held throughout. A write cannot be
 /// abandoned midway without leaving the mouse on its factory profile, so
@@ -503,6 +504,10 @@ pub async fn sync_g700_on(
                 source,
             })?;
 
+    let modes_replaced = job
+        .edits
+        .iter()
+        .any(|edit| matches!(edit, G700Edit::DpiModes { page, .. } if Some(*page) == started_on));
     let mut written = false;
     while let Some(edit) = job.edits.front() {
         apply_edit(&link, edit).await?;
@@ -567,10 +572,7 @@ pub async fn sync_g700_on(
     written |= save_elsewhere(&link, entries, job).await?;
 
     if written && started_on == Some(entry.page) {
-        let resolution = played_dpi.map_or(live_resolution, |save| {
-            let raw = u16::from(raw_from_dpi(save.to.into_inner()));
-            Resolution { x: raw, y: raw }
-        });
+        let resolution = resolution_after(&profile, live_resolution, played_dpi, modes_replaced);
         let interval = played_rate
             .and_then(interval_of_rate)
             .unwrap_or(live_interval);
@@ -647,6 +649,54 @@ async fn played_page(link: &G700Link) -> Result<Option<u8>, G700Error> {
     let directory = read_directory_head(link).await?;
     Ok(played_entry(current, directory.entries())
         .map(|position| directory.entries()[position].page))
+}
+
+/// The resolution a job leaves the mouse at: the DPI saved, or `live`, the
+/// one it ran at. Once an edit replaced the modes of `profile`, only one a
+/// mode still holds; otherwise the mode the profile starts in.
+fn resolution_after(
+    profile: &G700Profile,
+    live: Resolution,
+    saved: Option<DpiSave>,
+    modes_replaced: bool,
+) -> Resolution {
+    let running = saved.map_or(live, |save| {
+        let raw = u16::from(raw_from_dpi(save.to.into_inner()));
+        Resolution { x: raw, y: raw }
+    });
+    if modes_replaced && !holds_resolution(profile, running) {
+        start_resolution(profile).unwrap_or(running)
+    } else {
+        running
+    }
+}
+
+/// Whether a mode of `profile` runs at the DPI `resolution` does.
+fn holds_resolution(profile: &G700Profile, resolution: Resolution) -> bool {
+    u8::try_from(resolution.x)
+        .ok()
+        .and_then(dpi_from_raw)
+        .is_some_and(|dpi| {
+            profile
+                .dpi_modes
+                .iter()
+                .any(|mode| dpi_from_raw(mode.x) == Some(dpi))
+        })
+}
+
+/// The resolution of the mode `profile` starts in, or of its first mode when
+/// its default names none that is on (real profiles carry `0x82` there).
+fn start_resolution(profile: &G700Profile) -> Option<Resolution> {
+    let on = |mode: &&DpiMode| mode.x != 0;
+    profile
+        .dpi_modes
+        .get(usize::from(profile.default_dpi_mode))
+        .filter(on)
+        .or_else(|| profile.dpi_modes.iter().find(on))
+        .map(|mode| Resolution {
+            x: mode.x.into(),
+            y: mode.y.into(),
+        })
 }
 
 /// Puts the live DPI and report interval back after a page write reset
