@@ -292,7 +292,18 @@ pub fn safe_component_path(
         }
         let mut parsed = Path::new(part).components();
         match (parsed.next(), parsed.next()) {
-            (Some(Component::Normal(name)), None) => normalized.push(name),
+pub(crate) fn write_replace(dst: &Path, bytes: &[u8]) -> Result<(), AssetError> {
+    if let Some(parent) = dst.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|source| AssetError::WriteFile {
+            path: dst.to_owned(),
+            source,
+        })?;
+    }
+    write_atomic(dst, bytes, None).map_err(|source| AssetError::WriteFile {
+        path: dst.to_owned(),
+        source,
+    })
+}
             _ => return Err(reject()),
         }
     }
