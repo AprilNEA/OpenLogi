@@ -15,7 +15,7 @@ use crate::orchestrator::devices::{WheelVote, reverse_source};
 
 use super::*;
 use crate::receiver_access::ExclusiveAccessReason;
-use crate::test_support::publish_dpi_mouse;
+use crate::test_support::{in_time, publish_dpi_mouse};
 
 /// The set the hook would get if it reversed exactly `dev`'s source.
 fn reversing(dev: &AgentDevice) -> ScrollInversion {
@@ -630,6 +630,40 @@ fn reverse_source_sets_the_fewest_bits_it_can() {
     ];
     for (votes, reversed) in cases {
         assert_eq!(reverse_source(votes), reversed, "{votes:?}");
+    }
+
+    for count in 0..=6_u32 {
+        for encoded in 0..4_usize.pow(count) {
+            let votes: Vec<_> = (0..count)
+                .map(|index| {
+                    let kind = (encoded >> (index * 2)) & 3;
+                    vote(kind & 1 != 0, kind & 2 != 0)
+                })
+                .collect();
+            let outcome = |reverse| {
+                let mut served = 0;
+                let mut bits = 0;
+                for vote in &votes {
+                    let firmware = vote.invert_bit && vote.wants != reverse;
+                    served += usize::from((reverse != firmware) == vote.wants);
+                    bits += usize::from(firmware);
+                }
+                (served, bits)
+            };
+            let chosen = reverse_source(&votes);
+            let (served, bits) = outcome(chosen);
+            let (other_served, other_bits) = outcome(!chosen);
+            assert!(
+                served >= other_served,
+                "{votes:?}: {served} < {other_served}"
+            );
+            if served == other_served {
+                assert!(bits <= other_bits, "{votes:?}: {bits} > {other_bits}");
+                if bits == other_bits {
+                    assert!(!chosen, "a tie keeps the source native: {votes:?}");
+                }
+            }
+        }
     }
 }
 
@@ -1378,6 +1412,29 @@ fn a_reconnect_forgets_the_dpi_read_before_a_shift() {
     assert_eq!(reading(&orch), Some(Dpi::new(1200)));
     orch.reapply_volatile_settings(&mouse(), &[mouse()]);
     assert_eq!(reading(&orch), None);
+}
+
+/// With no DPI saved, a reconnect writes none, so the mouse stays at its
+/// onboard DPI and not at the preset picked before.
+#[tokio::test]
+async fn a_reconnect_forgets_the_dpi_the_sensor_was_at() {
+    let mouse = || dev("mouse", 1, true);
+    let route = mouse().route.unwrap();
+    let mut orch = orchestrator(Config::default());
+    orch.devices = vec![mouse()];
+    orch.rebuild();
+    publish_dpi_mouse(&orch.shared.channel_registry, route.clone(), || true).await;
+    in_time(
+        "the panel write",
+        orch.shared.set_dpi(&route, Dpi::new(1600)),
+    )
+    .await
+    .unwrap();
+
+    orch.rebuild();
+    assert_eq!(orch.shared.sensor_dpis.get(&route), Some(Dpi::new(1600)));
+    orch.reapply_volatile_settings(&mouse(), &[mouse()]);
+    assert_eq!(orch.shared.sensor_dpis.get(&route), None);
 }
 
 #[test]

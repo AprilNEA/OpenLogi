@@ -96,8 +96,8 @@ pub(crate) enum ConfigReloadContext {
     Reconciled(WriteId),
 }
 
-/// This is a retry cadence, not a poll: once connected, nothing here runs on a
-/// timer. Short enough that a just-started agent is picked up immediately.
+/// Retry unavailable connections and unanswered reloads, without polling a live
+/// agent once every owed reload has an answer.
 const RECONNECT_DELAY: Duration = Duration::from_millis(250);
 
 /// What the client thread tells the GPUI loop.
@@ -133,6 +133,13 @@ pub enum GuiUpdate {
     DisableKeysWriteResult {
         context: DisableKeysRequestContext,
         result: Result<DisableKeysState, WriteError>,
+    },
+    /// Only a completed SmartShift write may start its confirmation read.
+    SmartShiftWritten {
+        key: ConfigKey,
+        route: DeviceRoute,
+        write: WriteId,
+        result: Result<(), WriteError>,
     },
     /// Result of a plain config load, such as startup recovery.
     ConfigLoadResult {
@@ -365,7 +372,7 @@ async fn observe_loop(
         let woken = tokio::select! {
             event = connection.next_event() => Woken::Connection(event),
             cmd = cmd_rx.recv() => Woken::Command(cmd),
-            _ = retry.tick(), if connection.is_down() => Woken::Reconnect,
+            _ = retry.tick(), if connection.is_down() || owed.retry_at.is_some() => Woken::Retry,
         };
         match woken {
             Woken::Connection(ConnectionEvent::Observed(Ok(Some(snapshot)))) => {
@@ -418,12 +425,11 @@ async fn observe_loop(
                     let _ = cmd.run(None, update_tx).await;
                 }
             }
-            Woken::Reconnect => {
+            Woken::Retry => {
                 connection.ensure(effects, update_tx).await;
             }
         }
-        // Whatever this turn did to the link, a held reload goes out the moment there
-        // is one to carry it.
+        // A held reload needs both a live link and an expired retry delay.
         if owed.deliver(&connection, update_tx).await.is_err() {
             connection.lose(Instant::now(), update_tx).await;
         }
@@ -444,6 +450,7 @@ async fn observe_loop(
 struct OwedReloads {
     load: bool,
     save: Option<ReloadConfig>,
+    retry_at: Option<tokio::time::Instant>,
 }
 
 impl OwedReloads {
@@ -490,8 +497,8 @@ impl OwedReloads {
 
     /// The saved reload goes first: it takes the light values of the file as copies
     /// of what the lights reported, so a load of the same file after it replaces no
-    /// change made on a light since. On `Err(LinkLost)` the caller drops the link
-    /// and keeps the reload for the next one.
+    /// change made on a light since. Only an agent answer retires the debt; a
+    /// request failure preserves it even when the connection remains usable.
     async fn deliver(
         &mut self,
         connection: &ConnectionOwner,
@@ -500,12 +507,29 @@ impl OwedReloads {
         let Some(client) = connection.client() else {
             return Ok(());
         };
+        if self
+            .retry_at
+            .is_some_and(|deadline| tokio::time::Instant::now() < deadline)
+        {
+            return Ok(());
+        }
+        self.retry_at = None;
         if let Some(reload) = self.save.clone() {
-            request::run(reload, Some(client), update_tx).await?;
+            if request::run(reload, Some(client), update_tx).await?
+                == request::ReplyStatus::Unavailable
+            {
+                self.retry_at = Some(tokio::time::Instant::now() + RECONNECT_DELAY);
+                return Ok(());
+            }
             self.save = None;
         }
         if self.load {
-            request::run(LoadConfig, Some(client), update_tx).await?;
+            if request::run(LoadConfig, Some(client), update_tx).await?
+                == request::ReplyStatus::Unavailable
+            {
+                self.retry_at = Some(tokio::time::Instant::now() + RECONNECT_DELAY);
+                return Ok(());
+            }
             self.load = false;
         }
         Ok(())
@@ -516,7 +540,7 @@ enum Woken {
     Connection(ConnectionEvent),
     /// `None` once the GUI drops the sender.
     Command(Option<Command>),
-    Reconnect,
+    Retry,
 }
 
 /// *Delays* missed ticks instead of bursting them: while a connection is live
@@ -658,6 +682,89 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_request_deadline_does_not_retire_another_admitted_write() {
+        let reading = Arc::new(tokio::sync::Notify::new());
+        let writing = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let agent = in_memory_agent(
+            {
+                let reading = reading.clone();
+                let writing = writing.clone();
+                let release = release.clone();
+                move |request| {
+                    let reading = reading.clone();
+                    let writing = writing.clone();
+                    let release = release.clone();
+                    Box::pin(async move {
+                        match request {
+                            AgentRequest::ReadSidetone { .. } => {
+                                reading.notify_one();
+                                std::future::pending().await
+                            }
+                            AgentRequest::SetDpi { .. } => {
+                                writing.notify_one();
+                                release.notified().await;
+                                Ok(AgentResponse::SetDpi(Ok(())))
+                            }
+                            AgentRequest::Observe { .. } => std::future::pending().await,
+                            other => panic!("unexpected request: {other:?}"),
+                        }
+                    })
+                }
+            },
+            std::future::pending(),
+        );
+        let mut effects = ScriptedEffects::answering([Ok(agent)]);
+        let (updates, mut received) = mpsc::unbounded_channel();
+        let (commands, mut requests) = mpsc::unbounded_channel();
+        let (reply, answer) = oneshot::channel();
+        commands
+            .send(
+                ReadSidetone {
+                    route: some_route(),
+                    reply,
+                }
+                .into(),
+            )
+            .unwrap();
+        let exercise = async {
+            reading.notified().await;
+            tokio::time::advance(std::time::Duration::from_secs(5)).await;
+            commands
+                .send(
+                    SetDpi {
+                        route: some_route(),
+                        dpi: Dpi::new(1600),
+                        key: ConfigKey::legacy_model("other-mouse"),
+                        write: WriteId::next(),
+                    }
+                    .into(),
+                )
+                .unwrap();
+            writing.notified().await;
+            assert_eq!(answer.await.unwrap(), Err(WriteError::AgentUnavailable));
+            release.notify_one();
+            loop {
+                match received.recv().await.unwrap() {
+                    GuiUpdate::DpiWritten { result, .. } => {
+                        assert_eq!(result, Ok(()));
+                        break;
+                    }
+                    GuiUpdate::Reconnecting | GuiUpdate::Unreachable => {
+                        panic!("a deadline retired a live connection")
+                    }
+                    _ => {}
+                }
+            }
+        };
+        tokio::select! {
+            () = observe_loop(&mut effects, &updates, &mut requests) => panic!("loop ended"),
+            () = exercise => {}
+        }
+        assert_eq!(effects.launches, 0);
+    }
+
     async fn config_load_result(
         updates: &mut mpsc::UnboundedReceiver<GuiUpdate>,
     ) -> Result<(), ConfigReloadError> {
@@ -761,6 +868,107 @@ mod tests {
         );
         assert_eq!(dying_reloads.load(Ordering::SeqCst), 1);
         assert_eq!(successor_reloads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_saved_and_plain_reloads_retry_without_retiring_the_link() {
+        for saved in [true, false] {
+            for server_rejects in [false, true] {
+                let attempts = Arc::new(Mutex::new(Vec::new()));
+                let recorded = attempts.clone();
+                let agent = in_memory_agent(
+                    move |request| {
+                        let recorded = recorded.clone();
+                        Box::pin(async move {
+                            let answer = match request {
+                                AgentRequest::ReloadSavedConfigWithVerdict { .. } if saved => {
+                                    AgentResponse::ReloadSavedConfigWithVerdict(Ok(
+                                        SavedConfigVerdict::Accepted,
+                                    ))
+                                }
+                                AgentRequest::ReloadConfig {} if !saved => {
+                                    AgentResponse::ReloadConfig(Ok(()))
+                                }
+                                AgentRequest::Observe { .. } => std::future::pending().await,
+                                other => panic!("unexpected request: {other:?}"),
+                            };
+                            let attempt = {
+                                let mut attempts = recorded.lock().unwrap();
+                                attempts.push(tokio::time::Instant::now());
+                                attempts.len()
+                            };
+                            if attempt <= 2 {
+                                if server_rejects {
+                                    return Err(tarpc::ServerError::new(
+                                        std::io::ErrorKind::WouldBlock,
+                                        "agent is busy".into(),
+                                    ));
+                                }
+                                return std::future::pending().await;
+                            }
+                            Ok(answer)
+                        })
+                    },
+                    std::future::pending(),
+                );
+                let mut effects = ScriptedEffects::answering([Ok(agent)]);
+                let (update_tx, mut updates) = mpsc::unbounded_channel();
+                let (commands, mut cmd_rx) = mpsc::unbounded_channel();
+                let context = DisableKeysRequestContext {
+                    key: ConfigKey::legacy_model("keyboard"),
+                    route: some_route(),
+                    route_generation: 3,
+                    request_id: WriteId::next(),
+                };
+                let command = if saved {
+                    ReloadConfig::disable_keys(context.clone(), ConfigRevision::of("saved")).into()
+                } else {
+                    LoadConfig.into()
+                };
+                commands.send(command).unwrap();
+                let exercise = async {
+                    loop {
+                        match updates.recv().await.unwrap() {
+                            GuiUpdate::ConfigReloadResult {
+                                context: actual,
+                                result,
+                            } => {
+                                assert!(saved);
+                                assert_eq!(
+                                    actual,
+                                    ConfigReloadContext::DisableKeys(context.clone())
+                                );
+                                assert_eq!(result, Ok(SavedConfigVerdict::Accepted));
+                                break;
+                            }
+                            GuiUpdate::ConfigLoadResult { result } => {
+                                assert!(!saved);
+                                assert_eq!(result, Ok(()));
+                                break;
+                            }
+                            GuiUpdate::Reconnecting | GuiUpdate::Unreachable => {
+                                panic!("an unanswered reload retired a live connection")
+                            }
+                            _ => {}
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = observe_loop(&mut effects, &update_tx, &mut cmd_rx) => panic!("loop ended"),
+                    result = tokio::time::timeout(Duration::from_secs(25), exercise) => {
+                        result.expect("an unanswered reload remains owed until the agent answers");
+                    }
+                }
+                let attempts = attempts.lock().unwrap();
+                assert_eq!(attempts.len(), 3);
+                for pair in attempts.windows(2) {
+                    assert!(
+                        pair[1].duration_since(pair[0]) >= RECONNECT_DELAY,
+                        "server rejection must not cause a tight retry loop"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

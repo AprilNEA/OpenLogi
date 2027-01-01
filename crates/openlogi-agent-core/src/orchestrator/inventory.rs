@@ -1,7 +1,5 @@
 //! Applying an inventory snapshot, and publishing the devices it holds.
 
-use std::borrow::Cow;
-
 use openlogi_core::config::ConfigKey;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice, prettify_codename};
 use openlogi_hid::DeviceRoute;
@@ -21,12 +19,6 @@ use crate::watchers::inventory::{InventoryRefreshKind, InventorySnapshot};
 #[derive(Default)]
 pub(super) struct Inventory {
     state: InventoryState,
-    /// Added to the published
-    /// [`PairedDevice::settings_revision`](openlogi_core::device::PairedDevice::settings_revision).
-    /// Disable Keys recovery and backlight writes can change the keyboard, and a
-    /// DPI action the mouse, without a firmware broadcast, so clients need this
-    /// move to read again.
-    settings_epochs: Vec<(DeviceRoute, u64)>,
 }
 
 /// Keeps "nothing checked yet" and "enumeration broken" distinct from "checked
@@ -39,49 +31,6 @@ enum InventoryState {
     Ready(InventorySnapshot),
     /// Enumeration has never succeeded (broken HID backend / dead watcher).
     Unavailable,
-}
-
-impl Inventory {
-    pub(super) fn bump_settings_epoch(&mut self, route: &DeviceRoute) {
-        match self
-            .settings_epochs
-            .iter_mut()
-            .find(|(known, _)| known == route)
-        {
-            Some((_, epoch)) => *epoch = epoch.wrapping_add(1),
-            None => self.settings_epochs.push((route.clone(), 1)),
-        }
-    }
-
-    /// Agent decisions keep the raw snapshot, whose revision only a device report
-    /// moves.
-    fn published<'a>(&self, inventories: &'a [DeviceInventory]) -> Cow<'a, [DeviceInventory]> {
-        let epochs = &self.settings_epochs;
-        if epochs.is_empty() {
-            return Cow::Borrowed(inventories);
-        }
-        Cow::Owned(
-            inventories
-                .iter()
-                .map(|inventory| {
-                    let mut published = inventory.clone();
-                    for paired in &mut published.paired {
-                        let epoch =
-                            DeviceRoute::for_slot(inventory, paired.slot).and_then(|route| {
-                                epochs
-                                    .iter()
-                                    .find(|(known, _)| *known == route)
-                                    .map(|(_, epoch)| *epoch)
-                            });
-                        if let Some(epoch) = epoch {
-                            paired.settings_revision = paired.settings_revision.wrapping_add(epoch);
-                        }
-                    }
-                    published
-                })
-                .collect(),
-        )
-    }
 }
 
 impl Orchestrator {
@@ -298,17 +247,7 @@ impl Orchestrator {
     /// stays absent; a replacement route can only publish its own fresh read.
     /// This does not rescan inventory or re-apply persisted settings.
     pub fn announce_settings_changed(&mut self, route: &DeviceRoute) {
-        let InventoryState::Ready(snapshot) = &self.inventory.state else {
-            return;
-        };
-        if snapshot.inventories.iter().any(|inventory| {
-            route
-                .find_in(std::slice::from_ref(inventory))
-                .is_some_and(|device| device.online)
-        }) {
-            self.inventory.bump_settings_epoch(route);
-            self.publish_inventory();
-        }
+        self.observable.announce_settings_changed(route);
     }
 
     /// Reads the one field that holds these facts so this can never disagree with
@@ -317,10 +256,9 @@ impl Orchestrator {
         let health = self.inventory_health();
         match &self.inventory.state {
             InventoryState::Ready(snapshot) => {
-                let inventories = self.inventory.published(&snapshot.inventories);
                 self.observable.set_inventory(
                     health,
-                    &inventories,
+                    &snapshot.inventories,
                     &snapshot.standalone,
                     snapshot.hid_open_failures,
                 );

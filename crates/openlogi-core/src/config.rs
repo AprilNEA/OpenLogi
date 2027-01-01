@@ -39,7 +39,9 @@ mod wheel_hold;
 #[cfg(feature = "fs")]
 mod tests;
 
-pub use device::{DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides};
+pub use device::{
+    DeviceConfig, DeviceIdentity, DisableKey, LinkConfig, LinkOverrides, LinkSetting,
+};
 #[cfg(feature = "fs")]
 pub use edit::{ConfigEdit, DeviceEdit, DeviceEditError, DeviceSetting};
 #[cfg(all(test, feature = "fs", unix))]

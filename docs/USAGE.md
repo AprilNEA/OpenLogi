@@ -224,8 +224,7 @@ setting and request an agent config reload. Success returns `persistence: "saved
 The device must have a probed physical identity. Existing legacy configuration
 entries are respected; CLI route IDs are never used directly as config keys.
 Saving edits only the selected setting, preserving unrelated preferences and
-comments. A per-link override of that setting is refused with `link_override`
-rather than silently saving a default that the override would supersede.
+comments. Saving a device default removes the current connection's override of that setting so the saved value survives reconnecting. Overrides for other settings and connections remain unchanged.
 There is no profile-switch API yet.
 
 `os-layout` changes an agent setting rather than the device, so it requires
@@ -303,7 +302,7 @@ the outcome is unknown.
 Stable error codes: `agent_unavailable`, `handshake_failed`, `version_mismatch`,
 `timeout`, `disconnected`, `inventory_not_ready`, `device_not_found`,
 `device_offline`, `ambiguous_device`, `unsupported_feature`, `invalid_value`,
-`readback_mismatch`, `device_error`, `identity_unavailable`, `link_override`,
+`readback_mismatch`, `device_error`, `identity_unavailable`,
 `config_error`, `config_conflict`, `config_busy`, `config_save_failed`,
 `config_reload_failed`, and `config_reload_unknown`. A protocol mismatch requires matching
 OpenLogi CLI and agent builds; it never triggers direct-hardware fallback.

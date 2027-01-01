@@ -177,6 +177,21 @@ impl LinkOverrides {
     }
 }
 
+/// A device default edited on a particular connection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinkSetting {
+    /// Pointer resolution; `None` leaves the sensor unchanged on reconnect.
+    Dpi(Option<Dpi>),
+    /// Scroll-wheel inversion.
+    InvertScroll(bool),
+    /// Wheel resolution; `None` leaves the wheel unchanged on reconnect.
+    ScrollResolution(Option<ScrollResolution>),
+    /// Lighting; `None` leaves the lighting unchanged on reconnect.
+    Lighting(Option<Lighting>),
+    /// SmartShift; `None` leaves the wheel unchanged on reconnect.
+    SmartShift(Option<SmartShift>),
+}
+
 /// Deserialization goes through `RawDeviceConfig` (`#[serde(from)]`) so pre-v2
 /// files — which split bindings across `button_bindings` + `gesture_bindings` —
 /// fold into the unified [`Self::bindings`] map. Only `bindings` is ever
@@ -360,6 +375,30 @@ pub struct DeviceConfig {
 }
 
 impl DeviceConfig {
+    /// Update a device default and remove the current connection's override of
+    /// that setting. Other settings and other connections keep their overrides.
+    pub fn set_link_setting(&mut self, route_key: &str, setting: LinkSetting) {
+        let overrides = self
+            .links
+            .get_mut(route_key)
+            .map(|link| &mut link.overrides);
+        macro_rules! set {
+            ($field:ident, $value:expr) => {{
+                self.$field = $value;
+                if let Some(overrides) = overrides {
+                    overrides.$field = None;
+                }
+            }};
+        }
+        match setting {
+            LinkSetting::Dpi(value) => set!(dpi, value),
+            LinkSetting::InvertScroll(value) => set!(invert_scroll, value),
+            LinkSetting::ScrollResolution(value) => set!(scroll_resolution, value),
+            LinkSetting::Lighting(value) => set!(lighting, value),
+            LinkSetting::SmartShift(value) => set!(smartshift, value),
+        }
+    }
+
     /// The link's override on `route_key`, else the device-level value.
     #[must_use]
     pub fn effective_dpi(&self, route_key: &str) -> Option<Dpi> {

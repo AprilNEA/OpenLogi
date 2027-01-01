@@ -83,10 +83,6 @@ inputs in `packaging/linux/`. `nix fmt` formats all Nix expressions through the
 Flake's pinned formatter. It takes no Flake argument, so run it from
 `packaging/`.
 
-The root `flake.nix` is a deprecated alias for existing
-`github:AprilNEA/OpenLogi` inputs. It has no committed lock file, prints a
-warning on every evaluation, and will be removed in a later release.
-
 ### Dev app bundle (macOS)
 
 On macOS the desktop binary is launched from inside a throwaway
@@ -283,17 +279,23 @@ The [architecture map](../AGENTS.md#architecture) lists every workspace crate an
 
 ## Agent guidance
 
-Shared rules have one tracked source: [`.agents/rules/`](../.agents/rules/).
-Edit and link those `.md` files, not a client-specific copy. The tracked
-`.claude/rules` symlink points to `../.agents/rules` inside the checkout.
-Existing references to `.claude/rules/<name>.md` still resolve through that alias.
-Crate-specific contracts stay in each crate's `AGENTS.md`; task workflows stay
-in `.agents/skills/`. No rule generator or install step is required.
+Shared rules live in [`.agents/rules/`](../.agents/rules/) and task workflows in
+[`.agents/skills/`](../.agents/skills/). Edit and link those files, not a
+client-specific copy. Crate-specific contracts stay in each crate's `AGENTS.md`.
+No rule generator or install step is required.
 
 The root [AGENTS.md](../AGENTS.md) holds global instructions and the rule index.
-`.claude/CLAUDE.md` imports only that entrypoint. Claude Code discovers `.md`
-rules through `.claude/rules` and uses their `paths` metadata for conditional
-loading.
+Claude Code 2.1.277 and later reads it and each crate's `AGENTS.md` directly, but
+loads rules and skills only from `.claude/`. Two tracked symlinks cover those:
+`.claude/rules` points to `../.agents/rules`, whose `paths` metadata Claude Code
+uses for conditional loading, and `.claude/skills` points to `../.agents/skills`.
+Put a personal skill in `.agents/skills/<name>/`; Git ignores it there.
+
+By default, Claude Code ignores `AGENTS.md` when the working directory or a
+directory above it has a `CLAUDE.md` or `CLAUDE.local.md`. To keep a personal
+`CLAUDE.local.md`, set **Project instructions** to `claude-md-and-agents-md` in
+`/config`.
+
 Other clients must follow the index; `.agents/rules/` is not a universal
 automatic discovery path. Keep the index as ordinary Markdown links: importing
 every rule from the root would load unrelated guidance into Claude's context.
@@ -303,26 +305,28 @@ every rule from the root would load unrelated guidance into Claude's context.
 From the repository root, in a POSIX shell or Git Bash:
 
 ```sh
-git ls-files --stage -- .claude/rules .agents/rules
-test -L .claude/rules && test -f .claude/rules/rust.md
-readlink .claude/rules
+git ls-files --stage -- .claude
+readlink .claude/rules .claude/skills
+test -f .claude/rules/rust.md && test -f .claude/skills/ast-grep/SKILL.md
 ```
 
-Expect regular rule files under `.agents/rules/` and one `120000` entry
-for `.claude/rules`, whose link target is `../.agents/rules`. The file checks
-must succeed too: the index mode alone does not prove a working symlink.
+Expect two `120000` entries, `.claude/rules` and `.claude/skills`, whose link
+targets are `../.agents/rules` and `../.agents/skills`. The file checks must
+succeed too: the index mode alone does not prove a working symlink.
 
 On Windows, enable Developer Mode or obtain symlink creation permission before
 cloning with `git clone -c core.symlinks=true <repository-url> <new-directory>`.
 With `core.symlinks=false`, Git writes a text file containing the target instead
-of a directory link; Claude cannot discover the rules through it. Changing the
-config alone does not repair an existing checkout. Preserve local changes and
-use a fresh symlink-enabled checkout. Until then, read the canonical rules via
-the root index; do not replace the alias with independently maintained copies.
+of a directory link; Claude cannot discover the rules or skills through it.
+Changing the config alone does not repair an existing checkout. Preserve local
+changes and use a fresh symlink-enabled checkout. Until then, read the canonical
+rules via the root index; do not replace a link with independently maintained
+copies.
 
 Verify loading in the client, not only the filesystem. In a fresh Claude Code
 session, use `/context` or an `InstructionsLoaded` hook to inspect loaded files:
 
+- At session start: the root `AGENTS.md` should be loaded.
 - Read `README.md`: Rust and GUI path rules should not load solely from that read.
 - Read `crates/openlogi-core/src/lib.rs`: the Rust rule should load, but not GUI.
 - Read `crates/openlogi-desktop/src/app.rs`: the GUI rule should now load too.

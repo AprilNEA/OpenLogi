@@ -1,7 +1,7 @@
 name: CI
 
 # Reproduce every job locally: `cargo xtask ci`
-# Job → command map: `.claude/rules/ci.md`
+# Job → command map: `.agents/rules/ci.md`
 # Changing a `run:` here without updating those two is a bug.
 
 on:
@@ -92,10 +92,9 @@ jobs:
               - '.rustfmt.toml'
               - 'prek.toml'
               - 'sgconfig.yml'
-              - 'release-plz.toml'
+              - '.config/release-plz.toml'
               - 'devenv.*'
               - '.envrc'
-              - 'flake.*'
               - '!**/*.md'
             proofs:
               - 'proofs/**'

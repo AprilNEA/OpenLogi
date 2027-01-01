@@ -372,7 +372,13 @@ fn deliver_buttons(
     pending: &mut Vec<InputEvent>,
 ) {
     for change in changes {
-        pending.extend(dispatch(change.into(), false, source, cb));
+        pending.extend(dispatch(
+            change.into(),
+            false,
+            source,
+            cb,
+            &mut PointerMotion::default(),
+        ));
     }
 }
 
@@ -398,34 +404,20 @@ fn translate(event: &evdev::InputEvent) -> Option<MouseEvent> {
                 invalidated_sources: Vec::new(),
             })
         }
-        EventSummary::RelativeAxis(_, axis, value) => match axis {
-            // Pointer movement feeds gesture-button swipe detection. Emitted as a
-            // `Moved` and always passed through, so the cursor keeps moving while
-            // a held gesture button accumulates the swipe (the B2 cursor-drift
-            // design).
-            RelativeAxisCode::REL_X => Some(MouseEvent::Moved {
-                delta_x: value,
-                delta_y: 0,
-            }),
-            RelativeAxisCode::REL_Y => Some(MouseEvent::Moved {
-                delta_x: 0,
-                delta_y: value,
-            }),
-            _ => {
-                let v = f64::from(value);
-                match axis {
-                    RelativeAxisCode::REL_WHEEL_HI_RES => {
-                        Some(scroll(0.0, v / f64::from(HIRES_UNITS_PER_TICK)))
-                    }
-                    RelativeAxisCode::REL_HWHEEL_HI_RES => {
-                        Some(scroll(v / f64::from(HIRES_UNITS_PER_TICK), 0.0))
-                    }
-                    RelativeAxisCode::REL_WHEEL => Some(scroll(0.0, v)),
-                    RelativeAxisCode::REL_HWHEEL => Some(scroll(v, 0.0)),
-                    _ => None,
+        EventSummary::RelativeAxis(_, axis, value) => {
+            let v = f64::from(value);
+            match axis {
+                RelativeAxisCode::REL_WHEEL_HI_RES => {
+                    Some(scroll(0.0, v / f64::from(HIRES_UNITS_PER_TICK)))
                 }
+                RelativeAxisCode::REL_HWHEEL_HI_RES => {
+                    Some(scroll(v / f64::from(HIRES_UNITS_PER_TICK), 0.0))
+                }
+                RelativeAxisCode::REL_WHEEL => Some(scroll(0.0, v)),
+                RelativeAxisCode::REL_HWHEEL => Some(scroll(v, 0.0)),
+                _ => None,
             }
-        },
+        }
         _ => None,
     }
 }
@@ -480,6 +472,21 @@ fn key_to_button(key: KeyCode) -> Option<ButtonId> {
     }
 }
 
+/// Gesture classification needs both axes from one kernel report. Native
+/// motion is forwarded unchanged, at the same report boundary as before.
+#[derive(Default)]
+struct PointerMotion {
+    dx: i32,
+    dy: i32,
+}
+
+impl PointerMotion {
+    fn take(&mut self) -> Option<MouseEvent> {
+        let (delta_x, delta_y) = (std::mem::take(&mut self.dx), std::mem::take(&mut self.dy));
+        (delta_x != 0 || delta_y != 0).then_some(MouseEvent::Moved { delta_x, delta_y })
+    }
+}
+
 /// On a hi-res device, wheel events reach the callback only through
 /// [`PassThroughWheel`], and low-res counts never do.
 ///
@@ -493,7 +500,25 @@ fn dispatch(
     invert: bool,
     source: &EventDevice,
     cb: &dyn Fn(HookEvent) -> EventDisposition,
+    motion: &mut PointerMotion,
 ) -> Option<InputEvent> {
+    match event.destructure() {
+        EventSummary::RelativeAxis(_, RelativeAxisCode::REL_X, value) => {
+            motion.dx = motion.dx.saturating_add(value);
+            return Some(event);
+        }
+        EventSummary::RelativeAxis(_, RelativeAxisCode::REL_Y, value) => {
+            motion.dy = motion.dy.saturating_add(value);
+            return Some(event);
+        }
+        EventSummary::Synchronization(_, evdev::SynchronizationCode::SYN_REPORT, _) => {
+            if let Some(mouse) = motion.take() {
+                let _ = cb(HookEvent::Mouse(mouse));
+            }
+            return None;
+        }
+        _ => {}
+    }
     let delivery = translate(&event)
         .map(|mut mouse| {
             if let MouseEvent::Button { device, .. } = &mut mouse {
@@ -566,6 +591,7 @@ fn device_thread(
     // disagree if the setting flips mid-report.
     let mut report_inverted: Option<bool> = None;
     let mut keys = FunctionKeys::default();
+    let mut motion = PointerMotion::default();
 
     debug!("hook started on {}", path.display());
 
@@ -602,6 +628,9 @@ fn device_thread(
 
         for event in events {
             if let EventSummary::Synchronization(..) = event.destructure() {
+                // Movement belongs to this report and precedes its button
+                // releases. Native axes still emit at the original SYN_REPORT.
+                dispatch(event, false, &source, &*cb, &mut motion);
                 let now = report_time(read_at, wall_at, event.timestamp());
                 deliver_buttons(buttons.end_report(now), &source, &*cb, &mut pending);
                 // `emit()` appends its own SYN_REPORT, so the incoming sync event is dropped
@@ -650,7 +679,7 @@ fn device_thread(
                 let invert = is_vertical_wheel
                     && *report_inverted
                         .get_or_insert_with(|| crate::inverts_scroll_from(Some(&source)));
-                if let Some(forwarded) = dispatch(event, invert, &source, &*cb) {
+                if let Some(forwarded) = dispatch(event, invert, &source, &*cb, &mut motion) {
                     if let Some(axis) = released {
                         wheel.forwarded(axis);
                     }
@@ -690,6 +719,66 @@ mod tests {
     use evdev::{EventType, InputEvent, KeyCode, RelativeAxisCode};
 
     use super::*;
+
+    #[test]
+    fn motion_axes_reach_gestures_as_one_report_without_losing_native_events() {
+        use openlogi_core::binding::{GestureDirection, SwipeAccumulator};
+
+        for (reports, count) in [
+            (vec![(10, 1); 100], 2),
+            (
+                {
+                    let mut reports = vec![(60, 0)];
+                    reports.extend(std::iter::repeat_n((10, -3), 120));
+                    reports
+                },
+                3,
+            ),
+        ] {
+            let mut expected = SwipeAccumulator::default();
+            expected.begin();
+            expected.backdate_hold_for_test();
+            let expected: Vec<_> = reports
+                .iter()
+                .filter_map(|&(x, y)| expected.accumulate(x, y))
+                .collect();
+            let actual = std::cell::RefCell::new(SwipeAccumulator::default());
+            actual.borrow_mut().begin();
+            actual.borrow_mut().backdate_hold_for_test();
+            let fired = std::cell::RefCell::new(Vec::new());
+            let seen = std::cell::RefCell::new(Vec::new());
+            let mut motion = PointerMotion::default();
+            let callback = |event| {
+                if let HookEvent::Mouse(MouseEvent::Moved { delta_x, delta_y }) = event {
+                    seen.borrow_mut().push((delta_x, delta_y));
+                    fired
+                        .borrow_mut()
+                        .extend(actual.borrow_mut().accumulate(delta_x, delta_y));
+                }
+                EventDisposition::PassThrough
+            };
+            for &(x, y) in &reports {
+                for (axis, value) in [(RelativeAxisCode::REL_X, x), (RelativeAxisCode::REL_Y, y)] {
+                    let event = InputEvent::new(EventType::RELATIVE.0, axis.0, value);
+                    assert_eq!(
+                        dispatch(
+                            event,
+                            false,
+                            &EventDevice::default(),
+                            &callback,
+                            &mut motion
+                        ),
+                        Some(event)
+                    );
+                }
+                let sync = InputEvent::new(EventType::SYNCHRONIZATION.0, 0, 0);
+                dispatch(sync, false, &EventDevice::default(), &callback, &mut motion);
+            }
+            assert_eq!(*fired.borrow(), expected);
+            assert_eq!(*seen.borrow(), reports);
+            assert_eq!(expected, vec![GestureDirection::Right; count]);
+        }
+    }
 
     #[test]
     fn ending_a_device_capture_cancels_mouse_presses_too() {
@@ -852,27 +941,15 @@ mod tests {
     }
 
     #[test]
-    fn translate_rel_x_returns_horizontal_move() {
+    fn translate_rel_x_leaves_motion_to_the_report() {
         let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, 7);
-        assert_matches!(
-            translate(&event),
-            Some(MouseEvent::Moved {
-                delta_x: 7,
-                delta_y: 0
-            })
-        );
+        assert!(translate(&event).is_none());
     }
 
     #[test]
-    fn translate_rel_y_returns_vertical_move() {
+    fn translate_rel_y_leaves_motion_to_the_report() {
         let event = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, -4);
-        assert_matches!(
-            translate(&event),
-            Some(MouseEvent::Moved {
-                delta_x: 0,
-                delta_y: -4
-            })
-        );
+        assert!(translate(&event).is_none());
     }
 
     #[test]
@@ -1231,12 +1308,18 @@ mod tests {
         };
         let seen = std::cell::RefCell::new(None);
         let event = InputEvent::new(EventType::KEY.0, KeyCode::BTN_BACK.0, 1);
-        let forwarded = dispatch(event, false, &source, &|hook_event| {
-            if let HookEvent::Mouse(MouseEvent::Button { device, .. }) = hook_event {
-                *seen.borrow_mut() = device;
-            }
-            EventDisposition::Suppress
-        });
+        let forwarded = dispatch(
+            event,
+            false,
+            &source,
+            &|hook_event| {
+                if let HookEvent::Mouse(MouseEvent::Button { device, .. }) = hook_event {
+                    *seen.borrow_mut() = device;
+                }
+                EventDisposition::Suppress
+            },
+            &mut PointerMotion::default(),
+        );
         assert!(forwarded.is_none());
         let device = seen.into_inner().expect("the button names its source");
         assert_eq!(device, source);
@@ -1316,12 +1399,18 @@ mod scroll_inversion_tests {
         disposition: EventDisposition,
     ) -> (Option<ScrollDelta>, Option<i32>) {
         let seen = Cell::new(None);
-        let forwarded = dispatch(event, invert, &EventDevice::default(), &|hook_event| {
-            if let HookEvent::Mouse(MouseEvent::Scroll { delta, .. }) = hook_event {
-                seen.set(Some(delta));
-            }
-            disposition
-        });
+        let forwarded = dispatch(
+            event,
+            invert,
+            &EventDevice::default(),
+            &|hook_event| {
+                if let HookEvent::Mouse(MouseEvent::Scroll { delta, .. }) = hook_event {
+                    seen.set(Some(delta));
+                }
+                disposition
+            },
+            &mut PointerMotion::default(),
+        );
         (seen.get(), forwarded.map(value_of))
     }
 

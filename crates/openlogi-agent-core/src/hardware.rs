@@ -29,7 +29,7 @@ use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_core::hid::HostSlot;
 use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_hid::{
-    CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, FollowerLink,
+    CaptureChannelSlot, ChannelRegistry, DeviceIoGate, DeviceRoute, Dpi, DpiTarget, FollowerLink,
     FollowerRelease, HidppOperation, HostOs, HostSwitchError, LeadCookie, OsLayoutOutcome,
     PointerSpeed, ReportRate, SharedChannel, SmartShiftStatus, WeakSharedChannel, WriteError,
 };
@@ -47,10 +47,12 @@ mod context;
 mod disable_keys;
 mod light;
 mod rgb_control;
+mod sensor_dpi;
 mod write_order;
 
 pub use context::HardwareContext;
 pub(crate) use disable_keys::{write_disabled_keys_in_background, write_manual_disable_keys};
+pub(crate) use sensor_dpi::SensorDpis;
 pub(crate) use write_order::{WriteOrder, WriteTicket};
 
 /// `hidpp` bounds each request, but not a write that sends several; a write to
@@ -269,6 +271,7 @@ pub struct DeviceAccess {
     /// Host-lifecycle gate shared by every producer of proactive device I/O.
     pub device_io: DeviceIoGate,
     pub(crate) transport_turns: TransportTurns,
+    pub(crate) sensor_dpis: SensorDpis,
 }
 
 impl DeviceAccess {
@@ -279,6 +282,7 @@ impl DeviceAccess {
             access: self.clone(),
             route: route.clone(),
             unit: None,
+            settings_invalidation: None,
         }
     }
 }
@@ -293,6 +297,18 @@ pub struct DeviceOp {
     /// The `0x0003` unit ID the device on the route must report; `None` reaches
     /// whichever device is there.
     unit: Option<UnitId>,
+    settings_invalidation: Option<Arc<SettingsInvalidation>>,
+}
+
+struct SettingsInvalidation {
+    observable: Arc<crate::observable::ObservableState>,
+    route: DeviceRoute,
+}
+
+impl Drop for SettingsInvalidation {
+    fn drop(&mut self) {
+        self.observable.announce_settings_changed(&self.route);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -323,6 +339,18 @@ impl From<Unresolved> for WriteError {
 }
 
 impl DeviceOp {
+    /// The last owner publishes invalidation after the background operation ends.
+    pub(crate) fn invalidating_settings(
+        mut self,
+        observable: &Arc<crate::observable::ObservableState>,
+    ) -> Self {
+        self.settings_invalidation = Some(Arc::new(SettingsInvalidation {
+            observable: Arc::clone(observable),
+            route: self.route.clone(),
+        }));
+        self
+    }
+
     /// The unit ID is read on the channel the write goes through, after the
     /// receiver lease is held: a device paired into a receiver slot after a change
     /// was asked for the one that left it never takes that change. Only
@@ -876,7 +904,7 @@ pub(crate) fn write_pointer_speed_in_background(
                         SpeedTarget::Scaled(speed) => openlogi_hid::set_pointer_speed_on(&shared, speed)
                             .await
                             .map(Landed::Speed)?,
-                        SpeedTarget::Dpi(dpi) => openlogi_hid::set_dpi_target_on(&shared, dpi)
+                        SpeedTarget::Dpi(dpi) => op.access.sensor_dpis.write(&shared, dpi)
                             .await?
                             .map_or(Landed::NoDefaultDpi, Landed::Dpi),
                     };
@@ -1247,6 +1275,7 @@ pub(crate) fn reapply_mouse_volatile_in_background(
         access: op.access.clone(),
         route: op.route.clone(),
         unit: None,
+        settings_invalidation: op.settings_invalidation.clone(),
     };
     let index = op.route.device_index();
     let capture_plans = capture_plans.clone();
@@ -1266,11 +1295,14 @@ pub(crate) fn reapply_mouse_volatile_in_background(
                     log_wheel_result(index, *change, result);
                 }
                 if let Some(dpi) = dpi {
-                    let result = timed_on_current_channel(op, |shared| async move {
-                        openlogi_hid::set_dpi_on(&shared, dpi).await
+                    let result = timed_on_current_channel(op, async |shared| {
+                        op.access
+                            .sensor_dpis
+                            .write(&shared, DpiTarget::Value(dpi))
+                            .await
                     })
                     .await;
-                    log_outcome(index, "DPI write", result, |()| {
+                    log_outcome(index, "DPI write", result, |_written| {
                         debug!(index, %dpi, "DPI written to device");
                     });
                 }
@@ -1372,17 +1404,18 @@ pub(crate) fn restore_dpi_in_background(
                 &ticket,
                 &turn,
                 || async move {
-                    let Some(dpi) = restore() else {
-                        return Ok(Some(None));
-                    };
+                    let target = restore().map_or(DpiTarget::Default, DpiTarget::Value);
                     let started = tokio::time::Instant::now();
                     let shared = op.resolve()?;
-                    openlogi_hid::set_dpi_on(&shared, dpi).await?;
+                    let dpi = op.access
+                        .sensor_dpis
+                        .write(&shared, target)
+                        .await?;
                     if let Some(on) = led {
                         show_precision_led(&shared, on, started).await;
                     }
                     before.clear();
-                    Ok(Some(Some(dpi)))
+                    Ok(Some(dpi))
                 },
                 || async { Ok(None) },
             )
@@ -1395,7 +1428,10 @@ pub(crate) fn restore_dpi_in_background(
                     debug!(index, %dpi, "DPI restored");
                     on_restored();
                 }
-                Some(None) => debug!(index, "no DPI to restore"),
+                Some(None) => {
+                    warn!(index, "mouse reports no default DPI — DPI left as it is; set a DPI to leave the shifted one");
+                    on_restored();
+                }
                 None => debug!(index, "DPI restore superseded by a newer write"),
             });
             if failed {
@@ -1422,6 +1458,7 @@ pub(crate) fn step_dpi_in_background(
         "DPI step",
         move |op| async move {
             let recheck = ticket.clone();
+            let sensor_dpis = op.access.sensor_dpis.clone();
             timed_in_turn(
                 &op,
                 &ticket,
@@ -1439,7 +1476,7 @@ pub(crate) fn step_dpi_in_background(
                     *picked_by_step
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = Some(dpi);
-                    openlogi_hid::set_dpi_on(&shared, dpi).await?;
+                    sensor_dpis.write(&shared, DpiTarget::Value(dpi)).await?;
                     if let Some(on) = led {
                         show_precision_led(&shared, on, started).await;
                     }

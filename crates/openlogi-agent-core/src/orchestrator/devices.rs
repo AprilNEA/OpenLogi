@@ -245,22 +245,21 @@ pub(super) struct WheelVote {
 ///
 /// A mouse whose wish differs from the source's reversal gets its firmware
 /// bit set, which keeps its scrolling right but also reverses the
-/// Accessibility Zoom macOS derives from its wheel. So the choice sets the
-/// fewest bits — none when the mice agree — and is valid only when every
-/// mouse that needs a bit has one; a tie keeps the wheel native. When neither
-/// choice can serve every mouse, the majority is served.
+/// Accessibility Zoom macOS derives from its wheel. Serve as many mice as
+/// possible, then set the fewest firmware bits. A tie keeps the wheel native.
 pub(super) fn reverse_source(votes: &[WheelVote]) -> bool {
-    let wanting = votes.iter().filter(|vote| vote.wants).count();
-    let declining = votes.len() - wanting;
-    let reversal_works = votes.iter().all(|vote| vote.wants || vote.invert_bit);
-    let native_works = votes.iter().all(|vote| !vote.wants || vote.invert_bit);
-    match (reversal_works, native_works) {
-        (true, false) => true,
-        (false, true) => false,
-        // Both work, or neither does: the fewest bits, or the most mice
-        // served, is the larger side; a tie stays native.
-        _ => declining < wanting,
-    }
+    let score = |reversed| {
+        let served = votes
+            .iter()
+            .filter(|vote| vote.wants == reversed || vote.invert_bit)
+            .count();
+        let bits = votes
+            .iter()
+            .filter(|vote| vote.wants != reversed && vote.invert_bit)
+            .count();
+        (served, std::cmp::Reverse(bits))
+    };
+    score(true) > score(false)
 }
 
 /// Whether the scrolling the agent posts for `dev`'s main wheel is reversed —

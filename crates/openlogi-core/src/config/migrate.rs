@@ -182,20 +182,8 @@ impl Config {
                 }
             }
         }
-        if let Some(new) = self
-            .selected_device
-            .as_deref()
-            .and_then(|old| renames.get(old))
-            .map(|(new, _)| new.clone())
-        {
-            self.selected_device = Some(new);
-        }
-        for device in self.devices.values_mut() {
-            for target in &mut device.host_switch_targets {
-                if let Some((new, _)) = renames.get(target) {
-                    *target = new.clone();
-                }
-            }
+        for (old, (new, _)) in &renames {
+            self.repoint_references(old.as_str(), new);
         }
     }
 

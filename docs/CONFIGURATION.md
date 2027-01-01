@@ -22,6 +22,8 @@ The GUI writes atomically and keeps `config.toml.backup.1` through
 `config.toml.backup.5`. Existing comments and formatting are retained when the
 GUI updates known fields.
 
+Device settings follow the physical device across its recorded connections. Conflicting DPI, SmartShift, lighting, or wheel-resolution values from legacy entries remain as per-connection overrides. Saving one of these settings, or scroll inversion, in the GUI, tray, or CLI updates the device default and clears only the current connection's override of that setting. Other connections keep their overrides. A legacy scroll-inversion opt-in becomes a device default so it also applies on newly discovered connections.
+
 When `config.toml` is a symbolic link, saves update its target and preserve
 the link. A missing target and its parent directories are created. Backups stay
 beside the configured `config.toml`, while a persistent `.lock` file stays beside
@@ -837,6 +839,8 @@ After an agent restart, precision mode is off. A mouse with a saved speed gets
 that speed when the agent connects to it. A mouse without one keeps the
 slowest speed until precision mode is switched on and off again.
 
+`DpiShift` uses the lowest configured DPI preset while held and restores the previous DPI on release. Starting a shift ends precision mode. If no DPI was saved or selected before precision mode began, release restores the sensor's default DPI, including after a quick tap. A failed release restore remains pending and runs again when the mouse reconnects, even with no saved DPI. If the sensor reports no default, OpenLogi leaves the DPI unchanged and logs a warning; save a DPI to give it an explicit restore target.
+
 `EasySwitchChannel1`, `EasySwitchChannel2` and `EasySwitchChannel3` (shown as
 **Easy-Switch Channel 1** to **3** in the action list) move a device to one of
 its Easy-Switch channels, as its own channel key does (HID++ `0x1814`). Bind
@@ -1076,9 +1080,10 @@ on after a flick, and swipes between pages where the app supports it.
 App Exposé downward, following the hand; on release the Dock finishes or
 springs back as it does on a trackpad. Releasing the button before the mouse
 has moved about 0.3 mm fires `click`; a press that dragged fires nothing else.
-OpenLogi works that distance out from the DPI it last set, or from 1000 DPI when
-it never set one. While a drag-hold button is held, the thumb wheel beside it is
-ignored, so a thumb brushing it does not scroll sideways mid-swipe.
+OpenLogi works that distance out from the DPI it last set, including the one
+precision mode or a held DPI shift sets, or from 1000 DPI when it has set none
+since the mouse connected. While a drag-hold button is held, the thumb wheel
+beside it is ignored, so a thumb brushing it does not scroll sideways mid-swipe.
 
 The swipe needs macOS, raw-XY reporting on that button (the device reports
 it as the `drag_hold` capability), and the mouse hook, so OpenLogi can post

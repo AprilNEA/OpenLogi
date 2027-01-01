@@ -87,4 +87,4 @@ Panel selection and settings writes follow `.agents/rules/gui.md`.
 | `services/i18n.rs`, any user-facing string | [`.agents/rules/i18n.md`](../../.agents/rules/i18n.md) |
 | anything crossing the agent boundary | [`crates/openlogi-ipc/AGENTS.md`](../openlogi-ipc/AGENTS.md) |
 | `platform/**` or any macOS FFI | [`.agents/rules/objc-ffi.md`](../../.agents/rules/objc-ffi.md) |
-| a permission symptom or the bundle identity | [`.claude/skills/openlogi-macos-permissions/SKILL.md`](../../.claude/skills/openlogi-macos-permissions/SKILL.md) |
+| a permission symptom or the bundle identity | [`.agents/skills/openlogi-macos-permissions/SKILL.md`](../../.agents/skills/openlogi-macos-permissions/SKILL.md) |

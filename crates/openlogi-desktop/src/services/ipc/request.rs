@@ -46,6 +46,12 @@ pub(super) struct Unavailable;
 pub(super) struct LinkLost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplyStatus {
+    Answered,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeliveryMode {
     Normal,
     /// The originating connection was retired before the reply was accepted:
@@ -76,7 +82,7 @@ type DeliveryPublisher = Box<dyn FnOnce(DeliveryMode, &UpdateSender) + Send>;
 /// stream.
 pub(super) struct PendingDelivery {
     publish: DeliveryPublisher,
-    transport: Result<(), LinkLost>,
+    completion: Result<ReplyStatus, LinkLost>,
 }
 
 impl PendingDelivery {
@@ -89,7 +95,10 @@ impl PendingDelivery {
     }
 
     pub(super) const fn transport(&self) -> Result<(), LinkLost> {
-        self.transport
+        match self.completion {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     #[cfg(test)]
@@ -99,7 +108,7 @@ impl PendingDelivery {
     ) -> Self {
         Self {
             publish: Box::new(move |_mode, updates| publish(updates)),
-            transport,
+            completion: transport.map(|()| ReplyStatus::Answered),
         }
     }
 }
@@ -117,20 +126,21 @@ pub(super) trait Request: Send + 'static {
 }
 
 /// `Err` means the transport dropped mid-call, which the loop treats as a lost
-/// link; the request has already been told.
+/// link; the request has already been told. A live link alone does not establish
+/// that the agent answered the request.
 pub(super) async fn run<R: Request>(
     request: R,
     client: Option<&AgentClient>,
     updates: &UpdateSender,
-) -> Result<(), LinkLost> {
+) -> Result<ReplyStatus, LinkLost> {
     let Some(client) = client else {
         request.deliver(Err(Unavailable), updates);
-        return Ok(());
+        return Ok(ReplyStatus::Unavailable);
     };
     let pending = execute(request, client.clone(), updates.clone()).await;
-    let transport = pending.transport();
+    let completion = pending.completion;
     pending.deliver(updates);
-    transport
+    completion
 }
 
 /// Builds the [`AbortGuard`] synchronously before returning the future so even
@@ -160,15 +170,21 @@ pub(super) fn execute<R: Request>(
                     DeliveryMode::Normal => request.deliver(Ok(answer), updates),
                     DeliveryMode::Retired => request.deliver(Err(Unavailable), updates),
                 }),
-                transport: Ok(()),
+                completion: Ok(ReplyStatus::Answered),
             },
             Err(error) => {
-                debug!(%error, "request lost in transit — reconnecting");
+                let completion =
+                    if matches!(error, RpcError::DeadlineExceeded | RpcError::Server(_)) {
+                        Ok(ReplyStatus::Unavailable)
+                    } else {
+                        Err(LinkLost)
+                    };
+                debug!(%error, reconnecting = completion.is_err(), "agent request failed");
                 PendingDelivery {
                     publish: Box::new(move |_mode, updates| {
                         request.deliver(Err(Unavailable), updates);
                     }),
-                    transport: Err(LinkLost),
+                    completion,
                 }
             }
         }
@@ -476,6 +492,8 @@ impl Request for RenameEasySwitchHost {
 pub struct SetSmartShift {
     pub route: DeviceRoute,
     pub status: SmartShiftStatus,
+    pub key: ConfigKey,
+    pub write: WriteId,
 }
 
 impl Request for SetSmartShift {
@@ -487,8 +505,13 @@ impl Request for SetSmartShift {
             .await
     }
 
-    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
-        log_rejection("SmartShift", outcome);
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, updates: &UpdateSender) {
+        let _ = updates.send(GuiUpdate::SmartShiftWritten {
+            key: self.key,
+            route: self.route,
+            write: self.write,
+            result: or_unavailable(outcome),
+        });
     }
 }
 
@@ -1044,7 +1067,7 @@ macro_rules! commands {
                 updates: &UpdateSender,
             ) -> Result<(), LinkLost> {
                 match self {
-                    $($(#[$cfg])* Self::$variant(request) => run(request, client, updates).await,)*
+                    $($(#[$cfg])* Self::$variant(request) => run(request, client, updates).await.map(|_| ()),)*
                 }
             }
 

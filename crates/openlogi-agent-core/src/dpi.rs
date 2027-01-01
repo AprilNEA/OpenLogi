@@ -48,8 +48,8 @@ impl DpiCycles {
         }
     }
 
-    /// The mouse reconnected at its onboard DPI, so a reading taken before is
-    /// stale.
+    /// A new connection invalidates ordinary pre-shift readings. Pending
+    /// restores keep their own reading until a restore lands.
     pub(crate) fn reconnected(&mut self, key: &ConfigKey) {
         if let Some(state) = self.by_key.get_mut(key) {
             state.before_shift = DpiBeforeShift::default();

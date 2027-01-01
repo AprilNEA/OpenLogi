@@ -637,8 +637,12 @@ impl DeviceReads {
     /// shown value is no longer known to be its own. The last value stays on
     /// screen while it answers.
     pub(crate) fn refresh<T: DeviceSetting>(&mut self, key: &ConfigKey) {
-        if let Some(read) = T::reads_mut(self).get_mut(key) {
-            read.query.revalidate();
+        if T::reads(self).contains_key(key)
+            && let Some(client) = &self.client
+        {
+            // A revision can arrive after the old fetch sampled hardware.
+            // Invalidation fences that result instead of joining its flight.
+            client.invalidate(query_key::<T>(key));
         }
     }
 
@@ -727,6 +731,8 @@ impl DeviceReads {
         self.refresh::<FnLockState>(key);
         self.refresh::<SidetoneLevel>(key);
         self.refresh::<ReportRateInfo>(key);
+        self.refresh::<PointerSpeed>(key);
+        self.refresh::<ForceSensingInfo>(key);
         if let Some(read) = self.backlight.get_mut(key) {
             if read.writes.writes.has_pending() {
                 read.writes.refresh_after_pending = true;

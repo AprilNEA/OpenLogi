@@ -152,14 +152,6 @@ impl AppState {
         self.retry_read::<ForceSensingInfo>(key)
     }
 
-    /// The agent writes the saved force again when a device connects, so a refused
-    /// write no longer stands, and the device is read again so the slider follows
-    /// it.
-    pub(super) fn force_sensing_reconnected(&mut self, key: &ConfigKey) {
-        self.pointer.refused_force_sensing.remove(key);
-        self.pointer.reads.refresh::<ForceSensingInfo>(key);
-    }
-
     fn save_force_sensing(&mut self, key: &ConfigKey, force: u16) {
         let Some(persistent_key) = self
             .devices

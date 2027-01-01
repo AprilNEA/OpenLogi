@@ -1,0 +1,16 @@
+id: agent-settings-revision-owner
+language: rust
+severity: error
+message: Publish settings invalidation through ObservableState::announce_settings_changed; ObservableState owns the settings epochs and composes inventory revisions atomically.
+files:
+  - crates/openlogi-agent-core/src/**/*.rs
+  - crates/openlogi-agent/src/**/*.rs
+ignores:
+  - crates/openlogi-agent-core/src/observable.rs
+  - '**/tests/**'
+  - '**/tests.rs'
+rule:
+  any:
+    - pattern: $DEVICE.settings_revision = $VALUE
+    - pattern: $DEVICE.settings_revision += $VALUE
+    - pattern: $OWNER.settings_epochs

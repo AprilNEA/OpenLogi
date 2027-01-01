@@ -180,20 +180,23 @@ impl Config {
                 fold(device, legacy, route_key);
             }
         });
-        if folded {
-            self.repoint_references(route_key, canonical.as_ref());
+        if route_key != canonical.as_str() {
+            changed |= self.repoint_references(route_key, canonical.as_ref());
         }
         changed || folded
     }
 
-    fn repoint_references(&mut self, old: &str, new: &ConfigKey) {
+    pub(super) fn repoint_references(&mut self, old: &str, new: &ConfigKey) -> bool {
+        let mut changed = false;
         if self.selected_device.as_deref() == Some(old) {
             self.selected_device = Some(new.clone());
+            changed = true;
         }
         for device in self.devices.values_mut() {
             for target in &mut device.host_switch_targets {
                 if target.as_str() == old {
                     target.clone_from(new);
+                    changed = true;
                 }
             }
             for live in device.live_keys.values_mut() {
@@ -201,9 +204,17 @@ impl Config {
                     && shown.as_str() == old
                 {
                     shown.clone_from(new);
+                    changed = true;
                 }
             }
+            let mut seen = std::collections::BTreeSet::new();
+            device.host_switch_targets.retain(|target| {
+                let first = seen.insert(target.clone());
+                changed |= !first;
+                first
+            });
         }
+        changed
     }
 }
 
@@ -322,14 +333,9 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_field!(lighting);
     fold_field!(smartshift);
 
-    // `invert_scroll` is a bare bool, so `false` is indistinguishable from
-    // never-set: only a legacy `true` is evidence the user chose anything.
-    // Recording an override for a legacy `false` would fire far more often
-    // wrongly (a device that simply never had the setting touched) than
-    // rightly.
-    if device.invert_scroll != invert_scroll && invert_scroll {
-        link.overrides.invert_scroll = Some(invert_scroll);
-    }
+    // A bare false is indistinguishable from never-set. A legacy opt-in belongs
+    // to the device, just like smooth_wheel, so it follows a connection change.
+    device.invert_scroll |= invert_scroll;
     // `smooth_wheel` is a bare opt-in with no per-link slot: for the same
     // reason only a legacy `true` is evidence of a choice, so it carries over.
     device.smooth_wheel |= smooth_wheel;

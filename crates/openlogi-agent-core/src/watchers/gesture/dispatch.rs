@@ -217,7 +217,7 @@ impl InputDispatcher {
                     .actions
                     .try_hidpp_button_down(session, button, binding, pointer);
                 if tracks_hold {
-                    let dpi = self.outputs.actions.known_dpi(key);
+                    let dpi = self.outputs.actions.sensor_dpi(key);
                     let drag = match binding {
                         Some(Binding::DragHold(hold)) => Some(DragStart::new(hold.drag(), dpi)),
                         _ => None,

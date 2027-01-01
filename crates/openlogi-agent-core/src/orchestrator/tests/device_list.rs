@@ -3,6 +3,82 @@
 use super::*;
 use openlogi_core::device::UnitId;
 
+#[test]
+fn adoption_reload_preserves_bindings_links_and_follower_cookies_without_a_scan() {
+    use openlogi_core::device_order::PhysicalDeviceKey;
+
+    let keyboard_key = ConfigKey::legacy_model("receiver:82839805:slot:1");
+    let mouse_key = ConfigKey::legacy_model("receiver:82839805:slot:2");
+    let mut config = Config::default();
+    config.edit_device(&keyboard_key, |device| {
+        device.link_host_switch_target(&mouse_key);
+    });
+    config.edit_device(&mouse_key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::Copy));
+    });
+    config.selected_device = Some(mouse_key.clone());
+    let mut inventory = bolt_inventory([0, 0, 0, 2].into());
+    inventory.paired[0].slot = 2;
+    let mut keyboard = inventory.paired[0].clone();
+    keyboard.slot = 1;
+    keyboard.kind = DeviceKind::Keyboard;
+    keyboard.model_info.as_mut().unwrap().unit_id = [0, 0, 0, 1].into();
+    keyboard.capabilities = Some(Capabilities::presumed_from_kind(DeviceKind::Keyboard));
+    inventory.paired.push(keyboard);
+    let mut orch = orchestrator(config.clone());
+    orch.refresh_inventory(
+        InventorySnapshot {
+            inventories: vec![inventory],
+            standalone: Vec::new(),
+            hid_open_failures: false,
+        },
+        InventoryRefreshKind::Observed,
+    );
+    let mut cookies = FollowerCookieState::default();
+    cookies.remember_leads(&orch.devices);
+    let previous = config.clone();
+    for (unit, route) in [
+        ("unit:00000001", &keyboard_key),
+        ("unit:00000002", &mouse_key),
+    ] {
+        config.adopt_route(
+            &PhysicalDeviceKey::parse(unit).unwrap(),
+            route.as_str(),
+            None,
+        );
+    }
+    orch.reload_config(config);
+    assert_eq!(
+        orch.shared
+            .hook_maps
+            .read()
+            .unwrap()
+            .bindings
+            .get(&ButtonId::Back),
+        Some(&Binding::Single(Action::Copy))
+    );
+    assert_eq!(orch.shared.host_switch_links.borrow().len(), 1);
+    let writes = changed_follower_cookies(&previous, &orch.config, &orch.devices, &mut cookies);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        writes[0].follower,
+        DeviceRoute::Bolt {
+            receiver_uid: "82839805".into(),
+            slot: 2
+        }
+    );
+    assert_eq!(
+        writes[0].link,
+        vec![openlogi_hid::LeadCookie::for_unit_id([0, 0, 0, 1].into()).unwrap()]
+    );
+    assert!(
+        writes[0].release.is_empty(),
+        "adoption must not unlink the follower"
+    );
+}
+
 fn raw_light_dev(key: &str) -> AgentDevice {
     AgentDevice {
         config_key: ConfigKey::legacy_model(key),

@@ -22,6 +22,7 @@ use openlogi_core::app::ForegroundApp;
 use openlogi_core::brand::is_openlogi_foreground_id;
 use openlogi_core::config::ConfigRevision;
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
+use openlogi_core::hid::DeviceRoute;
 use openlogi_hook::Hook;
 use openlogi_ipc::client::Stamped;
 use openlogi_ipc::{
@@ -65,6 +66,8 @@ pub(crate) async fn observe_change<T: Stamped + Clone>(
 /// The agent's observable state, and the notification that it changed.
 pub struct ObservableState {
     tx: watch::Sender<Observation>,
+    /// Locked before the watch cell so publication cannot lose a completed write.
+    settings_epochs: Mutex<Vec<(DeviceRoute, u64)>>,
     /// Each writer holds it across its write, so the published
     /// [`FlowStatus::edge_off`] always matches every fact it was decided from.
     flow_edge: Mutex<FlowEdge>,
@@ -146,6 +149,7 @@ impl ObservableState {
         });
         Self {
             tx,
+            settings_epochs: Mutex::default(),
             flow_edge: Mutex::new(flow_edge),
             notices: NoticeBoard::default(),
             lock_keys: LockKeyIndicator::default(),
@@ -206,6 +210,21 @@ impl ObservableState {
         standalone: &[StandaloneDevice],
         hid_open_failures: bool,
     ) {
+        let epochs = self
+            .settings_epochs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut inventories = inventories.to_vec();
+        for inventory in &mut inventories {
+            for index in 0..inventory.paired.len() {
+                if let Some(route) = DeviceRoute::for_slot(inventory, inventory.paired[index].slot)
+                    && let Some((_, epoch)) = epochs.iter().find(|(known, _)| *known == route)
+                {
+                    let paired = &mut inventory.paired[index];
+                    paired.settings_revision = paired.settings_revision.wrapping_add(*epoch);
+                }
+            }
+        }
         self.update(|snapshot| {
             if snapshot.status.inventory == health
                 && snapshot.inventory == inventories
@@ -215,10 +234,41 @@ impl ObservableState {
                 return false;
             }
             snapshot.status.inventory = health;
-            snapshot.inventory = inventories.to_vec();
+            snapshot.inventory = inventories;
             snapshot.standalone = standalone.to_vec();
             snapshot.status.hid_open_failures = hid_open_failures;
             true
+        });
+    }
+
+    /// Invalidate a live route after a hardware operation, without rescanning it.
+    pub(crate) fn announce_settings_changed(&self, route: &DeviceRoute) {
+        let mut epochs = self
+            .settings_epochs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.update(|snapshot| {
+            for inventory in &mut snapshot.inventory {
+                let index = route
+                    .find_in(std::slice::from_ref(inventory))
+                    .filter(|paired| paired.online)
+                    .and_then(|found| {
+                        inventory
+                            .paired
+                            .iter()
+                            .position(|paired| paired.slot == found.slot)
+                    });
+                if let Some(index) = index {
+                    match epochs.iter_mut().find(|(known, _)| known == route) {
+                        Some((_, epoch)) => *epoch = epoch.wrapping_add(1),
+                        None => epochs.push((route.clone(), 1)),
+                    }
+                    let paired = &mut inventory.paired[index];
+                    paired.settings_revision = paired.settings_revision.wrapping_add(1);
+                    return true;
+                }
+            }
+            false
         });
     }
 

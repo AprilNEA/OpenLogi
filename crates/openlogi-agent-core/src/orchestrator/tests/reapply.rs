@@ -13,6 +13,90 @@ use openlogi_device::test_support::publish_scripted_channel;
 use tokio::sync::mpsc;
 
 #[tokio::test]
+async fn a_reconnect_publishes_settings_after_the_saved_dpi_reaches_hardware() {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
+    let mut orch = orchestrator(config);
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
+    inventory.paired[0].capabilities = Some(Capabilities {
+        pointer: true,
+        ..Capabilities::default()
+    });
+    let snapshot = InventorySnapshot {
+        inventories: vec![inventory.clone()],
+        standalone: Vec::new(),
+        hid_open_failures: false,
+    };
+    orch.refresh_inventory(snapshot.clone(), InventoryRefreshKind::Observed);
+    let route = DeviceRoute::for_slot(&inventory, DIRECT_DEVICE_INDEX).unwrap();
+    let current = Arc::new(std::sync::Mutex::new(3200u16));
+    let writing = Arc::new(tokio::sync::Notify::new());
+    let (release, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let _channel = publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "reconnecting-mouse",
+        route.clone(),
+        {
+            let current = current.clone();
+            let writing = writing.clone();
+            move |request| {
+                let mut reply = vec![0; 20];
+                reply[..4].copy_from_slice(&request[..4]);
+                reply[0] = 0x11;
+                match (request[2], request[3] >> 4) {
+                    (0, 1) => reply[4] = 4,
+                    (0, 0) => reply[4] = u8::from(request[4..6] == [0x22, 0x01]) * 2,
+                    (2, 0) => reply[4] = 1,
+                    (2, 1) => reply[5..11].copy_from_slice(&[0x06, 0x40, 0x0c, 0x80, 0, 0]),
+                    (2, 2) => reply[5..7].copy_from_slice(&current.lock().unwrap().to_be_bytes()),
+                    (2, 3) => {
+                        writing.notify_one();
+                        wait.lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(3))
+                            .unwrap();
+                        *current.lock().unwrap() = u16::from_be_bytes([request[5], request[6]]);
+                    }
+                    _ => panic!("unexpected request: {request:02x?}"),
+                }
+                Some(reply)
+            }
+        },
+    )
+    .await;
+    let mut observed = orch.observable.subscribe();
+    orch.reapply_reconnected_on_next_refresh();
+    orch.refresh_inventory(snapshot.clone(), InventoryRefreshKind::Observed);
+    tokio::time::timeout(Duration::from_secs(2), writing.notified())
+        .await
+        .expect("reconnect submits the saved DPI");
+    assert!(
+        !observed.has_changed().unwrap(),
+        "queued writes do not claim settings have landed"
+    );
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), observed.changed())
+        .await
+        .expect("completion invalidates client settings")
+        .unwrap();
+    assert_eq!(
+        orch.shared.read_dpi(&route).await.unwrap().current,
+        Dpi::new(1600)
+    );
+    let revision = orch.observable.snapshot().inventory[0].paired[0].settings_revision;
+    assert_ne!(revision, inventory.paired[0].settings_revision);
+    orch.refresh_inventory(snapshot, InventoryRefreshKind::Observed);
+    assert_eq!(
+        orch.observable.snapshot().inventory[0].paired[0].settings_revision,
+        revision,
+        "an ordinary scan preserves the completion revision"
+    );
+}
+
+#[tokio::test]
 async fn re_enabling_an_online_device_restores_unchanged_volatile_settings() {
     let key = ConfigKey::legacy_model("serial:mouse");
     let mut config = Config::default();

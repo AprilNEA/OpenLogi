@@ -4,10 +4,6 @@ devenv.local.yaml
 
 .direnv
 
-# The root flake.nix is a deprecated alias for packaging/. Nix writes a lock for
-# it on local use; packaging/flake.lock is the one that pins the inputs.
-/flake.lock
-
 /target
 /target-*
 
@@ -34,6 +30,7 @@ __pycache__/
 !/.agents/skills/diagnosing-openlogi-devices/
 !/.agents/skills/verifying-openlogi-changes/
 !/.agents/skills/contributing-device-fixtures/
+!/.agents/skills/openlogi-macos-permissions/
 !/.agents/skills/LICENSE-APACHE
 !/.agents/skills/ast-grep/
 !/.agents/skills/LICENSE-MIT-ast-grep
@@ -46,23 +43,11 @@ __pycache__/
 .worktrees/
 
 # Claude Code worktrees, transcripts, local settings — per-developer state.
-# Track only CLAUDE.md (it imports AGENTS.md) and the rules symlink here; shared
-# rule files live in .agents/rules/.
+# Claude Code loads rules and skills only from here, so track one symlink for
+# each; the files live in .agents/.
 /.claude/*
-!/.claude/CLAUDE.md
 !/.claude/rules
-# Project skills are named explicitly and tracked; everything else under
-# .claude/skills/ is the per-developer symlink farm into .agents/skills/.
-!/.claude/skills/
-/.claude/skills/*
-!/.claude/skills/openlogi-macos-permissions/
-!/.claude/skills/gpui-kit
-!/.claude/skills/gpui-kit-design-guides
-!/.claude/skills/testing-openlogi-ui
-!/.claude/skills/diagnosing-openlogi-devices
-!/.claude/skills/verifying-openlogi-changes
-!/.claude/skills/contributing-device-fixtures
-!/.claude/skills/ast-grep
+!/.claude/skills
 
 # No Node project is tracked. This keeps an old install of the removed
 # release-notes script out of `git status`.

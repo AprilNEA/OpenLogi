@@ -1,7 +1,7 @@
 //! Reproduce the jobs in `.github/workflows/ci.yml` that this host can run.
 //!
 //! Commands are copied from that workflow — change a `run:` there and the
-//! matching plan in [`jobs`] and the table in `.claude/rules/ci.md` change with
+//! matching plan in [`jobs`] and the table in `.agents/rules/ci.md` change with
 //! it. A job this host cannot run is **skipped, not passed**: the summary names
 //! it so a PR's Testing section can too.
 

@@ -193,15 +193,18 @@ release-plz drives releases: one unified workspace version and ONE root `CHANGEL
 only `.github/workflows/prerelease.yml` creates a beta `v{version}-beta.{N}` tag —
 **never hand-create either tag**. Published GitHub releases are immutable:
 never re-run a failed release job or re-dispatch on an existing tag.
-`release-plz.toml` is the versioning contract — don't trim it.
+`.config/release-plz.toml` is the versioning contract — don't trim it.
 
 ## Maintaining agent guidance
 
-- Keep one source for each instruction. `AGENTS.md` owns global guidance;
-  `.claude/CLAUDE.md` imports it. Shared rule files live in `.agents/rules/`;
-  `.claude/rules` is only a relative symlink to that directory. Edit and link
-  the canonical files. Keep crate-specific contracts in their own `AGENTS.md`
-  and task procedures in skills. Link shared skills instead of copying them.
+- Keep one source for each instruction. The root `AGENTS.md` owns global guidance.
+  Shared rules live in `.agents/rules/` and skills in `.agents/skills/`;
+  `.claude/rules` and `.claude/skills` are only relative symlinks to those
+  directories. Edit and link the canonical files. Keep crate-specific contracts
+  in their own `AGENTS.md` and task procedures in skills. Link shared skills
+  instead of copying them.
+- Do not add a `CLAUDE.md`. Claude Code reads `AGENTS.md` directly, and by default
+  ignores it when a `CLAUDE.md` exists in the working directory or above it.
 - Add a rule only for a **non-obvious, recurring, actionable** problem. Cite the
   repeated failure or review evidence. Put architecture explanations and long
   recipes in the developer docs; keep only essential boundaries and links here.
@@ -211,7 +214,7 @@ never re-run a failed release job or re-dispatch on an existing tag.
   request to edit guidance authorizes that work directly.
 - Prefer an existing lint, test, or ast-grep guard for a mechanically checkable
   invariant. Do not add prose as a substitute for enforcement or duplicate a rule
-  that already has an owner. Keep imported skills and their source locks intact.
+  that already has an owner. Keep imported skills intact.
 
 ## Subsystem rules — read before touching
 
@@ -227,7 +230,7 @@ client-loading checks, including Windows symlink requirements.
 | Area | Rule file |
 |---|---|
 | reproducing CI jobs locally (every `ci.yml` job → command) | [.agents/rules/ci.md](.agents/rules/ci.md) |
-| `**/.ast-grep/**`, `sgconfig.yml` (the single-source-of-truth guards) | [.agents/rules/ci.md](.agents/rules/ci.md) |
+| `**/.ast-grep/**`, `.config/ast-grep/**`, `sgconfig.yml` (the single-source-of-truth guards) | [.agents/rules/ci.md](.agents/rules/ci.md) |
 | any `*.rs` / `Cargo.toml` (workspace Rust standards) | [.agents/rules/rust.md](.agents/rules/rust.md) |
 | `crates/openlogi-desktop/**`, `crates/openlogi-ui/**`, `crates/openlogi-overlay/**` (GPUI) | [.agents/rules/gui.md](.agents/rules/gui.md) |
 | `crates/openlogi-desktop/**` (that crate's own contract and map) | `crates/openlogi-desktop/AGENTS.md` |
@@ -256,20 +259,17 @@ contains only OpenLogi integration constraints and verification entrypoints.
 | missing HID devices, failed opens or pairing, stale inventory, reconnect failures, unsupported features, or CLI/GUI disagreement | [diagnosing-openlogi-devices](.agents/skills/diagnosing-openlogi-devices/SKILL.md) |
 | planning a regression test, selecting checks after changes, or verifying an authorized commit/push | [verifying-openlogi-changes](.agents/skills/verifying-openlogi-changes/SKILL.md) |
 | recording, reviewing, or contributing device profiles and HID++ cassettes | [contributing-device-fixtures](.agents/skills/contributing-device-fixtures/SKILL.md) |
-| a macOS report of no devices / "Failed to open device" / which permission to grant, and any change to the permission, helper-launch, or bundle-signing code | `.claude/skills/openlogi-macos-permissions/SKILL.md` |
+| a macOS report of no devices / "Failed to open device" / which permission to grant, and any change to the permission, helper-launch, or bundle-signing code | [openlogi-macos-permissions](.agents/skills/openlogi-macos-permissions/SKILL.md) |
 
-The four OpenLogi workflow skills are maintained locally with the code. Keep
-mandatory invariants in this file and the scoped rules; link to those rules from
-skills rather than maintaining a second policy. Local skills have no upstream
-entry in `skills-lock.json`.
+The OpenLogi skills are maintained locally with the code. Keep mandatory
+invariants in this file and the scoped rules; link to those rules from skills
+rather than maintaining a second policy.
 
 The GPUI skills are imported from
 [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit/tree/959ccc5ea1ec23be8283c2c326467699a9b44729/skills),
 with the upstream [Apache-2.0 license](.agents/skills/LICENSE-APACHE).
 Marked reference files only normalize whitespace for repository hooks; keep the
-upstream guidance intact. `skills-lock.json` records the upstream content hashes.
-Track the files and lock together; review upstream changes before updating the
-source revision above. Claude Code uses the tracked symlinks in `.claude/skills/`.
-Other local skills remain ignored by Git.
+upstream guidance intact. Review upstream changes before updating the files and
+the source revision above together. Other local skills remain ignored by Git.
 
-The ast-grep skill is imported unchanged from [ast-grep/agent-skill](https://github.com/ast-grep/agent-skill/tree/f2175aff21f20cfb8e2db30c28febeb3a2d42b61/ast-grep/skills/ast-grep). `skills-lock.json` records its upstream content hash. Its [MIT license](.agents/skills/LICENSE-MIT-ast-grep) comes from [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/blob/4118186ecca8f4935ae8d85ee6d43c3211f3b763/LICENSE). Review upstream changes before updating the source revision, files, and lock together.
+The ast-grep skill is imported unchanged from [ast-grep/agent-skill](https://github.com/ast-grep/agent-skill/tree/f2175aff21f20cfb8e2db30c28febeb3a2d42b61/ast-grep/skills/ast-grep). Its [MIT license](.agents/skills/LICENSE-MIT-ast-grep) comes from [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep/blob/4118186ecca8f4935ae8d85ee6d43c3211f3b763/LICENSE). Review upstream changes before updating the files and the source revision together.
