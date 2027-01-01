@@ -10,6 +10,7 @@ use hidpp::protocol::v20::ErrorType;
 use openlogi_core::device::UnitId;
 use openlogi_fixture::RequestMatch;
 
+use super::release::{KEY_DIVERTED, KEY_HANDED_BACK, capture_keyboard};
 use super::*;
 use crate::channel::scripted::feature_error;
 use crate::device_io_channel;
@@ -257,6 +258,11 @@ fn requests(reports: &[Vec<u8>], function: u8, cid: u16) -> Vec<Vec<u8>> {
         })
         .cloned()
         .collect()
+}
+
+/// The flags byte of each `setCidReporting` write to `cid`.
+fn written_flags(reports: &[Vec<u8>], cid: u16) -> Vec<u8> {
+    requests(reports, 3, cid).iter().map(|r| r[6]).collect()
 }
 
 pub(super) async fn written_until(
@@ -1345,6 +1351,49 @@ async fn assert_shutdown_waits_for_repair(feature: u8) {
     );
     assert_eq!(wheel.lock().unwrap().mode, 0);
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
+}
+
+/// A repair that lands after the hand-back would leave the key dead.
+#[tokio::test]
+async fn a_keyboard_stop_waits_for_the_repair_write() {
+    let state = native_controls();
+    let (raw, handle) = mouse(Arc::clone(&state), OtherClient::default(), None);
+    let incoming = raw.incoming_sender();
+    let registry = publish(raw, &TEST_ROUTE).await;
+    let mut keyboard = capture_keyboard(&registry, Some(MIDDLE_CID));
+    wait_until_armed(&handle).await;
+    let divert = requests(&handle.written_reports(), 3, MIDDLE_CID).remove(0);
+    let native = handle.hold_next_write_completion(RequestMatch::Hidpp20, &divert);
+    state.lock().unwrap().insert(MIDDLE_CID, (0, [0, 0]));
+    incoming
+        .send(undivert_response(FOREIGN_SW_ID, MIDDLE_CID, [0, 0]))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), native.write_accepted())
+        .await
+        .expect("the repair reached the host");
+
+    keyboard
+        .shutdown
+        .send(CaptureSessionStop::Shutdown)
+        .unwrap();
+    // The channel uses a wall clock for the response timeout, independent of Tokio time.
+    let deadline = hidpp::channel::SEND_RESPONSE_TIMEOUT + Duration::from_secs(1);
+    let early = tokio::time::timeout(deadline, &mut keyboard.task).await;
+    let during = written_flags(&handle.written_reports(), MIDDLE_CID);
+    native.release();
+
+    assert!(early.is_err(), "the session ended before its repair write");
+    assert_eq!(during, [KEY_DIVERTED, KEY_DIVERTED]);
+    let outcome = tokio::time::timeout(Duration::from_secs(2), keyboard.task)
+        .await
+        .expect("the session ends once the write is done")
+        .unwrap();
+    assert!(matches!(outcome, Ok(CaptureSessionOutcome::Restored)));
+    assert_eq!(
+        written_flags(&handle.written_reports(), MIDDLE_CID),
+        [KEY_DIVERTED, KEY_DIVERTED, KEY_HANDED_BACK]
+    );
+    assert_eq!(state.lock().unwrap()[&MIDDLE_CID].0, 0);
 }
 
 #[tokio::test]
