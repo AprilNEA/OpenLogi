@@ -95,6 +95,10 @@ pub(super) struct Reapply {
     /// Rearm epochs belong to exact routes. Discovery or wake on one link
     /// must not retire a still-running capture on another link.
     pub(super) capture_generations: RouteEpochs,
+    /// System resumes so far. A keyboard's capture follows this count instead of
+    /// [`Self::capture_generations`], which also advance when a keyboard comes
+    /// back from a nap its session outlives.
+    pub(super) resumes: u64,
     /// Advanced with every re-apply of the route's volatile settings: the LCD
     /// images live in device RAM like them, and a reconnect the snapshot cannot
     /// show (a `0x1d4b` broadcast, a replaced channel) re-applies settings without
@@ -150,7 +154,11 @@ impl Reapply {
     }
 
     pub(super) fn take_forced(&mut self) -> ForcedReapply {
-        std::mem::take(&mut self.forced)
+        let forced = std::mem::take(&mut self.forced);
+        if forced.rearms_every_capture() {
+            self.resumes = self.resumes.wrapping_add(1);
+        }
+        forced
     }
 
     pub(super) fn carry_disabled_keys_recovery(
@@ -199,7 +207,6 @@ impl Orchestrator {
         devices: &[AgentDevice],
         targets: &ReapplyTargets,
     ) {
-        let mut recovery_started = false;
         for &idx in &targets.disabled_keys {
             let Some(route) = &devices[idx].route else {
                 continue;
@@ -207,14 +214,10 @@ impl Orchestrator {
             if !targets.volatile.contains(&idx) {
                 let _ = self.shared.reapply_disabled_keys(route);
             }
-            self.inventory.bump_settings_epoch(route);
-            recovery_started = true;
+            self.observable.announce_settings_changed(route);
         }
         // Each recovery write above already holds its place in the keyboard's
         // queue, so a client's next read waits for it and sees the result.
-        if recovery_started {
-            self.publish_inventory();
-        }
         for dev in devices {
             if dev.online
                 && !self
@@ -352,6 +355,7 @@ impl Orchestrator {
         let written_dpi = settings
             .dpi
             .or_else(|| speed_write.as_ref().and_then(SpeedWrite::dpi));
+        self.shared.sensor_dpis.reconnected(&route);
         if let Ok(mut cycles) = self.shared.dpi_cycle.write() {
             cycles.reconnected(key);
             if let Some(dpi) = written_dpi {
@@ -364,7 +368,10 @@ impl Orchestrator {
         }
         if !settings.is_empty() {
             crate::hardware::reapply_mouse_volatile_in_background(
-                &self.shared.device(&route),
+                &self
+                    .shared
+                    .device(&route)
+                    .invalidating_settings(&self.observable),
                 settings,
                 &self.shared.write_orders.report_rate,
                 &self.shared.write_orders.wheel,
@@ -532,7 +539,9 @@ impl Orchestrator {
         } = write;
         let speeds = Arc::clone(&self.shared.pointer_speeds);
         write_pointer_speed_in_background(
-            self.shared.device(&route),
+            self.shared
+                .device(&route)
+                .invalidating_settings(&self.observable),
             ticket,
             target,
             precision.led(),

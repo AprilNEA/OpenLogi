@@ -159,7 +159,7 @@ async fn failed_reload_reports_that_the_setting_is_already_saved() {
 }
 
 #[tokio::test]
-async fn rejects_unidentified_devices_reads_and_link_overrides_before_hardware_io() {
+async fn rejects_unidentified_devices_and_reads_before_hardware_io() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(CONFIG_FILE);
     let unidentified = run_script_at(snapshot(), dpi_command(), vec![], Some(&path)).await;
@@ -176,11 +176,40 @@ async fn rejects_unidentified_devices_reads_and_link_overrides_before_hardware_i
     .await;
     assert_eq!(read["error"]["code"], "invalid_value");
     assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn saving_replaces_the_current_link_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(CONFIG_FILE);
     let original = "schema_version = 6\n[devices.\"unit:12345678\".links.\"receiver:test-receiver:slot:3\".overrides]\ndpi = 2600\n";
     fs::write(&path, original).unwrap();
-    let overridden = run_script_at(identified_snapshot(), dpi_command(), vec![], Some(&path)).await;
-    assert_eq!(overridden["error"]["code"], "link_override");
-    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    let result = run_script_at(
+        identified_snapshot(),
+        dpi_command(),
+        vec![
+            dpi_read(2600),
+            dpi_write(),
+            dpi_read(1200),
+            Box::new(|request| {
+                assert!(matches!(request, AgentRequest::ReloadConfig {}));
+                AgentResponse::ReloadConfig(Ok(()))
+            }),
+        ],
+        Some(&path),
+    )
+    .await;
+    assert_eq!(result["data"]["persistence"], "saved");
+    let saved = Config::load_from_path(&path).unwrap();
+    let device = &saved.devices["unit:12345678"];
+    assert_eq!(
+        device.effective_dpi("receiver:test-receiver:slot:3"),
+        Some(1200.into())
+    );
+    assert_eq!(
+        device.links["receiver:test-receiver:slot:3"].overrides.dpi,
+        None
+    );
 }
 
 #[tokio::test]

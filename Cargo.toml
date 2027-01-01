@@ -47,7 +47,7 @@ description = "Lightweight, local-first alternative to Logitech Options+ for HID
 hidpp = { package = "openlogi-hidpp", path = "crates/openlogi-hidpp", version = "0.9.1" }
 openlogi-device-registry = { path = "crates/openlogi-device-registry", version = "0.9.1" }
 openlogi-fixture = { path = "crates/openlogi-fixture", version = "0.9.1" }
-async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.2" }
+async-hid = { package = "openlogi-async-hid", version = "=0.5.3-openlogi.3" }
 interprocess = { version = "2", features = ["tokio"] }
 # 0.38 is a hard floor: earlier releases hard-depend on opentelemetry 0.30 (not
 # feature-gated — google/tarpc#564), which drags the vulnerable
@@ -64,7 +64,7 @@ serde_json = "1"
 toml = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 sha2 = "0.10"
-atomic-write-file = "0.3.0"
+tempfile = "3.27.0"
 backon = { version = "1.6", default-features = false, features = ["std", "std-blocking-sleep"] }
 clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
@@ -136,11 +136,11 @@ doc_markdown = "allow"
 # the leftover on failure, but the cast and the `Debug + PartialEq` bound on every
 # element type cost the tests more than that message is worth.
 assert_is_empty = "allow"
-# Machine-checks the suppression policy in .claude/rules/rust.md: every
+# Machine-checks the suppression policy in crates/AGENTS.md: every
 # suppression states a reason, and reaches for `expect` unless it cannot work.
 # `allow_attributes` only sees outer `#[allow]`. The module-wide `#![allow(…)]`
 # it cannot see — the shape that rots worst — is rejected by the ast-grep guard
-# `workspace-no-inner-allow` in the root .ast-grep/rules/. An `allow` that
+# `workspace-no-inner-allow` in .config/ast-grep/rules/. An `allow` that
 # stops suppressing anything stays quiet; `stale-allows.yml` sweeps for those.
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"

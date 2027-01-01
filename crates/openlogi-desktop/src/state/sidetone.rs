@@ -90,11 +90,6 @@ impl AppState {
     pub(crate) fn retry_sidetone_read(&mut self, key: &ConfigKey) -> StateEvents {
         self.retry_read::<SidetoneLevel>(key)
     }
-
-    /// Read again in case another host changed its level.
-    pub(super) fn sidetone_reconnected(&mut self, key: &ConfigKey) {
-        self.pointer.reads.refresh::<SidetoneLevel>(key);
-    }
 }
 
 fn has_sidetone(record: &DeviceRecord) -> bool {

@@ -138,7 +138,7 @@ pub(super) fn plan(job: Job, sh: &Shell, host: Host) -> Result<Plan> {
             job,
             [Step::new("cargo").args(["xtask", "release", "check-publish"])],
         )),
-        Job::Shell => shell(job, sh),
+        Job::Shell => Ok(shell(job)),
         Job::Clippy => Ok(clippy(job, host)),
         Job::Msrv => msrv(job, sh, host),
         Job::Rustdoc => Ok(rustdoc(job)),
@@ -190,36 +190,25 @@ fn ast_grep(job: Job) -> Plan {
     )
 }
 
-/// shfmt decides what counts as a script — by extension, and by shebang for the
-/// extensionless scripts — so a new script is covered the day it lands, and
-/// `.devenv/`'s generated shells stay out because they are not tracked.
-fn shell(job: Job, sh: &Shell) -> Result<Plan> {
-    if !command_exists("shellcheck") || !command_exists("shfmt") {
-        return Ok(Plan::skip(
+/// `prek.toml` decides what counts as a script and how shfmt formats it, so this
+/// runs its hooks instead of the tools.
+fn shell(job: Job) -> Plan {
+    if !["prek", "shellcheck", "shfmt"]
+        .into_iter()
+        .all(command_exists)
+    {
+        return Plan::skip(
             job,
-            "needs shellcheck and shfmt (both are in the devenv shell)",
-        ));
+            "needs prek, shellcheck and shfmt (all in the devenv shell)",
+        );
     }
-
-    let tracked = cmd!(sh, "git ls-files -z").quiet().read()?;
-    let tracked: Vec<&str> = tracked
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .collect();
-    let scripts = cmd!(sh, "shfmt -f {tracked...}").quiet().read()?;
-    let scripts: Vec<&str> = scripts.lines().collect();
-
-    Ok(Plan::run(
+    Plan::run(
         job,
         [
-            Step::new("shellcheck").args(&scripts),
-            // No printer flags: passing one would make shfmt ignore
-            // `.editorconfig`, where this repo's formatting options live.
-            Step::new("shfmt").args(["-d"]).args(&scripts),
+            Step::new("prek").args(["run", "--all-files", "shellcheck", "shfmt"]),
             Step::new("sh").args(["packaging/linux/tests/install-smoke.sh"]),
         ],
     )
-    .note(format!("{} tracked shell scripts", scripts.len())))
 }
 
 fn clippy(job: Job, host: Host) -> Plan {

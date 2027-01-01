@@ -238,6 +238,36 @@ fn a_reload_with_a_new_speed_ends_precision_mode() {
     );
 }
 
+/// The reconnect writes the lowest DPI again, not the saved one.
+#[tokio::test]
+async fn a_dpi_mouse_that_reconnects_in_precision_mode_is_known_to_be_at_its_lowest_dpi() {
+    let mut config = Config::default();
+    config.edit_device(&ConfigKey::legacy_model("a"), |device| {
+        device.dpi = Some(Dpi::new(1600));
+    });
+    let mouse = dpi_mouse();
+    let orch = orchestrator_with_precision_on(config, dpi_mouse());
+    orch.rebuild();
+    crate::test_support::publish_dpi_mouse(
+        &orch.shared.channel_registry,
+        mouse.route.clone().unwrap(),
+        || true,
+    )
+    .await;
+
+    orch.reapply_volatile_settings(&mouse, &[dpi_mouse()]);
+
+    let route = mouse.route.clone().unwrap();
+    let sensor = || orch.shared.sensor_dpis.get(&route);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sensor() != Some(Dpi::new(800)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the lowest DPI lands");
+}
+
 #[test]
 fn a_mouse_not_yet_probed_has_no_precision_mode() {
     let mut orch = orchestrator(Config::default());

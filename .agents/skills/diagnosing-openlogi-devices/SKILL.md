@@ -36,7 +36,7 @@ Find the first failing layer before proposing a permission change or code fix.
 | Device appears, one feature fails | Reported feature ID/version, capability gating, then the owning operation |
 
 For macOS symptoms, load the existing
-[permission skill](../../../.claude/skills/openlogi-macos-permissions/SKILL.md).
+[permission skill](../openlogi-macos-permissions/SKILL.md).
 Use its identity map and read-only diagnosis; do not duplicate TCC procedures.
 For Linux access failures, inspect the relevant `hidraw`, `input/event`, and
 `uinput` permissions using [Linux access guidance](../../../docs/INSTALL-linux.md).
@@ -50,19 +50,27 @@ and the selected subcommand before running it. Explain direct hardware access an
 coordinate with competing clients. Do not present enumeration as a zero-write session:
 receiver discovery can enable notifications and request arrival reports.
 
-| Diagnostic | Boundary |
+| Diagnostic | Effect on the device |
 | --- | --- |
-| `openlogi diag features` | Reads feature/firmware tables for all online devices; has no `--device` flag |
-| `diag controls`, `diag battery` | Read the selected device; use `--device` and inspect the printed route |
-| `diag wheel` without `--resolution` | Reads wheel mode; adding `--resolution` writes hardware |
-| `diag dpi` | Writes a test DPI and attempts restoration; failures can prevent restoration |
-| `diag smartshift` without `--sensitivity` or `--leave-flipped` | Toggles mode and attempts restoration; failures can prevent restoration |
-| `diag smartshift --sensitivity N` | Sets sensitivity without restoring the previous value; preserves the current mode |
-| `diag smartshift --leave-flipped` | Toggles mode and intentionally skips restoration |
-| `diag lighting` | Writes lighting; not an observation-only diagnostic |
+| `diag features` | Reads feature/firmware tables for all online devices; has no `--device` flag |
+| `diag battery`, `diag onboard` | Read the selected device |
+| `diag controls` | Reads; `--reset` lands every control back on native reporting |
+| `diag wheel` | Reads the wheel mode; `--resolution` writes without restoring |
+| `diag sidetone` | Reads the level; a `LEVEL` argument writes without restoring |
+| `diag mouse-buttons` | Can hold the mouse in host mode while it watches. If the command is interrupted, switch the mouse off and on |
+| `diag dpi`, `diag pointer-speed` | Write a test value and attempt restoration; failures can prevent restoration |
+| `diag smartshift` | Toggles the mode and attempts restoration. `--leave-flipped`, `--sensitivity`, and `--torque` write without restoring |
+| `diag zones` | Lights each key zone in turn, asks which key lit, and writes `zones.tsv` in the working directory. Only a keyboard with the `0x8071` effect engine returns to its own lighting |
+| `diag lighting` | Writes lighting without restoring |
+| `diag host-switch` | Sends the device to another host through the running agent; the device leaves this computer |
+| `diag hidpp` | Sends raw feature calls, which can change any setting. Call only functions whose specification says they read |
 
-Diagnostic `--device` uses the first case-insensitive substring match. If names
-overlap, do not treat it as unique selection. Resolve the target before writes.
+`controls --reset`, `hidpp`, and `zones` refuse to run while the agent runs.
+
+Diagnostic `--device` takes a case-insensitive substring. If several online devices
+match, an exact name wins; otherwise the command stops and lists the matches.
+Without `--device`, a command uses the first online device that has the feature, so
+name the target before writes.
 Get authorization for setting writes or pairing/unpairing; do not run them as
 default triage. Stop if ownership, target selection, or restoration is uncertain.
 

@@ -106,7 +106,7 @@ fn a_peer_that_keeps_listing_a_device_does_not_take_it() {
 #[test]
 fn a_device_comes_back_when_its_holder_stops_listing_it() {
     let mut presence = presence(true, true);
-    assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]));
+    assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None));
     assert_eq!(here(&presence), [KEYBOARD]);
 
     // Another peer that does not list the mouse says nothing about it.
@@ -141,7 +141,7 @@ fn a_state_that_arrives_late_is_ignored() {
 #[test]
 fn a_new_connection_moves_no_device() {
     let mut presence = presence(true, true);
-    assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]));
+    assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], None));
 
     presence.connection_started(DESK);
     assert_eq!(here(&presence), [KEYBOARD]);
@@ -158,7 +158,7 @@ fn a_new_connection_moves_no_device() {
 fn a_device_that_came_back_unseen_is_sent_along() {
     let mut presence = presence(true, true);
     let both = [unit_identity(MOUSE_UNIT), unit_identity(KEYBOARD_UNIT)];
-    assert!(presence.peer_holds(DESK, &both));
+    assert!(presence.peer_holds(DESK, &both, None));
     presence.inventory_changed(&inventory(false, true));
     presence.inventory_changed(&inventory(true, true));
 
@@ -173,7 +173,7 @@ fn a_device_that_came_back_unseen_is_sent_along() {
 #[test]
 fn a_state_from_before_a_request_does_not_end_the_hold() {
     let mut presence = presence(false, true);
-    assert!(presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)]));
+    assert!(presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)], None));
 
     assert!(!presence.peer_reported(DESK, state(1, &[])));
     assert!(here(&presence).is_empty());
@@ -181,6 +181,40 @@ fn a_state_from_before_a_request_does_not_end_the_hold() {
     assert!(!presence.peer_reported(DESK, state(2, &[KEYBOARD_UNIT])));
     assert!(presence.peer_reported(DESK, state(3, &[])));
     assert_eq!(here(&presence), [KEYBOARD]);
+}
+
+#[test]
+fn a_result_overtaken_by_the_peer_letting_go_does_not_strand_the_device() {
+    let mut presence = presence(true, true);
+    presence.peer_reported(DESK, state(1, &[]));
+    // The device left and returned between local inventory observations. The
+    // peer's held state at revision 2 was overtaken by its empty state at 3.
+    presence.peer_reported(DESK, state(3, &[]));
+    assert!(presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], Some(2)));
+
+    assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
+    assert_eq!(presence.devices().held().len(), 1);
+}
+
+#[test]
+fn only_a_state_newer_than_the_claim_can_end_a_revision_hold() {
+    for reported_first in [false, true] {
+        let mut presence = presence(true, true);
+        if reported_first {
+            presence.peer_reported(DESK, state(3, &[]));
+        }
+        presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], Some(3));
+        if !reported_first {
+            // Even a positive state predating the claim cannot lower its bound.
+            presence.peer_reported(DESK, state(1, &[MOUSE_UNIT]));
+            presence.peer_reported(DESK, state(2, &[]));
+            presence.peer_reported(DESK, state(3, &[]));
+        }
+        assert_eq!(here(&presence), [KEYBOARD]);
+        assert!(presence.peer_reported(DESK, state(4, &[])));
+        assert_eq!(here(&presence), [MOUSE, KEYBOARD]);
+        assert_eq!(presence.devices().held().len(), 1);
+    }
 }
 
 /// The keyboard wakes at the desk, which reports it and sends it here at once.
@@ -199,13 +233,16 @@ fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
     presence.peer_reported(DESK, state(2, &[KEYBOARD_UNIT]));
 
     let place = |now| presence.place(&key(KEYBOARD), now);
-    assert_eq!(place(now), Some(Place::Here));
+    assert_eq!(place(now), Some(Place::Coming(DESK)));
     // It never came, so the desk still has it.
     assert_eq!(place(now + LATE_ARRIVAL), Some(Place::Peer(DESK)));
 
     for cancelled in [0, 2] {
         presence.peer_keeps(DESK, cancelled);
-        assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Here));
+        assert_eq!(
+            presence.place(&key(KEYBOARD), now),
+            Some(Place::Coming(DESK))
+        );
     }
     presence.peer_keeps(DESK, 1);
     assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Peer(DESK)));
@@ -251,4 +288,53 @@ fn a_device_taken_out_of_flow_is_not_known_to_be_anywhere_after() {
     }
     assert_eq!(place(&presence, KEYBOARD), None);
     assert_eq!(place(&presence, MOUSE), Some(Place::Here));
+}
+
+#[test]
+fn return_evidence_outlives_the_local_connection_and_rejects_older_messages() {
+    use openlogi_flow::frame::FrameKind;
+
+    for kind in [
+        FrameKind::PeerState,
+        FrameKind::HandoffRequest,
+        FrameKind::HandoffResult,
+    ] {
+        let mut presence = presence(false, false);
+        let now = Instant::now();
+        let mut request = proto::HandoffRequest {
+            transfer_id: 8,
+            devices: vec![unit_identity(KEYBOARD_UNIT)],
+            state_revision: Some(5),
+            ..Default::default()
+        };
+        presence.peer_reported(DESK, state(1, &[]));
+        presence.peer_sends(DESK, &request, now);
+        presence.local_arrived(&key(KEYBOARD));
+        presence.inventory_changed(&inventory(false, false));
+        match kind {
+            // A state at the request's revision cannot describe a later move.
+            FrameKind::PeerState => {
+                presence.peer_reported(DESK, state(5, &[KEYBOARD_UNIT]));
+            }
+            FrameKind::HandoffRequest => {
+                request.state_revision = Some(4);
+                presence.peer_sends(DESK, &request, now);
+            }
+            FrameKind::HandoffResult => {
+                presence.peer_holds(DESK, &request.devices, Some(4));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            presence.place(&key(KEYBOARD), now),
+            Some(Place::Here),
+            "{kind:?}"
+        );
+
+        // A newer observation of another device must not discard this device's
+        // valid, but delayed, next arrival.
+        presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], Some(20));
+        presence.peer_holds(DESK, &request.devices, Some(6));
+        assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Peer(DESK)));
+    }
 }

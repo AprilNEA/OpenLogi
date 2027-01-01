@@ -526,6 +526,71 @@ fn a_save_another_writer_made_is_adopted_once_the_agent_loads_it() {
 }
 
 #[test]
+fn a_return_to_an_earlier_revision_is_adopted_after_a_local_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    Config::default().save_to_path(&path).unwrap();
+    let resolver = AssetResolver::new();
+    let (mut state, mut receiver) = file_backed_mouse(&path, &resolver);
+    let original = state.config.revision();
+    let _ = state.apply_agent_snapshot(&agent_loaded(original), &resolver, &[]);
+
+    let _ = state.commit_smooth_scroll(true);
+    super::fn_lock::drain(&mut receiver);
+    let _ = state.apply_saved_config_reload_result(Ok(openlogi_ipc::SavedConfigVerdict::Accepted));
+    assert!(state.app_settings().smooth_scroll);
+
+    let mut edit = ConfigEdit::load(&path).unwrap();
+    edit.config_mut().app_settings.smooth_scroll = false;
+    assert_eq!(
+        edit.commit().unwrap(),
+        original,
+        "another writer restores x"
+    );
+    let adopted = state.apply_agent_snapshot(&agent_loaded(original), &resolver, &[]);
+
+    assert!(adopted.events.contains(&StateEvent::SettingsChanged));
+    assert!(!state.app_settings().smooth_scroll);
+    assert_eq!(state.config.revision(), original);
+    super::fn_lock::drain(&mut receiver);
+    let _ = state.commit_animate_desktop_switch(false);
+    assert_eq!(
+        state.config_issue(),
+        None,
+        "the next save must not conflict"
+    );
+    let disk = Config::load_from_path(&path).unwrap();
+    assert!(!disk.app_settings.smooth_scroll);
+    assert!(!disk.app_settings.animate_desktop_switch);
+}
+
+#[test]
+fn adopting_a_newer_file_clears_a_resolved_save_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);
+    let resolver = AssetResolver::new();
+    let (mut state, mut receiver) = file_backed_mouse(&path, &resolver);
+    let mut external = ConfigEdit::load(&path).unwrap();
+    external.config_mut().app_settings.smooth_scroll = true;
+    let revision = external.commit().unwrap();
+
+    let _ = state.commit_animate_desktop_switch(false);
+    assert!(state.config_issue().is_some(), "the stale save conflicts");
+    assert!(state.app_settings().animate_desktop_switch, "rolled back");
+    assert!(receiver.try_recv().is_err(), "failed saves never reload");
+    let adopted = state.apply_agent_snapshot(&agent_loaded(revision), &resolver, &[]);
+
+    assert!(adopted.events.contains(&StateEvent::SettingsChanged));
+    assert!(state.app_settings().smooth_scroll);
+    assert_eq!(state.config.revision(), revision);
+    assert_eq!(
+        state.config_issue(),
+        None,
+        "the conflict is already resolved"
+    );
+}
+
+#[test]
 fn another_writers_save_is_adopted_after_a_failed_read() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(openlogi_core::paths::CONFIG_FILE);

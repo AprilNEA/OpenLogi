@@ -55,9 +55,71 @@ fn stale_smartshift_reads_do_not_resolve_newer_writes(cx: &mut gpui::TestAppCont
 
     cx.update(|cx| AppState::update_smartshift(cx, status(SmartShiftMode::Free)));
     cx.run_until_parked();
+    let commands = drain(&mut receiver);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::ReadSmartShift(_))),
+        "confirmation must wait for the write receipt"
+    );
+    let first_write = commands
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetSmartShift(write) => Some(write),
+            _ => None,
+        })
+        .unwrap();
+    cx.update(|cx| {
+        AppState::smartshift_written(
+            cx,
+            first_write.key.clone(),
+            first_write.route.clone(),
+            first_write.write,
+            Ok(()),
+        );
+    });
+    cx.run_until_parked();
     let [first] = <[ReadSmartShift; 1]>::try_from(smartshift_reads(&mut receiver))
         .unwrap_or_else(|_| panic!("one first confirmation"));
     cx.update(|cx| AppState::update_smartshift(cx, status(SmartShiftMode::Ratchet)));
+    cx.run_until_parked();
+    let commands = drain(&mut receiver);
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::ReadSmartShift(_))),
+        "replacement confirmation must wait for its receipt"
+    );
+    let second_write = commands
+        .into_iter()
+        .find_map(|command| match command {
+            Command::SetSmartShift(write) => Some(write),
+            _ => None,
+        })
+        .unwrap();
+    cx.update(|cx| {
+        AppState::smartshift_written(
+            cx,
+            first_write.key,
+            first_write.route,
+            first_write.write,
+            Ok(()),
+        );
+    });
+    cx.run_until_parked();
+    assert!(
+        smartshift_reads(&mut receiver).is_empty(),
+        "an old receipt cannot confirm a newer pick"
+    );
+    cx.update(|cx| {
+        AppState::smartshift_written(
+            cx,
+            second_write.key,
+            second_write.route,
+            second_write.write,
+            Ok(()),
+        );
+    });
     cx.run_until_parked();
     let [second] = <[ReadSmartShift; 1]>::try_from(smartshift_reads(&mut receiver))
         .unwrap_or_else(|_| panic!("one replacement confirmation"));

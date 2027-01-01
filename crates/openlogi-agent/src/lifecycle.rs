@@ -291,7 +291,7 @@ struct Running {
     hidpp_watchers: WatcherFleet,
     /// Dropping the handle stops its thread.
     hook: Option<Hook>,
-    /// When to reinstall a hook that stopped on its own.
+    /// When to retry a hook that failed to install or stopped on its own.
     hook_retry: HookRetry,
     capture_mouse_events: bool,
     /// Applied when the ring closes. The watcher publishes only transitions, so a
@@ -414,16 +414,13 @@ impl Running {
     /// remapping and software scroll inversion come back without a restart.
     async fn apply_hook_health(&mut self) {
         let now = Instant::now();
+        let granted = self
+            .observable
+            .read(|snapshot| snapshot.status.accessibility_granted);
         let Some(hook) = self.hook.as_ref() else {
             if self.hook_retry.take_due(now) {
-                info!("reinstalling the input hook that stopped");
-                self.hook = self.start_hook();
-                if self.hook.is_some() {
-                    self.hook_retry.installed(now);
-                    self.publish_hook().await;
-                } else {
-                    self.hook_retry.lost(now);
-                }
+                info!("retrying input hook installation");
+                self.apply_accessibility(granted).await;
             }
             return;
         };
@@ -432,25 +429,27 @@ impl Running {
         }
         warn!("input hook stopped — marking input capture unavailable");
         self.stop_hook();
-        self.hook_retry.lost(now);
-        self.publish_hook().await;
+        if self.capture_mouse_events && granted {
+            self.hook_retry.lost(now);
+        } else {
+            self.hook_retry.cancel();
+        }
+        self.publish_hook(granted).await;
     }
 
     /// The Linux hook only grabs mice present at start, so retry on inventory changes.
     #[cfg(target_os = "linux")]
     async fn reinstall_hook(&mut self) {
-        if self.hook.is_some() || !self.capture_mouse_events {
-            return;
-        }
-        self.hook = self.start_hook();
-        if self.hook.is_some() {
-            self.hook_retry.installed(Instant::now());
-            self.publish_hook().await;
+        if self.hook.is_none() && self.capture_mouse_events {
+            let granted = self
+                .observable
+                .read(|snapshot| snapshot.status.accessibility_granted);
+            self.apply_accessibility(granted).await;
         }
     }
 
-    async fn publish_hook(&self) {
-        let state = if !Hook::has_accessibility() {
+    async fn publish_hook(&self, granted: bool) {
+        let state = if !granted {
             HookState::PermissionMissing
         } else if self.hook.is_some() {
             HookState::Installed
@@ -665,17 +664,14 @@ impl Running {
     /// Published as one generation, so no observation can claim the hook is
     /// installed without the permission it requires.
     async fn apply_accessibility(&mut self, granted: bool) {
-        if !granted {
+        if !granted || !self.capture_mouse_events {
             self.stop_hook();
             self.hook_retry.cancel();
+        } else if self.hook.is_none() {
+            let hook = self.start_hook();
+            self.hook = self.hook_retry.after_install(hook, Instant::now());
         }
-        if granted && self.hook.is_none() {
-            self.hook = self.start_hook();
-            if self.hook.is_some() {
-                self.hook_retry.installed(Instant::now());
-            }
-        }
-        self.publish_hook().await;
+        self.publish_hook(granted).await;
     }
 
     /// macOS applies a late grant only to a process started after it, hence the

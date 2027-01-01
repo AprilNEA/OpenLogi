@@ -69,11 +69,54 @@ impl ReprogControlsFeature {
         cid: ControlId,
         change: CidReportingChange,
     ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
-        let payload = self
-            .endpoint
-            .call_long(3, change.to_payload(cid))
-            .await?
-            .extend_payload();
+        self.set_reporting(
+            cid,
+            change,
+            crate::protocol::WriteCompletion::Bounded,
+            std::future::pending(),
+        )
+        .await
+    }
+
+    /// Reporting write for a task that must drain every accepted native write
+    /// before releasing firmware ownership. The caller must drive this future
+    /// to completion, even when its requester stops waiting. `withdrawn` ends
+    /// only the response wait after the native write completes.
+    pub async fn set_cid_reporting_write_through(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        self.set_reporting(
+            cid,
+            change,
+            crate::protocol::WriteCompletion::Drain,
+            withdrawn,
+        )
+        .await
+    }
+
+    async fn set_reporting(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+        completion: crate::protocol::WriteCompletion,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        let function = 3;
+        let args = change.to_payload(cid);
+        let response = match completion {
+            crate::protocol::WriteCompletion::Bounded => {
+                self.endpoint.call_long(function, args).await
+            }
+            crate::protocol::WriteCompletion::Drain => {
+                self.endpoint
+                    .call_long_write_through_until(function, args, withdrawn)
+                    .await
+            }
+        }?;
+        let payload = response.extend_payload();
         Ok(CidReportingChangeEcho::from_payload(payload))
     }
 

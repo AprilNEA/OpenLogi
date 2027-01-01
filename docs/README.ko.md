@@ -231,6 +231,21 @@ yay -S openlogi
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Windows용 다운로드: 휴대용 (.zip)"></a>
 </p>
 
+또는 WinGet, Scoop, Chocolatey로 설치:
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## 사용법 (CLI)
 
 [USAGE.md](USAGE.md) 참고

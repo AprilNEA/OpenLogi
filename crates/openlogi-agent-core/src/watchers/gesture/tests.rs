@@ -8,6 +8,8 @@ use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::session::gesture::{CaptureRole, CapturedControl};
 use openlogi_hid::{CaptureChannelSlot, DeviceRoute};
 
+mod ownership;
+
 fn route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -123,6 +125,7 @@ async fn retry_deadline_is_not_postponed_by_ready_input() {
 
 #[test]
 fn suspended_device_io_disables_retry_deadlines() {
+    let published = CapturePublication::from_plans(vec![plan()]);
     let retry_at = Instant::now() + RETRY_DELAY;
     let slots = HashMap::from([(
         physical_key(),
@@ -130,11 +133,11 @@ fn suspended_device_io_disables_retry_deadlines() {
     )]);
 
     assert_eq!(
-        next_deadline(&ReceiverRequestState::default(), true, &slots),
+        next_deadline(&ReceiverRequestState::default(), true, &slots, &published),
         Some(retry_at),
     );
     assert_eq!(
-        next_deadline(&ReceiverRequestState::default(), false, &slots),
+        next_deadline(&ReceiverRequestState::default(), false, &slots, &published),
         None,
         "capture retries must stay dormant until visible resume",
     );
@@ -142,6 +145,7 @@ fn suspended_device_io_disables_retry_deadlines() {
 
 #[tokio::test(start_paused = true)]
 async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
+    let published = CapturePublication::from_plans(vec![plan()]);
     let access = ReceiverAccess::default();
     let requests = access.subscribe_requests();
     let exclusive = access
@@ -153,13 +157,51 @@ async fn exclusive_receiver_access_disables_expired_recovery_deadlines() {
         GestureSlot::recovering(None, Some(restart_at)),
     )]);
 
-    assert_eq!(next_deadline(&requests.borrow(), true, &slots), None);
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &published),
+        None
+    );
     drop(exclusive);
     assert_eq!(
-        next_deadline(&requests.borrow(), true, &slots),
+        next_deadline(&requests.borrow(), true, &slots, &published),
         Some(restart_at),
         "release makes the retry actionable without adding another backoff"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_transition_does_not_disable_another_routes_recovery_deadline() {
+    use crate::receiver_access::ExclusiveAccessReason;
+
+    let published = CapturePublication::from_plans(vec![plan()]);
+    let access = ReceiverAccess::default();
+    let requests = access.subscribe_requests();
+    let other = DeviceRoute::Bolt {
+        receiver_uid: "other".into(),
+        slot: 2,
+    };
+    let exclusive = access
+        .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![other]))
+        .await;
+    let retry_at = Instant::now();
+    let slots = HashMap::from([(
+        physical_key(),
+        GestureSlot::recovering(None, Some(retry_at)),
+    )]);
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &published),
+        Some(retry_at),
+        "an unrelated host transition must not stop timed capture recovery"
+    );
+    drop(exclusive);
+    let exclusive = access
+        .acquire_exclusive(ExclusiveAccessReason::HostTransition(vec![route()]))
+        .await;
+    assert_eq!(
+        next_deadline(&requests.borrow(), true, &slots, &published),
+        None
+    );
+    drop(exclusive);
 }
 
 #[tokio::test(start_paused = true)]
@@ -893,52 +935,56 @@ async fn pending_restore_follows_a_disabled_devices_latest_route() {
         device_io,
         ..crate::test_support::device_access()
     };
+    let (events, mut event_rx) = mpsc::unbounded_channel();
+    let channels = SessionChannels {
+        events,
+        access,
+        hook_maps: SharedHookMaps::default(),
+    };
     let key = physical_key();
     let recovering = |route: DeviceRoute| {
         HashMap::from([(
             key.clone(),
             GestureSlot::recovering(
-                Some(PendingRestore {
+                Some(GestureRestore::Ready(PendingRestore {
                     token: PendingCaptureRestore::detached(route),
                     retry_at: Instant::now(),
-                }),
+                })),
                 None,
             ),
         )])
-    };
-    let route_of = |slots: &HashMap<PhysicalDeviceKey, GestureSlot>| {
-        slots
-            .get(&key)
-            .and_then(GestureSlot::recovery)
-            .and_then(|recovery| recovery.pending_restore.as_ref())
-            .map(|pending| pending.token.route().clone())
     };
 
     let mut stuck = recovering(stale.clone());
     retry_pending_restores(
         &mut stuck,
-        &access,
+        &channels,
         &CapturePublication::default(),
         Instant::now(),
-    )
-    .await;
+    );
+    let SessionEvent::Restored(done) = event_rx.recv().await.unwrap() else {
+        panic!("the restore task must return its debt");
+    };
     assert_eq!(
-        route_of(&stuck),
-        Some(stale.clone()),
+        done.pending_restore.unwrap().route(),
+        &stale,
         "without a published route the owed restore stays on its last target"
     );
 
     let mut followed = recovering(stale);
     let publication =
         CapturePublication::new(Vec::new(), BTreeMap::from([(key.clone(), latest.clone())]));
-    retry_pending_restores(&mut followed, &access, &publication, Instant::now()).await;
+    retry_pending_restores(&mut followed, &channels, &publication, Instant::now());
+    let SessionEvent::Restored(done) = event_rx.recv().await.unwrap() else {
+        panic!("the restore task must return its debt");
+    };
     assert!(
         publication.plans().is_empty(),
         "capture stays disarmed while the device is disabled"
     );
     assert_eq!(
-        route_of(&followed),
-        Some(latest),
+        done.pending_restore.unwrap().route(),
+        &latest,
         "restore must follow the mouse onto the receiver inventory names now"
     );
 }

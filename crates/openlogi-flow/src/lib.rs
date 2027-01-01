@@ -33,6 +33,7 @@ pub mod transport;
     clippy::redundant_closure_for_method_calls,
     clippy::semicolon_if_nothing_returned,
     clippy::single_match_else,
+    clippy::too_many_lines,
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
     reason = "buffa-generated code is not maintained by this crate"

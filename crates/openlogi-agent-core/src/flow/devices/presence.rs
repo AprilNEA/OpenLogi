@@ -15,8 +15,10 @@
 //!
 //! States, requests and results travel on separate streams, so they can arrive
 //! in another order than they were sent, and no clocks are compared between
-//! computers. A state without the device therefore ends a hold only after the
-//! peer listed the device, or on a later connection. The first state of a
+//! computers. Requests and arrivals carry the peer's state revision at the
+//! observation: a newer state without the device ends the hold, even if it
+//! arrived first. Old peers omit that revision, so their hold ends only after
+//! they listed the device, or on a later connection. The first state of a
 //! connection does not say when the peer got its devices, so it starts none.
 //!
 //! The same evidence says where each device was last known to be, its [`Place`].
@@ -33,13 +35,15 @@ use openlogi_flow::identity::same_device;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
-use super::{Holder, InventoryDevice, LocalDevices};
+use super::{Hold, Holder, InventoryDevice, LocalDevices};
 use crate::flow::handoff::{LATE_ARRIVAL, TransferId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// This host, or a peer sent it here and it has yet to arrive.
+    /// Confirmed on this host.
     Here,
+    /// A request is not proof that the device left its sender.
+    Coming(PublicKey),
     Peer(PublicKey),
 }
 
@@ -59,7 +63,7 @@ impl Sighting {
     fn place(self, now: Instant) -> Place {
         match self {
             Self::Seen(place) => place,
-            Self::Coming { until, .. } if now < until => Place::Here,
+            Self::Coming { from, until, .. } if now < until => Place::Coming(from),
             Self::Coming { from, .. } => Place::Peer(from),
         }
     }
@@ -70,6 +74,9 @@ pub(crate) struct Presence {
     devices: LocalDevices,
     /// The latest `PeerState` on each peer's current connection.
     reports: HashMap<PublicKey, proto::PeerState>,
+    /// Requests and arrivals fence out earlier states, even after a device
+    /// reconnects here and replaces its peer holder with local presence.
+    evidence: HashMap<(PublicKey, PhysicalDeviceKey), u64>,
     sightings: HashMap<PhysicalDeviceKey, Sighting>,
 }
 
@@ -79,6 +86,7 @@ impl Presence {
             devices: LocalDevices::join(&config, inventory),
             config,
             reports: HashMap::new(),
+            evidence: HashMap::new(),
             sightings: HashMap::new(),
         };
         presence.note_connected();
@@ -104,7 +112,7 @@ impl Presence {
             .iter()
             .filter(|device| device.peer_slot(peer.as_str()).is_some())
             .map(FlowDevice::key)
-            .filter(move |key| self.place(key, now) == Some(Place::Here))
+            .filter(move |key| matches!(self.place(key, now), Some(Place::Here | Place::Coming(_))))
     }
 
     /// A device that a peer let go of does not count: it can as well be asleep
@@ -139,6 +147,8 @@ impl Presence {
     pub(crate) fn set_config(&mut self, config: Arc<FlowConfig>) {
         self.sightings
             .retain(|key, _| config.devices().iter().any(|device| device.key() == key));
+        self.evidence
+            .retain(|(_, key), _| self.sightings.contains_key(key));
         self.config = config;
     }
 
@@ -174,15 +184,33 @@ impl Presence {
     /// so two can arrive out of order.
     pub(crate) fn peer_reported(&mut self, peer: PublicKey, state: proto::PeerState) -> bool {
         let last = self.reports.get(&peer);
-        if last.is_some_and(|last| state.revision <= last.revision) {
+        if last.is_some_and(|last| state.revision <= last.revision)
+            || self
+                .evidence
+                .iter()
+                .any(|((source, _), revision)| *source == peer && state.revision <= *revision)
+        {
             return false;
         }
         let changed = self.devices.assign_holders(|device| {
             let started = || last.is_some_and(|last| !lists(&last.held, &device.identity));
             match (device.holder, lists(&state.held, &device.identity)) {
-                (Holder::Peer { key, .. }, true) if key == peer => confirmed(peer),
-                (_, true) if started() => confirmed(peer),
-                (holder, false) if holder == confirmed(peer) => Holder::LetGo,
+                (Holder::Peer { key, since }, true) if key == peer => Holder::Peer {
+                    key,
+                    since: Hold::Revision(match since {
+                        Hold::Revision(revision) => revision.max(state.revision),
+                        _ => state.revision,
+                    }),
+                },
+                (_, true) if started() => Holder::Peer {
+                    key: peer,
+                    since: Hold::Revision(state.revision),
+                },
+                (Holder::Peer { key, since }, false)
+                    if key == peer && since.released_by(state.revision) =>
+                {
+                    Holder::LetGo
+                }
                 (holder, _) => holder,
             }
         });
@@ -198,15 +226,57 @@ impl Presence {
         changed
     }
 
-    pub(crate) fn peer_holds(&mut self, peer: PublicKey, held: &[proto::DeviceIdentity]) -> bool {
-        self.note(held, Sighting::Seen(Place::Peer(peer)));
+    pub(crate) fn peer_holds(
+        &mut self,
+        peer: PublicKey,
+        held: &[proto::DeviceIdentity],
+        state_revision: Option<u64>,
+    ) -> bool {
+        self.claim(
+            peer,
+            held,
+            state_revision,
+            Sighting::Seen(Place::Peer(peer)),
+        )
+    }
+
+    fn claim(
+        &mut self,
+        peer: PublicKey,
+        held: &[proto::DeviceIdentity],
+        state_revision: Option<u64>,
+        sighting: Sighting,
+    ) -> bool {
+        let held: Vec<_> = held
+            .iter()
+            .filter(|identity| {
+                let Some(key) = self.devices.key_of(identity) else {
+                    return false;
+                };
+                if let Some(revision) = state_revision {
+                    let latest = self.evidence.entry((peer, key.clone())).or_insert(revision);
+                    if revision < *latest {
+                        return false;
+                    }
+                    *latest = revision;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        self.note(&held, sighting);
         let last = self.reports.get(&peer);
         self.devices.assign_holders(|device| {
-            if lists(held, &device.identity) {
-                Holder::Peer {
-                    key: peer,
-                    confirmed: last.is_some_and(|last| lists(&last.held, &device.identity)),
-                }
+            if lists(&held, &device.identity) {
+                let since = state_revision.map_or(Hold::Unconfirmed, Hold::Revision);
+                let since = match last {
+                    Some(last) if lists(&last.held, &device.identity) => {
+                        Hold::Revision(state_revision.unwrap_or(0).max(last.revision))
+                    }
+                    Some(last) if since.released_by(last.revision) => return Holder::LetGo,
+                    _ => since,
+                };
+                Holder::Peer { key: peer, since }
             } else {
                 device.holder
             }
@@ -222,14 +292,12 @@ impl Presence {
         let Some(transfer_id) = TransferId::new(request.transfer_id) else {
             return false;
         };
-        let changed = self.peer_holds(peer, &request.devices);
         let coming = Sighting::Coming {
             from: peer,
             transfer_id,
             until: now + LATE_ARRIVAL,
         };
-        self.note(&request.devices, coming);
-        changed
+        self.claim(peer, &request.devices, request.state_revision, coming)
     }
 
     /// `peer` took a request back before it switched a device: they are still
@@ -255,17 +323,14 @@ impl Presence {
     /// than the hold.
     pub(crate) fn connection_started(&mut self, peer: PublicKey) {
         self.reports.remove(&peer);
+        self.evidence.retain(|(source, _), _| *source != peer);
         self.devices.assign_holders(|device| match device.holder {
-            Holder::Peer { key, .. } if key == peer => confirmed(peer),
+            Holder::Peer { key, .. } if key == peer => Holder::Peer {
+                key,
+                since: Hold::PreviousConnection,
+            },
             holder => holder,
         });
-    }
-}
-
-const fn confirmed(key: PublicKey) -> Holder {
-    Holder::Peer {
-        key,
-        confirmed: true,
     }
 }
 

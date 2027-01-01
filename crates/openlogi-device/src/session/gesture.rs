@@ -425,8 +425,8 @@ impl ArmedCapture for GestureCapture {
             .interrupt();
     }
 
-    async fn rearm(&self) -> Result<(), CaptureError> {
-        self.armed.rearm().await
+    async fn rearm(&self, withdrawn: impl Future<Output = ()>) -> Result<(), CaptureError> {
+        self.armed.rearm(withdrawn).await
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

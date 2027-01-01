@@ -245,6 +245,21 @@ To read the script before running it, and for the AUR package, Flatpak, NixOS, a
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Download for Windows: portable (.zip)"></a>
 </p>
 
+Or with WinGet, Scoop, or Chocolatey:
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## Usage (CLI)
 
 See [USAGE.md](docs/USAGE.md)

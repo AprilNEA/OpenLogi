@@ -837,9 +837,10 @@ impl ArmedCapture for ArmedKeys {
         self.gaming().interrupt();
     }
 
-    async fn rearm(&self) -> Result<(), CaptureError> {
+    async fn rearm(&self, withdrawn: impl Future<Output = ()>) -> Result<(), CaptureError> {
+        let mut withdrawn = std::pin::pin!(withdrawn);
         if let Some(controls) = &self.controls {
-            controls.rearm().await?;
+            controls.rearm(withdrawn.as_mut()).await?;
         }
         // The keyboard forgets a taken row and its host mode when it
         // power-cycles. Left onboard, every G-key would run its onboard action
@@ -848,9 +849,11 @@ impl ArmedCapture for ArmedKeys {
         let retake = self.gaming().row.claimed();
         if let Some(index) = retake {
             let row = self.g_key_row(index);
-            let taken = row
-                .take(self.shared.channel(), self.shared.device_index())
-                .await;
+            let taken = tokio::select! {
+                biased;
+                () = withdrawn => return Err(CaptureError::DeviceNotFound),
+                taken = row.take(self.shared.channel(), self.shared.device_index()) => taken,
+            };
             self.report_move_in_place();
             taken?;
         }
@@ -1405,12 +1408,12 @@ mod tests {
         };
 
         armed
-            .rearm()
+            .rearm(std::future::pending())
             .await
             .expect("successful diversion keeps capture active");
         divert_fails.store(true, Ordering::Relaxed);
         std::assert_matches!(
-            armed.rearm().await,
+            armed.rearm(std::future::pending()).await,
             Err(_),
             "a native key must restart capture"
         );
@@ -1466,17 +1469,20 @@ mod tests {
         armed.gaming().set_row(GRow::Taken { index: G });
 
         armed
-            .rearm()
+            .rearm(std::future::pending())
             .await
             .expect("a retaken row keeps the session");
         take_fails.store(true, Ordering::Relaxed);
         std::assert_matches!(
-            armed.rearm().await,
+            armed.rearm(std::future::pending()).await,
             Err(_),
             "a row left onboard ends the session"
         );
         armed.gaming().set_row(GRow::ReleaseOwed { index: G });
-        armed.rearm().await.expect("a row owed back is not retaken");
+        armed
+            .rearm(std::future::pending())
+            .await
+            .expect("a row owed back is not retaken");
     }
 
     const ROW: u8 = G.get();
@@ -1586,9 +1592,12 @@ mod tests {
         }
 
         async fn rearm(&self) -> bool {
-            bounded("rearming after a wake", self.armed.rearm())
-                .await
-                .is_ok()
+            bounded(
+                "rearming after a wake",
+                self.armed.rearm(std::future::pending()),
+            )
+            .await
+            .is_ok()
         }
 
         fn refuse(&self, write: (u8, u8)) {

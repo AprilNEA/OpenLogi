@@ -6,9 +6,8 @@
 //! duplicate — and a window closed while another window kept the app running can
 //! be brought back.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Pixels, Point, Size, Styled as _, Window, WindowBounds,
@@ -16,6 +15,7 @@ use gpui::{
 };
 use gpui_kit::component::{ActiveTheme as _, Root};
 use openlogi_core::brand::APP_ID;
+use openlogi_core::fs::write_atomic;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -42,8 +42,6 @@ pub(super) const MIN_SIZE: Size<Pixels> = Size {
 };
 
 const STATE_FILE: &str = "window-state.json";
-
-static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct WindowState {
@@ -113,39 +111,11 @@ fn load_state() -> Option<WindowState> {
     WindowState::parse(&body)
 }
 
-fn staging_path(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(STATE_FILE);
-    let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"))
-}
-
-fn write_staged_to(staging: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(staging)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-fn write_staged_with(
-    path: &Path,
-    bytes: &[u8],
-    write_fn: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
-) -> io::Result<()> {
+fn write_state(path: &Path, body: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let staging = staging_path(path);
-    let result = write_fn(&staging, bytes).and_then(|()| std::fs::rename(&staging, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staging);
-    }
-    result
+    write_atomic(path, body.as_bytes(), None)
 }
 
 fn save_state_to(path: &Path, state: WindowState) -> bool {
@@ -156,7 +126,7 @@ fn save_state_to(path: &Path, state: WindowState) -> bool {
             return false;
         }
     };
-    if let Err(error) = write_staged_with(path, body.as_bytes(), write_staged_to) {
+    if let Err(error) = write_state(path, &body) {
         warn!(path = %path.display(), %error, "could not save the window state");
         return false;
     }
@@ -436,40 +406,5 @@ mod tests {
         assert!(save_state_to(&nested, state));
         let body = std::fs::read_to_string(&nested).unwrap();
         assert_eq!(WindowState::parse(&body), Some(state));
-    }
-
-    #[test]
-    fn failed_save_preserves_existing_state_and_cleans_staging() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        let original = WindowState {
-            x: 100.0,
-            y: 200.0,
-            width: 1000.0,
-            height: 700.0,
-        };
-        assert!(save_state_to(&path, original));
-
-        let err = write_staged_with(&path, b"corrupted", |staging, _| {
-            std::fs::write(staging, b"{\"partial\":").unwrap();
-            Err(io::Error::other("simulated disk full"))
-        })
-        .expect_err("failed staging write must surface an error");
-        assert_eq!(err.kind(), io::ErrorKind::Other);
-
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(WindowState::parse(&body), Some(original));
-
-        let leftover_tmp = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
-            })
-            .count();
-        assert_eq!(leftover_tmp, 0, "staging file must be removed on failure");
     }
 }

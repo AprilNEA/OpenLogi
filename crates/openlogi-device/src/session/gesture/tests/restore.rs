@@ -1,4 +1,7 @@
+use hidpp::protocol::v20::FeatureIndex;
+
 use super::*;
+use crate::session::capture_restore::CaptureRestorePlan;
 
 /// A control that was *already* diverted when the session armed it — an agent
 /// killed mid-session, or another Logitech app — must not be handed that state
@@ -151,4 +154,121 @@ fn restore_keeps_the_kernels_m650_side_button_diversion() {
         assert_eq!(restore(cid, true, &other).diverted, Some(false));
     }
     assert_eq!(restore(0x00c3, true, &m650).diverted, Some(false));
+}
+
+#[tokio::test]
+async fn a_withdrawn_restore_drains_its_native_write_before_retargeting() {
+    use futures_lite::future::poll_once;
+    use openlogi_fixture::RequestMatch;
+
+    let registry = ChannelRegistry::default();
+    let route = TEST_ROUTE;
+    let next = DeviceRoute::Bolt {
+        receiver_uid: "next".into(),
+        slot: 2,
+    };
+    let node = NodeId::from("mouse".to_owned());
+    let (raw, wire) = ScriptedRawHidChannel::with_responder(|_| None);
+    let channel = scripted_channel(raw).await;
+    registry.replace_node(node.clone(), [route.clone()], channel.clone());
+    let shared = SharedChannel::new(channel, route.clone());
+    let pending = PendingCaptureRestore::new(
+        &shared,
+        CaptureRestorePlan {
+            reprog: ReprogRestore::new(
+                FeatureIndex::new(0x22),
+                vec![
+                    ArmedReporting::pointer(
+                        ControlId(reprog_controls::GESTURE_BUTTON_CID),
+                        reporting(false, None),
+                        PointerDivert::RawXy,
+                    ),
+                    ArmedReporting::pointer(
+                        ControlId(0x0053),
+                        reporting(false, None),
+                        PointerDivert::Plain,
+                    ),
+                ],
+            ),
+            ..CaptureRestorePlan::default()
+        },
+    )
+    .unwrap()
+    .allow_current_channel();
+    let mut request = [0; 20];
+    request[..7].copy_from_slice(&[0x11, 0xff, 0x22, 0x30, 0, 0xc3, 0x22]);
+    let native = wire.hold_next_write_completion(RequestMatch::Hidpp20, &request);
+    let (next_raw, next_wire) = ScriptedRawHidChannel::with_responder(|r| Some(r.to_vec()));
+    registry.replace_node(
+        NodeId::from("next".to_owned()),
+        [next.clone()],
+        scripted_channel(next_raw).await,
+    );
+    let mut retry = Box::pin(pending.retry(&registry));
+    assert!(poll_once(&mut retry).await.is_none());
+    poll_once(native.write_accepted())
+        .await
+        .expect("the native write is in progress");
+    tokio::time::sleep(
+        hidpp::channel::SEND_RESPONSE_TIMEOUT + std::time::Duration::from_millis(50),
+    )
+    .await;
+    assert!(
+        poll_once(&mut retry).await.is_none(),
+        "a response deadline cannot finish an accepted native write"
+    );
+    registry.remove_node(&node);
+    assert!(
+        poll_once(&mut retry).await.is_none(),
+        "withdrawal cannot complete an accepted native write"
+    );
+    assert!(next_wire.written_reports().is_empty());
+    native.release();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), retry)
+        .await
+        .expect("withdrawal ends the response wait once the native write finishes");
+    let CaptureSessionOutcome::RestorePending(pending) = outcome else {
+        panic!("a withdrawn publication still owes restoration");
+    };
+    assert_eq!(
+        wire.written_reports().len(),
+        1,
+        "no further write uses the retired channel"
+    );
+    assert!(matches!(
+        pending.retry_via(next, &registry).await,
+        CaptureSessionOutcome::Restored
+    ));
+    assert_eq!(next_wire.written_reports().len(), 2);
+}
+
+#[tokio::test]
+async fn ordinary_reporting_writes_keep_their_response_deadline() {
+    use openlogi_fixture::RequestMatch;
+
+    let (raw, wire) = ScriptedRawHidChannel::with_responder(|r| Some(r.to_vec()));
+    let controls = ReprogControlsV4::new(
+        scripted_channel(raw).await,
+        DeviceIndex::DIRECT,
+        FeatureIndex::new(0x22),
+    );
+    let mut request = [0; 20];
+    request[..7].copy_from_slice(&[0x11, 0xff, 0x22, 0x30, 0, 0xc3, 0x22]);
+    let native = wire.hold_next_write_completion(RequestMatch::Hidpp20, &request);
+    let result = tokio::time::timeout(
+        hidpp::channel::SEND_RESPONSE_TIMEOUT + std::time::Duration::from_secs(1),
+        controls.set_cid_reporting(
+            ControlId(reprog_controls::GESTURE_BUTTON_CID),
+            undivert_change(reporting(false, None)),
+        ),
+    )
+    .await;
+    native.release();
+    let error = result
+        .expect("ordinary callers must not inherit gesture write-through")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        hidpp::protocol::v20::Hidpp20Error::Channel(hidpp::channel::ChannelError::Timeout)
+    ));
 }

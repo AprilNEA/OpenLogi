@@ -107,10 +107,12 @@ pub(crate) fn replace_text(
         }
         memory.hand_over();
     }
-    // Let go first, in case that counts as a change too.
+    // Only counts observed under the lock belong to this replacement. A copy
+    // after CloseClipboard must never authorize the next remote replacement.
+    let after = change_count();
     drop(open);
     drop(owner);
-    Ok(Some(change_count()))
+    Ok(Some(after))
 }
 
 /// The text of a `CF_UNICODETEXT` buffer: UTF-16 up to the first NUL, which a

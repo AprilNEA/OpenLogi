@@ -37,7 +37,6 @@ use super::bindings::apply_thumbwheel_pair;
 use super::devices::build_device_list;
 use super::devices::presence::INVENTORY_MISS_GRACE;
 use super::dpi::resolve_dpi;
-use super::scroll::set_scroll_resolution_if_supported;
 use super::smartshift::{ConfirmationOutcome, smartshift_write_outcome};
 use super::{
     AppState, ConfigKey, ConfigPersistence, DeviceRecord, LightCommandStatus, Link, Load, Presence,

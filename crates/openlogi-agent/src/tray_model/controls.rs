@@ -14,7 +14,7 @@
 use openlogi_agent_core::orchestrator::SettingError;
 use openlogi_core::brand::DeeplinkCommand;
 use openlogi_core::config::{
-    ConfigError, DeviceEditError, DisableKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
+    ConfigError, DisableKey, SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift,
 };
 use openlogi_core::device::LightCapabilities;
 use openlogi_core::hid::{
@@ -358,9 +358,6 @@ pub enum Failure {
     /// Another writer saved `config.toml` since it was read. Trying again reads the
     /// new file.
     Conflict,
-    /// The device's current link has its own value for the setting, which
-    /// a device-wide value would not replace.
-    LinkOverride,
     /// The device did not take the change, or did not answer.
     Device,
     /// The change was not saved for another reason.
@@ -374,7 +371,6 @@ impl Failure {
     #[must_use]
     pub fn of(error: &SettingError) -> Self {
         match error {
-            SettingError::Refused(DeviceEditError::LinkOverride) => Self::LinkOverride,
             SettingError::NotSaved(ConfigError::Conflict { .. }) => Self::Conflict,
             SettingError::UnknownDevice(_) | SettingError::Write(_) => Self::Device,
             SettingError::Refused(_) | SettingError::NotSaved(_) => Self::NotSaved,
@@ -387,7 +383,6 @@ impl Failure {
     pub fn text(self) -> String {
         match self {
             Self::Conflict => t!("tray.change_conflict"),
-            Self::LinkOverride => t!("tray.change_link_override"),
             Self::Device => t!("tray.change_device_failed"),
             Self::NotSaved => t!("tray.change_not_saved"),
             Self::NotReloaded => t!("tray.change_not_reloaded"),

@@ -1038,6 +1038,32 @@ async fn assert_pin_failure(
     Ok(())
 }
 
+#[test]
+fn handoff_revision_fields_preserve_legacy_bytes_and_distinguish_zero() -> TestResult {
+    use buffa::Message as _;
+
+    let mut request = proto::HandoffRequest::decode_from_slice(&[0x08, 7])?;
+    assert_eq!(request.state_revision, None);
+    assert_eq!(request.encode_to_vec(), [0x08, 7]);
+    request.state_revision = Some(0);
+    assert_eq!(request.encode_to_vec(), [0x08, 7, 0x28, 0]);
+    assert_eq!(
+        proto::HandoffRequest::decode_from_slice(&[0x08, 7, 0x28, 0])?.state_revision,
+        Some(0)
+    );
+
+    let mut arrival = proto::DeviceArrival::decode_from_slice(&[0x10, 1])?;
+    assert_eq!(arrival.state_revision, None);
+    assert_eq!(arrival.encode_to_vec(), [0x10, 1]);
+    arrival.state_revision = Some(0);
+    assert_eq!(arrival.encode_to_vec(), [0x10, 1, 0x20, 0]);
+    assert_eq!(
+        proto::DeviceArrival::decode_from_slice(&[0x10, 1, 0x20, 0])?.state_revision,
+        Some(0)
+    );
+    Ok(())
+}
+
 fn hello(identity: &MachineIdentity, (proto_min, proto_max): (u32, u32)) -> proto::Hello {
     proto::Hello {
         proto_min,

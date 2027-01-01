@@ -158,7 +158,12 @@ pub(super) trait ArmedCapture {
 
     /// Return an error when any control cannot be rearmed. The session restores
     /// its controls and capture arms again from scratch.
-    async fn rearm(&self) -> Result<(), CaptureError>;
+    ///
+    /// Once `withdrawn` resolves this returns an error without another write,
+    /// and without waiting for a reply. The caller must not drop it earlier: a
+    /// pointer control's write that the host accepted has to finish before the
+    /// session restores that control through another channel.
+    async fn rearm(&self, withdrawn: impl Future<Output = ()>) -> Result<(), CaptureError>;
 
     /// Waiting does not consume the request: it stays pending until
     /// [`Self::retarget`] applies it, so a request that arrives while device
@@ -379,11 +384,16 @@ async fn rearm_after_wake<A: ArmedCapture>(
     if !device_io.allows_io() {
         return Ok(());
     }
-    let result = tokio::select! {
-        biased;
-        stop = wait_for_channel_change(context.registry, context.shared) => return Err(stop),
-        active = context.armed.rearm() => active,
-    };
+    let result = context
+        .armed
+        .rearm(context.registry.wait_until_withdrawn(context.shared))
+        .await;
+    if !context.registry.is_current(context.shared) {
+        return Err(stop_for_current_publication(
+            context.registry,
+            context.shared,
+        ));
+    }
     let Err(error) = result else {
         return Ok(());
     };
