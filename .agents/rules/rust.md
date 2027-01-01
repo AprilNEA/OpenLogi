@@ -1,9 +1,3 @@
----
-paths:
-  - "**/*.rs"
-  - "**/Cargo.toml"
----
-
 # Rust standards
 
 Edition 2024, MSRV = current stable (1.100). OpenLogi ships as an app and no crate

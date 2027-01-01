@@ -1,18 +1,3 @@
----
-paths:
-  - ".github/workflows/**"
-  - ".github/actions/**"
-  - "xtask/src/commands/ci.rs"
-  - "xtask/src/commands/ci/**"
-  - ".cargo/deny.toml"
-  - ".config/typos.toml"
-  - "rust-toolchain.toml"
-  - "prek.toml"
-  - "**/.ast-grep/**"
-  - ".config/ast-grep/**"
-  - "sgconfig.yml"
----
-
 # Reproduce CI locally
 
 `.github/workflows/ci.yml` is the source of truth for the PR test pipeline.

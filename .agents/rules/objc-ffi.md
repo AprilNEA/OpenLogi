@@ -1,21 +1,3 @@
----
-paths:
-  - "crates/openlogi-desktop/src/platform/**"
-  - "crates/openlogi-overlay/src/platform.rs"
-  - "crates/openlogi-permissions/**"
-  - "crates/openlogi-camera/**"
-  - "crates/openlogi-agent/src/activity_macos.rs"
-  - "crates/openlogi-agent/src/tray.rs"
-  - "crates/openlogi-agent/src/status_item.rs"
-  - "crates/openlogi-agent/src/lifecycle/armed_session.rs"
-  - "crates/openlogi-agent-core/src/watchers/camera.rs"
-  - "crates/openlogi-hook/src/macos.rs"
-  - "crates/openlogi-hook/src/macos/**"
-  - "crates/openlogi-inject/src/inject/macos.rs"
-  - "crates/openlogi-inject/src/inject/macos/**"
-  - "crates/openlogi-hid/src/permissions.rs"
----
-
 # macOS native FFI
 
 OpenLogi's Objective-C FFI runs on **`objc2`** (0.6 / framework crates 0.3):

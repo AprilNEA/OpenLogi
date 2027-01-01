@@ -1,10 +1,3 @@
----
-paths:
-  - "crates/openlogi-desktop/**"
-  - "crates/openlogi-ui/**"
-  - "crates/openlogi-overlay/**"
----
-
 # GUI (GPUI + gpui-component)
 
 ## Use the upstream skills
