@@ -24,6 +24,8 @@ pub(in super::super) fn face(path: &str) -> KeyFace {
             &PictureRevisions::default(),
         )),
         symbol: None,
+        battery: None,
+        caption: None,
         progress: None,
         highlight: false,
     }))

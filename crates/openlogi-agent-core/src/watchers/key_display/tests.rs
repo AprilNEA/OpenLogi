@@ -329,6 +329,8 @@ fn the_tile_cache_stays_bounded_as_live_values_change() {
             gradient: None,
             image: None,
             symbol: None,
+            battery: None,
+            caption: None,
             progress: None,
             highlight: false,
         }));

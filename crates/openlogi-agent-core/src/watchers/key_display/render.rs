@@ -23,6 +23,8 @@ use resvg::{tiny_skia, usvg};
 use thiserror::Error;
 use tracing::warn;
 
+use crate::live_keys::BatteryGauge;
+
 /// What one LCD key shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum KeyFace {
@@ -55,6 +57,10 @@ pub struct StyledFace {
     pub image: Option<KeyPicture>,
     /// A Lucide icon or emoji drawn in place of `icon`.
     pub symbol: Option<KeySymbol>,
+    /// A battery drawn in place of `symbol` and `icon` (a live key's value).
+    pub battery: Option<BatteryGauge>,
+    /// One small line under the label: what a live key's value is of.
+    pub caption: Option<String>,
     /// A bar along the bottom, in percent (a live key's value).
     pub progress: Option<u8>,
     /// Drawn with a frame: the live key the paging keys adjust.
@@ -91,9 +97,10 @@ impl KeyPicture {
     }
 }
 
-/// The one glyph a styled face draws above its label: the user's symbol, else
-/// the bound action's icon.
+/// The one glyph a styled face draws above its label: a battery, the user's
+/// symbol, else the bound action's icon.
 enum Glyph<'a> {
+    Battery(BatteryGauge),
     Action(ActionRingIcon),
     Symbol(&'a KeySymbol),
 }
@@ -127,12 +134,22 @@ pub enum RenderError {
 const GLYPH_SCALE: f32 = 0.55;
 /// Share of the side an icon spans above a label.
 const GLYPH_SCALE_WITH_LABEL: f32 = 0.40;
+/// Share of the side an icon spans above a label with a caption under it.
+const GLYPH_SCALE_WITH_CAPTION: f32 = 0.32;
+/// Share of the side a caption's line is high.
+const CAPTION_HEIGHT: f32 = 0.15;
 /// Share of the side a label line may span.
 const LABEL_WIDTH: f32 = 0.86;
+/// Share of the side no text exceeds.
+const TEXT_WIDTH: f32 = 0.90;
+/// Distance between two baselines, in font sizes.
+const LINE_HEIGHT: f32 = 1.15;
 /// Lines of label text shown at most.
 const MAX_LABEL_LINES: usize = 2;
 /// Average advance of a sans-serif glyph in ems, used to fit a line.
 const AVERAGE_GLYPH_ADVANCE: f32 = 0.56;
+/// The same for a caption, whose names are rich in capitals.
+const CAPTION_GLYPH_ADVANCE: f32 = 0.60;
 /// Font families tried in order; `sans-serif` lets fontdb pick the rest.
 const FONT_FAMILIES: &str =
     "'Segoe UI', 'Helvetica Neue', Helvetica, Arial, 'DejaVu Sans', 'Noto Sans', sans-serif";
@@ -201,26 +218,40 @@ fn draw_styled(
     }
     let lines = face.label.as_deref().map_or_default(label_lines);
     let glyph = face
-        .symbol
-        .as_ref()
-        .map(Glyph::Symbol)
+        .battery
+        .map(Glyph::Battery)
+        .or_else(|| face.symbol.as_ref().map(Glyph::Symbol))
         .or_else(|| face.icon.map(Glyph::Action));
+    // The bar and the caption take their room from the bottom up.
+    let mut bottom = side * if face.progress.is_some() { 0.85 } else { 0.94 };
+    if let Some(caption) = &face.caption {
+        let top = bottom - side * CAPTION_HEIGHT;
+        draw_caption(pixmap, caption, face.foreground, side, top);
+        bottom = top;
+    }
     match (glyph, lines.is_empty()) {
         (Some(glyph), true) => {
             draw_glyph(pixmap, &glyph, face.icon_color, centred(side, GLYPH_SCALE))?;
         }
         (Some(glyph), false) => {
-            let icon_side = side * GLYPH_SCALE_WITH_LABEL;
+            let (scale, y) = match face.caption {
+                Some(_) => (GLYPH_SCALE_WITH_CAPTION, 0.07),
+                None => (GLYPH_SCALE_WITH_LABEL, 0.10),
+            };
+            let icon_side = side * scale;
             let icon_box = IconBox {
                 x: (side - icon_side) / 2.0,
-                y: side * 0.10,
+                y: side * y,
                 side: icon_side,
             };
             draw_glyph(pixmap, &glyph, face.icon_color, icon_box)?;
             let top = icon_box.y + icon_side + side * 0.04;
-            draw_label(pixmap, &lines, face, side, top, side - side * 0.06);
+            draw_label(pixmap, &lines, face, side, top, bottom);
         }
-        (None, false) => draw_label(pixmap, &lines, face, side, side * 0.08, side * 0.92),
+        (None, false) => {
+            let bottom = bottom.min(side * 0.92);
+            draw_label(pixmap, &lines, face, side, side * 0.08, bottom);
+        }
         (None, true) => {}
     }
     if let Some(progress) = face.progress {
@@ -349,9 +380,8 @@ fn draw_label(
         .max(1) as f32;
     #[expect(clippy::cast_precision_loss, reason = "at most two lines")]
     let count = lines.len() as f32;
-    let line_height = 1.15;
     let by_width = side * LABEL_WIDTH / (longest * AVERAGE_GLYPH_ADVANCE);
-    let by_height = (bottom - top) / (count * line_height);
+    let by_height = (bottom - top) / (count * LINE_HEIGHT);
     let font_size = by_width.min(by_height).clamp(9.0, side * 0.32);
     // A band behind text over a picture keeps it legible.
     if face.image.is_some()
@@ -362,18 +392,65 @@ fn draw_label(
         paint.set_color(color(face.background, 170));
         pixmap.fill_rect(band, &paint, tiny_skia::Transform::identity(), None);
     }
-    let block = font_size * line_height * count;
+    let block = font_size * LINE_HEIGHT * count;
     let first_baseline = top + ((bottom - top) - block) / 2.0 + font_size;
+    draw_lines(
+        pixmap,
+        lines,
+        face.foreground,
+        side,
+        first_baseline,
+        font_size,
+    );
+}
+
+/// Draw `text` on one line whose top is at `top`, smaller the longer it is,
+/// and cut short where even the smallest size does not fit it.
+fn draw_caption(pixmap: &mut tiny_skia::Pixmap, text: &str, fill: Rgb, side: f32, top: f32) {
+    const SMALLEST: f32 = 9.0;
+    let fits = |chars: usize, size: f32| {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a caption has a handful of characters"
+        )]
+        let width = chars as f32 * CAPTION_GLYPH_ADVANCE * size;
+        width <= side * TEXT_WIDTH
+    };
+    let mut line: String = text.chars().take(MAX_LABEL_CHARS).collect();
+    if !fits(line.chars().count(), SMALLEST) {
+        while !fits(line.chars().count() + 1, SMALLEST) && line.pop().is_some() {}
+        line = format!("{}…", line.trim_end());
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a caption has a handful of characters"
+    )]
+    let count = line.chars().count().max(1) as f32;
+    let font_size = (side * TEXT_WIDTH / (count * CAPTION_GLYPH_ADVANCE))
+        .clamp(SMALLEST, (side * CAPTION_HEIGHT * 0.85).max(SMALLEST));
+    draw_lines(pixmap, &[line], fill, side, top + font_size, font_size);
+}
+
+/// Draw `lines` of text centred across the tile, the first at `baseline`, at
+/// `font_size` or smaller where that would not fit the width.
+fn draw_lines(
+    pixmap: &mut tiny_skia::Pixmap,
+    lines: &[String],
+    fill: Rgb,
+    side: f32,
+    baseline: f32,
+    font_size: f32,
+) {
     let mut svg =
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}">"#);
     for (row, line) in lines.iter().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "at most two lines")]
-        let y = first_baseline + row as f32 * font_size * line_height;
+        let y = baseline + row as f32 * font_size * LINE_HEIGHT;
         let _ = write!(
             svg,
             r#"<text x="{x}" y="{y}" font-family="{FONT_FAMILIES}" font-size="{font_size}" font-weight="600" fill="{fill}" text-anchor="middle">{text}</text>"#,
             x = side / 2.0,
-            fill = hex(face.foreground),
+            fill = hex(fill),
             text = escape_xml(line),
         );
     }
@@ -383,11 +460,16 @@ fn draw_label(
         ..usvg::Options::default()
     };
     match usvg::Tree::from_str(&svg, &options) {
-        Ok(tree) => resvg::render(
-            &tree,
-            tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        ),
+        Ok(tree) => {
+            // The size was picked from an average glyph width; a font or text
+            // wider than that is drawn smaller rather than cut at the edges.
+            let width = tree.root().abs_bounding_box().width();
+            let scale = (side * TEXT_WIDTH / width.max(1.0)).min(1.0);
+            let about = (side / 2.0, baseline);
+            let transform = tiny_skia::Transform::from_scale(scale, scale)
+                .post_translate(about.0 * (1.0 - scale), about.1 * (1.0 - scale));
+            resvg::render(&tree, transform, &mut pixmap.as_mut());
+        }
         Err(error) => warn!(%error, "key label could not be laid out — drawn without it"),
     }
 }
@@ -484,6 +566,12 @@ fn draw_glyph(
     at: IconBox,
 ) -> Result<(), RenderError> {
     match glyph {
+        Glyph::Battery(battery) => {
+            if let Err(error) = draw_battery(pixmap, *battery, fill, at) {
+                warn!(%error, "battery could not be drawn — key drawn without it");
+            }
+            Ok(())
+        }
         Glyph::Action(icon) => draw_icon(pixmap, *icon, fill, at),
         Glyph::Symbol(KeySymbol::Lucide(name)) => {
             // A user's symbol that does not resolve is not a defect in the
@@ -528,6 +616,43 @@ fn draw_emoji(pixmap: &mut tiny_skia::Pixmap, text: &str, at: IconBox) {
         ),
         Err(error) => warn!(%error, "key emoji could not be laid out — drawn without it"),
     }
+}
+
+/// Fill of a battery that needs the user's attention.
+const LOW_BATTERY_FILL: Rgb = Rgb::new(0xff, 0x4d, 0x4d);
+
+/// Draw a lying battery filled from the left to its charge. It is wider than
+/// high, so it spans more than the box's width to match an icon's weight.
+fn draw_battery(
+    pixmap: &mut tiny_skia::Pixmap,
+    battery: BatteryGauge,
+    fill: Rgb,
+    at: IconBox,
+) -> Result<(), String> {
+    /// Width of the room inside the case, in the drawing's units.
+    const ROOM: f32 = 20.0;
+    let width = ROOM * f32::from(battery.charge.min(100)) / 100.0;
+    let level = hex(if battery.low { LOW_BATTERY_FILL } else { fill });
+    // A bolt over the charge shows in the colour it stands on.
+    let bolt = if battery.charging {
+        r##"<path d="M15.5 1.5 L8.5 10 H13 L11.5 16.5 L18.5 8 H14 Z" fill="currentColor" stroke="#000000" stroke-width="1.2" stroke-linejoin="round"/>"##
+    } else {
+        ""
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 18" width="30" height="18"><rect x="1" y="2" width="25" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><rect x="27" y="6.5" width="2.5" height="5" rx="1" fill="currentColor"/><rect x="3.5" y="4.5" width="{width}" height="9" rx="1" fill="{level}"/>{bolt}</svg>"#
+    );
+    let side = at.side * 1.4;
+    draw_svg(
+        pixmap,
+        svg.as_bytes(),
+        fill,
+        IconBox {
+            x: at.x - (side - at.side) / 2.0,
+            y: at.y - (side - at.side) / 2.0,
+            side,
+        },
+    )
 }
 
 fn draw_icon(

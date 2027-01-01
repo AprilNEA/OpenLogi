@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, ButtonId};
-use openlogi_core::config::{ConfigKey, LiveKey, LiveSource};
+use openlogi_core::config::{ConfigKey, KeySymbol, LiveKey, LiveSource};
 use openlogi_core::device::BatteryInfo;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::AbortHandle;
@@ -33,6 +33,38 @@ pub struct LiveValue {
     pub label: String,
     /// A bar under the text, in percent.
     pub progress: Option<u8>,
+    /// What the value is of, drawn above the text.
+    pub glyph: Option<LiveGlyph>,
+}
+
+/// The picture that says what a value is of.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LiveGlyph {
+    /// A battery filled to its charge.
+    Battery(BatteryGauge),
+    /// Any other icon.
+    Symbol(KeySymbol),
+}
+
+/// A battery as a key draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BatteryGauge {
+    /// How full it is, in percent.
+    pub charge: u8,
+    /// Taking a charge: marked with a bolt.
+    pub charging: bool,
+    /// Needs the user's attention: filled in the warning colour.
+    pub low: bool,
+}
+
+impl BatteryGauge {
+    fn of(battery: &BatteryInfo) -> Self {
+        Self {
+            charge: battery.drawn_charge().unwrap_or_default().min(100),
+            charging: battery.status.is_charging(),
+            low: battery.needs_attention(),
+        }
+    }
 }
 
 impl LiveValue {
@@ -40,6 +72,7 @@ impl LiveValue {
         Self {
             label: label.into(),
             progress: None,
+            glyph: None,
         }
     }
 
@@ -53,6 +86,35 @@ impl LiveValue {
         Self {
             label: format!("{percent}%"),
             progress: Some(percent.min(100)),
+            glyph: None,
+        }
+    }
+
+    /// A battery's charge. One that reports no percentage, or that is not
+    /// known, still shows as a battery.
+    fn battery(battery: Option<&BatteryInfo>) -> Self {
+        let value = battery
+            .and_then(|battery| battery.percentage)
+            .map_or_else(Self::unavailable, Self::percent);
+        Self {
+            glyph: Some(LiveGlyph::Battery(
+                battery.map(BatteryGauge::of).unwrap_or_default(),
+            )),
+            ..value
+        }
+    }
+
+    /// The output volume, where 0 is also a muted output.
+    fn volume(percent: Option<u8>) -> Self {
+        let symbol = match percent {
+            None | Some(0) => "volume-x",
+            Some(1..=33) => "volume",
+            Some(34..=66) => "volume-1",
+            Some(_) => "volume-2",
+        };
+        Self {
+            glyph: Some(LiveGlyph::Symbol(KeySymbol::Lucide(symbol.into()))),
+            ..percent.map_or_else(Self::unavailable, Self::percent)
         }
     }
 }
@@ -473,7 +535,11 @@ pub fn parse_output(output: &str) -> LiveValue {
             .get("progress")
             .and_then(serde_json::Value::as_u64)
             .map(|progress| u8::try_from(progress.min(100)).unwrap_or(100));
-        return LiveValue { label, progress };
+        return LiveValue {
+            label,
+            progress,
+            glyph: None,
+        };
     }
     LiveValue::text(
         trimmed
@@ -543,14 +609,8 @@ impl LiveSources {
             LiveSource::Command(command) => self
                 .run_shell(command)
                 .map_or_else(LiveValue::unavailable, |out| parse_output(&out)),
-            LiveSource::Volume => self
-                .volume()
-                .map_or_else(LiveValue::unavailable, LiveValue::percent),
-            LiveSource::Battery(_) => read
-                .battery
-                .as_ref()
-                .and_then(|battery| battery.percentage)
-                .map_or_else(LiveValue::unavailable, LiveValue::percent),
+            LiveSource::Volume => LiveValue::volume(self.volume()),
+            LiveSource::Battery(_) => LiveValue::battery(read.battery.as_ref()),
             LiveSource::Clock => {
                 let now = chrono::Local::now();
                 LiveValue::text(now.format("%H:%M").to_string())
@@ -671,6 +731,61 @@ mod tests {
         )
     }
 
+    /// A percentage says what it is of: a battery shows its charge, and a
+    /// battery without a percentage or a reading still shows as one.
+    #[test]
+    fn a_battery_value_carries_its_gauge() {
+        use openlogi_core::device::{BatteryLevel, BatteryStatus};
+        let battery = |percentage, level, status| BatteryInfo {
+            percentage,
+            level,
+            status,
+        };
+        let gauge = |charge, charging, low| {
+            Some(LiveGlyph::Battery(BatteryGauge {
+                charge,
+                charging,
+                low,
+            }))
+        };
+
+        let charging = LiveValue::battery(Some(&battery(
+            Some(15),
+            BatteryLevel::Low,
+            BatteryStatus::Charging,
+        )));
+        assert_eq!(charging.label, "15%");
+        assert_eq!(charging.glyph, gauge(15, true, false));
+        let low = battery(Some(15), BatteryLevel::Low, BatteryStatus::Discharging);
+        assert_eq!(LiveValue::battery(Some(&low)).glyph, gauge(15, false, true));
+        let coarse = LiveValue::battery(Some(&battery(
+            None,
+            BatteryLevel::Full,
+            BatteryStatus::Discharging,
+        )));
+        assert_eq!(coarse.label, LiveValue::unavailable().label);
+        assert_eq!(coarse.glyph, gauge(100, false, false));
+        assert_eq!(LiveValue::battery(None).glyph, gauge(0, false, false));
+    }
+
+    #[test]
+    fn a_volume_value_carries_a_speaker_for_its_level() {
+        let speaker = |percent| match LiveValue::volume(percent).glyph {
+            Some(LiveGlyph::Symbol(KeySymbol::Lucide(name))) => name,
+            other => panic!("a volume shows a speaker, got {other:?}"),
+        };
+        for (percent, name) in [
+            (None, "volume-x"),
+            (Some(0), "volume-x"),
+            (Some(1), "volume"),
+            (Some(50), "volume-1"),
+            (Some(100), "volume-2"),
+        ] {
+            assert_eq!(speaker(percent), name, "{percent:?}");
+            assert!(openlogi_ui::lucide::svg(name).is_some(), "{name}");
+        }
+    }
+
     #[test]
     fn output_is_a_first_line_or_a_json_object() {
         assert_eq!(parse_output("\n  42 °C \nmore"), LiveValue::text("42 °C"));
@@ -678,7 +793,8 @@ mod tests {
             parse_output(r#"{"label":"CPU","progress":130}"#),
             LiveValue {
                 label: "CPU".into(),
-                progress: Some(100)
+                progress: Some(100),
+                glyph: None,
             }
         );
         assert_eq!(parse_output(""), LiveValue::text(""));

@@ -2312,6 +2312,86 @@ fn a_keypad_with_only_a_live_key_is_captured() {
     );
 }
 
+/// A live battery key says whose battery it shows: the device's name, as the
+/// user renamed it, stands under the value. The key's own label and symbol
+/// win, and a hidden icon leaves the bar.
+#[test]
+fn a_live_battery_key_names_its_device() {
+    use crate::live_keys::{LiveReadDone, LiveSources};
+    use crate::watchers::key_display::{KeyFace, StyledFace};
+    use openlogi_core::config::{KeyFaceStyle, KeySymbol, LiveKey, LiveSource};
+    use openlogi_core::device::{BatteryInfo, BatteryLevel, BatteryStatus};
+
+    let (keypad, mouse) = (
+        ConfigKey::legacy_model("keypad"),
+        ConfigKey::legacy_model("mouse"),
+    );
+    let slot = ButtonId::grid(GridKey::Middle);
+    let mut config = Config::default();
+    config.edit_device(&keypad, |device| {
+        device
+            .live_keys
+            .insert(slot, LiveKey::new(LiveSource::Battery(mouse.clone())))
+    });
+    let mut orch = orchestrator(config);
+    let mut shown = dev("mouse", 2, true);
+    shown.codename = Some("MX MASTER 4".into());
+    shown.battery = Some(BatteryInfo {
+        percentage: Some(80),
+        level: BatteryLevel::Good,
+        status: BatteryStatus::Discharging,
+    });
+    orch.devices = vec![wired_keypad("keypad", true), shown];
+    for read in orch.live_key_reads(std::time::Instant::now()) {
+        let value = LiveSources::default().read(&read);
+        orch.set_live_value(LiveReadDone {
+            id: read.id,
+            ticket: read.ticket,
+            value,
+        });
+    }
+    let face = |orch: &Orchestrator| -> StyledFace {
+        let specs = orch.key_display_specs_for();
+        match &specs[0].faces[&GridKey::Middle] {
+            KeyFace::Styled(face) => StyledFace::clone(face),
+            other => panic!("a live key is styled, got {other:?}"),
+        }
+    };
+
+    let plain = face(&orch);
+    assert_eq!(plain.label.as_deref(), Some("80%"));
+    assert_eq!(plain.caption.as_deref(), Some("MX Master 4"));
+    assert_eq!(plain.battery.map(|battery| battery.charge), Some(80));
+    assert_eq!(plain.progress, None, "the battery already shows the charge");
+
+    orch.config
+        .edit_device(&mouse, |device| device.custom_name = Some("Desk".into()));
+    assert_eq!(face(&orch).caption.as_deref(), Some("Desk"));
+
+    let symbol = KeySymbol::Lucide("mouse".into());
+    let mut style = KeyFaceStyle {
+        label: Some("My\nmouse".into()),
+        symbol: Some(symbol.clone()),
+        ..KeyFaceStyle::default()
+    };
+    orch.config.edit_device(&keypad, |device| {
+        device.key_faces.insert(slot, style.clone());
+    });
+    let named = face(&orch);
+    assert_eq!(named.caption.as_deref(), Some("My mouse"));
+    assert_eq!((named.battery, named.symbol), (None, Some(symbol)));
+    assert_eq!(named.progress, Some(80));
+
+    style.symbol = None;
+    style.icon = false;
+    orch.config.edit_device(&keypad, |device| {
+        device.key_faces.insert(slot, style);
+    });
+    let bare = face(&orch);
+    assert_eq!((bare.battery, bare.symbol), (None, None));
+    assert_eq!(bare.progress, Some(80));
+}
+
 /// A keypad without live keys keeps exactly the capture it had: on one page
 /// its paging buttons stay native and nothing unbound is captured.
 #[test]

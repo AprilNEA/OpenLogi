@@ -462,6 +462,19 @@ impl BatteryInfo {
         }
     }
 
+    /// How full to draw the battery, in percent: the reported percentage, else
+    /// a value standing for the firmware's coarse level. `None` without either.
+    #[must_use]
+    pub fn drawn_charge(&self) -> Option<u8> {
+        self.percentage.or(match self.level {
+            BatteryLevel::Critical => Some(CRITICAL_BATTERY_PERCENT),
+            BatteryLevel::Low => Some(LOW_BATTERY_PERCENT),
+            BatteryLevel::Good => Some(60),
+            BatteryLevel::Full => Some(100),
+            BatteryLevel::Unknown => None,
+        })
+    }
+
     /// Whether this reading should draw the user's attention at all.
     #[must_use]
     pub fn needs_attention(&self) -> bool {

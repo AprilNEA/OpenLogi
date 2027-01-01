@@ -18,7 +18,7 @@ use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
 
-use crate::live_keys::{LiveValue, Paging};
+use crate::live_keys::{LiveGlyph, LiveValue, Paging};
 use crate::runtime::PageTurn;
 use crate::watchers::key_display::{KeyDisplaySpec, KeyFace, KeyPicture, StyledFace};
 use crate::watchers::keyboard::KeyboardSpec;
@@ -220,14 +220,15 @@ impl Orchestrator {
                             slot,
                             self.current_app.as_ref(),
                         );
-                        let live = self
-                            .config
-                            .device(&dev.config_key)
-                            .live_keys
-                            .contains_key(&slot);
-                        let face = if live {
+                        let live = self.config.device(&dev.config_key).live_keys.get(&slot);
+                        let face = if let Some(live) = live {
                             let id = (dev.config_key.clone(), slot);
-                            live_face(style, self.live.value(&id), self.live.is_active(&id))
+                            live_face(
+                                style,
+                                self.live.value(&id),
+                                self.live_value_owner(&live.source),
+                                self.live.is_active(&id),
+                            )
                         } else {
                             key_face(
                                 bindings.get(&ButtonId::grid(key)),
@@ -306,14 +307,33 @@ fn key_face(
             .as_deref()
             .map(|path| KeyPicture::of(path, pictures)),
         symbol: style.drawn_symbol(),
+        battery: None,
+        caption: None,
         progress: None,
         highlight: false,
     }))
 }
 
-/// A live key's face: its value over the user's colours and symbol, a bar for
-/// a percentage, and a frame while it is the active key.
-fn live_face(style: Option<&KeyFaceStyle>, value: Option<&LiveValue>, active: bool) -> KeyFace {
+/// A live key's face: its value over the user's colours, and a frame while it
+/// is the active key. What the value is of stands above it, as the user's
+/// symbol or the value's own glyph — which the style can hide like an action's
+/// icon — and under it, as the user's label or `owner`. A percentage also has
+/// a bar, unless a battery already shows it.
+fn live_face(
+    style: Option<&KeyFaceStyle>,
+    value: Option<&LiveValue>,
+    owner: Option<String>,
+    active: bool,
+) -> KeyFace {
+    let glyph = value
+        .and_then(|value| value.glyph.as_ref())
+        .filter(|_| style.is_none_or(|style| style.icon));
+    let (battery, symbol) = match (style.and_then(KeyFaceStyle::drawn_symbol), glyph) {
+        (Some(chosen), _) => (None, Some(chosen)),
+        (None, Some(LiveGlyph::Battery(battery))) => (Some(*battery), None),
+        (None, Some(LiveGlyph::Symbol(symbol))) => (None, Some(symbol.clone())),
+        (None, None) => (None, None),
+    };
     let accent = Rgb::new(0x6d, 0x5d, 0xfc);
     KeyFace::Styled(Arc::new(StyledFace {
         icon: None,
@@ -327,8 +347,15 @@ fn live_face(style: Option<&KeyFaceStyle>, value: Option<&LiveValue>, active: bo
             .unwrap_or(accent),
         gradient: style.and_then(|style| style.gradient),
         image: None,
-        symbol: style.and_then(KeyFaceStyle::drawn_symbol),
-        progress: value.and_then(|value| value.progress),
+        symbol,
+        battery,
+        caption: style
+            .and_then(KeyFaceStyle::trimmed_label)
+            .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
+            .or(owner),
+        progress: value
+            .and_then(|value| value.progress)
+            .filter(|_| battery.is_none()),
         highlight: active,
     }))
 }

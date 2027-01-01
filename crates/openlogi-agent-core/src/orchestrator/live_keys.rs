@@ -109,6 +109,20 @@ impl Orchestrator {
         }
     }
 
+    /// Whose value a live key showing `source` shows, for the keys whose
+    /// number does not say it: a battery's device. Read when the key is drawn,
+    /// so a renamed device is named right at once.
+    pub(super) fn live_value_owner(&self, source: &LiveSource) -> Option<String> {
+        let LiveSource::Battery(shown) = source else {
+            return None;
+        };
+        let device = live_battery_device(&self.devices, shown);
+        self.device_name(
+            device.map_or(shown, |device| &device.config_key),
+            device.and_then(|device| device.codename.as_deref()),
+        )
+    }
+
     /// A press of the live key `slot` on `device_key`: activate or end it.
     /// Answers the action to run.
     pub fn press_live_key(
@@ -125,13 +139,21 @@ impl Orchestrator {
     }
 }
 
-/// The battery a live key showing `config_key`'s battery reads. One device
+/// The battery a live key showing `config_key`'s battery reads.
+pub(super) fn live_battery(devices: &[AgentDevice], config_key: &ConfigKey) -> Option<BatteryInfo> {
+    live_battery_device(devices, config_key).and_then(|dev| dev.battery.clone())
+}
+
+/// The device a live key showing `config_key`'s battery is about. One device
 /// can have several records — a sleeping receiver slot and the cable it is
 /// on now — so the online, addressable record wins; the first record of the
 /// device is the fallback while none is. The inventory keys a device by its
 /// serial when it has one, but a hand-edited source may name it by its unit
 /// id.
-pub(super) fn live_battery(devices: &[AgentDevice], config_key: &ConfigKey) -> Option<BatteryInfo> {
+fn live_battery_device<'a>(
+    devices: &'a [AgentDevice],
+    config_key: &ConfigKey,
+) -> Option<&'a AgentDevice> {
     let identity = PhysicalDeviceKey::parse(config_key).and_then(|key| key.to_identity());
     devices
         .iter()
@@ -142,5 +164,4 @@ pub(super) fn live_battery(devices: &[AgentDevice], config_key: &ConfigKey) -> O
                     .is_some_and(|key| key.names_identity(dev.serial.as_deref(), dev.unit_id))
         })
         .min_by_key(|dev| !(dev.online && dev.route.is_some()))
-        .and_then(|dev| dev.battery.clone())
 }

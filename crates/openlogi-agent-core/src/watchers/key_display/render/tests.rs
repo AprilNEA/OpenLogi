@@ -2,6 +2,7 @@ use image::{ImageFormat, Rgb, RgbImage};
 use openlogi_core::color::Rgb as Color;
 
 use super::*;
+use crate::live_keys::BatteryGauge;
 
 const KEY: u16 = 118;
 
@@ -98,6 +99,8 @@ fn plain(background: Color) -> StyledFace {
         gradient: None,
         image: None,
         symbol: None,
+        battery: None,
+        caption: None,
         progress: None,
         highlight: false,
     }
@@ -342,4 +345,60 @@ fn replacing_key_picture_invalidates_tile() {
         "an unchanged file is the same face, so its tile is reused"
     );
     assert!(near(pixel(&blue), [0x10, 0x10, 0xe0]));
+}
+
+fn gauge(charge: u8, low: bool) -> StyledFace {
+    StyledFace {
+        battery: Some(BatteryGauge {
+            charge,
+            charging: false,
+            low,
+        }),
+        ..plain(Color::new(0, 0, 0))
+    }
+}
+
+/// The fuller the battery, the more of its case is filled; a low one is
+/// filled in the warning colour.
+#[test]
+fn a_battery_is_filled_to_its_charge() {
+    let filled = |charge, low| {
+        let image = decode(&tile(&styled(gauge(charge, low))).unwrap());
+        let lit = image.pixels().filter(|pixel| luma(**pixel) > 128).count();
+        let red = image
+            .pixels()
+            .filter(|pixel| pixel.0[0] > 180 && pixel.0[1] < 130)
+            .count();
+        (lit, red)
+    };
+    let (empty, half, full) = (filled(0, false), filled(50, false), filled(100, false));
+    assert!(empty.0 > 0, "an empty battery still shows its case");
+    let (left, right) = (half.0 - empty.0, full.0 - half.0);
+    assert!(
+        left > 300 && left.abs_diff(right) < left / 5,
+        "each half of the charge fills half the case: {empty:?} {half:?} {full:?}"
+    );
+    assert_eq!(full.1, 0);
+    assert!(filled(15, true).1 > 60, "a low battery is red");
+}
+
+/// A name or value wider than the average text is drawn smaller, not cut at
+/// the key's edges.
+#[test]
+fn wide_text_stays_inside_the_key() {
+    if fonts().is_empty() {
+        return;
+    }
+    let face = StyledFace {
+        label: Some("WWWWWWWW".into()),
+        caption: Some("WWWWWWWWWWWWWWWW WWWWWWWWWWWWW".into()),
+        ..plain(Color::new(0, 0, 0))
+    };
+    let image = decode(&tile(&styled(face)).unwrap());
+    let edge = image.width() - 3;
+    let lit = image
+        .enumerate_pixels()
+        .filter(|(x, _, pixel)| (*x < 3 || *x >= edge) && luma(**pixel) > 100)
+        .count();
+    assert_eq!(lit, 0, "text reaches the edge");
 }
