@@ -521,7 +521,8 @@ A returning mouse request pauses follow-up until the mouse arrives or its
 arrival deadline expires; a request is not evidence that the mouse moved.
 If only the keyboard arrives in a mouse transfer, the receiver's reverse
 plan returns it to the mouse. Failed attempts consume that device connection's
-attempt, while withdrawal before any write returns the attempt. The
+attempt, while withdrawal before any write returns the attempt. So does a
+transfer whose write window closed before it got to the device. The
 [follow-up model](../proofs/OpenLogi/FlowFollowUp.lean) states the reconciliation
 and finite-reconnection assumptions behind reunion and finite automatic work.
 

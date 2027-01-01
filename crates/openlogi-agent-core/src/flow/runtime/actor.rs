@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use super::clipboard::ClipboardSync;
 use super::link::NOTIFY_TIMEOUT;
-use super::sender::{self, FlowHardware, KeyboardHold, Negotiation, SendReport};
+use super::sender::{self, FlowHardware, KeyboardHold, Negotiation, SendReport, Sent};
 use super::{Event, unix_millis};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing};
@@ -246,10 +246,7 @@ impl Actor {
             Event::Connection { peer } => self.presence.connection_started(peer),
             Event::Request { peer, rpc } => self.request(peer, rpc),
             Event::Notification { peer, envelope } => self.notification(peer, &envelope),
-            Event::Sent {
-                transfer_id,
-                report,
-            } => self.sent(transfer_id, &report),
+            Event::Sent { transfer_id, sent } => self.sent(transfer_id, &sent),
         }
     }
 
@@ -402,7 +399,7 @@ impl Actor {
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
-            let report = match sender::acquire_and_prepare(&hardware, &devices).await {
+            let sent = match sender::acquire_and_prepare(&hardware, &devices).await {
                 Ok((lease, switches)) => {
                     let negotiation = Negotiation {
                         connection,
@@ -419,15 +416,10 @@ impl Actor {
                     };
                     sender::negotiate(negotiation, lease).await
                 }
-                Err(report) => report,
+                Err(report) => report.into(),
             };
             // The actor may have stopped; nothing is left to tell then.
-            let _ = events
-                .send(Event::Sent {
-                    transfer_id,
-                    report,
-                })
-                .await;
+            let _ = events.send(Event::Sent { transfer_id, sent }).await;
         });
         Outgoing {
             peer: peer.key,
@@ -439,7 +431,8 @@ impl Actor {
         }
     }
 
-    fn sent(&mut self, transfer_id: TransferId, report: &SendReport) {
+    fn sent(&mut self, transfer_id: TransferId, sent: &Sent) {
+        let Sent { report, missed } = sent;
         if self
             .outgoing
             .as_ref()
@@ -454,13 +447,22 @@ impl Actor {
                     }
                     _ => AttemptOutcome::Finished,
                 });
+                let devices = self.presence.devices();
+                for key in missed.iter().filter_map(|device| devices.key_of(device)) {
+                    follow_up.missed(key);
+                }
             }
             // A request can sample an already-empty state after its HID
             // checks. Publish a strict successor even if no inventory changes,
             // so that request cannot leave an equal-revision hold behind.
             self.publish_state();
         }
-        info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
+        info!(
+            transfer = transfer_id.get(),
+            ?report,
+            missed = missed.len(),
+            "Flow handoff sent"
+        );
     }
 
     fn request(&mut self, peer: PublicKey, rpc: IncomingRpc) {

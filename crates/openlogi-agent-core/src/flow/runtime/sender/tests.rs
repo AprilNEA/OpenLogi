@@ -17,8 +17,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::{
-    KeyboardHold, Negotiation, SendReport, Switch, acquire_and_prepare, negotiate, new_transfer_id,
-    prepare_all,
+    KeyboardHold, Negotiation, SendReport, Sent, Switch, acquire_and_prepare, negotiate,
+    new_transfer_id, prepare_all,
 };
 use crate::flow::devices::LocalDevices;
 use crate::flow::follow_up::{FollowUp, Validity};
@@ -94,7 +94,7 @@ struct Run {
     recalled: watch::Sender<bool>,
     _pointer: PointerThread,
     stop: watch::Sender<bool>,
-    report: tokio::task::JoinHandle<SendReport>,
+    report: tokio::task::JoinHandle<Sent>,
 }
 
 fn start(pair: &Pair, transfer_id: u64, delay: Duration, stopped: bool) -> Run {
@@ -252,14 +252,18 @@ fn arrived(transfer_id: u64) -> proto::HandoffResult {
     }
 }
 
-async fn report(
-    report: tokio::task::JoinHandle<SendReport>,
-    started: &AtomicUsize,
-) -> (SendReport, usize) {
-    let report = tokio::time::timeout(WAIT, report)
+async fn sent(report: tokio::task::JoinHandle<Sent>) -> Sent {
+    tokio::time::timeout(WAIT, report)
         .await
         .expect("the transfer ends in time")
-        .expect("the transfer task does not panic");
+        .expect("the transfer task does not panic")
+}
+
+async fn report(
+    report: tokio::task::JoinHandle<Sent>,
+    started: &AtomicUsize,
+) -> (SendReport, usize) {
+    let Sent { report, .. } = sent(report).await;
     (report, started.load(Ordering::SeqCst))
 }
 
@@ -395,9 +399,10 @@ async fn no_write_starts_after_the_write_window() {
     answer(&pair.peer, |request| accept(request.transfer_id, 400)).await;
     run.result.send(arrived(9)).expect("the sender waits");
 
-    let (report, started) = report(run.report, &run.started).await;
+    let Sent { report, missed } = sent(run.report).await;
     assert_eq!(report, SendReport::Finished(arrived(9)));
-    assert_eq!(started, 1);
+    assert_eq!(run.started.load(Ordering::SeqCst), 1);
+    assert_eq!(missed, [keyboard_identity()], "it can still follow");
 }
 
 #[tokio::test]
@@ -413,9 +418,13 @@ async fn a_slow_accept_leaves_no_time_to_write() {
 
     let cancel = next_cancel(&pair.peer).await;
     assert_eq!(cancel.transfer_id, 13);
-    let (report, started) = report(run.report, &run.started).await;
+    let Sent { report, missed } = sent(run.report).await;
     assert!(matches!(report, SendReport::Cancelled(_)), "{report:?}");
-    assert_eq!(started, 0);
+    assert_eq!(run.started.load(Ordering::SeqCst), 0);
+    assert!(
+        missed.is_empty(),
+        "a slow peer is not asked again and again"
+    );
 }
 
 #[tokio::test]
