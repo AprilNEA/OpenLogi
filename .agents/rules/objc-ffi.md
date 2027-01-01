@@ -302,8 +302,8 @@ The event tap in `openlogi-hook/src/macos.rs` is **not** migrated.
 `objc2-core-graphics` 0.3 *does* expose `CGEvent::tap_create`/`tap_enable` (it's
 not an availability gap), but the tap's Accessibility-revoke **freeze-hazard**
 state machine (the 500 ms run-loop slice + self-disable on its own thread) is
-load-bearing and must stay byte-for-byte. Only the `NSWorkspace` frontmost-app
-read moved to `objc2`. Don't "modernize" the tap casually.
+load-bearing and must stay byte-for-byte. The capability probe and the `CGEvent`
+reads stay on `core-graphics` with it. Don't "modernize" the tap casually.
 
 ## Off-main autorelease pools
 
@@ -317,8 +317,8 @@ temporaries. The call sites that keep an explicit
   `to_str` borrows its UTF-8 view from the pool (both the bundle id and the
   localized name). Registration and removal use the same boundary so AppKit's
   internal autoreleased temporaries are drained as well. The Secure Event
-  Input app read names its app through the same conversion, on the
-  secure-input watcher thread, under its own pool.
+  Input read and the window-under-pointer read name their app through the same
+  conversion, on their own threads, each under its own pool.
 - `openlogi-hook`'s focused-window check (`pointer.rs`) — a worker thread, where
   the `NSWorkspace` frontmost-app reads autorelease temporaries.
 - `openlogi-inject`'s `SyntheticEvent` and held-drag (`drag.rs`) posting — worker
