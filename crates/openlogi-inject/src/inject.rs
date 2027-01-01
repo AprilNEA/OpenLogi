@@ -17,9 +17,9 @@ use openlogi_core::app::ProcessId;
 use openlogi_core::binding::KeyboardUsage;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::Modifiers;
-use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use openlogi_core::binding::{Script, WorkflowStep};
+use openlogi_core::binding::WorkflowStep;
+use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton, Script};
 use openlogi_core::scroll::ScrollDelta;
 
 #[cfg(target_os = "macos")]
@@ -365,22 +365,46 @@ fn parse_shortcut(text: &str) -> KeyCombo {
         .unwrap_or_else(|error| unreachable!("hardcoded shortcut table entry {text:?}: {error}"))
 }
 
+/// Run `script` as [`execute`] does and call `ended` once it has ended, for a
+/// caller that shows what it changed. Returns at once. `ended` is dropped
+/// uncalled when the script's thread panics.
+pub fn execute_script(script: Script<'_>, ended: impl FnOnce() + Send + 'static) {
+    cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+            dispatch_script(script, ended);
+        }
+        _ => {
+            tracing::warn!(?script, "scripts unsupported on this platform");
+            ended();
+        }
+    }
+}
+
 /// Off the caller's thread: a shell command, an AppleScript or a workflow can
 /// take seconds, and the caller is the input hook.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn dispatch_script(script: Script<'_>) {
+fn dispatch_script(script: Script<'_>, ended: impl FnOnce() + Send + 'static) {
     match script {
         Script::AppleScript(src) => {
             let src = src.to_string();
-            std::thread::spawn(move || platform::run_apple_script(&src));
+            std::thread::spawn(move || {
+                platform::run_apple_script(&src);
+                ended();
+            });
         }
         Script::ShellCommand(cmd) => {
             let cmd = cmd.to_string();
-            std::thread::spawn(move || platform::run_shell_command(&cmd));
+            std::thread::spawn(move || {
+                platform::run_shell_command(&cmd);
+                ended();
+            });
         }
         Script::Workflow(steps) => {
             let steps = steps.to_vec();
-            std::thread::spawn(move || run_workflow(&steps));
+            std::thread::spawn(move || {
+                run_workflow(&steps);
+                ended();
+            });
         }
     }
 }
