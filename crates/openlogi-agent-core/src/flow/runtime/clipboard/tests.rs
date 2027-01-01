@@ -271,6 +271,36 @@ async fn text_copied_here_while_a_fetch_waits_its_turn_is_kept() {
     assert_kept(&clipboard, &sync, &link, "copied here").await;
 }
 
+#[tokio::test]
+async fn a_copy_after_unlock_is_not_adopted_as_part_of_the_previous_write() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+    let (first, second) = (offer(1, "first"), offer(2, "second"));
+    let (released, go_on) = clipboard.pause_after_replacement();
+
+    link.announce(&sync, &first);
+    answer(link.next_fetch().await, &first).await;
+    tokio::time::timeout(WAIT, released)
+        .await
+        .expect("the first replacement releases the clipboard in time")
+        .unwrap();
+    link.announce(&sync, &second);
+    clipboard.copy(text("copied after unlock"));
+    go_on.send(()).unwrap();
+    answer(link.next_fetch().await, &second).await;
+
+    sync.offer(&link.ours);
+    assert_eq!(
+        link.next_announce().await.digest(),
+        Some(TextDigest::of("copied after unlock"))
+    );
+    assert_eq!(
+        clipboard.writes(),
+        1,
+        "only the first remote text was written"
+    );
+}
+
 /// The pointer crossed and came back with text while the first fetch went on.
 #[tokio::test]
 async fn an_offer_that_waited_does_not_send_older_text_back() {

@@ -8,16 +8,22 @@ use tokio::sync::oneshot;
 
 use super::Clipboard;
 
-/// An in-memory clipboard. Like a program that renders on demand, each copy
-/// counts as another change when it is first read.
+/// An in-memory clipboard. A first read advances the counter to exercise
+/// conservative handling of changes that need not be a user copy.
 pub(in crate::flow::runtime) struct FakeClipboard {
     state: Mutex<State>,
     pause: Mutex<Option<Pause>>,
 }
 
 struct Pause {
+    at: PauseAt,
     reached: oneshot::Sender<()>,
     resume: mpsc::Receiver<()>,
+}
+
+enum PauseAt {
+    BeforeReplacement,
+    AfterReplacement,
 }
 
 struct State {
@@ -95,9 +101,22 @@ impl FakeClipboard {
     /// The next replacement waits, as for a program that is slow to render what
     /// it compares with. Returns when it got there, and what lets it go on.
     pub(super) fn pause_replacement(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        self.pause_at(PauseAt::BeforeReplacement)
+    }
+
+    /// Pauses after releasing the clipboard, before returning its write receipt.
+    pub(super) fn pause_after_replacement(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        self.pause_at(PauseAt::AfterReplacement)
+    }
+
+    fn pause_at(&self, at: PauseAt) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
         let (reached, wait) = oneshot::channel();
         let (go_on, resume) = mpsc::channel();
-        *self.pause.lock().unwrap() = Some(Pause { reached, resume });
+        *self.pause.lock().unwrap() = Some(Pause {
+            at,
+            reached,
+            resume,
+        });
         (wait, go_on)
     }
 }
@@ -122,10 +141,18 @@ impl Clipboard for FakeClipboard {
         still_wanted: &dyn Fn() -> bool,
     ) -> Result<Option<u32>, ClipboardError> {
         let pause = self.pause.lock().unwrap().take();
-        if let Some(Pause { reached, resume }) = pause {
-            reached.send(()).unwrap();
-            resume.recv().unwrap();
-        }
+        let pause = match pause {
+            Some(Pause {
+                at: PauseAt::BeforeReplacement,
+                reached,
+                resume,
+            }) => {
+                reached.send(()).unwrap();
+                resume.recv().unwrap();
+                None
+            }
+            pause => pause,
+        };
         let mut state = self.state();
         if state.busy {
             state.refusals += 1;
@@ -147,7 +174,16 @@ impl Clipboard for FakeClipboard {
             state.changes += 1;
             state.writes += 1;
         }
-        Ok(Some(state.changes))
+        let after = state.changes;
+        drop(state);
+        if let Some(Pause {
+            reached, resume, ..
+        }) = pause
+        {
+            reached.send(()).unwrap();
+            resume.recv().unwrap();
+        }
+        Ok(Some(after))
     }
 
     fn change_count(&self) -> u32 {

@@ -655,6 +655,9 @@ It goes over the same encrypted connection as the handoff, and only to the
 computer the pointer crosses to. What a password manager marks as private never
 goes. A password you select and copy yourself carries no such mark, so it does.
 
+Text you copy here while text from the other computer is on its way stays. On
+Windows, text that came through Flow can be sent back on the next crossing.
+
 Changing `clipboard` reconnects the computers.
 
 ## Actions
