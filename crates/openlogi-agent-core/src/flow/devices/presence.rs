@@ -74,6 +74,9 @@ pub(crate) struct Presence {
     devices: LocalDevices,
     /// The latest `PeerState` on each peer's current connection.
     reports: HashMap<PublicKey, proto::PeerState>,
+    /// Requests and arrivals fence out earlier states, even after a device
+    /// reconnects here and replaces its peer holder with local presence.
+    evidence: HashMap<(PublicKey, PhysicalDeviceKey), u64>,
     sightings: HashMap<PhysicalDeviceKey, Sighting>,
 }
 
@@ -83,6 +86,7 @@ impl Presence {
             devices: LocalDevices::join(&config, inventory),
             config,
             reports: HashMap::new(),
+            evidence: HashMap::new(),
             sightings: HashMap::new(),
         };
         presence.note_connected();
@@ -143,6 +147,8 @@ impl Presence {
     pub(crate) fn set_config(&mut self, config: Arc<FlowConfig>) {
         self.sightings
             .retain(|key, _| config.devices().iter().any(|device| device.key() == key));
+        self.evidence
+            .retain(|(_, key), _| self.sightings.contains_key(key));
         self.config = config;
     }
 
@@ -178,7 +184,12 @@ impl Presence {
     /// so two can arrive out of order.
     pub(crate) fn peer_reported(&mut self, peer: PublicKey, state: proto::PeerState) -> bool {
         let last = self.reports.get(&peer);
-        if last.is_some_and(|last| state.revision <= last.revision) {
+        if last.is_some_and(|last| state.revision <= last.revision)
+            || self
+                .evidence
+                .iter()
+                .any(|((source, _), revision)| *source == peer && state.revision <= *revision)
+        {
             return false;
         }
         let changed = self.devices.assign_holders(|device| {
@@ -221,10 +232,42 @@ impl Presence {
         held: &[proto::DeviceIdentity],
         state_revision: Option<u64>,
     ) -> bool {
-        self.note(held, Sighting::Seen(Place::Peer(peer)));
+        self.claim(
+            peer,
+            held,
+            state_revision,
+            Sighting::Seen(Place::Peer(peer)),
+        )
+    }
+
+    fn claim(
+        &mut self,
+        peer: PublicKey,
+        held: &[proto::DeviceIdentity],
+        state_revision: Option<u64>,
+        sighting: Sighting,
+    ) -> bool {
+        let held: Vec<_> = held
+            .iter()
+            .filter(|identity| {
+                let Some(key) = self.devices.key_of(identity) else {
+                    return false;
+                };
+                if let Some(revision) = state_revision {
+                    let latest = self.evidence.entry((peer, key.clone())).or_insert(revision);
+                    if revision < *latest {
+                        return false;
+                    }
+                    *latest = revision;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        self.note(&held, sighting);
         let last = self.reports.get(&peer);
         self.devices.assign_holders(|device| {
-            if lists(held, &device.identity) {
+            if lists(&held, &device.identity) {
                 let since = state_revision.map_or(Hold::Unconfirmed, Hold::Revision);
                 let since = match last {
                     Some(last) if lists(&last.held, &device.identity) => {
@@ -249,14 +292,12 @@ impl Presence {
         let Some(transfer_id) = TransferId::new(request.transfer_id) else {
             return false;
         };
-        let changed = self.peer_holds(peer, &request.devices, request.state_revision);
         let coming = Sighting::Coming {
             from: peer,
             transfer_id,
             until: now + LATE_ARRIVAL,
         };
-        self.note(&request.devices, coming);
-        changed
+        self.claim(peer, &request.devices, request.state_revision, coming)
     }
 
     /// `peer` took a request back before it switched a device: they are still
@@ -282,6 +323,7 @@ impl Presence {
     /// than the hold.
     pub(crate) fn connection_started(&mut self, peer: PublicKey) {
         self.reports.remove(&peer);
+        self.evidence.retain(|(source, _), _| *source != peer);
         self.devices.assign_holders(|device| match device.holder {
             Holder::Peer { key, .. } if key == peer => Holder::Peer {
                 key,

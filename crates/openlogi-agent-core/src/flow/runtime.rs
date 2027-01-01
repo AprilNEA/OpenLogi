@@ -130,6 +130,8 @@ pub(crate) struct FlowRuntime {
     crossings: mpsc::Sender<super::edge::EdgeCrossing>,
     #[cfg(test)]
     published_state: watch::Receiver<TrustedInitialState>,
+    #[cfg(test)]
+    events: mpsc::Sender<Event>,
 }
 
 fn spawn_links(
@@ -300,6 +302,8 @@ impl FlowRuntime {
             crossings,
             #[cfg(test)]
             published_state: state_rx,
+            #[cfg(test)]
+            events: events_tx,
         })
     }
 

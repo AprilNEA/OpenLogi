@@ -34,6 +34,10 @@ The two models separate the obligations:
   discards all older revisions, and each state either arrives or the connection ends.
 
 No clocks are compared. `Place`, where a device was last known to be, is outside these models.
+The Rust position-evidence admission guard is also outside these models: Rust retains
+per-device request/arrival boundaries after local reconnection, rejects older claims,
+and drops whole states at or before a recorded boundary. These theorems do not prove
+a refinement from that guard and `Place` to the holder model.
 The causal theorem does not cover old peers: `legacy_hold_can_stay` retains their counterexample.
 -/
 

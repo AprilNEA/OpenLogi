@@ -241,6 +241,14 @@ the request or result releases it immediately. Positive states advance the
 hold's revision without lowering a newer request's boundary. These revisions
 belong to the same sender; hosts never compare clocks.
 
+Position evidence keeps a separate per-device revision boundary after local
+arrival and sleep. A request or arrival older than that device's boundary
+changes neither its holder nor its last known place. A whole `PeerState` at or
+before any of that sender's recorded boundaries is stale and is ignored. The
+sender's completion publication is newer than every completed request or
+arrival, so the latest state remains admissible. A new peer connection clears
+the boundaries. A late state cannot erase a returned keyboard's next follow-up.
+
 The revision fields are optional protobuf additions. Old peers ignore them and
 omit them when sending. A hold without a revision keeps the conservative rule:
 the peer must first list the device, or reconnect, before a negative state can

@@ -289,3 +289,52 @@ fn a_device_taken_out_of_flow_is_not_known_to_be_anywhere_after() {
     assert_eq!(place(&presence, KEYBOARD), None);
     assert_eq!(place(&presence, MOUSE), Some(Place::Here));
 }
+
+#[test]
+fn return_evidence_outlives_the_local_connection_and_rejects_older_messages() {
+    use openlogi_flow::frame::FrameKind;
+
+    for kind in [
+        FrameKind::PeerState,
+        FrameKind::HandoffRequest,
+        FrameKind::HandoffResult,
+    ] {
+        let mut presence = presence(false, false);
+        let now = Instant::now();
+        let mut request = proto::HandoffRequest {
+            transfer_id: 8,
+            devices: vec![unit_identity(KEYBOARD_UNIT)],
+            state_revision: Some(5),
+            ..Default::default()
+        };
+        presence.peer_reported(DESK, state(1, &[]));
+        presence.peer_sends(DESK, &request, now);
+        presence.local_arrived(&key(KEYBOARD));
+        presence.inventory_changed(&inventory(false, false));
+        match kind {
+            // A state at the request's revision cannot describe a later move.
+            FrameKind::PeerState => {
+                presence.peer_reported(DESK, state(5, &[KEYBOARD_UNIT]));
+            }
+            FrameKind::HandoffRequest => {
+                request.state_revision = Some(4);
+                presence.peer_sends(DESK, &request, now);
+            }
+            FrameKind::HandoffResult => {
+                presence.peer_holds(DESK, &request.devices, Some(4));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            presence.place(&key(KEYBOARD), now),
+            Some(Place::Here),
+            "{kind:?}"
+        );
+
+        // A newer observation of another device must not discard this device's
+        // valid, but delayed, next arrival.
+        presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)], Some(20));
+        presence.peer_holds(DESK, &request.devices, Some(6));
+        assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Peer(DESK)));
+    }
+}

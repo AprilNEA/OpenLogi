@@ -16,6 +16,8 @@ Completed transfers and their replies are erased after their last policy effect.
 Abstraction assumptions:
 
 * The configuration and peer connection stay fixed. Both hosts configure the same devices.
+* Every follow-up decision uses a coherent, confirmed mouse location. Delayed messages
+  overwriting `Place/Sighting` are outside this model.
 * Arrival evidence names the current physical connection. At rest, inventories and mouse
   sightings are current; accepted mouse requests either arrive or reach their deadline.
   This model does not prove presence reconciliation or network delivery.

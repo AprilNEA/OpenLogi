@@ -9,9 +9,11 @@ use std::time::Duration;
 use openlogi_core::config::{FlowConfig, FlowDevice, FlowEdge, FlowLayout, FlowPublicKey};
 use openlogi_core::device::DeviceKind;
 use openlogi_device::test_support::publish_scripted_channel;
+use openlogi_flow::frame::{FrameKind, InboundRole};
+use openlogi_flow::generated as proto;
 use openlogi_flow::identity::same_device;
 use openlogi_flow::sas::PublicKey;
-use openlogi_flow::transport::MachineIdentity;
+use openlogi_flow::transport::{MachineIdentity, NotificationEvent, RpcEvent};
 use openlogi_ipc::FlowLinkState;
 use tokio::sync::{mpsc, watch};
 
@@ -19,6 +21,7 @@ use super::{Binding, FlowRuntime, FlowStart, Host, WAIT, loopback, wait_for_link
 use crate::flow::devices::InventoryDevice;
 use crate::flow::edge::{EdgeCrossing, Velocity};
 use crate::flow::handoff::ARM_TIMEOUT;
+use crate::flow::runtime::Event;
 use crate::flow::runtime::clipboard::Clipboard;
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config_with_key, key, no_hardware, peer, record, slot, unit_identity,
@@ -643,5 +646,118 @@ async fn a_keyboard_arriving_without_its_mouse_returns_to_the_mouse() {
     pair.right.inventory.send_replace(listed(false));
     wait_for_local_hold(&pair.left, KEYBOARD_UNIT, true).await;
     pair.assert_no_switch().await;
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn an_old_peer_state_must_not_erase_a_returned_keyboards_next_follow_up() {
+    let mut pair = Pair::start().await;
+    // Delay only peer states after they have crossed the real QUIC connection.
+    // Requests and results keep flowing into the real actors.
+    pair.left.runtime.tasks[1].abort();
+    let peer = pair.right_id.public_key();
+    let handle = pair.left.runtime.sessions.peer(peer).unwrap();
+    let connection = handle.connection().unwrap();
+    let events = pair.left.runtime.events.clone();
+    let routed = events.clone();
+    let (states, mut delayed) = mpsc::unbounded_channel();
+    let (release, released) = watch::channel(false);
+    let reader = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                rpc = connection.accept_rpc_stream() => {
+                    let Ok(inbound) = rpc else { break };
+                    let Ok(RpcEvent::Request(rpc)) = inbound.read().await else { break };
+                    routed.send(Event::Request { peer, rpc }).await.unwrap();
+                }
+                notification = connection.accept_notification_stream() => {
+                    let Ok(inbound) = notification else { break };
+                    let Ok(NotificationEvent::Notification(envelope)) = inbound.read().await else { break };
+                    if envelope.kind == FrameKind::PeerState && !*released.borrow() {
+                        states.send(envelope).unwrap();
+                    } else {
+                        routed.send(Event::Notification { peer, envelope }).await.unwrap();
+                    }
+                }
+            }
+        }
+    });
+
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    assert_eq!(pair.next_switch().await, (KEYBOARD_UNIT, LEFT, RIGHT));
+    pair.radio.place(KEYBOARD_UNIT, RIGHT);
+    pair.left.inventory.send_replace(listed(false));
+    pair.right.inventory.send_replace(listed(true));
+    wait_for_local_hold(&pair.right, KEYBOARD_UNIT, true).await;
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+    // Forward the earlier mouse-only states, but retain the real state in which
+    // RIGHT first held the keyboard. That state predates its return request.
+    let old_both = loop {
+        let envelope = tokio::time::timeout(WAIT, delayed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let state = envelope
+            .decode::<proto::PeerState>(InboundRole::Notification)
+            .unwrap();
+        if state
+            .held
+            .iter()
+            .any(|id| same_device(id, &unit_identity(KEYBOARD_UNIT)).unwrap())
+        {
+            break envelope;
+        }
+        events
+            .send(Event::Notification { peer, envelope })
+            .await
+            .unwrap();
+    };
+
+    cross(&pair.right).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, RIGHT, LEFT));
+    pair.radio.place(MOUSE_UNIT, LEFT);
+    assert_eq!(pair.next_switch().await, (KEYBOARD_UNIT, RIGHT, LEFT));
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(listed(true));
+    pair.right.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, true).await;
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, false).await;
+
+    pair.radio.place(KEYBOARD_UNIT, NOWHERE);
+    pair.left.inventory.send_replace(listed(false));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, false).await;
+    cross(&pair.left).await;
+    assert_eq!(pair.next_switch().await, (MOUSE_UNIT, LEFT, RIGHT));
+    pair.radio.place(MOUSE_UNIT, RIGHT);
+    wait_for_local_hold(&pair.right, MOUSE_UNIT, true).await;
+    wait_for_local_hold(&pair.left, MOUSE_UNIT, false).await;
+
+    // A state from before RIGHT's return request arrives after that return.
+    for envelope in std::iter::once(old_both).chain(std::iter::from_fn(|| delayed.try_recv().ok()))
+    {
+        events
+            .send(Event::Notification { peer, envelope })
+            .await
+            .unwrap();
+    }
+    release.send_replace(true);
+    pair.radio.place(KEYBOARD_UNIT, LEFT);
+    pair.left.inventory.send_replace(listed(true));
+    wait_for_local_hold(&pair.left, KEYBOARD_UNIT, true).await;
+    let rejoin = tokio::time::timeout(
+        crate::flow::handoff::LATE_ARRIVAL + WAIT,
+        pair.switches.recv(),
+    )
+    .await;
+    assert_eq!(rejoin, Ok(Some((KEYBOARD_UNIT, LEFT, RIGHT))));
+    pair.radio.place(KEYBOARD_UNIT, RIGHT);
+    pair.left.inventory.send_replace(listed(false));
+    pair.right.inventory.send_replace(listed(true));
+    wait_for_local_hold(&pair.right, KEYBOARD_UNIT, true).await;
+    pair.assert_no_switch().await;
+    reader.abort();
     pair.stop().await;
 }
