@@ -1248,6 +1248,7 @@ fn is_notification_kind(kind: FrameKind) -> bool {
             | FrameKind::HandoffResult
             | FrameKind::HandoffCancel
             | FrameKind::ClipboardAnnounce
+            | FrameKind::ClipboardSettled
     )
 }
 
@@ -1309,6 +1310,7 @@ fn payload_decodes(envelope: &Envelope) -> bool {
         FrameKind::Chunk => decodes!(proto::Chunk),
         FrameKind::ChunkEnd => decodes!(proto::ChunkEnd),
         FrameKind::FileFetch => decodes!(proto::FileFetch),
+        FrameKind::ClipboardSettled => decodes!(proto::ClipboardSettled),
         FrameKind::Unspecified | FrameKind::Unknown(_) => false,
     }
 }

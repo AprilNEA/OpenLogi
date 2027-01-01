@@ -50,7 +50,7 @@ bottom.
 |---|---|
 | `Hello`, `HelloReject` | control stream |
 | `PairStart→Prompted`, `PairReveal→Revealed`, `PairConfirm→Outcome`, `GetPeerInfo→PeerInfo`, `HandoffRequest→Accept/Reject`, `ClipboardFetch`/`FileFetch`→`ClipboardData`+`Chunk`*+`ChunkEnd` | one bi-stream per request |
-| `PairAbort`, `AnnounceDevices`, `PeerState`, `HandoffResult`, `HandoffCancel`, `ClipboardAnnounce` | one uni-stream each |
+| `PairAbort`, `AnnounceDevices`, `PeerState`, `HandoffResult`, `HandoffCancel`, `ClipboardAnnounce`, `ClipboardSettled` | one uni-stream each |
 | `Ping`, `Pong` | datagrams |
 | `Error` | response position on any bi-stream |
 
@@ -395,11 +395,17 @@ ahead of the keyboard that pastes it; files can take longer.
   encoded. Every name in it must be one that Windows, macOS, and Linux can
   create, and no two paths may differ in case only. OpenLogi checks this on both
   ends and skips a copy that breaks a rule as a whole. It leaves out links.
+- `ClipboardSettled{sequence}` tells the holder that the receiver is done with the
+  files of that generation: they are on its clipboard, or it keeps what was copied
+  there since. The holder then does not announce that copy to it again. A fetch
+  does not count, because what was fetched can still fail to reach the disk or the
+  clipboard. A peer that lists `CLIPBOARD_FILES` must send it. It sends it again
+  on every new connection until the holder announces a newer generation, because
+  a notification can be lost with its connection. Text has no such report: there
+  the fetch counts.
 - OpenLogi announces either files or text, never both. It announces files again
-  on a later crossing until the peer has fetched all of them. A receiver
-  therefore creates every file at its full size before it fetches the first one,
-  so that a full disk fails the transfer while it still counts as unfinished. A
-  newer announce ends a fetch of files.
+  on a later crossing until the peer reports them as settled. A newer announce or
+  a copy made at the receiver ends a fetch of files.
 
 ## Robustness rules
 

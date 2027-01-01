@@ -16,8 +16,10 @@
 //! offer wait for it. Answering a peer's fetch never waits behind it. Whatever is
 //! copied here after a peer's announce arrived wins over the announced contents.
 //!
-//! Files can take minutes. A newer announce therefore ends their fetch, and what
-//! the user copies here meanwhile is offered without waiting for it.
+//! Files can take minutes, so a newer announce or a copy made here ends their
+//! fetch. They can also fail after the last byte was sent, on a full disk or a
+//! clipboard that cannot be written. The peer therefore counts text as shared once
+//! it was fetched, but files only once this machine reports them as settled.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,7 +37,7 @@ use openlogi_flow::clipboard::{
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
-use openlogi_flow::transport::{FlowConnection, IncomingRpc, message_envelope};
+use openlogi_flow::transport::{FlowConnection, IncomingRpc, TransportError, message_envelope};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -51,7 +53,7 @@ pub(super) mod test_support;
 mod tests;
 
 use files::Received;
-use ledger::{Ledger, Part, Ticket};
+use ledger::{Ledger, Ticket};
 use offer::{Contents, NotOffered, Offer};
 
 /// Longest transfer of one text or one list of files, in either direction.
@@ -62,6 +64,8 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(3);
 /// Between two tries to write to a clipboard that another program uses.
 const BUSY_PAUSE: Duration = Duration::from_millis(500);
+/// Between two looks whether something was copied here while files arrive.
+const COPY_CHECK_PAUSE: Duration = Duration::from_millis(500);
 /// Where files from peers go, in the data directory.
 const RECEIVED_FOLDER: &str = "flow-files";
 
@@ -142,26 +146,42 @@ struct Fetch {
 }
 
 enum Job {
+    Report(Arc<FlowConnection>),
     Fetch(Fetch),
     Offer(Arc<FlowConnection>),
 }
 
-/// The worker's next jobs. A newer one replaces the waiting one of its kind:
-/// only what was announced last is written here, and only what was offered last
-/// can be fetched.
+/// The worker's next jobs. A newer fetch or offer replaces the waiting one: only
+/// what was announced last is written here, and only what was offered last can be
+/// fetched.
 #[derive(Default)]
 struct Waiting {
+    /// New connections, which need the report that an earlier one may have lost.
+    started: Vec<Arc<FlowConnection>>,
     fetch: Option<Fetch>,
     offer: Option<Arc<FlowConnection>>,
 }
 
 impl Waiting {
-    /// A fetch goes first. What it brings is newer than what is here, which an
-    /// offer would otherwise send back over it.
+    /// A fetch goes before an offer. What it brings is newer than what is here,
+    /// which the offer would otherwise send back over it.
     fn next(&mut self) -> Option<Job> {
-        let fetch = self.fetch.take().map(Job::Fetch);
-        fetch.or_else(|| self.offer.take().map(Job::Offer))
+        let report = self.started.pop().map(Job::Report);
+        report
+            .or_else(|| self.fetch.take().map(Job::Fetch))
+            .or_else(|| self.offer.take().map(Job::Offer))
     }
+}
+
+/// What became of contents that a peer announced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Outcome {
+    /// They are on this clipboard.
+    Placed,
+    /// What was copied here since stays instead.
+    CopiedHere,
+    /// Something newer was announced, or something failed.
+    Dropped,
 }
 
 impl ClipboardSync {
@@ -221,10 +241,25 @@ impl ClipboardSync {
     }
 
     /// Call it before handling anything the connection carries.
-    pub(super) fn connection_started(&self, peer: PublicKey) {
+    pub(super) fn connection_started(&self, connection: &Arc<FlowConnection>) {
         if let Some(running) = &self.running {
-            running.ledger().connection_started(peer);
+            running.ledger().connection_started(connection.peer_key());
+            running.waiting().started.push(Arc::clone(connection));
+            running.added.notify_one();
         }
+    }
+
+    /// Take the peer's `ClipboardSettled`.
+    pub(super) fn settled(&self, peer: PublicKey, envelope: &Envelope) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let Ok(settled) = envelope.decode::<proto::ClipboardSettled>(InboundRole::Notification)
+        else {
+            debug!("malformed Flow clipboard report");
+            return;
+        };
+        running.ledger().settled_by(peer, settled.sequence);
     }
 
     /// Take the peer's `ClipboardAnnounce`. The newest one supersedes every
@@ -280,29 +315,28 @@ impl ClipboardSync {
             return;
         };
         let offer = running.ledger().offered_to(peer);
-        let sent = if rpc.request().kind == FrameKind::FileFetch {
-            let offered = match offer.as_deref() {
+        let offer = offer.as_deref();
+        let served = if rpc.request().kind == FrameKind::FileFetch {
+            let offered = match offer {
                 Some(Offer::Files(offer, files)) => Some((offer, files)),
                 _ => None,
             };
             // As long as it takes: each step of it has its own limit.
-            files::serve(rpc, offered)
-                .await
-                .map(|sent| sent.map(|(sequence, index)| (sequence, Part::File(index))))
+            files::serve(rpc, offered).await
         } else {
-            crate::flow::within(TRANSFER_TIMEOUT, Offer::serve(offer.as_deref(), rpc))
-                .await
-                .map(|served| match served {
-                    Served::Sent { sequence } => Some((sequence, Part::Head)),
-                    Served::Refused => None,
-                })
+            crate::flow::within(TRANSFER_TIMEOUT, Offer::serve(offer, rpc)).await
         };
-        match sent {
-            Ok(Some((sequence, part))) => {
-                running.ledger().sent(peer, sequence, part);
-                debug!(sequence, ?part, "Flow clipboard contents sent");
+        match served {
+            Ok(Served::Sent { sequence }) => {
+                // The peer reports files itself.
+                if matches!(offer, Some(Offer::Text(_))) {
+                    running.ledger().settled_by(peer, sequence);
+                }
+                debug!(sequence, "Flow clipboard contents sent");
             }
-            Ok(None) => debug!("refused a fetch of Flow clipboard contents not offered"),
+            Ok(Served::Refused) => {
+                debug!("refused a fetch of Flow clipboard contents not offered");
+            }
             Err(error) => debug!(%error, "Flow clipboard contents not sent"),
         }
     }
@@ -312,6 +346,7 @@ async fn work(shared: Arc<Shared>) {
     loop {
         let next = shared.waiting().next();
         match next {
+            Some(Job::Report(connection)) => shared.report(&connection).await,
             Some(Job::Fetch(fetch)) => shared.fetch(fetch).await,
             Some(Job::Offer(connection)) => shared.offer(&connection).await,
             None => shared.added.notified().await,
@@ -365,21 +400,34 @@ impl Shared {
             debug!("the Flow peer already had these clipboard contents");
             return;
         };
-        let sent = crate::flow::within(NOTIFY_TIMEOUT, async {
-            connection
-                .notify(message_envelope(
-                    FrameKind::ClipboardAnnounce,
-                    &offer.announce(),
-                )?)
-                .await
-        })
-        .await;
-        match sent {
+        match notify(
+            connection,
+            message_envelope(FrameKind::ClipboardAnnounce, &offer.announce()),
+        )
+        .await
+        {
             Ok(()) => debug!(
                 sequence = offer.sequence(),
                 "Flow clipboard contents offered"
             ),
             Err(error) => debug!(%error, "Flow clipboard announce not delivered"),
+        }
+    }
+
+    /// Tell the peer which of its files this machine is done with, if any. One
+    /// that gets lost goes out again on the next connection.
+    async fn report(&self, connection: &FlowConnection) {
+        let Some(sequence) = self.ledger().to_report(connection.peer_key()) else {
+            return;
+        };
+        let settled = proto::ClipboardSettled {
+            sequence,
+            ..Default::default()
+        };
+        let envelope = message_envelope(FrameKind::ClipboardSettled, &settled);
+        match notify(connection, envelope).await {
+            Ok(()) => debug!(sequence, "files from the Flow peer reported as settled"),
+            Err(error) => debug!(%error, "Flow clipboard report not delivered"),
         }
     }
 
@@ -391,7 +439,14 @@ impl Shared {
         } = fetch;
         match wanted {
             Wanted::Text(text) => self.fetch_text(&connection, &text, ticket).await,
-            Wanted::Files(files) => self.fetch_files(&connection, &files, ticket).await,
+            Wanted::Files(files) => {
+                let outcome = self.fetch_files(&connection, &files, ticket).await;
+                if outcome != Outcome::Dropped {
+                    let peer = connection.peer_key();
+                    self.ledger().settle(peer, files.sequence());
+                    self.report(&connection).await;
+                }
+            }
         }
     }
 
@@ -437,37 +492,39 @@ impl Shared {
         connection: &FlowConnection,
         announced: &AnnouncedFiles,
         ticket: Ticket,
-    ) {
+    ) -> Outcome {
         let peer = connection.peer_key();
         let received = self.received.clone();
         let folder = match blocking(move || received.folder(peer)).await {
             Ok(folder) => folder,
             Err(error) => {
                 warn!(%error, "Flow has no place for copied files");
-                return;
+                return Outcome::Dropped;
             }
         };
         let fetched = self
-            .while_newest(ticket, files::fetch(connection, announced, folder.path()))
-            .await;
-        let (paths, digest) = match fetched {
-            Some(Ok(fetched)) => fetched,
-            failed => {
-                if let Some(Err(error)) = failed {
+            .while_wanted(ticket, files::fetch(connection, announced, folder.path()))
+            .await
+            .and_then(|fetched| {
+                fetched.map_err(|error| {
                     info!(%error, "copied files not fetched from the Flow peer");
-                } else {
-                    debug!("the Flow peer's copied files were superseded");
-                }
+                    Outcome::Dropped
+                })
+            });
+        let (paths, digest) = match fetched {
+            Ok(fetched) => fetched,
+            Err(outcome) => {
+                debug!(?outcome, "files from the Flow peer not taken");
                 if let Err(error) = blocking(move || folder.close()).await {
                     debug!(%error, "an unfinished Flow transfer could not be deleted");
                 }
-                return;
+                return outcome;
             }
         };
         // From here on the clipboard can name it, even when this task ends.
         let folder = folder.keep();
         let paths: Arc<[PathBuf]> = paths.into();
-        let replaced = self
+        let outcome = self
             .replace(
                 peer,
                 digest,
@@ -479,7 +536,7 @@ impl Shared {
             .await;
         let received = self.received.clone();
         let cleaned = blocking(move || {
-            if replaced {
+            if outcome == Outcome::Placed {
                 received.keep(folder)
             } else {
                 std::fs::remove_dir_all(folder)
@@ -488,35 +545,33 @@ impl Shared {
         if let Err(error) = cleaned.await {
             debug!(%error, "older Flow transfers could not be deleted");
         }
+        outcome
     }
 
-    /// Run `transfer` until a peer announces something newer. What is copied here
-    /// meanwhile wins over what it brings, so an offer does not wait for it then.
-    /// The transfer still goes on: that is how the peer learns not to announce it
-    /// again over that copy.
-    async fn while_newest<T>(
+    /// Run `transfer` until a peer announces something newer, or something is
+    /// copied here, which wins over what it brings.
+    async fn while_wanted<T>(
         &self,
         ticket: Ticket,
         transfer: impl Future<Output = T>,
-    ) -> Option<T> {
+    ) -> Result<T, Outcome> {
         let mut transfer = pin!(transfer);
         loop {
-            let before = self.ledger().unchanged_since(ticket)?;
+            let unchanged = self.ledger().unchanged_since(ticket);
+            let before = unchanged.ok_or(Outcome::Dropped)?;
             if self.clipboard.change_count() != before {
-                let offer = self.waiting().offer.take();
-                if let Some(connection) = offer {
-                    self.offer(&connection).await;
-                }
+                return Err(Outcome::CopiedHere);
             }
             tokio::select! {
-                done = &mut transfer => return Some(done),
+                done = &mut transfer => return Ok(done),
                 () = self.added.notified() => {}
+                () = tokio::time::sleep(COPY_CHECK_PAUSE) => {}
             }
         }
     }
 
     /// Put what `peer` announced on this clipboard with `replace`, unless
-    /// something newer came in since. Returns whether it is there.
+    /// something newer came in since.
     async fn replace(
         &self,
         peer: PublicKey,
@@ -526,19 +581,19 @@ impl Shared {
         + Clone
         + Send
         + 'static,
-    ) -> bool {
+    ) -> Outcome {
         let attempt = || async {
             let Some(before) = self.ledger().unchanged_since(ticket) else {
-                return Ok(None);
+                return Ok(Err(Outcome::Dropped));
             };
             let replace = replace.clone();
             let after = self
                 .access(move |clipboard, still_wanted| replace(clipboard, before, still_wanted))
                 .await?;
-            Ok(after.map(|after| before..=after))
+            Ok(after.map(|after| before..=after).ok_or(Outcome::CopiedHere))
         };
-        // The peer counts this copy as shared once it is fetched and does not
-        // announce it again, so giving up here would lose it.
+        // The peer counts text as shared once it is fetched and does not announce
+        // it again, so giving up here would lose it.
         let replaced = attempt
             .retry(
                 ConstantBuilder::new()
@@ -549,18 +604,18 @@ impl Shared {
             .when(|error| matches!(error, ClipboardError::Busy))
             .await;
         match replaced {
-            Ok(Some(changes)) => {
+            Ok(Ok(changes)) => {
                 self.ledger().received(peer, digest, changes);
                 info!("Flow clipboard contents received");
-                true
+                Outcome::Placed
             }
-            Ok(None) => {
+            Ok(Err(outcome)) => {
                 debug!("the Flow peer's clipboard contents were superseded");
-                false
+                outcome
             }
             Err(error) => {
                 warn!(%error, "Flow could not write to the clipboard");
-                false
+                Outcome::Dropped
             }
         }
     }
@@ -603,6 +658,13 @@ impl Shared {
             Err(_) => Err(ClipboardError::Busy.into()),
         }
     }
+}
+
+async fn notify(
+    connection: &FlowConnection,
+    envelope: Result<Envelope, TransportError>,
+) -> Result<(), TransportError> {
+    crate::flow::within(NOTIFY_TIMEOUT, async { connection.notify(envelope?).await }).await
 }
 
 async fn blocking<T: Send + 'static>(

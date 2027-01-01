@@ -57,7 +57,7 @@ pub(super) async fn read_peer(
         let serve = async {
             if let Some(current) = current {
                 let peer = current.peer_key();
-                clipboard.connection_started(peer);
+                clipboard.connection_started(&current);
                 if events.send(Event::Connection { peer }).await.is_ok() {
                     serve(&current, &events, &clipboard).await;
                 }
@@ -119,6 +119,7 @@ async fn serve(
                             FrameKind::ClipboardAnnounce => {
                                 clipboard.announced(connection, &envelope);
                             }
+                            FrameKind::ClipboardSettled => clipboard.settled(peer, &envelope),
                             _ => {
                                 let _ = events.send(Event::Notification { peer, envelope }).await;
                             }

@@ -168,7 +168,9 @@ impl SendGate {
             FrameKind::ClipboardAnnounce | FrameKind::ClipboardFetch => {
                 self.may_send_capability(Capability::ClipboardText)
             }
-            FrameKind::FileFetch => self.may_send_capability(Capability::ClipboardFiles),
+            FrameKind::FileFetch | FrameKind::ClipboardSettled => {
+                self.may_send_capability(Capability::ClipboardFiles)
+            }
             FrameKind::ClipboardData | FrameKind::Chunk | FrameKind::ChunkEnd => {
                 self.may_send_capability(Capability::ClipboardText)
                     || self.may_send_capability(Capability::ClipboardFiles)
@@ -256,8 +258,17 @@ mod tests {
         assert!(gate.may_send_kind(FrameKind::PairStart));
         assert!(!gate.may_send_kind(FrameKind::ClipboardFetch));
         assert!(gate.may_send_kind(FrameKind::FileFetch));
+        assert!(gate.may_send_kind(FrameKind::ClipboardSettled));
         assert!(gate.may_send_kind(FrameKind::ClipboardData));
         assert!(gate.may_send_kind(FrameKind::Chunk));
         assert!(!gate.may_send_kind(FrameKind::Unknown(0x99)));
+
+        let text_only = SendGate::new(Negotiated {
+            version: 1,
+            capabilities: BTreeSet::from([Capability::ClipboardText]),
+        });
+        assert!(text_only.may_send_kind(FrameKind::ClipboardFetch));
+        assert!(!text_only.may_send_kind(FrameKind::FileFetch));
+        assert!(!text_only.may_send_kind(FrameKind::ClipboardSettled));
     }
 }

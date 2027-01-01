@@ -22,7 +22,7 @@ const WAIT: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_millis(200);
 
 struct Link {
-    _endpoints: [FlowEndpoint; 2],
+    endpoints: [FlowEndpoint; 2],
     ours: Arc<FlowConnection>,
     peer: FlowConnection,
 }
@@ -46,17 +46,23 @@ async fn connect(peer_capabilities: &[proto::Capability]) -> Link {
         FakeClipboard::holding_text("").sync().capabilities(),
     );
     let peer = bind(peer, our_key, peer_capabilities);
+    let endpoints = [ours, peer];
+    let (ours, peer) = dial(&endpoints).await;
+    Link {
+        endpoints,
+        ours,
+        peer,
+    }
+}
+
+async fn dial([ours, peer]: &[FlowEndpoint; 2]) -> (Arc<FlowConnection>, FlowConnection) {
     let address = peer.local_addr().unwrap();
     let (dialed, accepted) = tokio::time::timeout(WAIT, async {
         tokio::join!(ours.connect(address), peer.accept())
     })
     .await
     .expect("connect in time");
-    Link {
-        ours: Arc::new(dialed.unwrap()),
-        peer: accepted.unwrap(),
-        _endpoints: [ours, peer],
-    }
+    (Arc::new(dialed.unwrap()), accepted.unwrap())
 }
 
 async fn synced(clipboard: &Arc<FakeClipboard>) -> (ClipboardSync, Link) {
@@ -79,19 +85,33 @@ impl Link {
     }
 
     async fn next_announce_of_any(&self) -> proto::ClipboardAnnounce {
-        let event = tokio::time::timeout(WAIT, self.peer.accept_notification())
-            .await
-            .expect("an announce arrives in time")
-            .unwrap();
-        let NotificationEvent::Notification(envelope) = event else {
-            panic!("the announce was dropped: {event:?}");
-        };
+        let envelope = self.next_notification().await;
+        assert_eq!(envelope.kind, FrameKind::ClipboardAnnounce);
         envelope.decode(InboundRole::Notification).unwrap()
     }
 
-    async fn assert_no_announce(&self) {
-        let announce = tokio::time::timeout(QUIET, self.peer.accept_notification()).await;
-        assert!(announce.is_err(), "nothing is announced: {announce:?}");
+    /// The generation that `sync` reports to the peer next.
+    async fn next_settled(&self) -> u64 {
+        let envelope = self.next_notification().await;
+        assert_eq!(envelope.kind, FrameKind::ClipboardSettled);
+        let settled: proto::ClipboardSettled = envelope.decode(InboundRole::Notification).unwrap();
+        settled.sequence
+    }
+
+    async fn next_notification(&self) -> Envelope {
+        let event = tokio::time::timeout(WAIT, self.peer.accept_notification())
+            .await
+            .expect("a notification arrives in time")
+            .unwrap();
+        let NotificationEvent::Notification(envelope) = event else {
+            panic!("the notification was dropped: {event:?}");
+        };
+        envelope
+    }
+
+    async fn assert_no_notification(&self) {
+        let notification = tokio::time::timeout(QUIET, self.peer.accept_notification()).await;
+        assert!(notification.is_err(), "got {notification:?}");
     }
 
     /// What the peer's `fetch` gets from `sync`, unless it takes too long.
@@ -456,9 +476,9 @@ async fn a_newer_announce_wins_over_the_text_being_fetched() {
     assert_eq!(clipboard.writes(), 1, "the first text was not written");
 }
 
-/// The peer lost the connection after the first file, for example.
+/// What the peer fetched can still fail to reach its disk or its clipboard.
 #[tokio::test]
-async fn files_are_offered_until_the_peer_has_all_of_them() {
+async fn files_are_offered_until_the_peer_reports_them() {
     let here = tempfile::tempdir().unwrap();
     let copied = ["one", "two"].map(|name| here.path().join(name));
     for path in &copied {
@@ -467,15 +487,23 @@ async fn files_are_offered_until_the_peer_has_all_of_them() {
     let clipboard = FakeClipboard::holding(ClipboardText::Absent);
     clipboard.copy_files(&copied);
     let (sync, link) = synced(&clipboard).await;
+    let report = |sequence| {
+        let settled = proto::ClipboardSettled {
+            sequence,
+            ..Default::default()
+        };
+        let envelope = message_envelope(FrameKind::ClipboardSettled, &settled).unwrap();
+        sync.settled(link.ours.peer_key(), &envelope);
+    };
 
-    for fetched in [0..1, 0..2] {
+    for _ in 0..2 {
         sync.offer(&link.ours);
         let announced = link.next_files().await;
         let fetch = fetch_list(&link.peer, &announced);
         let list = link.answered(&sync, fetch).await;
         let (list, _) = list.expect("the list arrives in time").unwrap();
         assert_eq!(list.size_bytes(), 6);
-        for index in fetched {
+        for index in 0..2 {
             let mut contents = Vec::new();
             let fetch = fetch_file(&link.peer, &announced, index, 3, &mut contents);
             let fetched = link.answered(&sync, fetch).await;
@@ -483,8 +511,56 @@ async fn files_are_offered_until_the_peer_has_all_of_them() {
             assert_eq!(contents, b"123");
         }
     }
+    // Late: the files were offered again since.
+    report(1);
     sync.offer(&link.ours);
-    link.assert_no_announce().await;
+    assert_eq!(link.next_files().await.sequence(), 3);
+    report(3);
+    sync.offer(&link.ours);
+    link.assert_no_notification().await;
+}
+
+#[tokio::test]
+async fn files_are_reported_once_they_are_on_the_clipboard() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+
+    clipboard.set_busy(true);
+    link.send_files(&sync, &files(1, &["a"]), 0).await;
+    clipboard.wait_for_refusal().await;
+    link.assert_no_notification().await;
+    clipboard.set_busy(false);
+    assert_eq!(link.next_settled().await, 1);
+    assert_eq!(clipboard.writes(), 1);
+}
+
+/// The peer offers them again then.
+#[tokio::test]
+async fn files_that_the_clipboard_does_not_take_are_not_reported() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, link) = synced(&clipboard).await;
+
+    clipboard.break_writes();
+    link.send_files(&sync, &files(1, &["a"]), 0).await;
+    clipboard.wait_for_refusal().await;
+    assert_kept(&clipboard, &sync, &link, "older").await;
+    wait_for_transfers(&clipboard, 0).await;
+}
+
+/// The connection is lost and replaced while the files wait for the clipboard.
+#[tokio::test]
+async fn a_report_that_its_connection_lost_goes_out_on_the_next_one() {
+    let clipboard = FakeClipboard::holding_text("older");
+    let (sync, mut link) = synced(&clipboard).await;
+
+    clipboard.set_busy(true);
+    link.send_files(&sync, &files(1, &["a"]), 0).await;
+    clipboard.wait_for_refusal().await;
+    link.peer.close();
+    (link.ours, link.peer) = dial(&link.endpoints).await;
+    sync.connection_started(&link.ours);
+    clipboard.set_busy(false);
+    assert_eq!(link.next_settled().await, 1);
 }
 
 #[tokio::test]
@@ -575,7 +651,7 @@ async fn a_peer_that_syncs_only_text_is_offered_no_files() {
     sync.spawn_worker();
 
     sync.offer(&link.ours);
-    link.assert_no_announce().await;
+    link.assert_no_notification().await;
     clipboard.copy(text("copied"));
     sync.offer(&link.ours);
     assert_eq!(link.next_announce().await.sequence(), 1);
@@ -599,26 +675,20 @@ async fn a_newer_announce_ends_the_fetch_of_files() {
     wait_for_transfers(&clipboard, 0).await;
 }
 
-/// The user copies something here while files arrive, and crosses back with it.
-/// The peer still gets to send all files, so that it does not announce them again.
+/// The user copies something here while files arrive. It stays, so the peer need
+/// not send the rest, nor offer the files again over it.
 #[tokio::test]
-async fn a_copy_made_here_while_files_arrive_goes_out_and_stays() {
+async fn a_copy_made_here_ends_the_fetch_of_files() {
     let clipboard = FakeClipboard::holding_text("older");
     let (sync, link) = synced(&clipboard).await;
     let offered = files(1, &["a"]);
 
     link.announce_any(&sync, &offered.announce());
-    let list = link.next_fetch().await;
+    let _unanswered = link.next_fetch().await;
     clipboard.copy(text("copied here"));
-    sync.offer(&link.ours);
-    assert_eq!(
-        link.next_announce().await.digest(),
-        Some(ContentDigest::of("copied here"))
-    );
-    answer_list(list, &offered).await;
-    answer_file(link.next_fetch().await, &offered, 0).await;
+    assert_eq!(link.next_settled().await, 1);
     wait_for_transfers(&clipboard, 0).await;
-    assert_eq!(clipboard.writes(), 0);
+    assert_kept(&clipboard, &sync, &link, "copied here").await;
 }
 
 /// Without a copy made here since, this clipboard is older than what arrives.
@@ -631,11 +701,12 @@ async fn an_offer_waits_for_files_that_are_newer() {
     link.announce_any(&sync, &offered.announce());
     let list = link.next_fetch().await;
     sync.offer(&link.ours);
-    link.assert_no_announce().await;
+    link.assert_no_notification().await;
     answer_list(list, &offered).await;
     answer_file(link.next_fetch().await, &offered, 0).await;
     clipboard.wait_for_files(0).await;
-    link.assert_no_announce().await;
+    assert_eq!(link.next_settled().await, 1);
+    link.assert_no_notification().await;
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 //! A clipboard for tests.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
@@ -42,6 +43,7 @@ struct State {
     changes: u32,
     writes: usize,
     busy: bool,
+    broken: bool,
     refusals: usize,
 }
 
@@ -63,6 +65,7 @@ impl FakeClipboard {
                 changes: 1,
                 writes: 0,
                 busy: false,
+                broken: false,
                 refusals: 0,
             }),
             pause: Mutex::default(),
@@ -139,6 +142,11 @@ impl FakeClipboard {
         self.state().busy = busy;
     }
 
+    /// Replacements fail for good.
+    pub(super) fn break_writes(&self) {
+        self.state().broken = true;
+    }
+
     pub(super) async fn wait_for_refusal(&self) {
         self.wait_until(|state| state.refusals > 0).await;
     }
@@ -190,6 +198,13 @@ impl FakeClipboard {
         if state.busy {
             state.refusals += 1;
             return Err(ClipboardError::Busy);
+        }
+        if state.broken {
+            state.refusals += 1;
+            return Err(ClipboardError::Os {
+                operation: "write",
+                source: io::Error::other("broken"),
+            });
         }
         if state.changes != unchanged_since {
             return Ok(None);

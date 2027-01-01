@@ -10,7 +10,7 @@ use openlogi_flow::clipboard::files::{
     AnnouncedFiles, Entry, FileList, FileRequest, FilesOffer, InvalidFileList, MAX_ENTRIES,
     RelativePath, fetch_file, fetch_list, refuse, serve_file,
 };
-use openlogi_flow::clipboard::{ContentDigest, FetchError};
+use openlogi_flow::clipboard::{ContentDigest, FetchError, Served};
 use openlogi_flow::sas::PublicKey;
 use openlogi_flow::transport::{FlowConnection, IncomingRpc, TransportError};
 use tempfile::TempDir;
@@ -101,20 +101,18 @@ fn relative(path: &Path, folder: &Path) -> Result<RelativePath, InvalidFileList>
     names.join("/").try_into()
 }
 
-/// Answers a `FileFetch` from `offered`. Returns the generation and the index of
-/// the file that was sent, or `None` when it was refused.
+/// Answers a `FileFetch` from `offered`.
 pub(super) async fn serve(
     rpc: IncomingRpc,
     offered: Option<(&FilesOffer, &FoundFiles)>,
-) -> Result<Option<(u64, usize)>, TransportError> {
+) -> Result<Served, TransportError> {
     let request = FileRequest::read(&rpc, offered.map(|(offer, _)| offer))?;
     let path = request.zip(offered).and_then(|(request, (_, files))| {
         let path = files.paths.get(request.index)?;
         Some((request, path))
     });
     let Some((request, path)) = path else {
-        refuse(rpc).await?;
-        return Ok(None);
+        return refuse(rpc).await;
     };
     let opened = on_disk(async {
         let mut file = File::open(path).await?;
@@ -125,20 +123,20 @@ pub(super) async fn serve(
         Ok(file) => file,
         Err(error) => {
             debug!(%error, "a file offered to the Flow peer cannot be read anymore");
-            refuse(rpc).await?;
-            return Ok(None);
+            return refuse(rpc).await;
         }
     };
     serve_file(rpc, request, &mut file).await?;
-    Ok(Some((request.sequence, request.index)))
+    Ok(Served::Sent {
+        sequence: request.sequence,
+    })
 }
 
 /// Fetches all files of `announced` into `folder`. Returns where the files and
 /// folders are that were copied themselves, not those in a copied folder.
 ///
-/// The peer does not offer its copy again once it has sent every file. So each
-/// file gets its place here, at its full size, before the first one is fetched: a
-/// full disk then fails a transfer that the peer repeats.
+/// Each file gets its place here, at its full size, before the first one is
+/// fetched. A full disk then fails the transfer at once, not after minutes.
 pub(super) async fn fetch(
     connection: &FlowConnection,
     announced: &AnnouncedFiles,

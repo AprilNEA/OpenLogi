@@ -76,6 +76,8 @@ pub enum FrameKind {
     ChunkEnd = 0x44,
     /// Clipboard file request.
     FileFetch = 0x45,
+    /// Notification that the peer is done with a generation of copied files.
+    ClipboardSettled = 0x46,
     /// A discriminator unknown to this implementation.
     #[num_enum(catch_all)]
     Unknown(u16),

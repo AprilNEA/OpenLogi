@@ -1,11 +1,10 @@
 //! What clipboard sync knows, and what it decides from it. No I/O.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use openlogi_flow::clipboard::ContentDigest;
-use openlogi_flow::clipboard::files::Entry;
 use openlogi_flow::sas::PublicKey;
 
 use super::offer::{Contents, Offer};
@@ -25,22 +24,11 @@ struct Copied {
     change: u32,
 }
 
-/// What a peer fetches at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Part {
-    /// The text, or the list of files.
-    Head,
-    /// The file with this index in the list.
-    File(usize),
-}
-
 struct Offered {
     /// No other peer may fetch it.
     to: PublicKey,
     offer: Arc<Offer>,
     copied: Copied,
-    /// The peer has the copy once this is empty.
-    unsent: HashSet<Part>,
 }
 
 #[derive(Default)]
@@ -48,8 +36,11 @@ pub(super) struct Ledger {
     /// The last generation this machine announced; the first is 1.
     sequence: u64,
     offered: Option<Offered>,
-    /// What this clipboard held when it last had the same contents as each peer's.
+    /// What this clipboard held when each peer was last done with it. Most often
+    /// both had the same contents then.
     shared: HashMap<PublicKey, Copied>,
+    /// The generation of each peer's files that this machine is done with.
+    settled: HashMap<PublicKey, u64>,
     /// The newest generation each peer announced on its current connection.
     announced: HashMap<PublicKey, u64>,
     /// The order of the newest announce of any peer.
@@ -79,20 +70,10 @@ impl Ledger {
             return None;
         }
         self.sequence = offer.sequence();
-        let mut unsent = HashSet::from([Part::Head]);
-        if let Offer::Files(_, files) = &*offer {
-            let entries = files.list().entries().iter().enumerate();
-            unsent.extend(
-                entries
-                    .filter(|(_, entry)| matches!(entry, Entry::File { .. }))
-                    .map(|(index, _)| Part::File(index)),
-            );
-        }
         self.offered = Some(Offered {
             to,
             offer: Arc::clone(&offer),
             copied,
-            unsent,
         });
         Some(offer)
     }
@@ -104,17 +85,26 @@ impl Ledger {
             .map(|offered| Arc::clone(&offered.offer))
     }
 
-    /// `peer` received `part` of generation `sequence`.
-    pub(super) fn sent(&mut self, peer: PublicKey, sequence: u64, part: Part) {
-        if let Some(offered) = &mut self.offered
+    /// `peer` is done with generation `sequence`: it received the text, or it
+    /// reported the files as settled.
+    pub(super) fn settled_by(&mut self, peer: PublicKey, sequence: u64) {
+        if let Some(offered) = &self.offered
             && offered.to == peer
             && offered.offer.sequence() == sequence
         {
-            offered.unsent.remove(&part);
-            if offered.unsent.is_empty() {
-                self.shared.insert(peer, offered.copied);
-            }
+            self.shared.insert(peer, offered.copied);
         }
+    }
+
+    /// This machine is done with the files of `peer`'s generation `sequence`.
+    pub(super) fn settle(&mut self, peer: PublicKey, sequence: u64) {
+        self.settled.insert(peer, sequence);
+    }
+
+    /// The generation to report to `peer` as settled. It ends with the next
+    /// announce: the peer no longer asks about the one before.
+    pub(super) fn to_report(&self, peer: PublicKey) -> Option<u64> {
+        self.settled.get(&peer).copied()
     }
 
     /// What `peer` announced is on this clipboard. Its change count went from the
@@ -151,6 +141,7 @@ impl Ledger {
         }
         *newest = sequence;
         self.newest += 1;
+        self.settled.remove(&peer);
         Some(Ticket {
             order: self.newest,
             change,
@@ -195,7 +186,7 @@ mod tests {
         assert_eq!(ledger.offered_to(ONE).unwrap().sequence(), 2);
         assert!(ledger.offered_to(TWO).is_none());
         // Nor does a fetch by another peer count as sharing it.
-        ledger.sent(TWO, 2, Part::Head);
+        ledger.settled_by(TWO, 2);
         assert_eq!(offer(&mut ledger, TWO, "newer", 2), Some(3));
     }
 
@@ -203,7 +194,7 @@ mod tests {
     fn text_a_peer_had_is_offered_again_only_after_another_copy_here() {
         let mut ledger = Ledger::default();
         offer(&mut ledger, ONE, "copied", 4);
-        ledger.sent(ONE, 1, Part::Head);
+        ledger.settled_by(ONE, 1);
 
         assert_eq!(offer(&mut ledger, ONE, "copied", 4), None);
         // The user copied the same text again because they want it over there.
@@ -214,11 +205,11 @@ mod tests {
     fn what_one_peer_got_says_nothing_about_another() {
         let mut ledger = Ledger::default();
         offer(&mut ledger, ONE, "copied", 4);
-        ledger.sent(ONE, 1, Part::Head);
+        ledger.settled_by(ONE, 1);
 
         // Copied again, and taken to the second peer first.
         assert_eq!(offer(&mut ledger, TWO, "copied", 5), Some(2));
-        ledger.sent(TWO, 2, Part::Head);
+        ledger.settled_by(TWO, 2);
         assert_eq!(offer(&mut ledger, ONE, "copied", 5), Some(3));
         assert_eq!(offer(&mut ledger, TWO, "copied", 5), None);
     }
@@ -237,7 +228,7 @@ mod tests {
         let mut ledger = Ledger::default();
         offer(&mut ledger, ONE, "older", 1);
         offer(&mut ledger, ONE, "newer", 2);
-        ledger.sent(ONE, 1, Part::Head);
+        ledger.settled_by(ONE, 1);
 
         assert_eq!(offer(&mut ledger, ONE, "older", 1), Some(3));
     }
@@ -263,6 +254,23 @@ mod tests {
         // The peer restarted and counts from the start.
         ledger.connection_started(ONE);
         assert!(ledger.announced(ONE, 1, 3).is_some());
+    }
+
+    /// The peer can start again and count from 1, so a report about the files
+    /// before could name the new ones.
+    #[test]
+    fn files_are_reported_until_the_peer_announces_something_newer() {
+        let mut ledger = Ledger::default();
+        ledger.announced(ONE, 1, 3).unwrap();
+        ledger.settle(ONE, 1);
+        assert_eq!(ledger.to_report(ONE), Some(1));
+        assert_eq!(ledger.to_report(TWO), None);
+
+        ledger.connection_started(ONE);
+        ledger.announced(TWO, 1, 3).unwrap();
+        assert_eq!(ledger.to_report(ONE), Some(1));
+        ledger.announced(ONE, 1, 3).unwrap();
+        assert_eq!(ledger.to_report(ONE), None);
     }
 
     /// An announce can arrive before, while, or after the text of the one before

@@ -3,7 +3,8 @@
 //! The holder announces a [`FileList`] under [`FILES_MIME`]
 //! ([`FilesOffer::announce`]). A peer fetches the list ([`fetch_list`]) and then
 //! every file by its index ([`fetch_file`]), which the holder streams from disk
-//! ([`serve_file`]). This module reads and writes no file itself.
+//! ([`serve_file`]). The peer sends `ClipboardSettled` once it is done with them.
+//! This module reads and writes no file itself.
 //!
 //! Names come from another computer, so a [`RelativePath`] exists only for one
 //! that stays inside the receiver's folder and that every OS can create. File
@@ -314,6 +315,12 @@ pub struct AnnouncedFiles {
 }
 
 impl AnnouncedFiles {
+    /// The announced clipboard generation.
+    #[must_use]
+    pub const fn sequence(&self) -> u64 {
+        self.sequence
+    }
+
     /// Reads the list of files out of `announce`. `None` when it offers none, or
     /// one that is too long.
     #[must_use]
