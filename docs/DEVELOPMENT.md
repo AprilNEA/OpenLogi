@@ -132,6 +132,10 @@ To install the CLI binary on `PATH`:
 cargo install --path crates/openlogi
 ```
 
+### Input-hook recovery
+
+While mouse capture is enabled and the Accessibility watcher reports a grant, the agent retries failed hook installations, including the first attempt. Retries use the same backoff as a hook that stopped after installation. The retry timer runs without watcher events. The watcher's latest report remains the permission authority: a native installation failure schedules another attempt without changing that report. A reported revocation or disabled mouse capture cancels retries; changing the capture setting requires an agent restart.
+
 ### macOS input-hook safety
 
 The agent's input-hook watchdog gives CoreGraphics permission probes a 10-second budget. After a probe returns, tap servicing and teardown use a fresh 1.5-second budget. Teardown keeps that short budget when Accessibility is revoked or the re-arm limit is reached. The watchdog exits the agent if cleanup stalls, so macOS releases the process-owned tap.
