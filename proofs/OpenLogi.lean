@@ -13,6 +13,7 @@ public import OpenLogi.Leaders.Model
 public import OpenLogi.Leaders.Mouse
 public import OpenLogi.Leaders.Spread
 public import OpenLogi.Leaders.Uncross
+public import OpenLogi.LightWrite
 public import OpenLogi.PairingCode
 public import OpenLogi.ReplyMatching
 public import OpenLogi.WriteOrder
