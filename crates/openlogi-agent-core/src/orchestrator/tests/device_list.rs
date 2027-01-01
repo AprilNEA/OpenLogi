@@ -66,7 +66,7 @@ fn direct_inventory_state(
     }
 }
 
-fn bolt_inventory(unit_id: UnitId) -> DeviceInventory {
+pub(super) fn bolt_inventory(unit_id: UnitId) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "Bolt Receiver".to_string(),

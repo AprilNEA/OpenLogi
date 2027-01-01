@@ -157,15 +157,19 @@ pub async fn set_keyboard_color_with(
     let target = route.clone();
     let gate = device_io_gate();
     crate::lighting::LightingJob::spawn(route, move |cancel| async move {
-        device::LightingWrite { method, color }
-            .apply(
-                &*native_backend(),
-                &target,
-                || cancel.is_cancelled(),
-                || gate.allows_io(),
-            )
-            .await
-            .map(drop)
+        device::LightingWrite {
+            method,
+            color,
+            claim: device::LightingClaim::Standalone,
+        }
+        .apply(
+            &*native_backend(),
+            &target,
+            || cancel.is_cancelled(),
+            || gate.allows_io(),
+        )
+        .await
+        .map(drop)
     })?
     .finish()
     .await

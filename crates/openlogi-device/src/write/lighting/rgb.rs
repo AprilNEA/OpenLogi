@@ -14,8 +14,8 @@ use openlogi_core::device::UnitId;
 use tracing::{debug, warn};
 
 use super::{
-    EffectTarget, FRAME_GAP, HidppOperation, WriteError, WriteScope, classify_hidpp_error,
-    open_feature,
+    EffectTarget, FRAME_GAP, HidppOperation, LightingClaim, WriteError, WriteScope,
+    classify_hidpp_error, open_feature,
 };
 use crate::SharedChannel;
 use crate::write::unit_id::unit_id;
@@ -28,7 +28,8 @@ const STATIC_RGB: u16 = 1;
 mod tests;
 
 /// A volatile effect shows only while software control is held, so a
-/// successful write keeps it. A long-lived host that leaves owes it back
+/// successful write keeps cluster and power-mode control. A long-lived host
+/// that leaves owes both back
 /// through [`release_rgb_control`](super::release_rgb_control): G HUB and
 /// Solaar both return LED control to the firmware on exit. Disconnects and
 /// crashes cannot send it; the firmware drops volatile state on power loss.
@@ -52,6 +53,13 @@ impl RgbControlLease {
     #[must_use]
     pub fn continues(&self, earlier: &Self) -> bool {
         self.device == earlier.device
+    }
+
+    /// The unit ID the claimed device reported (`0x0003`), or `None` when it
+    /// has no `DeviceInformation` feature.
+    #[must_use]
+    pub fn unit(&self) -> Option<UnitId> {
+        self.device
     }
 }
 
@@ -94,6 +102,10 @@ pub(super) async fn probe(
 }
 
 impl RgbEngine {
+    pub(super) fn unit(&self) -> Option<UnitId> {
+        self.unit
+    }
+
     /// When every cluster offers a Static effect, one claim colours the whole
     /// device without a per-key frame.
     pub(super) fn is_complete(&self) -> bool {
@@ -106,10 +118,11 @@ impl RgbEngine {
         &self,
         index: DeviceIndex,
         color: Rgb,
+        claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<RgbControlLease, WriteError> {
         debug_assert!(self.complete, "a partial engine must not claim alone");
-        self.under_control(index, scope, async |_| {
+        self.under_control(index, claim, scope, async |_| {
             self.paint_statics(color, scope).await
         })
         .await
@@ -124,10 +137,11 @@ impl RgbEngine {
         &self,
         index: DeviceIndex,
         color: Rgb,
+        claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         paint: impl AsyncFn() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |fresh| {
+        self.under_control(index, claim, scope, async |fresh| {
             self.paint_statics(color, scope).await?;
             paint().await?;
             if fresh {
@@ -145,10 +159,11 @@ impl RgbEngine {
         &self,
         index: DeviceIndex,
         base: Rgb,
+        claim: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce() -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
-        self.under_control(index, scope, async |_| {
+        self.under_control(index, claim, scope, async |_| {
             self.paint_statics(base, scope).await?;
             body().await
         })
@@ -185,6 +200,7 @@ impl RgbEngine {
     async fn under_control(
         &self,
         index: DeviceIndex,
+        mode: LightingClaim,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         body: impl AsyncFnOnce(bool) -> Result<(), WriteError>,
     ) -> Result<RgbControlLease, WriteError> {
@@ -194,16 +210,27 @@ impl RgbEngine {
             .await?;
         scope.check()?;
         let fresh = !previous.control.contains(SwControlFlags::ALL_CLUSTERS);
+        // why: only the agent runs a wake listener, so only its claim takes power control and the activity events.
+        let (claim, events) = if mode.is_agent() {
+            (
+                previous.control | SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES,
+                previous.events
+                    | EventsNotificationFlags::USER_ACTIVITY
+                    | EventsNotificationFlags::NO_USER_ACTIVITY_TIMEOUT,
+            )
+        } else {
+            (
+                previous.control | SwControlFlags::ALL_CLUSTERS,
+                previous.events,
+            )
+        };
 
         // Recovery is owed from BEFORE sending the claim: losing its reply does
         // not mean firmware ignored it. The owner retains this future until all
         // submitted native writes and any compensation finish; no async Drop task.
         let result = async {
             feature
-                .set_sw_control(
-                    previous.control | SwControlFlags::ALL_CLUSTERS,
-                    previous.events,
-                )
+                .set_sw_control(claim, events)
                 .await
                 .map_err(classify)?;
             body(fresh).await?;
@@ -242,10 +269,11 @@ impl RgbEngine {
     }
 }
 
-/// Clears only [`SwControlFlags::ALL_CLUSTERS`] and keeps the other flags the
-/// device had before the claim. A lease taken while an earlier process still held
-/// control, such as an agent that never handed it back, therefore still releases
-/// it.
+/// Clears only [`SwControlFlags::ALL_CLUSTERS`] and
+/// [`SwControlFlags::POWER_MODES`], and keeps the other flags the device had
+/// before the claim. A lease taken while an earlier process still held control,
+/// such as an agent that never handed it back, therefore still releases it. With
+/// power modes back, the firmware dims and wakes the lighting by itself again.
 ///
 /// The lease is released only to the device that still reports the unit ID
 /// it recorded. Another device on the route, such as one paired to the same
@@ -255,6 +283,35 @@ impl RgbEngine {
 pub(super) async fn release(
     shared: &SharedChannel,
     lease: RgbControlLease,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<(), WriteError> {
+    give_back(shared, lease, Handback::Everything, scope).await
+}
+
+/// Return only power-mode control and the activity events to the firmware,
+/// and keep cluster control and the painted lighting. The control flags are
+/// those of the device before the claim, plus [`SwControlFlags::ALL_CLUSTERS`]
+/// and always without [`SwControlFlags::POWER_MODES`]. The firmware then dims
+/// and wakes the lights by itself. The unit-ID check of [`release`] applies.
+pub(super) async fn release_power_control(
+    shared: &SharedChannel,
+    lease: RgbControlLease,
+    scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+) -> Result<(), WriteError> {
+    give_back(shared, lease, Handback::PowerOnly, scope).await
+}
+
+/// What a hand-back returns to the firmware.
+#[derive(Clone, Copy)]
+enum Handback {
+    Everything,
+    PowerOnly,
+}
+
+async fn give_back(
+    shared: &SharedChannel,
+    lease: RgbControlLease,
+    handback: Handback,
     scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
 ) -> Result<(), WriteError> {
     let index = shared.device_index();
@@ -275,16 +332,22 @@ pub(super) async fn release(
         .read(open_feature::<RgbEffectsFeature>(&mut device))
         .await?;
     scope.check()?;
+    let control = match handback {
+        Handback::Everything => lease
+            .control
+            .difference(SwControlFlags::ALL_CLUSTERS | SwControlFlags::POWER_MODES),
+        // A stale claim of a killed agent holds the power modes in the lease too.
+        Handback::PowerOnly => {
+            lease.control.difference(SwControlFlags::POWER_MODES) | SwControlFlags::ALL_CLUSTERS
+        }
+    };
     feature
-        .set_sw_control(
-            lease.control.difference(SwControlFlags::ALL_CLUSTERS),
-            lease.events,
-        )
+        .set_sw_control(control, lease.events)
         .await
         .map_err(classify)?;
     debug!(
         index = index.get(),
-        "returned 0x8071 cluster control to the firmware"
+        "returned 0x8071 lighting control to the firmware"
     );
     Ok(())
 }
@@ -330,6 +393,6 @@ async fn discover(
     Ok((statics, complete))
 }
 
-fn classify(error: Hidpp20Error) -> WriteError {
+pub(super) fn classify(error: Hidpp20Error) -> WriteError {
     classify_hidpp_error(error, HidppOperation::Lighting, FEATURE)
 }

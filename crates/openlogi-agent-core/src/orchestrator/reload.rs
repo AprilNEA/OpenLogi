@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use openlogi_core::config::{AppSettings, Config, ConfigKey, ConfigRevision};
+use openlogi_core::config::{AppSettings, Config, ConfigKey, ConfigRevision, Lighting};
+use openlogi_core::device_order::PhysicalDeviceKey;
+use openlogi_hid::DeviceRoute;
 #[cfg(test)]
 use openlogi_ipc::ChosenLight;
 use openlogi_ipc::SavedConfig;
@@ -12,7 +14,7 @@ use crate::pointer_speed::ReloadChange;
 use super::Orchestrator;
 use super::devices::{
     assignments_changed, changed_follower_cookies, changed_force_sensing, config_keeps_os_layout,
-    configured_dpi, configured_fn_lock, newly_kept_os_layouts, pick_current,
+    configured_dpi, configured_fn_lock, newly_kept_os_layouts, pick_current, stable_id,
 };
 use super::lights::{ConfigSource, LightWrite};
 
@@ -68,6 +70,9 @@ impl Orchestrator {
         self.forget_unlinked_manual_power();
         self.current = pick_current(&self.devices, self.config.selected_device());
         self.rebuild();
+        for (route, lighting, enabled) in self.configured_rgb_paints() {
+            crate::hardware::set_rgb_repaint(&route, lighting, enabled);
+        }
         self.apply_native_wheel_modes();
         self.apply_changed_fn_locks(&previous);
         self.apply_changed_force_sensing(&previous);
@@ -105,6 +110,30 @@ impl Orchestrator {
         // switch back to pointer mode resumes it with an immediate query.
         crate::watchers::pointer::set_profile_target(self.config.app_settings.mouse_profile_target);
         self.changed_lights(&previous_lights)
+    }
+
+    /// The configured lighting of each device with a route, as a reconnect
+    /// writes it: what a wake of its lighting paints again. A reload writes
+    /// no keyboard lighting, so a changed or removed entry reaches the wake
+    /// only through this. The key is the one the current config resolves for
+    /// the device, not the key that inventory stored: a reload can move the
+    /// settings of a device from a legacy key to its identity key. The last
+    /// value tells whether the config enables the device.
+    fn configured_rgb_paints(&self) -> Vec<(DeviceRoute, Option<Lighting>, bool)> {
+        self.devices
+            .iter()
+            .filter_map(|dev| {
+                let route = dev.route.clone()?;
+                let key = dev
+                    .resolve_config_key(&self.config)
+                    .or_else(|| PhysicalDeviceKey::parse(&dev.config_key))?;
+                let device = self.config.device(key.as_ref());
+                let lighting = device
+                    .effective_lighting(&stable_id(dev).route_key())
+                    .cloned();
+                Some((route, lighting, device.enabled))
+            })
+            .collect()
     }
 
     /// Turning the setting off leaves the keyboard's layout where it is, as in Logi

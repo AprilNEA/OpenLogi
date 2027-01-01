@@ -789,12 +789,67 @@ able to take it until a power cycle.
   releasing would only flash the onboard effect, and the successor's own
   final exit still hands control back. A disconnect or crash cannot send
   anything; the firmware drops volatile state on power loss.
-- **Clear only the bit that was set.** The release clears `ALL_CLUSTERS` and
-  keeps the other control and event flags from before the session's first
-  claim. Restoring that snapshot verbatim would leave control held forever
-  after an agent that never released it, which every earlier build was.
-- **The standalone CLI keeps the colour.** Leaving a colour set is the point
-  of `openlogi diag lighting`, so only the agent's exit consumes the leases.
+- **Clear the two claimed bits, keep the rest.** The release clears
+  `ALL_CLUSTERS` and `POWER_MODES`, also when it found them set, and keeps the
+  other control and event flags from before the session's first claim.
+  Restoring that snapshot verbatim would leave control held forever after an
+  agent that never released it, which every earlier build was.
+- **The agent also claims power modes, and wakes the lights.** Its claim
+  writes the found control flags plus `ALL_CLUSTERS | POWER_MODES`, and the
+  found event flags plus `USER_ACTIVITY | NO_USER_ACTIVITY_TIMEOUT` (`0x03`
+  and `0x06` on a keyboard nothing else holds). The firmware still dims and
+  turns off the lights after its idle timeouts, but with power modes held a
+  G915 TKL stays dark until the host wakes it. So each lease runs a listener:
+  on the first user-activity event after the idle event, it sends full power
+  and writes the configured lighting again. Solaar differs in three ways: it
+  switches the event byte by state (`01 03 04` active, `01 03 02` idle), runs
+  its own sleep timer and dim ramp, and releases with `01 00 00`. Here the
+  firmware does the sleep part, and the release keeps the event flags.
+- **A new listener assumes the keyboard is idle.** The first user activity it
+  sees is a wake. The idle event can come between the claim and the
+  subscription. The keyboard can also be idle before the claim, and nothing
+  says that it repeats the event for a new claim. Subscribing before the
+  claim would cover only the first case. The cost is one extra wake when the
+  keyboard was not idle.
+- **A failed wake leaves the keyboard idle.** When full power does not go out,
+  for example because another lighting write holds the route past the budget of
+  the wake, the listener goes back to idle. The next user-activity event tries
+  again, with no idle event in between.
+- **Full power set elsewhere after a wake repeats the paint.** On Windows,
+  Logitech's LampArray service (`logi_lamparray_service`) writes the power
+  mode when the keyboard wakes, and again about 4 s later. The agent sees each
+  write as a `setRgbPowerMode` response it did not ask for (software id
+  `0xf`). A PRO X TKL LIGHTSPEED on its cable then shows its onboard effect.
+  With the service stopped, neither that keyboard nor a G915 TKL sent such a
+  response on a wake, and the colour stayed. The service starts with Windows,
+  so the agent has to work beside it. The listener treats that response as a
+  request to write the lighting again, without another full-power write. It
+  does so at most four times per wake and not after the next idle event, so a
+  client that answers each paint with full power cannot keep the agent
+  painting. A timer would have to guess the 4 s.
+  The response does not say which mode was set: its payload is `01 00`, and a
+  G915 TKL answers the agent's own full-power write the same way. So an
+  unknown mode repeats the paint too.
+- **A repaint reads its colour under the route lock.** A colour change or a
+  disable sets the desired lighting before its own write queues. A wake or a
+  repaint that waited for the lock therefore acts on the newest choice, and
+  writes nothing to a device that was disabled in the meantime.
+- **The standalone CLI keeps the colour, not power control.** Leaving a
+  colour set is the point of `openlogi diag lighting`, so only the agent's
+  exit consumes the leases. Its claim takes `ALL_CLUSTERS` and keeps the found
+  flags otherwise: with no listener after the command exits, nothing could
+  wake the lights.
+- **An agent that stops without a release leaves both bits set.** A kill
+  leaves `0x8071` function 5 reading `03 06`. A later agent from this build
+  clears both control bits on its own exit, and the events stay at `06`. When
+  its listener cannot open, it clears only the power-mode bit.
+  0.9.0 keeps the flags it finds, holds `POWER_MODES` with no listener, and
+  can leave a G915 TKL dark after idle.
+- **A disabled keyboard gets no wake.** Disabled devices get no hardware
+  writes, so the listener parks and sends nothing. A keyboard disabled while
+  the agent holds its lighting can stay dark after idle. A key press ignored
+  while it was disabled ends the idle state, so after it is enabled again the
+  lights can stay dark until the next idle timeout and key press.
 - **Lighting off is not a release.** It writes black under the same control;
   releasing there would light the onboard effect instead.
 - **The exit waits for writes already running.** It refuses new lighting

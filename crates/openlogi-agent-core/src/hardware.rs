@@ -47,6 +47,7 @@ mod context;
 mod disable_keys;
 mod light;
 mod rgb_control;
+mod rgb_wake;
 mod write_order;
 
 pub use context::HardwareContext;
@@ -208,6 +209,25 @@ fn authoritative_channel(
         || registry.lookup(route),
     )
     .ok_or(WriteError::DeviceNotFound)
+}
+
+/// Paint `lighting`, the configured lighting of the device on `route`, after
+/// each wake of the lighting this session claimed there; `None` paints
+/// nothing. With `enabled` false, the config disables the device, and the wake
+/// listener of the route parks: it sends nothing. A config reload that writes
+/// no lighting calls this. The paint is newer than each lighting write that
+/// started before the call.
+pub(crate) fn set_rgb_repaint(route: &DeviceRoute, lighting: Option<Lighting>, enabled: bool) {
+    rgb_control::SESSION.desire(route, |paint| {
+        paint.lighting = lighting;
+        paint.enabled = enabled;
+    });
+}
+
+/// The paint that a wake of the device on `route` writes now.
+#[cfg(test)]
+pub(crate) fn desired_rgb_paint(route: &DeviceRoute) -> Option<rgb_control::WakePaint> {
+    rgb_control::SESSION.desired(route)
 }
 
 /// G HUB and Solaar also hand `0x8071` control back on exit, so the device
@@ -455,14 +475,54 @@ impl DeviceOp {
     /// worker leases and resolves AFTER obtaining its lighting route lock and
     /// retains that lease through any RGB rollback after requester cancellation.
     /// Once [`crate::orchestrator::SharedHandles::release_rgb_control`] has
-    /// started, a new write is refused as [`WriteError::DeviceNotFound`].
+    /// started, a new write is refused as [`WriteError::DeviceNotFound`]. The
+    /// wake listener of the claim writes `lighting`, or a later write's, again
+    /// after each wake.
     pub fn lighting(
         self,
         lighting: &Lighting,
     ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        // The write asks for this paint from now on: an older write that records later does not replace it.
+        // A write is a device the agent manages: a stale "disabled" of an earlier device in the slot ends here.
+        rgb_control::SESSION.desire(&self.route, |paint| {
+            paint.lighting = Some(lighting.clone());
+            paint.enabled = true;
+        });
+        let lighting = lighting.clone();
+        self.lighting_as(
+            move || Some(lighting),
+            openlogi_hid::write::LightingClaim::Agent,
+        )
+    }
+
+    /// [`Self::lighting`] for the repaint after a wake: the write refuses with
+    /// [`WriteError::DeviceNotFound`] when the device on the route does not
+    /// report `unit`, the unit ID of the claim, and with
+    /// [`WriteError::WriteSuperseded`] when `painted` has nothing to paint by
+    /// the time the write runs.
+    fn repaint_lighting(
+        self,
+        painted: tokio::sync::watch::Receiver<rgb_control::WakePaint>,
+        unit: Option<UnitId>,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
+        self.lighting_as(
+            move || rgb_control::current_paint(&painted),
+            openlogi_hid::write::LightingClaim::AgentRepaint { unit },
+        )
+    }
+
+    /// `paint` runs under the route's lighting lock. A newer write changes the
+    /// desired paint before it queues for that lock, so a repaint that waited
+    /// there either paints the newer colour or runs before the newer write.
+    fn lighting_as(
+        self,
+        paint: impl FnOnce() -> Option<Lighting> + Send + 'static,
+        claim: openlogi_hid::write::LightingClaim,
+    ) -> Result<openlogi_hid::lighting::LightingJob, WriteError> {
         let ticket = rgb_control::SESSION
             .admit()
             .ok_or(WriteError::DeviceNotFound)?;
+        let wake_access = self.access.clone();
         let DeviceAccess {
             channel: capture,
             registry,
@@ -471,20 +531,6 @@ impl DeviceOp {
             ..
         } = self.access;
         let route = self.route.clone();
-        let color = if lighting.enabled {
-            let (r, g, b) = lighting.color.components();
-            let scale = |c: u8| {
-                u8::try_from(u16::from(c) * u16::from(lighting.brightness.into_inner()) / 100)
-                    .unwrap_or(c)
-            };
-            Rgb::new(scale(r), scale(g), scale(b))
-        } else {
-            Rgb::new(0, 0, 0)
-        };
-        let write = openlogi_hid::write::LightingWrite {
-            method: openlogi_hid::LightingMethod::Auto,
-            color,
-        };
         openlogi_hid::lighting::LightingJob::spawn(&self.route, move |cancel| async move {
             let _lease =
                 tokio::time::timeout(WRITE_TIMEOUT, receiver_access.acquire_for_io(&route))
@@ -496,6 +542,24 @@ impl DeviceOp {
                 return Err(WriteError::DeviceNotFound);
             }
             let channel = authoritative_channel(&capture, &registry, &route)?;
+            let lighting = paint().ok_or(WriteError::WriteSuperseded {
+                operation: HidppOperation::Lighting,
+            })?;
+            let color = if lighting.enabled {
+                let (r, g, b) = lighting.color.components();
+                let scale = |c: u8| {
+                    u8::try_from(u16::from(c) * u16::from(lighting.brightness.into_inner()) / 100)
+                        .unwrap_or(c)
+                };
+                Rgb::new(scale(r), scale(g), scale(b))
+            } else {
+                Rgb::new(0, 0, 0)
+            };
+            let write = openlogi_hid::write::LightingWrite {
+                method: openlogi_hid::LightingMethod::Auto,
+                color,
+                claim,
+            };
             let lease = write
                 .apply_on(
                     &channel,
@@ -503,8 +567,13 @@ impl DeviceOp {
                     || device_io.allows_io() && registry.is_current(&channel),
                 )
                 .await?;
-            if let Some(lease) = lease {
-                ticket.record(&route, channel.downgrade(), lease);
+            // A new lease means a new claim on this connection, so it gets its own
+            // wake listener; a lease that continues the claim keeps the first one.
+            if let Some(lease) = lease
+                && let Some((painted, claim)) = ticket.record(&route, channel.downgrade(), lease)
+            {
+                // The listener keeps the connection open only while inventory publishes it.
+                rgb_wake::spawn(&route, channel.downgrade(), wake_access, claim, painted);
             }
             Ok(())
         })

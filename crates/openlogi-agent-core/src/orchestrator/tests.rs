@@ -49,6 +49,7 @@ mod os_layout;
 mod pointer_speed;
 mod publication;
 mod reapply;
+mod rgb_wake_paint;
 mod saved_settings;
 
 /// The publishing paths still run, so a mutator that stops republishing shows

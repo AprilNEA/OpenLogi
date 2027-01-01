@@ -19,6 +19,7 @@ use hidpp::{
         v20::{self, FeatureIndex, Hidpp20Error},
     },
 };
+use openlogi_core::device::UnitId;
 use tracing::debug;
 
 use crate::SharedChannel;
@@ -31,8 +32,10 @@ use super::{
 };
 
 mod rgb;
+mod wake;
 
 pub use rgb::RgbControlLease;
+pub use wake::{RgbWake, RgbWakeListener, WAKE_BUDGET, wake_rgb};
 
 struct EffectTarget {
     area: u8,
@@ -90,6 +93,31 @@ pub enum LightingMethod {
     PerKeyV2,
 }
 
+/// What a `0x8071` lighting claim takes from the firmware.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LightingClaim {
+    /// Cluster control only, as before power-mode claims: a process with no
+    /// wake listener cannot wake the lights, so it must not take power control.
+    #[default]
+    Standalone,
+    /// Cluster control, power-mode control and both activity events. Only the
+    /// agent claims this way, because it runs the wake listener.
+    Agent,
+    /// [`Self::Agent`] for the repaint after a wake: the write refuses with
+    /// [`WriteError::DeviceNotFound`] when its probe finds a device with another
+    /// unit ID than the claimed one (`None`: a device with no `0x0003`).
+    AgentRepaint {
+        /// The unit ID of the claimed device.
+        unit: Option<UnitId>,
+    },
+}
+
+impl LightingClaim {
+    fn is_agent(self) -> bool {
+        !matches!(self, Self::Standalone)
+    }
+}
+
 /// One complete solid-colour transaction, including RGB ownership rollback.
 #[derive(Clone, Copy)]
 pub struct LightingWrite {
@@ -97,6 +125,8 @@ pub struct LightingWrite {
     pub method: LightingMethod,
     /// The colour after applying the configured brightness.
     pub color: openlogi_core::color::Rgb,
+    /// What the claim takes from the firmware.
+    pub claim: LightingClaim,
 }
 
 impl LightingWrite {
@@ -150,7 +180,7 @@ impl LightingWrite {
                     .map(|()| None);
             }
             LightingMethod::PerKeyV2 => {
-                let engine = rgb::probe(shared, &scope).await?;
+                let engine = self.probe(shared, &scope).await?;
                 return self.per_key_v2(shared, engine.as_ref(), &scope).await;
             }
             LightingMethod::Effects => {
@@ -161,19 +191,26 @@ impl LightingWrite {
             }
             LightingMethod::Auto => {}
         }
-        match scope.read(set_color_effects(shared, self.color)).await {
-            Err(WriteError::FeatureUnsupported { feature_hex })
-                if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
-            {
-                debug!("no 0x8070 fixed colour — trying 0x8071 RGB effects");
+        // The claimed device used 0x8071, so it has no 0x8070: a repaint skips it, and
+        // the probe below checks the unit ID before any write.
+        if !matches!(self.claim, LightingClaim::AgentRepaint { .. }) {
+            match scope.read(set_color_effects(shared, self.color)).await {
+                Err(WriteError::FeatureUnsupported { feature_hex })
+                    if feature_hex == COLOR_LED_EFFECTS_FEATURE =>
+                {
+                    debug!("no 0x8070 fixed colour — trying 0x8071 RGB effects");
+                }
+                other => return other.map(|()| None),
             }
-            other => return other.map(|()| None),
         }
         // Every probe precedes the first claim, so an unusable effect engine
         // falls back without mutating the device.
-        let engine = rgb::probe(shared, &scope).await?;
+        let engine = self.probe(shared, &scope).await?;
         if let Some(engine) = engine.as_ref().filter(|engine| engine.is_complete()) {
-            return engine.apply(index, self.color, &scope).await.map(Some);
+            return engine
+                .apply(index, self.color, self.claim, &scope)
+                .await
+                .map(Some);
         }
         debug!("no supported 0x8071 static effect — trying per-key paths");
         match self.per_key_v2(shared, engine.as_ref(), &scope).await {
@@ -187,6 +224,26 @@ impl LightingWrite {
             }
             other => other,
         }
+    }
+
+    /// [`rgb::probe`], then the unit-ID check of a repaint: a device with
+    /// another unit ID than the claimed one, or none of `0x8071`, gets no write.
+    async fn probe(
+        self,
+        shared: &SharedChannel,
+        scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
+    ) -> Result<Option<rgb::RgbEngine>, WriteError> {
+        let engine = rgb::probe(shared, scope).await?;
+        if let LightingClaim::AgentRepaint { unit } = self.claim
+            && engine.as_ref().is_none_or(|engine| engine.unit() != unit)
+        {
+            debug!(
+                index = shared.device_index().get(),
+                "another device answers on the route; not repainting"
+            );
+            return Err(WriteError::DeviceNotFound);
+        }
+        Ok(engine)
     }
 
     /// With an `0x8071` effect engine the frame goes under its software control,
@@ -213,7 +270,7 @@ impl LightingWrite {
                 .await
                 .map(|()| None),
             Some(engine) => engine
-                .apply_per_key(index, self.color, scope, async || {
+                .apply_per_key(index, self.color, self.claim, scope, async || {
                     target.paint(index, color, scope).await
                 })
                 .await
@@ -238,6 +295,25 @@ pub async fn release_rgb_control(
         available,
     };
     rgb::release(shared, lease, &scope).await
+}
+
+/// Hand only the power-mode control and the activity events of `lease` back to
+/// the firmware on `shared`, and keep the painted lighting: the flags that the
+/// device had before the claim, plus cluster control and without power-mode
+/// control, also when an earlier process left that held. A host whose wake
+/// listener cannot run calls this, so the firmware wakes the lights by itself.
+/// `available` and the route-lock rules are those of [`release_rgb_control`].
+pub async fn release_power_control(
+    shared: &SharedChannel,
+    lease: RgbControlLease,
+    available: impl Fn() -> bool,
+) -> Result<(), WriteError> {
+    let scope = WriteScope {
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        cancelled: || false,
+        available,
+    };
+    rgb::release_power_control(shared, lease, &scope).await
 }
 
 /// What a zone walk does after the caller has looked at the lit zone.
@@ -307,7 +383,7 @@ pub async fn walk_per_key_zones_on(
         Some(engine) => {
             let black = openlogi_core::color::Rgb::new(0, 0, 0);
             let lease = engine
-                .under_per_key_control(index, black, &scope, walk)
+                .under_per_key_control(index, black, LightingClaim::Standalone, &scope, walk)
                 .await?;
             // The hand-back has its own five-second budget, so a walk that
             // ends close to ZONE_WALK_BUDGET still returns control.
@@ -810,8 +886,12 @@ pub async fn set_keyboard_color_with_on(
     method: LightingMethod,
     color: openlogi_core::color::Rgb,
 ) -> Result<(), WriteError> {
-    LightingWrite { method, color }
-        .apply_on(shared, || false, || shared.channel().is_connected())
-        .await
-        .map(drop)
+    LightingWrite {
+        method,
+        color,
+        claim: LightingClaim::Standalone,
+    }
+    .apply_on(shared, || false, || shared.channel().is_connected())
+    .await
+    .map(drop)
 }

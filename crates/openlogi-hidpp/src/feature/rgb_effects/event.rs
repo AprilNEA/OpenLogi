@@ -1,10 +1,20 @@
 //! Events emitted by the `RgbEffects` feature (`0x8071`).
+//!
+//! [`RgbEffectsEvent::PowerModeSetElsewhere`] is no numbered event: it is a
+//! `setRgbPowerMode` response that answers no request of this channel.
 
 use super::POWER_TARGET_SHIFT;
 use super::types::{
-    ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, PowerModeTarget, RgbPersistence,
+    ActivityEventType, CLUSTER_EFFECT_PARAM_COUNT, GetOrSet, PowerModeTarget, RgbPersistence,
+    RgbPowerMode,
 };
-use crate::{feature::DecodeEvent, protocol::v20::be16};
+use crate::{
+    feature::DecodeEvent,
+    protocol::v20::{self, be16},
+};
+
+/// Function id of `manageRgbPowerMode`, in requests and their responses.
+pub(super) const MANAGE_POWER_MODE: u8 = 8;
 
 /// Mask of the 2-bit fields packed into the cluster-effect flags byte.
 const FLAGS_FIELD_MASK: u8 = 0b11;
@@ -58,6 +68,22 @@ pub enum RgbEffectsEvent {
         /// 16 bytes, so trailing zeroes need not come from the device.
         payload: [u8; 16],
     },
+    /// The device reported a `setRgbPowerMode` response that this channel did
+    /// not ask for: another client set the mode.
+    ///
+    /// REVERSE-ENGINEERED: on Windows, Logitech's LampArray service
+    /// (`logi_lamparray_service`) causes such a response, with software id
+    /// `0xf` and the payload `01 00`, when the keyboard wakes and again about
+    /// 4 s later. A G915 TKL and a PRO X TKL LIGHTSPEED send none on a wake
+    /// while the service is stopped (#2751). With the service running, a wired
+    /// PRO X TKL LIGHTSPEED (`046d:c352`) shows its onboard effect after the
+    /// second one.
+    PowerModeSetElsewhere {
+        /// The mode, or `None` when the second payload byte names no mode this
+        /// crate models. `None` does not rule out full power: a G915 TKL
+        /// answers a full-power write with `01 00` too.
+        mode: Option<RgbPowerMode>,
+    },
 }
 
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<RgbEffectsEvent> {
@@ -94,5 +120,17 @@ pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<RgbEffectsE
 impl DecodeEvent for RgbEffectsEvent {
     fn decode(sub_id: u8, payload: &[u8; 16]) -> Option<Self> {
         decode_event(sub_id, payload)
+    }
+
+    /// Decodes a `setRgbPowerMode` response. Every other response is dropped,
+    /// and so is a read of the mode, which changes nothing.
+    fn decode_foreign_response(response: &v20::Message) -> Option<Self> {
+        if response.header().function_id.to_lo() != MANAGE_POWER_MODE {
+            return None;
+        }
+        let payload = response.extend_payload();
+        (payload[0] == u8::from(GetOrSet::Set)).then(|| Self::PowerModeSetElsewhere {
+            mode: RgbPowerMode::try_from(payload[1]).ok(),
+        })
     }
 }
