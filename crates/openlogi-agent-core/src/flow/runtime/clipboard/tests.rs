@@ -10,6 +10,7 @@ use openlogi_flow::clipboard::{MAX_TEXT_BYTES, TextOffer, serve_fetch};
 use openlogi_flow::transport::{
     FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, RpcEvent,
 };
+use tokio::time::error::Elapsed;
 
 use super::test_support::FakeClipboard;
 use super::*;
@@ -93,16 +94,22 @@ impl Link {
         assert!(announce.is_err(), "nothing is announced: {announce:?}");
     }
 
-    /// Lets `sync` answer the next fetch of the peer.
-    async fn serve_next(&self, sync: &ClipboardSync) {
-        let event = tokio::time::timeout(WAIT, self.ours.accept_rpc())
-            .await
-            .expect("the peer's fetch arrives in time")
-            .unwrap();
-        let RpcEvent::Request(rpc) = event else {
-            panic!("the fetch was rejected: {event:?}");
+    /// What the peer's `fetch` gets from `sync`, unless it takes too long.
+    async fn answered<T>(
+        &self,
+        sync: &ClipboardSync,
+        fetch: impl Future<Output = T>,
+    ) -> Result<T, Elapsed> {
+        let serve = async {
+            let event = self.ours.accept_rpc().await.unwrap();
+            let RpcEvent::Request(rpc) = event else {
+                panic!("the fetch was rejected: {event:?}");
+            };
+            sync.serve(self.ours.peer_key(), rpc).await;
         };
-        sync.serve(self.ours.peer_key(), rpc).await;
+        let exchange = async { tokio::join!(serve, fetch) };
+        let ((), fetched) = tokio::time::timeout(WAIT, exchange).await?;
+        Ok(fetched)
     }
 
     async fn next_fetch(&self) -> IncomingRpc {
@@ -215,8 +222,12 @@ async fn the_peer_fetches_the_text_it_was_offered_once() {
 
     sync.offer(&link.ours);
     let announced = link.next_announce().await;
-    let ((), fetched) = tokio::join!(link.serve_next(&sync), fetch_text(&link.peer, &announced));
-    assert_eq!(fetched.unwrap(), "copied");
+    let fetch = fetch_text(&link.peer, &announced);
+    let fetched = link.answered(&sync, fetch).await;
+    assert_eq!(
+        fetched.expect("the text arrives in time").unwrap(),
+        "copied"
+    );
 
     sync.offer(&link.ours);
     let again = tokio::time::timeout(QUIET, link.peer.accept_notification()).await;
@@ -460,13 +471,15 @@ async fn files_are_offered_until_the_peer_has_all_of_them() {
     for fetched in [0..1, 0..2] {
         sync.offer(&link.ours);
         let announced = link.next_files().await;
-        let ((), list) = tokio::join!(link.serve_next(&sync), fetch_list(&link.peer, &announced));
-        assert_eq!(list.unwrap().0.size_bytes(), 6);
+        let fetch = fetch_list(&link.peer, &announced);
+        let list = link.answered(&sync, fetch).await;
+        let (list, _) = list.expect("the list arrives in time").unwrap();
+        assert_eq!(list.size_bytes(), 6);
         for index in fetched {
             let mut contents = Vec::new();
             let fetch = fetch_file(&link.peer, &announced, index, 3, &mut contents);
-            let ((), fetched) = tokio::join!(link.serve_next(&sync), fetch);
-            fetched.unwrap();
+            let fetched = link.answered(&sync, fetch).await;
+            fetched.expect("the file arrives in time").unwrap();
             assert_eq!(contents, b"123");
         }
     }
@@ -488,7 +501,8 @@ async fn a_file_that_is_gone_is_refused() {
     fs::remove_file(copied).unwrap();
     let mut contents = Vec::new();
     let fetch = fetch_file(&link.peer, &announced, 0, 3, &mut contents);
-    let ((), fetched) = tokio::join!(link.serve_next(&sync), fetch);
+    let fetched = link.answered(&sync, fetch).await;
+    let fetched = fetched.expect("the fetch is answered in time");
     assert!(
         matches!(
             fetched,
@@ -518,13 +532,12 @@ async fn a_file_that_does_not_open_is_refused() {
     assert!(made.unwrap().success());
     let mut contents = Vec::new();
     let fetch = fetch_file(&link.peer, &announced, 0, 3, &mut contents);
-    let exchange = async { tokio::join!(link.serve_next(&sync), fetch) };
-    let ended = tokio::time::timeout(ACCESS_TIMEOUT + WAIT, exchange).await;
+    let fetched = link.answered(&sync, fetch).await;
     // The test cannot end while a thread still opens the pipe. That thread can
     // wake late, so the pipe stays open for it.
     let pipe = fs::File::options().read(true).write(true).open(copied);
     std::mem::forget(pipe.unwrap());
-    let ((), fetched) = ended.expect("the fetch is answered in time");
+    let fetched = fetched.expect("the fetch is answered in time");
     assert!(
         matches!(
             fetched,
