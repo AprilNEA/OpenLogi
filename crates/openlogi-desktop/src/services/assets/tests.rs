@@ -1338,7 +1338,10 @@ fn depot_named_nested_side_view_resolves() {
         .expect("depot-named side render resolves");
     let side = asset.side_view.as_ref().expect("the side view");
     assert_eq!(side.image_path, dir.join("images/device/side_hero.png"));
-    assert_eq!((side.png_width, side.png_height), (936, 2700));
+    assert_eq!(
+        (side.image_size.width(), side.image_size.height()),
+        (936, 2700)
+    );
     assert_eq!(asset.image_path, dir.join("front.png"));
 }
 
