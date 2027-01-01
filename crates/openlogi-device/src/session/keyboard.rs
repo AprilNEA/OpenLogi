@@ -59,7 +59,7 @@ use super::capture::{
     run_capture,
 };
 use super::capture_restore::{
-    ArmedReporting, CaptureRestorePlan, CaptureSessionStop, DivertedControls, GKeysRestore,
+    ArmedReporting, CaptureSessionStop, DivertedControls, GKeysRestore, OwedControls,
     divert_keyboard_key, unit_to_restore,
 };
 use super::gesture::{
@@ -615,7 +615,7 @@ struct ArmedKeys {
     gaming: Arc<Mutex<GamingKeys>>,
     /// [`ArmedCapture::retarget`] marks a value seen when it applies it.
     wanted: watch::Receiver<KeyboardWanted>,
-    /// See [`CaptureRestorePlan::unit`].
+    /// See [`OwedControls::unit`].
     unit: Option<UnitId>,
 }
 
@@ -849,7 +849,7 @@ impl ArmedCapture for ArmedKeys {
         let g_keys = self.gaming().row.owed().map(GKeysRestore::new);
         PendingCaptureRestore::new(
             retired,
-            CaptureRestorePlan {
+            OwedControls {
                 reprog: self.controls.and_then(DivertedControls::into_restore),
                 g_keys,
                 unit: self.unit,

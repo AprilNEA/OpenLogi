@@ -318,7 +318,7 @@ impl DivertedControls {
     }
 }
 
-/// The [`CaptureRestorePlan::unit`] to arm `device` with. Read before the first
+/// The [`OwedControls::unit`] to arm `device` with. Read before the first
 /// divert: a control diverted with no record of its device could not be handed
 /// back on another route.
 pub(crate) async fn unit_to_restore(device: &mut Device) -> Result<Option<UnitId>, CaptureError> {
@@ -422,12 +422,25 @@ pub(crate) enum CaptureStop {
 /// What a capture session writes to hand its controls back.
 ///
 /// One untimed attempt per control; a failed one leaves the whole plan owed.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CaptureRestorePlan {
-    /// The route capture armed on, set by [`PendingCaptureRestore::new`]. The
-    /// feature indexes below are that route's: a device can list its features
-    /// at other indexes on another transport.
-    pub(crate) armed_on: Option<DeviceRoute>,
+    /// `None` for a [detached](PendingCaptureRestore::detached) token, which
+    /// has nothing to write.
+    armed: Option<ArmedRestore>,
+}
+
+#[derive(Debug)]
+struct ArmedRestore {
+    /// The route capture armed on. The feature indexes in `controls` are that
+    /// route's: a device can list its features at other indexes on another
+    /// transport.
+    route: DeviceRoute,
+    controls: OwedControls,
+}
+
+/// The controls a capture session diverted, and the device it took them from.
+#[derive(Default)]
+pub(crate) struct OwedControls {
     /// The `0x0003` unit ID of the device capture armed on, or `None` for a
     /// device without that feature.
     pub(crate) unit: Option<UnitId>,
@@ -438,10 +451,9 @@ pub struct CaptureRestorePlan {
     pub(crate) g_keys: Option<GKeysRestore>,
 }
 
-impl fmt::Debug for CaptureRestorePlan {
+impl fmt::Debug for OwedControls {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CaptureRestorePlan")
-            .field("armed_on", &self.armed_on)
+        f.debug_struct("OwedControls")
             .field("has_unit", &self.unit.is_some())
             .field(
                 "reporting_count",
@@ -458,8 +470,8 @@ impl fmt::Debug for CaptureRestorePlan {
     }
 }
 
-impl CaptureRestorePlan {
-    /// This plan with every feature index looked up on `current`. A feature
+impl OwedControls {
+    /// These controls with every feature index looked up on `current`. A feature
     /// that `current` does not list leaves nothing to restore there.
     async fn relocated(&self, current: &SharedChannel) -> Result<Self, Hidpp20Error> {
         let root = RootFeature::new(
@@ -501,7 +513,6 @@ impl CaptureRestorePlan {
             None => None,
         };
         Ok(Self {
-            armed_on: Some(current.route().clone()),
             unit: self.unit,
             reprog,
             thumb,
@@ -511,7 +522,7 @@ impl CaptureRestorePlan {
         })
     }
 
-    /// Write every recorded control back through this plan's feature indexes.
+    /// Write every recorded control back through these feature indexes.
     async fn write_on(&self, current: &SharedChannel, registry: &ChannelRegistry) -> bool {
         let channel = Arc::clone(current.channel());
         let device_index = current.device_index();
@@ -590,26 +601,25 @@ impl RestorePlan for CaptureRestorePlan {
         // Boxed: every session future holds this one, and a second plan and
         // its lookups would make each of them that much larger.
         Box::pin(async {
-            if self
-                .armed_on
-                .as_ref()
-                .is_none_or(|route| route == current.route())
-            {
-                return self.write_on(current, registry).await;
+            let Some(ArmedRestore { route, controls }) = &self.armed else {
+                return true;
+            };
+            if route == current.route() {
+                return controls.write_on(current, registry).await;
             }
             // The route was elected for the device that owes this restore, but
             // another one can take a receiver slot before inventory sees it.
             // Its features would be found just as well.
             match crate::get_unit_id_on(current, HidppOperation::ResolveFeature).await {
-                Ok(unit) if unit == self.unit => {}
+                Ok(unit) if unit == controls.unit => {}
                 Ok(_) => {
                     debug!(route = %current.route(), "another device answers on the route; not restoring");
                     return false;
                 }
                 Err(error) => return restore_result(Err(error), "unit ID read"),
             }
-            match self.relocated(current).await {
-                Ok(plan) => plan.write_on(current, registry).await,
+            match controls.relocated(current).await {
+                Ok(controls) => controls.write_on(current, registry).await,
                 Err(error) => restore_result(Err(error), "feature lookup"),
             }
         })
@@ -633,17 +643,18 @@ impl PendingCaptureRestore {
         Self::without_channel(route, CaptureRestorePlan::default())
     }
 
-    pub(crate) fn new(retired: &SharedChannel, mut plan: CaptureRestorePlan) -> Option<Self> {
-        if plan.reprog.is_none()
-            && plan.thumb.is_none()
-            && plan.main_wheel.is_none()
-            && plan.host.is_none()
-            && plan.g_keys.is_none()
+    pub(crate) fn new(retired: &SharedChannel, controls: OwedControls) -> Option<Self> {
+        if controls.reprog.is_none()
+            && controls.thumb.is_none()
+            && controls.main_wheel.is_none()
+            && controls.host.is_none()
+            && controls.g_keys.is_none()
         {
             return None;
         }
-        plan.armed_on = Some(retired.route().clone());
-        Some(Self::owing(retired, plan))
+        let route = retired.route().clone();
+        let armed = Some(ArmedRestore { route, controls });
+        Some(Self::owing(retired, CaptureRestorePlan { armed }))
     }
 }
 

@@ -7,7 +7,7 @@ use crate::channel::scripted::{
     scripted_mouse as control_mouse,
 };
 use crate::session::capture_restore::{
-    CaptureRestorePlan, GKeysRestore, HiResWheelRestore, ThumbwheelRestore,
+    GKeysRestore, HiResWheelRestore, OwedControls, ThumbwheelRestore,
 };
 use hidpp::channel::HidppChannel;
 use hidpp::feature::CreatableFeature as _;
@@ -410,7 +410,7 @@ async fn pending_restore_waits_for_a_replacement_then_undiverts_through_it() {
     registry.replace_node(node.clone(), [route.clone()], retired_channel);
     let pending = PendingCaptureRestore::new(
         &retired,
-        CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -494,7 +494,7 @@ fn diverted_gesture(
     let retired = SharedChannel::new(std::sync::Arc::clone(channel), route.clone());
     PendingCaptureRestore::new(
         &retired,
-        CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -522,7 +522,7 @@ const BLUETOOTH_ROUTE: DeviceRoute = DeviceRoute::Direct {
 /// A device whose root lists `features` as `(feature ID, index)`. Any other
 /// index refuses its calls, as firmware does for a write that was meant for
 /// another feature.
-fn device_with_features(
+pub(super) fn device_with_features(
     features: &'static [(u16, u8)],
 ) -> impl Fn(&[u8]) -> Option<Vec<u8>> + Send + Sync + 'static {
     move |request| {
@@ -546,7 +546,7 @@ fn device_with_features(
 
 /// The feature index of every call the device received, without the lookups
 /// through its root.
-fn feature_calls(handle: &crate::replay::ReplayChannelHandle) -> Vec<u8> {
+pub(super) fn feature_calls(handle: &crate::replay::ReplayChannelHandle) -> Vec<u8> {
     handle
         .written_reports()
         .iter()
@@ -567,7 +567,7 @@ async fn pending_restore_finds_its_features_again_on_another_transport() {
         let host_mode = arm(&gaming, &three_slot_host_spec()).await;
         let pending = PendingCaptureRestore::new(
             &retired,
-            CaptureRestorePlan {
+            OwedControls {
                 reprog: ReprogRestore::new(
                     FeatureIndex::new(0x08),
                     vec![ArmedReporting::pointer(
@@ -691,7 +691,7 @@ async fn pending_restore_leaves_another_device_on_the_elected_route_alone() {
         let retired = SharedChannel::new(scripted_channel(usb_raw).await, USB_ROUTE);
         let pending = PendingCaptureRestore::new(
             &retired,
-            CaptureRestorePlan {
+            OwedControls {
                 reprog: ReprogRestore::new(
                     FeatureIndex::new(0x08),
                     vec![ArmedReporting::pointer(
@@ -942,7 +942,7 @@ async fn replace_mid_restore(replies: bool) {
     let retired = SharedChannel::new(retired_channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &retired,
-        CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -1010,7 +1010,7 @@ async fn failed_setup_rollback_returns_its_restore_capability() {
     let shared = SharedChannel::new(channel, route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(
@@ -1064,7 +1064,7 @@ async fn an_offline_receiver_slot_restores_on_return_to_the_same_usb_channel() {
     let shared = SharedChannel::new(channel.clone(), route.clone());
     let pending = PendingCaptureRestore::new(
         &shared,
-        CaptureRestorePlan {
+        OwedControls {
             reprog: ReprogRestore::new(
                 FeatureIndex::new(0x22),
                 vec![ArmedReporting::pointer(

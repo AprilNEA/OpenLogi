@@ -31,8 +31,8 @@ use super::{CaptureRole, CaptureSpec, CapturedControl};
 use crate::reprog_controls::{self, CidInfo, ControlId, ReprogControlsV4};
 use crate::session::capture::{ReportingChangeStream, open_device, read_until_stopped};
 use crate::session::capture_restore::{
-    ArmedReporting, CaptureError, CaptureRestorePlan, CaptureSessionFailure, CaptureSessionStop,
-    DivertedControls, HiResWheelRestore, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
+    ArmedReporting, CaptureError, CaptureSessionFailure, CaptureSessionStop, DivertedControls,
+    HiResWheelRestore, OwedControls, PendingCaptureRestore, PointerDivert, ThumbwheelRestore,
     release_change, unit_to_restore,
 };
 use crate::session::host_switch::host_channel;
@@ -48,7 +48,7 @@ pub(super) struct ArmedControls {
     pub(super) thumb: Option<ArmedThumb>,
     pub(super) main_wheel: Option<ArmedMainWheel>,
     pub(super) onboard: Option<ArmedOnboard>,
-    /// See [`CaptureRestorePlan::unit`].
+    /// See [`OwedControls::unit`].
     pub(super) unit: Option<UnitId>,
 }
 
@@ -163,7 +163,7 @@ impl ArmedControls {
         } = self;
         PendingCaptureRestore::new(
             retired,
-            CaptureRestorePlan {
+            OwedControls {
                 reprog: reprog.and_then(DivertedControls::into_restore),
                 thumb: thumb.as_ref().map(ArmedThumb::restore),
                 main_wheel: main_wheel.as_ref().map(|wheel| {
