@@ -270,7 +270,11 @@ mod tests {
         futures::executor::block_on(async {
             let (raw, handle) = MockRawHidChannel::new();
             let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = super::AdjustableDpiFeature::new(channel, 0xff, 18);
+            let feature = super::AdjustableDpiFeature::new(
+                channel,
+                DeviceIndex::new(0xff),
+                FeatureIndex::new(18),
+            );
             let mut write = std::pin::pin!(feature.set_sensor_dpi(0, 2300));
             assert!(futures::poll!(write.as_mut()).is_pending());
 
