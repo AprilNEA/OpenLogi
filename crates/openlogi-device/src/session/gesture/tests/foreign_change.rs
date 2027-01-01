@@ -1347,6 +1347,79 @@ async fn assert_shutdown_waits_for_repair(feature: u8) {
     assert_eq!(state.lock().unwrap()[&GESTURE_CID].0, 0);
 }
 
+#[tokio::test]
+async fn a_withdrawn_repair_waits_for_its_write_but_not_for_the_reply() {
+    for setting in [(3, 2), (REPROG_INDEX, 3)] {
+        let (mut session, registry, handle, request) = mouse_to_repair(setting).await;
+        let native = handle.hold_next_write_completion(RequestMatch::Hidpp20, &request);
+        let _lost_reply = handle.hold_next_response(RequestMatch::Hidpp20, &request);
+        advance_to_probe(&mut session, &handle).await;
+        tokio::time::timeout(Duration::from_secs(2), native.write_accepted())
+            .await
+            .expect("the repair reached the host");
+        let before = handle.written_reports().len();
+
+        registry.remove_node(&NodeId::from("mouse-node".to_owned()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut session.capture.task)
+                .await
+                .is_err(),
+            "the session must not finish before its native write to {setting:?}"
+        );
+        native.release();
+
+        assert_ends_withdrawn(session, setting).await;
+        assert_eq!(handle.written_reports().len(), before);
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_idle_recovery_does_not_wait_for_a_read() {
+    for setting in [(3, 1), (4, 0), (REPROG_INDEX, 2)] {
+        let (mut session, registry, handle, request) = mouse_to_repair(setting).await;
+        let read = handle.hold_next_response(RequestMatch::Hidpp20, &request);
+        advance_to_probe(&mut session, &handle).await;
+        tokio::time::timeout(Duration::from_secs(2), read.request_written())
+            .await
+            .expect("idle recovery requested the setting");
+        let before = handle.written_reports().len();
+
+        registry.remove_node(&NodeId::from("mouse-node".to_owned()));
+
+        assert_ends_withdrawn(session, setting).await;
+        assert_eq!(handle.written_reports().len(), before);
+    }
+}
+
+/// A receiver mouse that lost every captured setting, and the request that
+/// arming sent for `setting` (a feature index and a function).
+async fn mouse_to_repair(
+    setting: (u8, u8),
+) -> (Session, ChannelRegistry, ReplayChannelHandle, Vec<u8>) {
+    let (raw, handle, state, wheel) = create_mouse();
+    let incoming = raw.incoming_sender();
+    let registry = publish(raw, &bolt_route()).await;
+    let session = Session::start_published(registry.clone(), bolt_route(), incoming);
+    wait_until_armed(&handle).await;
+    let request = handle
+        .written_reports()
+        .into_iter()
+        .find(|r| (r[2], r[3] >> 4) == setting)
+        .expect("arming sends the same request as idle recovery");
+    lose_buttons(&state);
+    wheel.lock().unwrap().mode = 0;
+    (session, registry, handle, request)
+}
+
+async fn assert_ends_withdrawn(session: Session, setting: (u8, u8)) {
+    let outcome = tokio::time::timeout(Duration::from_secs(1), session.capture.task)
+        .await
+        .unwrap_or_else(|_| panic!("awaited a reply to {setting:?} on a withdrawn channel"))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, CaptureSessionOutcome::RestorePending(_)));
+}
+
 fn identity_reads(reports: &[Vec<u8>]) -> usize {
     reports
         .iter()
