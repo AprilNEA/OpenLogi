@@ -18,9 +18,11 @@ what the queues are for.
 * `NewestWins.device_has_newest`: once no write is left, the device has the newest choice, unless
   the write of that choice failed or was cancelled.
 
-What the model assumes about the Rust code: a write that ended, also by its deadline, changes the
-device no more. Disable Keys does not need this, because its worker keeps the turn until the system
-is done with the report (`hardware/disable_keys.rs`).
+What the model assumes about the Rust code: tickets are allocated in request arrival order, before
+concurrent dispatch can reorder handlers. The agent server first polls each handler in transport
+order; setting handlers reserve their tickets before their first wait. A write that ended, also by
+its deadline, changes the device no more. Disable Keys does not need the latter assumption, because
+its worker keeps the turn until the system is done with the report (`hardware/disable_keys.rs`).
 -/
 
 @[expose] public section

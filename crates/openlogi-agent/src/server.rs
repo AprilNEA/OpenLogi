@@ -1171,14 +1171,25 @@ pub async fn run(server: AgentServer) {
         };
         let server = server.clone();
         let channel = BaseChannel::with_defaults(transport::wrap(stream));
-        tokio::spawn(
-            channel
-                .execute(server.serve())
-                .for_each(|response| async move {
-                    tokio::spawn(response);
-                }),
-        );
+        tokio::spawn(execute_requests(channel.execute(server.serve())));
     }
+}
+
+async fn execute_requests<S, F>(requests: S)
+where
+    S: futures::Stream<Item = F>,
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    requests
+        .for_each(|response| async move {
+            // Handlers reserve setting tickets before their first wait. Admit
+            // them in transport order before handing work to Tokio's scheduler.
+            let mut response = Box::pin(response);
+            if futures::poll!(response.as_mut()).is_pending() {
+                tokio::spawn(response);
+            }
+        })
+        .await;
 }
 
 /// A saved peer reaches Flow and the snapshot the way a saved edit would.
@@ -1202,6 +1213,69 @@ mod tests {
     use openlogi_ipc::{SavedConfig, SavedConfigVerdict};
     use std::sync::{Arc, PoisonError};
     use std::time::{Duration, Instant};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn batched_writes_keep_arrival_order_without_blocking_other_requests() {
+        use openlogi_hid::SidetoneLevel;
+        let observable = Arc::new(ObservableState::new("order-test".into()));
+        let shared = Orchestrator::new(Config::default(), observable).shared();
+        let route = DeviceRoute::Direct {
+            vendor_id: 0x046d,
+            product_id: 0xb019,
+        };
+        let level = std::sync::Mutex::new(0u8);
+        let _channel = publish_scripted_channel(
+            &shared.channel_registry,
+            "ordered-headset",
+            route.clone(),
+            move |request| {
+                let mut response = vec![0; 7];
+                response[0] = 0x10;
+                response[1..4].copy_from_slice(&request[1..4]);
+                match (request[2], request[3] >> 4) {
+                    (0, 1) => response[4] = 4,
+                    (0, 0) if request[4..6] == [0x83, 0] => response[4] = 7,
+                    (7, function) => {
+                        let mut level = level.lock().unwrap();
+                        if function == 1 {
+                            *level = request[4];
+                        }
+                        response[4] = *level;
+                    }
+                    _ => return None,
+                }
+                Some(response)
+            },
+        )
+        .await;
+        let (done, mut finished) = tokio::sync::mpsc::unbounded_channel();
+        let shared_for_requests = shared.clone();
+        let route_for_requests = route.clone();
+        tokio::spawn(async move {
+            let responses = [10, 70].map(|level| {
+                let shared = shared_for_requests.clone();
+                let route = route_for_requests.clone();
+                let done = done.clone();
+                async move {
+                    done.send(
+                        shared
+                            .set_sidetone(&route, SidetoneLevel::try_new(level).unwrap())
+                            .await,
+                    )
+                    .unwrap();
+                }
+            });
+            super::execute_requests(futures::stream::iter(responses)).await;
+        })
+        .await
+        .unwrap();
+        finished.recv().await.unwrap().unwrap();
+        finished.recv().await.unwrap().unwrap();
+        assert_eq!(
+            shared.read_sidetone(&route).await.unwrap(),
+            SidetoneLevel::try_new(70).unwrap()
+        );
+    }
 
     fn disable_keys_response(request: &[u8]) -> Option<Vec<u8>> {
         if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
