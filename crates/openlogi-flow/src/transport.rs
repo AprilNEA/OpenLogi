@@ -110,10 +110,11 @@ impl FlowEndpoint {
         address: SocketAddr,
         identity: MachineIdentity,
         trust: PeerTrust,
-        hello: proto::Hello,
+        mut hello: proto::Hello,
         limits: EndpointLimits,
     ) -> Result<Self, TransportError> {
         validate_local_hello(&hello, identity.public_key())?;
+        hello.endpoint_instance = SessionNonce::random()?.as_bytes().to_vec();
         let (server_config, client_config) = quic_configs(&identity, trust.clone(), &limits)?;
         let socket = Socket::new(
             Domain::for_address(address),

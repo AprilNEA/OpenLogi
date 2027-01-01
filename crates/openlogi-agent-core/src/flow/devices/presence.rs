@@ -38,8 +38,10 @@ use crate::flow::handoff::{LATE_ARRIVAL, TransferId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// This host, or a peer sent it here and it has yet to arrive.
+    /// Confirmed on this host.
     Here,
+    /// A request is not proof that the device left its sender.
+    Coming(PublicKey),
     Peer(PublicKey),
 }
 
@@ -59,7 +61,7 @@ impl Sighting {
     fn place(self, now: Instant) -> Place {
         match self {
             Self::Seen(place) => place,
-            Self::Coming { until, .. } if now < until => Place::Here,
+            Self::Coming { from, until, .. } if now < until => Place::Coming(from),
             Self::Coming { from, .. } => Place::Peer(from),
         }
     }
@@ -104,7 +106,7 @@ impl Presence {
             .iter()
             .filter(|device| device.peer_slot(peer.as_str()).is_some())
             .map(FlowDevice::key)
-            .filter(move |key| self.place(key, now) == Some(Place::Here))
+            .filter(move |key| matches!(self.place(key, now), Some(Place::Here | Place::Coming(_))))
     }
 
     /// A device that a peer let go of does not count: it can as well be asleep

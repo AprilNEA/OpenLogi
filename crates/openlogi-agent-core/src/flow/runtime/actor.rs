@@ -24,7 +24,7 @@ use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing};
-use crate::flow::follow_up::{FollowUp, Validity};
+use crate::flow::follow_up::{AttemptOutcome, FollowUp, Validity};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, TransferId, entry_point,
 };
@@ -96,8 +96,8 @@ pub(super) struct Actor {
     hardware: FlowHardware,
     clipboard: ClipboardSync,
     outgoing: Option<Outgoing>,
-    /// `None` once none of them is left, the peer goes away, or a peer sends
-    /// devices here.
+    /// Ends when the leader leaves the peer or the link is lost. An empty
+    /// plan still covers a keyboard whose request has not reached us yet.
     follow_up: Option<FollowUp>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
@@ -327,10 +327,11 @@ impl Actor {
     }
 
     fn follow_up(&mut self) {
+        let now = Instant::now();
         let Some(follow_up) = self.follow_up.as_mut() else {
             return;
         };
-        if !follow_up.observe(&self.presence, Instant::now()) {
+        if !follow_up.observe(&self.presence, now) {
             self.follow_up = None;
             return;
         }
@@ -435,6 +436,15 @@ impl Actor {
             .is_some_and(|outgoing| outgoing.transfer_id == transfer_id)
         {
             self.outgoing = None;
+            if let Some(follow_up) = &mut self.follow_up {
+                follow_up.sent(match report {
+                    SendReport::Withdrawn
+                    | SendReport::Cancelled(proto::HandoffCancelReason::Superseded) => {
+                        AttemptOutcome::Withdrawn
+                    }
+                    _ => AttemptOutcome::Finished,
+                });
+            }
         }
         info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
     }
@@ -504,9 +514,22 @@ impl Actor {
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
-                self.follow_up = None;
                 if self.presence.peer_sends(peer, request, now) {
                     self.devices_changed();
+                }
+                if self.follow_up.is_none() {
+                    self.follow_up = FollowUp::receiving(peer, request, self.presence.devices());
+                }
+                if let Some(follow_up) = &mut self.follow_up
+                    && let Some(target) = self.peers.iter().find(|p| p.key == follow_up.peer())
+                {
+                    follow_up.include(self.presence.resting_here(&target.name, now).filter(
+                        |key| {
+                            request.devices.iter().any(|identity| {
+                                self.presence.devices().key_of(identity) == Some(*key)
+                            })
+                        },
+                    ));
                 }
                 message_envelope(FrameKind::HandoffAccept, accept)
             }

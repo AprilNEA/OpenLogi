@@ -5,7 +5,7 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
-use super::{FollowUp, LEAD_ARRIVAL};
+use super::{AttemptOutcome, FollowUp, LEAD_ARRIVAL};
 use crate::flow::devices::{InventoryDevice, Presence};
 use crate::flow::test_support::{
     KEYBOARD, MOUSE, config, configured, key, peer, record, unit_identity,
@@ -58,11 +58,13 @@ fn cross(presence: &Presence, now: Instant) -> FollowUp {
 /// `None` once nothing can follow.
 fn due(follow_up: &mut FollowUp, presence: &Presence, now: Instant) -> Option<Vec<String>> {
     follow_up.observe(presence, now).then(|| {
-        follow_up
+        let devices = follow_up
             .take_due(presence, &peer())
             .into_iter()
             .map(|device| device.identity.name)
-            .collect()
+            .collect();
+        follow_up.sent(AttemptOutcome::Finished);
+        devices
     })
 }
 
@@ -103,7 +105,7 @@ fn a_keyboard_follows_when_it_wakes_and_is_tried_once_per_connection() {
     assert_eq!(due(&mut follow_up, &presence, much_later), follows);
 
     presence.peer_holds(DESK, &[unit_identity(KEYBOARD_UNIT)]);
-    assert_eq!(due(&mut follow_up, &presence, much_later), None);
+    assert_eq!(due(&mut follow_up, &presence, much_later), NOTHING_YET);
 }
 
 /// The inventory here can go on listing a mouse that left. Once the desk no
@@ -160,7 +162,7 @@ fn a_keyboard_that_was_elsewhere_stays_when_the_user_brings_it_here() {
         let mut follow_up = cross(&presence, now);
         presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
         presence.inventory_changed(&[keyboard(true)]);
-        assert_eq!(due(&mut follow_up, &presence, now), None);
+        assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
     }
 }
 
@@ -173,7 +175,7 @@ fn a_pointing_device_does_not_follow() {
     let mut follow_up = cross(&presence, now);
     presence.peer_holds(DESK, &[unit_identity(MOUSE_UNIT)]);
     presence.inventory_changed(&[trackball(true)]);
-    assert_eq!(due(&mut follow_up, &presence, now), None);
+    assert_eq!(due(&mut follow_up, &presence, now), NOTHING_YET);
 }
 
 #[test]

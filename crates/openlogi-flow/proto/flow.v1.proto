@@ -95,6 +95,11 @@ message Hello {
   // Orthogonal to the protocol version: a capability never requires a
   // version bump, a version bump never implies a capability.
   repeated Capability capabilities = 8;
+
+  // 16 random bytes shared by all connections of one endpoint. A new endpoint
+  // draws a new value, so a pinned peer can replace a pre-restart connection
+  // without waiting for its idle timeout. Empty on older peers.
+  bytes endpoint_instance = 9;
 }
 
 enum Platform {

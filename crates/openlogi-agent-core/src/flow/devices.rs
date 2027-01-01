@@ -217,7 +217,7 @@ impl LocalDevices {
         })
     }
 
-    fn key_of(&self, identity: &proto::DeviceIdentity) -> Option<&PhysicalDeviceKey> {
+    pub(crate) fn key_of(&self, identity: &proto::DeviceIdentity) -> Option<&PhysicalDeviceKey> {
         self.find(identity)
             .map(LocalDevice::key)
             .or_else(|| self.find_unlisted(identity))

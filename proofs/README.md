@@ -21,6 +21,7 @@ A proof covers the model, not the Rust code. Each model names the Rust source it
 | `HookPresses` | The action of a mouse button is held only while the hook tracks that press, so nothing stays held once every button is up | No button release is lost |
 | `HostSwitch` | A queued linked host switch waits only for work on its own devices, then starts or is dropped, and a late restore never revives a dropped one | The clock advances, and every running device write ends |
 | `FlowPresence` | Computers that tell each other which devices they hold stop doing so after finitely many messages, and then each one knows which devices are here | The inventories are right by then, and no hold is left that the peer never confirmed |
+| `FlowFollowUp` | Once nothing moves, the keyboard is with the mouse, unless the user moved it or its one try on this connection failed. At most two keyboard moves follow the last mouse event | Two computers, one mouse and one keyboard, and the plans know where the mouse is |
 | `ClipboardSync` | A text that comes through Flow never replaces something that the user copied after it was announced, the clipboard refuses the newest text for no other reason, and an older text never lands after a newer one | The check of the clipboard's counter, the write, and the next look at the counter are one step; anything else that raises the counter counts as a copy |
 | `PairingCode` | An attacker between two pairing computers gets the same code on both with a chance of at most 1.00001 in a million | Commitments hide and bind, and the hash spreads evenly over the nonces |
 | `GlideCurve` | A momentum glide covers `startSpeed * length`, for every shape and frame rate | Always, up to rounding |
@@ -63,4 +64,4 @@ lake lint             # unused arguments, missing doc strings
 lake check            # replays the proofs in the kernel, rejects added axioms
 ```
 
-Run all but the last one while you work. `lake lint` reads only what `OpenLogi.lean` imports, so CI also runs `lake exe mk_all --check`. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes about 13 minutes. CI runs all of them when this directory changes, as the `lean proofs` job; `cargo xtask ci lean` runs that job locally.
+Run all but the last one while you work. `lake lint` reads only what `OpenLogi.lean` imports, so CI also runs `lake exe mk_all --check`. `lake check` needs [bubblewrap](https://github.com/containers/bubblewrap), so it runs only on Linux, and takes about 15 minutes. CI runs all of them when this directory changes, as the `lean proofs` job; `cargo xtask ci lean` runs that job locally.

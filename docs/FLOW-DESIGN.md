@@ -505,6 +505,14 @@ ignored; once it arrived, a crossing ends that transfer and starts a new one.
 
 A keyboard that sleeps during a crossing wakes on the computer it was on.
 `flow/follow_up.rs` remembers it and decides when to send it on.
+Incoming transfers preserve this plan and enroll their arriving keyboards.
+A returning mouse request pauses follow-up until the mouse arrives or its
+arrival deadline expires; a request is not evidence that the mouse moved.
+If only the keyboard arrives in a mouse transfer, the receiver's reverse
+plan returns it to the mouse. Failed attempts consume that device connection's
+attempt, while withdrawal before any write returns the attempt. The
+[follow-up model](../proofs/OpenLogi/FlowFollowUp.lean) states the reconciliation
+and finite-reconnection assumptions behind reunion and finite automatic work.
 
 ## Config sketch
 

@@ -6,6 +6,7 @@ public import OpenLogi.ConfigSync
 public import OpenLogi.CursorEntry
 public import OpenLogi.DeviceLocks.DeadlockFree
 public import OpenLogi.DeviceLocks.Model
+public import OpenLogi.FlowFollowUp
 public import OpenLogi.FlowPresence
 public import OpenLogi.GlideCurve
 public import OpenLogi.HookPresses

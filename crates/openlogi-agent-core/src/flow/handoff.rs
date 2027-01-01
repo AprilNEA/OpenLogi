@@ -341,19 +341,32 @@ impl IncomingLedger {
         let Some(transfer_id) = TransferId::new(transfer_id) else {
             return CancelOutcome::Unknown;
         };
-        let Watched::Armed(transfer) = &self.watched else {
-            return CancelOutcome::Unknown;
-        };
-        if transfer.peer != peer || transfer.transfer_id != transfer_id {
-            return CancelOutcome::Unknown;
+        if let Watched::Armed(transfer) = &self.watched
+            && transfer.peer == peer
+            && transfer.transfer_id == transfer_id
+        {
+            if transfer.any_arrived() {
+                return CancelOutcome::Ignored;
+            }
+            if let Watched::Armed(transfer) = std::mem::take(&mut self.watched) {
+                self.record(&transfer, proto::HandoffOutcome::Cancelled);
+            }
+            return CancelOutcome::Disarmed;
         }
-        if transfer.any_arrived() {
-            return CancelOutcome::Ignored;
+        // Notifications and requests use different streams. Remember even a
+        // cancel whose request has not arrived, without replacing a result.
+        if !self.completed.contains_key(&(peer, transfer_id)) {
+            self.remember(
+                peer,
+                transfer_id,
+                proto::HandoffResult {
+                    transfer_id: transfer_id.get(),
+                    outcome: proto::HandoffOutcome::Cancelled.into(),
+                    ..Default::default()
+                },
+            );
         }
-        if let Watched::Armed(transfer) = std::mem::take(&mut self.watched) {
-            self.record(&transfer, proto::HandoffOutcome::Cancelled);
-        }
-        CancelOutcome::Disarmed
+        CancelOutcome::Unknown
     }
 
     fn record(
@@ -379,11 +392,20 @@ impl IncomingLedger {
                 .collect(),
             ..Default::default()
         };
-        let key = (pending.peer, pending.transfer_id);
+        self.remember(pending.peer, pending.transfer_id, result)
+    }
+
+    fn remember(
+        &mut self,
+        peer: PublicKey,
+        transfer_id: TransferId,
+        result: proto::HandoffResult,
+    ) -> CompletedTransfer {
+        let key = (peer, transfer_id);
         self.completed.insert(
             key,
             CompletedIncoming {
-                accept: accept(pending.transfer_id, Duration::ZERO),
+                accept: accept(transfer_id, Duration::ZERO),
                 result: result.clone(),
             },
         );
@@ -393,10 +415,7 @@ impl IncomingLedger {
         {
             self.completed.remove(&oldest);
         }
-        CompletedTransfer {
-            peer: pending.peer,
-            result,
-        }
+        CompletedTransfer { peer, result }
     }
 }
 

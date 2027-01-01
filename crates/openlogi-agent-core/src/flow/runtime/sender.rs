@@ -57,6 +57,8 @@ pub(crate) struct FlowHardware {
 #[derive(Debug, PartialEq)]
 pub(super) enum SendReport {
     NotStarted(&'static str),
+    /// The follow-up paused or ended before any request was sent.
+    Withdrawn,
     Rejected(proto::HandoffRejectReason),
     /// No write started; the peer was told to disarm.
     Cancelled(proto::HandoffCancelReason),
@@ -206,7 +208,7 @@ pub(super) async fn negotiate<S: Switch>(
     } = negotiation;
     let withdrawn = || follows.as_ref().is_some_and(|plan| !plan.stands());
     if withdrawn() {
-        return SendReport::NotStarted("the devices no longer follow");
+        return SendReport::Withdrawn;
     }
     let mut request = proto::HandoffRequest {
         transfer_id: transfer_id.get(),

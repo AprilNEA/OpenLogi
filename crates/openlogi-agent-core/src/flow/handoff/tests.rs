@@ -304,7 +304,7 @@ fn cancel_disarms_only_before_any_arrival() {
     let t0 = Instant::now();
     arm(&mut ledger, 1, t0);
     assert_eq!(ledger.cancel(OTHER, 1), CancelOutcome::Unknown);
-    assert_eq!(ledger.cancel(SENDER, 2), CancelOutcome::Unknown);
+    assert_eq!(ledger.cancel(SENDER, 99), CancelOutcome::Unknown);
     assert_eq!(ledger.cancel(SENDER, 1), CancelOutcome::Disarmed);
     assert!(ledger.deadline().is_none());
     let replay = ledger.arm(
@@ -330,6 +330,33 @@ fn cancel_disarms_only_before_any_arrival() {
         .completed
         .expect("the transfer still completes");
     assert_eq!(outcome(&done), proto::HandoffOutcome::Arrived);
+}
+
+#[test]
+fn a_cancel_that_overtakes_its_request_does_not_block_the_next_crossing() {
+    let mut ledger = IncomingLedger::default();
+    let now = Instant::now();
+    assert_eq!(ledger.cancel(SENDER, 7), CancelOutcome::Unknown);
+    let late = ledger.arm(
+        SENDER,
+        &request(7, &[0x0a, 0x0b]),
+        &devices(false, false),
+        true,
+        now,
+    );
+    let ArmDecision::Replay { accept, result } = late else {
+        panic!("the cancelled request must not arm: {late:?}");
+    };
+    assert_eq!(accept.arm_timeout_ms, 0);
+    assert_eq!(
+        result.outcome.as_known(),
+        Some(proto::HandoffOutcome::Cancelled)
+    );
+    assert!(!ledger.awaits_pointer());
+    arm(&mut ledger, 8, now + ms(500));
+    // An unrelated peer's cancellation cannot erase the armed transfer.
+    assert_eq!(ledger.cancel(OTHER, 8), CancelOutcome::Unknown);
+    assert!(ledger.awaits_pointer());
 }
 
 #[test]

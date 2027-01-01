@@ -199,13 +199,16 @@ fn a_report_that_arrives_late_does_not_take_back_a_device_on_its_way() {
     presence.peer_reported(DESK, state(2, &[KEYBOARD_UNIT]));
 
     let place = |now| presence.place(&key(KEYBOARD), now);
-    assert_eq!(place(now), Some(Place::Here));
+    assert_eq!(place(now), Some(Place::Coming(DESK)));
     // It never came, so the desk still has it.
     assert_eq!(place(now + LATE_ARRIVAL), Some(Place::Peer(DESK)));
 
     for cancelled in [0, 2] {
         presence.peer_keeps(DESK, cancelled);
-        assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Here));
+        assert_eq!(
+            presence.place(&key(KEYBOARD), now),
+            Some(Place::Coming(DESK))
+        );
     }
     presence.peer_keeps(DESK, 1);
     assert_eq!(presence.place(&key(KEYBOARD), now), Some(Place::Peer(DESK)));

@@ -344,7 +344,7 @@ async fn devices_that_need_not_follow_any_more_are_not_written() {
     let follows = Some(plan().validity());
     let run = start_following(&pair, 16, Duration::ZERO, false, follows);
     let (report, started) = report(run.report, &run.started).await;
-    assert!(matches!(report, SendReport::NotStarted(_)), "{report:?}");
+    assert_eq!(report, SendReport::Withdrawn);
     assert_eq!(started, 0);
 }
 

@@ -13,6 +13,7 @@
 //! - Each device is tried once per connection, so one that cannot switch is
 //!   not asked again and again.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -22,7 +23,9 @@ use openlogi_flow::generated as proto;
 use openlogi_flow::sas::PublicKey;
 use tokio::time::Instant;
 
-use super::devices::{LocalDevice, OutgoingDevice, Place, Presence, names_pointing_device};
+use super::devices::{
+    LocalDevice, LocalDevices, OutgoingDevice, Place, Presence, names_pointing_device,
+};
 use super::handoff::LATE_ARRIVAL;
 
 /// Preparing and requesting the transfer comes before the peer starts to count
@@ -36,7 +39,7 @@ pub(crate) struct FollowUp {
     lead: Lead,
     followers: Vec<Follower>,
     /// Goes with the plan; see [`Self::validity`].
-    valid: Arc<()>,
+    valid: Arc<AtomicBool>,
 }
 
 /// The device that shows where the user went.
@@ -50,18 +53,33 @@ enum Lead {
 }
 
 #[derive(Debug)]
-pub(crate) struct Validity(Weak<()>);
+pub(crate) struct Validity(Weak<AtomicBool>);
 
 impl Validity {
     pub(crate) fn stands(&self) -> bool {
-        self.0.strong_count() > 0
+        self.0
+            .upgrade()
+            .is_some_and(|active| active.load(Ordering::Acquire))
     }
 }
 
 #[derive(Debug)]
 struct Follower {
     key: PhysicalDeviceKey,
-    tried: bool,
+    attempt: Attempt,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Attempt {
+    Ready,
+    Pending,
+    Tried,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AttemptOutcome {
+    Finished,
+    Withdrawn,
 }
 
 impl FollowUp {
@@ -87,14 +105,34 @@ impl FollowUp {
                     .collect(),
                 deadline: now + LEAD_ARRIVAL,
             },
-            valid: Arc::default(),
+            valid: Arc::new(AtomicBool::new(true)),
             followers: resting
                 .map(|key| Follower {
                     key: key.clone(),
-                    tried: false,
+                    attempt: Attempt::Ready,
                 })
                 .collect(),
         }
+    }
+
+    /// If only the keyboard arrives, it must return to the mouse. The incoming
+    /// mouse pauses this reverse plan until its arrival or arrival deadline.
+    pub(crate) fn receiving(
+        peer: PublicKey,
+        request: &proto::HandoffRequest,
+        devices: &LocalDevices,
+    ) -> Option<Self> {
+        let leader = request
+            .devices
+            .iter()
+            .find(|id| names_pointing_device(id))?;
+        Some(Self {
+            peer,
+            entry: request.entry.as_option()?.clone(),
+            lead: Lead::Arrived(devices.key_of(leader)?.clone()),
+            followers: Vec::new(),
+            valid: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     pub(crate) const fn peer(&self) -> PublicKey {
@@ -110,7 +148,20 @@ impl FollowUp {
         &self.entry
     }
 
-    /// Returns whether a device can still follow.
+    /// A keyboard already on its way here can miss a crossing started here.
+    pub(crate) fn include<'a>(&mut self, resting: impl Iterator<Item = &'a PhysicalDeviceKey>) {
+        for key in resting {
+            if !self.followers.iter().any(|follower| follower.key == *key) {
+                self.followers.push(Follower {
+                    key: key.clone(),
+                    attempt: Attempt::Ready,
+                });
+            }
+        }
+    }
+
+    /// Returns whether the crossing can still have followers, including ones
+    /// whose request has not arrived yet.
     pub(crate) fn observe(&mut self, presence: &Presence, now: Instant) -> bool {
         let there =
             |key: &PhysicalDeviceKey| presence.place(key, now) == Some(Place::Peer(self.peer));
@@ -122,20 +173,40 @@ impl FollowUp {
         }
         let leads = match &self.lead {
             Lead::Awaited { deadline, .. } => now < *deadline,
-            Lead::Arrived(leader) => there(leader),
+            Lead::Arrived(leader) => {
+                there(leader) || presence.place(leader, now) == Some(Place::Coming(self.peer))
+            }
         };
+        let active = matches!(&self.lead, Lead::Arrived(leader) if there(leader)
+            && !presence.devices().iter().any(|device| device.key() == leader && device.is_here()));
+        self.valid.store(active, Ordering::Release);
         self.followers.retain_mut(|follower| {
             let listed = presence
                 .devices()
                 .iter()
                 .find(|device| *device.key() == follower.key);
             if !listed.is_some_and(LocalDevice::is_here) {
-                follower.tried = false;
+                follower.attempt = Attempt::Ready;
             }
-            presence.place(&follower.key, now) == Some(Place::Here)
-                && !listed.is_some_and(LocalDevice::is_pointing)
+            matches!(
+                presence.place(&follower.key, now),
+                Some(Place::Here | Place::Coming(_))
+            ) && !listed.is_some_and(LocalDevice::is_pointing)
         });
-        leads && !self.followers.is_empty()
+        leads
+    }
+
+    /// A withdrawn transfer wrote nothing. Only its pending devices regain
+    /// their attempt, not devices that already failed on this connection.
+    pub(crate) fn sent(&mut self, outcome: AttemptOutcome) {
+        for follower in &mut self.followers {
+            if follower.attempt == Attempt::Pending {
+                follower.attempt = match outcome {
+                    AttemptOutcome::Withdrawn => Attempt::Ready,
+                    AttemptOutcome::Finished => Attempt::Tried,
+                };
+            }
+        }
     }
 
     pub(crate) fn take_due(
@@ -143,16 +214,7 @@ impl FollowUp {
         presence: &Presence,
         name: &FlowPeerName,
     ) -> Vec<OutgoingDevice> {
-        let Lead::Arrived(leader) = &self.lead else {
-            return Vec::new();
-        };
-        // The peer no longer lists the leader but the inventory here does. It
-        // is asleep there, or it came back unseen and must not be left alone.
-        if presence
-            .devices()
-            .iter()
-            .any(|device| device.key() == leader && device.is_here())
-        {
+        if !self.valid.load(Ordering::Acquire) || !matches!(self.lead, Lead::Arrived(_)) {
             return Vec::new();
         }
         let mut due = presence.devices().outgoing(name);
@@ -160,10 +222,10 @@ impl FollowUp {
             let untried = self
                 .followers
                 .iter_mut()
-                .find(|follower| follower.key == device.key && !follower.tried);
+                .find(|follower| follower.key == device.key && follower.attempt == Attempt::Ready);
             match untried {
                 Some(follower) if !device.claimed => {
-                    follower.tried = true;
+                    follower.attempt = Attempt::Pending;
                     true
                 }
                 _ => false,

@@ -25,6 +25,10 @@ bottom.
   A dialer may race the TLS handshake to several addresses of one peer, but
   sends `Hello` on only the first that authenticates and closes the others,
   so the peer completes the same connection the dialer keeps.
+  A trusted peer with a different nonempty `Hello.endpoint_instance` replaces
+  the old connection immediately. This distinguishes an endpoint restart from
+  simultaneous dials without waiting for the old connection's idle timeout.
+  Peers without that field retain the key-order rule.
 - **Control stream**: the connection initiator opens one bidirectional
   stream immediately; each side writes exactly one `Hello` frame and reads
   the peer's. This stream carries nothing else and stays open for the
@@ -106,6 +110,9 @@ dial ──► TLS (pinned-key verifier) ──► Hello exchange ──► trus
    `Hello.session_nonce` is 16 bytes from the OS CSPRNG, drawn fresh for
    every connection and never reused. It makes each connection's `Hello`
    transcript unique, and pairing binds to that transcript.
+   `Hello.endpoint_instance` is a separate 16-byte random value drawn once per
+   bound endpoint and shared by its connections. It identifies an endpoint
+   lifetime, not an ordering between concurrently running agents.
 3. On an **untrusted** session, only link-family and pairing-family frames
    are legal; anything else is answered `Error NOT_PAIRED` and ignored.
 4. On becoming trusted (pinned key, or pairing just completed): each side
@@ -266,14 +273,31 @@ IDLE ──edge trigger──► REQUESTED ──Accept──► SWITCHING ─�
 - A device that sleeps when the user crosses cannot be switched. The sender
   remembers it and sends it in a transfer of its own when it next connects
   there, while the pointing device it missed is at the peer. This covers only
-  devices that were last on the sender and do not move the cursor, once per
-  connection. Losing the link or receiving a transfer ends it, and withdraws a
-  transfer sent for it that has not switched a device yet
-  (`HandoffCancel{SUPERSEDED}`).
+  devices that were last on the sender or are already coming there and do not
+  move the cursor, once per device connection. An incoming request preserves
+  the plan and enrolls the non-pointing devices it brings. Even an empty plan
+  stays available for such requests. A returning mouse request pauses the plan;
+  only its confirmed arrival ends it. Cancellation or the arrival deadline
+  resumes it if the mouse stayed at the peer. A paused follow-up that wrote
+  nothing withdraws (`HandoffCancel{SUPERSEDED}` after acceptance) and regains
+  its attempt; a failed attempt does not.
+- A receiver without a plan creates a reverse plan when it accepts a mouse
+  transfer. If only the keyboard arrives, the receiver sends it back after the
+  mouse's arrival deadline. If the mouse arrives, that reverse plan ends.
+  Losing the peer link ends either kind of plan. These rules preserve manual
+  Easy-Switch choices and do not retry failures until a device reconnects.
+- The follow-up proofs in `proofs/OpenLogi/FlowFollowUp.lean` assume two hosts,
+  one mouse and one keyboard, current arrival evidence and settled inventories,
+  and arrivals within the late-arrival watch. Finite follow-up traffic also
+  needs finitely many external reconnects: infinitely many reconnects can
+  reset a failing device's once-per-connection attempt infinitely often.
 - `transfer_id` is random per attempt and is the idempotency key: a
   duplicate `HandoffRequest` (sender retry after a lost response) is
   answered from the existing transfer's state, never double-armed.
   `ALREADY_PENDING` rejects a *different* transfer while one is armed.
+  A cancel received before its request is remembered in the same bounded
+  64-entry completed-transfer cache. The late request receives a zero-window
+  accept and a cancelled result instead of arming and blocking a new crossing.
 - Multiple devices (keyboard-follow) ride one request; per-device outcomes
   come back in `HandoffResult.arrivals`. Partial arrival is reported, not
   rolled back — the devices that moved are usable, the UI says what stalled.
