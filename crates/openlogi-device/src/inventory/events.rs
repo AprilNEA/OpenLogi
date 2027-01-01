@@ -190,15 +190,17 @@ const LOCK_KEY_QUEUE: usize = 8;
 
 /// The sending half of the HID++ notification channels.
 ///
-/// Reconciliation requests share a capacity-one queue: every source asks for
-/// the same full reconciliation, so a burst has no additional meaning and must
-/// not grow memory while a slow probe is running. Backlight readings keep only
-/// their latest value in a separate channel, so a slow probe never drops one.
+/// Reconciliation requests share a capacity-one queue. Reconnection retains a
+/// separate capacity-one intent: it also asks the agent to replay settings,
+/// even when no scan observed the device offline. Neither intent can displace
+/// the other during a slow probe. Backlight readings keep only their latest
+/// value in a separate channel, so a slow probe never drops one.
 /// Lock keys use a short queue instead, so two keys changing in one broadcast
 /// are both reported.
 #[derive(Clone)]
 pub struct EventNotifier {
     sender: mpsc::Sender<HidppEventSource>,
+    wake: mpsc::Sender<()>,
     backlight: watch::Sender<Option<BacklightUpdate>>,
     lock_keys: mpsc::Sender<LockKeyUpdate>,
     #[cfg(test)]
@@ -207,7 +209,11 @@ pub struct EventNotifier {
 
 impl EventNotifier {
     fn notify(&self, source: HidppEventSource) {
-        let _ = self.sender.try_send(source);
+        if source == HidppEventSource::WirelessDeviceStatus {
+            let _ = self.wake.try_send(());
+        } else {
+            let _ = self.sender.try_send(source);
+        }
         #[cfg(test)]
         if let Some(observation) = &self.observation {
             observation.count.fetch_add(1, Ordering::Release);
@@ -229,6 +235,7 @@ impl EventNotifier {
 /// The receiving half of the HID++ notification channels.
 pub struct EventReceiver {
     lifecycle: mpsc::Receiver<HidppEventSource>,
+    wake: mpsc::Receiver<()>,
     backlight: watch::Receiver<Option<BacklightUpdate>>,
     lock_keys: Option<mpsc::Receiver<LockKeyUpdate>>,
 }
@@ -236,7 +243,11 @@ pub struct EventReceiver {
 impl EventReceiver {
     /// Receive the next reconciliation request.
     pub async fn recv(&mut self) -> Option<HidppEventSource> {
-        self.lifecycle.recv().await
+        tokio::select! {
+            biased;
+            Some(()) = self.wake.recv() => Some(HidppEventSource::WirelessDeviceStatus),
+            source = self.lifecycle.recv() => source,
+        }
     }
 
     /// Receive a queued reconciliation request without waiting.
@@ -246,7 +257,11 @@ impl EventReceiver {
     /// [`mpsc::error::TryRecvError::Empty`] when nothing is queued, and
     /// [`mpsc::error::TryRecvError::Disconnected`] once every notifier is gone.
     pub fn try_recv(&mut self) -> Result<HidppEventSource, mpsc::error::TryRecvError> {
-        self.lifecycle.try_recv()
+        if self.wake.try_recv().is_ok() {
+            Ok(HidppEventSource::WirelessDeviceStatus)
+        } else {
+            self.lifecycle.try_recv()
+        }
     }
 
     /// Subscribe to the latest backlight reading, independently of inventory.
@@ -265,11 +280,13 @@ impl EventReceiver {
 #[must_use]
 pub fn event_channel() -> (EventNotifier, EventReceiver) {
     let (sender, receiver) = mpsc::channel(1);
+    let (wake, wake_receiver) = mpsc::channel(1);
     let (backlight, backlight_receiver) = watch::channel(None);
     let (lock_keys, lock_key_receiver) = mpsc::channel(LOCK_KEY_QUEUE);
     (
         EventNotifier {
             sender,
+            wake,
             backlight,
             lock_keys,
             #[cfg(test)]
@@ -277,6 +294,7 @@ pub fn event_channel() -> (EventNotifier, EventReceiver) {
         },
         EventReceiver {
             lifecycle: receiver,
+            wake: wake_receiver,
             backlight: backlight_receiver,
             lock_keys: Some(lock_key_receiver),
         },
@@ -310,27 +328,13 @@ impl EventObserver {
 
 #[cfg(test)]
 pub(crate) fn observed_event_channel() -> (EventNotifier, EventReceiver, EventObserver) {
-    let (sender, receiver) = mpsc::channel(1);
-    let (backlight, backlight_receiver) = watch::channel(None);
-    let (lock_keys, lock_key_receiver) = mpsc::channel(LOCK_KEY_QUEUE);
+    let (mut notifier, receiver) = event_channel();
     let observation = Arc::new(EventObservation {
         count: AtomicUsize::new(0),
         changed: Notify::new(),
     });
-    (
-        EventNotifier {
-            sender,
-            backlight,
-            lock_keys,
-            observation: Some(Arc::clone(&observation)),
-        },
-        EventReceiver {
-            lifecycle: receiver,
-            backlight: backlight_receiver,
-            lock_keys: Some(lock_key_receiver),
-        },
-        EventObserver { observation },
-    )
+    notifier.observation = Some(Arc::clone(&observation));
+    (notifier, receiver, EventObserver { observation })
 }
 
 /// Stored with the immutable feature-table cache because these indexes are
@@ -1761,5 +1765,33 @@ mod tests {
             Ok(HidppEventSource::ReceiverConnection)
         );
         assert_eq!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    }
+
+    #[tokio::test]
+    async fn reconnect_intent_survives_a_full_reconciliation_queue() {
+        use HidppEventSource::{ReceiverConnection, UnifiedBattery, WirelessDeviceStatus};
+
+        for first in [ReceiverConnection, UnifiedBattery, WirelessDeviceStatus] {
+            let (notifier, mut receiver) = event_channel();
+            notifier.notify(first);
+            for _ in 0..10 {
+                notifier.notify(WirelessDeviceStatus);
+            }
+            let mut sources = vec![receiver.recv().await.unwrap()];
+            while let Ok(source) = receiver.try_recv() {
+                sources.push(source);
+            }
+            assert_eq!(
+                sources
+                    .iter()
+                    .filter(|&&s| s == WirelessDeviceStatus)
+                    .count(),
+                1,
+                "one reconnect intent must survive the burst behind {first:?}"
+            );
+            assert!(sources.len() <= 2, "each intent coalesces independently");
+            drop(notifier);
+            assert_eq!(receiver.recv().await, None);
+        }
     }
 }

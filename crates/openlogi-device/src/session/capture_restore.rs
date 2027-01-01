@@ -5,9 +5,11 @@
 
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
-use hidpp::channel::HidppChannel;
+use futures_lite::future::poll_once;
+use hidpp::channel::{ChannelError, HidppChannel};
 use hidpp::feature::CreatableFeature as _;
 use hidpp::feature::gaming_g_keys::GamingGKeysFeature;
 use hidpp::feature::gestures2::Gestures2Feature;
@@ -288,10 +290,21 @@ impl DivertedControls {
         Ok(())
     }
 
-    pub(crate) async fn rearm(&self) -> Result<(), Hidpp20Error> {
+    /// A withdrawal ends this with an error before the next write.
+    pub(crate) async fn rearm(
+        &self,
+        mut withdrawn: Pin<&mut impl Future<Output = ()>>,
+    ) -> Result<(), Hidpp20Error> {
         for reporting in &self.reporting {
+            if poll_once(withdrawn.as_mut()).await.is_some() {
+                return Err(ChannelError::Timeout.into());
+            }
             self.controls
-                .set_cid_reporting(reporting.cid, reporting.divert_change())
+                .set_cid_reporting_until(
+                    reporting.cid,
+                    reporting.divert_change(),
+                    withdrawn.as_mut(),
+                )
                 .await?;
         }
         Ok(())
@@ -416,18 +429,34 @@ impl fmt::Debug for CaptureRestorePlan {
 }
 
 impl RestorePlan for CaptureRestorePlan {
-    async fn restore_on(&self, current: &SharedChannel) -> bool {
+    async fn restore_on(&self, current: &SharedChannel, registry: &ChannelRegistry) -> bool {
         let channel = Arc::clone(current.channel());
         let device_index = current.device_index();
         let mut restored = true;
         if let Some(reprog) = &self.reprog {
-            let controls =
+            let bounded =
                 ReprogControlsV4::new(channel.clone(), device_index, reprog.feature_index);
+            let draining = bounded.clone().drain_writes();
             for &reporting in &reprog.controls {
-                restored &=
-                    restore_reporting(&controls, reporting, current.route(), "captured control")
-                        .await;
+                if !registry.is_current(current) {
+                    return false;
+                }
+                let controls = match reporting.policy {
+                    ReprogRestorePolicy::Pointer(_) => &draining,
+                    ReprogRestorePolicy::Keyboard => &bounded,
+                };
+                let result = controls
+                    .set_cid_reporting_until(
+                        reporting.cid,
+                        reporting.undivert_change(current.route()),
+                        registry.wait_until_withdrawn(current),
+                    )
+                    .await;
+                restored &= restore_result(result.map(|_| ()), "captured control");
             }
+        }
+        if !registry.is_current(current) {
+            return false;
         }
         if let Some(wheel) = self.main_wheel {
             let feature =
@@ -436,6 +465,9 @@ impl RestorePlan for CaptureRestorePlan {
                 main_wheel::undivert(&feature, wheel.resolution).await,
                 "main wheel",
             );
+        }
+        if !registry.is_current(current) {
+            return false;
         }
         if let Some(thumb) = self.thumb {
             let result = match thumb {
@@ -453,8 +485,14 @@ impl RestorePlan for CaptureRestorePlan {
             };
             restored &= restore_result(result, "thumb wheel");
         }
+        if !registry.is_current(current) {
+            return false;
+        }
         if let Some(host) = &self.host {
             restored &= host.restore_on(&channel, device_index).await;
+        }
+        if !registry.is_current(current) {
+            return false;
         }
         if let Some(g_keys) = self.g_keys {
             let feature = GamingGKeysFeature::new(channel, device_index, g_keys.feature_index);
@@ -625,19 +663,6 @@ pub(crate) fn divert_keyboard_key(
         remap: reporting.remap,
         ..Default::default()
     }
-}
-
-pub(crate) async fn restore_reporting(
-    controls: &ReprogControlsV4,
-    reporting: ArmedReporting,
-    route: &DeviceRoute,
-    what: &str,
-) -> bool {
-    let result = controls
-        .set_cid_reporting(reporting.cid, reporting.undivert_change(route))
-        .await
-        .map(|_| ());
-    restore_result(result, what)
 }
 
 pub(crate) fn restore_result<E: fmt::Display>(result: Result<(), E>, what: &str) -> bool {

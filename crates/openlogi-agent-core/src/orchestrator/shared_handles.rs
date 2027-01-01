@@ -8,9 +8,9 @@ use openlogi_core::device::UnitId;
 use openlogi_core::hid::HostSlot;
 use openlogi_hid::{
     BacklightChange, BacklightState, CaptureChannelSlot, ChannelPool, ChannelRegistry,
-    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, HidppOperation, PointerSpeed, ReportRate, ReportRateInfo, SidetoneLevel,
-    SmartShiftStatus, WriteError,
+    DeviceIoGate, DeviceRoute, DisableKeysMask, Dpi, DpiInfo, DpiTarget, EasySwitchHosts,
+    FnLockState, ForceSensingInfo, HidppOperation, PointerSpeed, ReportRate, ReportRateInfo,
+    SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use tracing::warn;
 
@@ -36,6 +36,7 @@ use super::publish::{Publications, write_value};
 #[derive(Clone)]
 pub struct SharedHandles {
     pub(super) hardware: HardwareContext,
+    observable: Arc<ObservableState>,
     /// Behind one lock so a rebuild publishes both maps atomically (see
     /// [`HookMaps`]).
     ///
@@ -74,6 +75,7 @@ pub struct SharedHandles {
     /// Shared by every device access built from these handles, so two slots of one
     /// receiver queue behind each other before either starts its response timeout.
     transport_turns: crate::hardware::TransportTurns,
+    pub(super) sensor_dpis: crate::hardware::SensorDpis,
     /// Keyboard → pointing-device routes resolved from `config.toml`.
     pub host_switch_links: HostSwitchLinks,
     /// Moves a linked keyboard and its pointing devices together, for an
@@ -129,6 +131,7 @@ impl SharedHandles {
         );
         let host_switch_links = publications.host_switch_links.subscribe();
         Self {
+            observable: Arc::clone(observable),
             device_io: hardware.device_io(),
             channel_pool: hardware.channel_pool(),
             hardware,
@@ -148,6 +151,7 @@ impl SharedHandles {
             receiver_access,
             flow,
             transport_turns: crate::hardware::TransportTurns::default(),
+            sensor_dpis: crate::hardware::SensorDpis::default(),
             linked_host_switch: LinkedHostSwitch::new(&host_switch_links),
             host_switch_links,
             watched_lights: publications.watched_lights.subscribe(),
@@ -187,6 +191,7 @@ impl SharedHandles {
             receiver_access: self.receiver_access.clone(),
             device_io: self.device_io.clone(),
             transport_turns: self.transport_turns.clone(),
+            sensor_dpis: self.sensor_dpis.clone(),
         }
     }
 
@@ -410,6 +415,7 @@ impl SharedHandles {
             cycles.reapplied_at(route, dpi);
         }
         let speeds = Arc::clone(&self.pointer_speeds);
+        let sensor_dpis = self.sensor_dpis.clone();
         let result = self
             .device(route)
             .run_in_turn(
@@ -417,7 +423,7 @@ impl SharedHandles {
                 &ticket,
                 |c| async move {
                     let started = tokio::time::Instant::now();
-                    openlogi_hid::set_dpi_on(&c, dpi).await?;
+                    sensor_dpis.write(&c, DpiTarget::Value(dpi)).await?;
                     if let Some(on) = precision.led() {
                         show_precision_led(&c, on, started).await;
                     }
@@ -567,7 +573,8 @@ impl SharedHandles {
 
     pub(super) fn write_fn_lock_in_background(&self, route: &DeviceRoute, fn_lock: bool) {
         crate::hardware::write_fn_lock_in_background(
-            self.keyboard_device(route),
+            self.keyboard_device(route)
+                .invalidating_settings(&self.observable),
             self.write_orders.fn_lock.request(route),
             fn_lock,
         );
@@ -575,7 +582,7 @@ impl SharedHandles {
 
     pub(super) fn write_force_sensing_in_background(&self, route: &DeviceRoute, force: u16) {
         crate::hardware::write_force_sensing_in_background(
-            self.device(route),
+            self.device(route).invalidating_settings(&self.observable),
             self.write_orders.force_sensing.request(route),
             force,
         );

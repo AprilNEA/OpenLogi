@@ -1,19 +1,20 @@
 # openlogi-hook — OS input capture
 
-The event-tap crate: CGEventTap on macOS, evdev+uinput on Linux, WH_MOUSE_LL
-on Windows. Cross-platform cfg discipline is
-[`.agents/rules/cross-platform.md`](../../.agents/rules/cross-platform.md), and
-the macOS FFI contract is
-[`.agents/rules/objc-ffi.md`](../../.agents/rules/objc-ffi.md); this file is the
-crate's own load-bearing behavior.
+The event-tap crate: CGEventTap on macOS, evdev+uinput on Linux, WH_MOUSE_LL and
+WH_KEYBOARD_LL on Windows. Cross-platform cfg discipline is in the
+[platform rules](../AGENTS.md#platform-code-macos-green-proves-nothing), and the
+macOS FFI contract is the
+[openlogi-macos-ffi](../../.agents/skills/openlogi-macos-ffi/SKILL.md) skill; this
+file is the crate's own load-bearing behavior.
 
 - macOS: the CGEventTap freeze-hazard state machine is load-bearing. The tap must
   self-disable when Accessibility is revoked, on its own thread, with the bounded
   run-loop slice — a stopped watcher after grant once froze all input on the machine.
   Don't restructure it casually, and don't migrate the tap to `objc2-core-graphics`.
-  The `NSWorkspace` read and the Accessibility-trust check/prompt are the parts that
-  did move to the objc2 framework crates — see `.agents/rules/objc-ffi.md` for the rule that
-  every TCC call uses a typed binding rather than a hand-written `extern` block.
+  The tap, its capability probe, and the `CGEvent` reads stay on `core-graphics`. The
+  other native calls use the objc2 framework crates, or an `extern` block that
+  the [FFI inventory](../../.agents/skills/openlogi-macos-ffi/references/inventory.md#raw-extern-blocks-only-where-no-bindings-exist)
+  lists; every TCC call uses a typed binding.
 - `AXIsProcessTrusted()` is **not** a revocation signal: it keeps returning `true`
   after the user deletes the app's row from System Settings, which is how #674 froze
   clicks machine-wide. `has_accessibility` pairs it with a throwaway filtering tap
@@ -64,19 +65,23 @@ crate's own load-bearing behavior.
   Likewise the between-slice capability probe runs under `TapPhase::Probing` with
   its own budget: it is a WindowServer/TCC round trip, not tap servicing — and a
   stop that waited out a slow probe gets the short budget afresh for the teardown.
-  Refresh progress *before*
-  publishing `Armed` again, or the watchdog judges a probe that already returned against
-  the pre-probe mark. Both exit logs carry `stalled_ms` (uptime since the stall began)
-  and `watched_ms`; a wide gap between them is the process-frozen signature.
-- The off-main `frontmost_application` and `secure_input_app` reads keep their explicit
-  `autoreleasepool` — their watcher threads have no run loop; those are the only places
-  in this crate a pool belongs. Every string they copy out (bundle id *and* localized
-  name) must be owned before the pool drops.
+  Move the phase only through `WatchdogSignals::publish`: it refreshes progress
+  *before* it publishes `Armed` again. In the other order the watchdog judges a probe
+  that already returned against the pre-probe mark. Both exit logs carry `stalled_ms`
+  (uptime since the stall began) and `watched_ms`; a wide gap between them is the
+  process-frozen signature. The lifecycle log also carries `largest_gap_ms`: far above
+  the 100 ms poll, the watchdog thread itself was not scheduled.
+- AppKit reads on a thread without a run loop keep their explicit `autoreleasepool`:
+  the frontmost-app, process-name, and focused-window reads, and the activation
+  observer. The [FFI inventory](../../.agents/skills/openlogi-macos-ffi/references/inventory.md#off-main-autorelease-pools)
+  owns the list.
+  Every string they copy out (bundle id *and* localized name) must be owned before the
+  pool drops.
 - Secure Event Input hides `KeyDown` / `KeyUp` from every tap while any process holds it;
   mouse events and `FlagsChanged` still arrive. `secure_input_enabled` /
   `secure_input_app` report it off the tap thread so the GUI can say why key bindings
   stopped. Never read them from the tap callback: the app read is an AppKit and
   WindowServer round trip.
 - This crate ships non-macOS implementations (evdev/uinput, WH_MOUSE_LL) that a
-  macOS-green build never compiles. CI lints them; treat the linux/windows CI jobs as
-  the check, not local builds.
+  macOS-green build never compiles. CI lints and tests them; treat the linux/windows CI
+  jobs as the check, not local builds.

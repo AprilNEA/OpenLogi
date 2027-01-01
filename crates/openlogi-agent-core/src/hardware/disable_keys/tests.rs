@@ -326,3 +326,40 @@ async fn buffered_success_cannot_confirm_after_a_successor_takes_priority() {
         "an unaccepted buffered result cannot become the recovery baseline"
     );
 }
+
+#[tokio::test]
+async fn buffered_success_stays_superseded_after_its_successor_is_abandoned() {
+    let fixture = Fixture::new().await;
+    let first = fixture.start(DisableKeysMask::CAPS_LOCK);
+    let reservation = fixture.order.reserve(&fixture.op.route);
+    reservation.wait().await;
+    drop(reservation);
+    let DisableKeysJob {
+        cancellation,
+        started,
+        result,
+        worker,
+    } = fixture.start(DisableKeysMask::EMPTY);
+    tokio::task::spawn_blocking(move || worker.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fixture.disabled.load(Ordering::Acquire), 0x80);
+    // The newer report landed, but the requester never accepts its reply.
+    drop((cancellation, started, result));
+    assert!(matches!(
+        first.wait().await.expect_err("permanently superseded"),
+        WriteError::WriteSuperseded { .. }
+    ));
+    assert!(fixture.order.schedule_recovery(&fixture.op.route));
+    let (desired, ticket) = fixture.order.policy(&fixture.op.route).unwrap();
+    let worker = write_disabled_keys_in_background(
+        fixture.op.access.op(&fixture.op.route),
+        ticket,
+        desired.unwrap(),
+    )
+    .unwrap();
+    tokio::task::spawn_blocking(move || worker.join().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(fixture.disabled.load(Ordering::Acquire), 0x80);
+}

@@ -123,7 +123,10 @@ impl SwipeAccumulator {
             // direction. Summed travel the new report heads against is an
             // abandoned partial swipe and is dropped; travel it continues is
             // kept, so a reversal paused halfway still completes.
-            if i64::from(self.dx) * i64::from(dx) + i64::from(self.dy) * i64::from(dy) < 0 {
+            if (i64::from(self.dx) * i64::from(dx))
+                .saturating_add(i64::from(self.dy) * i64::from(dy))
+                < 0
+            {
                 self.dx = 0;
                 self.dy = 0;
             }
@@ -179,6 +182,25 @@ impl SwipeAccumulator {
                 // Before any reversal this is the same stroke: drop it from
                 // the reversal travel below.
                 if reversal(dir, self.dx, self.dy) == 0 {
+                    // Forward drift takes back a sideways correction, but
+                    // never banks a turn while this stroke keeps going.
+                    match dir {
+                        GestureDirection::Left | GestureDirection::Right => {
+                            if self.dy < 0 && dy > 0 {
+                                self.dy = self.dy.saturating_add(dy).min(0);
+                            } else if self.dy > 0 && dy < 0 {
+                                self.dy = self.dy.saturating_add(dy).max(0);
+                            }
+                        }
+                        GestureDirection::Up | GestureDirection::Down => {
+                            if self.dx < 0 && dx > 0 {
+                                self.dx = self.dx.saturating_add(dx).min(0);
+                            } else if self.dx > 0 && dx < 0 {
+                                self.dx = self.dx.saturating_add(dx).max(0);
+                            }
+                        }
+                        GestureDirection::Click => {}
+                    }
                     return None;
                 }
             }
@@ -369,6 +391,57 @@ mod tests {
             fired.extend(acc.accumulate(10, -3));
         }
         assert_eq!(fired, [GestureDirection::Right, GestureDirection::Right]);
+    }
+
+    #[test]
+    fn accumulator_sideways_corrections_do_not_bank_a_false_turn() {
+        for (dx, dy, direction) in [
+            (60, 0, GestureDirection::Right),
+            (-60, 0, GestureDirection::Left),
+            (0, 60, GestureDirection::Down),
+            (0, -60, GestureDirection::Up),
+        ] {
+            for sign in [-1, 1] {
+                let mut acc = SwipeAccumulator::default();
+                acc.begin();
+                acc.backdate_hold_for_test();
+                assert_eq!(acc.accumulate(dx, dy), Some(direction));
+                let (cross_x, cross_y) = (-dy / 12 * sign, dx / 12 * sign);
+                let mut fired = Vec::new();
+                for _ in 0..120 {
+                    fired.extend(acc.accumulate(dx / 6 + cross_x, dy / 6 + cross_y));
+                    fired.extend(acc.accumulate(-cross_x, -cross_y));
+                }
+                assert_eq!(fired, [direction; 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn accumulator_slow_oblique_turn_keeps_its_progress() {
+        let mut acc = SwipeAccumulator::default();
+        acc.begin();
+        acc.backdate_hold_for_test();
+        assert_eq!(acc.accumulate(60, 0), Some(GestureDirection::Right));
+
+        let mut fired = Vec::new();
+        for _ in 0..10 {
+            for (dx, dy) in [(0, -1), (0, -2), (1, -1), (0, -2)] {
+                fired.extend(acc.accumulate(dx, dy));
+            }
+        }
+        assert_eq!(fired, [GestureDirection::Up]);
+    }
+
+    #[test]
+    fn accumulator_extreme_diagonal_survives_a_rest() {
+        let mut acc = SwipeAccumulator::default();
+        acc.begin();
+        acc.backdate_hold_for_test();
+        assert_eq!(acc.accumulate(i32::MIN, i32::MIN), None);
+        acc.rest_for_test();
+        assert_eq!(acc.accumulate(i32::MIN, i32::MIN), None);
+        assert!(acc.end());
     }
 
     #[test]

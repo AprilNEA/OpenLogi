@@ -16,19 +16,34 @@ pub(super) struct PendingRestore {
     pub(super) retry_at: Instant,
 }
 
-pub(super) fn expedite_pending_restores<'a>(
-    recoveries: impl Iterator<Item = &'a mut CaptureRecovery<PendingRestore>>,
+pub(super) trait OwedRestore {
+    /// `None` while a task runs the restore.
+    fn waiting_mut(&mut self) -> Option<&mut PendingRestore>;
+}
+
+impl OwedRestore for PendingRestore {
+    fn waiting_mut(&mut self) -> Option<&mut PendingRestore> {
+        Some(self)
+    }
+}
+
+pub(super) fn expedite_pending_restores<'a, Restore: OwedRestore + 'a>(
+    recoveries: impl Iterator<Item = &'a mut CaptureRecovery<Restore>>,
 ) {
     let now = Instant::now();
     for recovery in recoveries {
-        if let Some(pending) = &mut recovery.pending_restore {
+        if let Some(pending) = recovery
+            .pending_restore
+            .as_mut()
+            .and_then(OwedRestore::waiting_mut)
+        {
             pending.retry_at = now;
         }
     }
 }
 
-pub(super) fn has_pending_restores<'a>(
-    mut recoveries: impl Iterator<Item = &'a CaptureRecovery<PendingRestore>>,
+pub(super) fn has_pending_restores<'a, Restore: 'a>(
+    mut recoveries: impl Iterator<Item = &'a CaptureRecovery<Restore>>,
 ) -> bool {
     recoveries.any(|recovery| recovery.pending_restore.is_some())
 }
@@ -55,8 +70,12 @@ pub(super) trait CaptureManager {
         published: &watch::Receiver<Self::Published>,
     ) -> bool;
 
-    fn deadline(&self, requests: &ReceiverRequestState, device_io_allowed: bool)
-    -> Option<Instant>;
+    fn deadline(
+        &self,
+        requests: &ReceiverRequestState,
+        device_io_allowed: bool,
+        published: &Self::Published,
+    ) -> Option<Instant>;
 
     fn has_pending_restores(&self) -> bool;
 
@@ -123,7 +142,11 @@ pub(super) async fn run<M: CaptureManager>(
             }
         }
 
-        let deadline = manager.deadline(&receiver_requests.borrow(), device_io.allows_io());
+        let deadline = manager.deadline(
+            &receiver_requests.borrow(),
+            device_io.allows_io(),
+            &published.borrow(),
+        );
         if deadline.is_some_and(|deadline| deadline <= Instant::now()) {
             reconcile = true;
             continue;

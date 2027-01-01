@@ -11,6 +11,8 @@ use crate::config::{Config, ConfigKey, DeviceConfig, GKeyOwner, GamingKeyMode};
 #[cfg(test)]
 use crate::config::{LightSettings, Lighting, LinkConfig};
 use crate::device::{Capabilities, UnitId};
+#[cfg(feature = "fs")]
+use crate::device_order::DeviceKeyParts;
 use crate::device_order::{DeviceIdentity, DeviceStableId, PhysicalDeviceKey};
 #[cfg(test)]
 use crate::hid::Dpi;
@@ -73,6 +75,35 @@ impl Config {
                 );
                 false
             });
+        }
+    }
+
+    /// Windows builds up to 0.9.2-beta.332 could read a USB device's serial number
+    /// as one random character, a new one on each scan, and the settings app saved
+    /// each as another device (#3020). Nothing ties such an entry to the real
+    /// device, so an entry without a user setting goes.
+    ///
+    /// A real device with a one-character serial number loses nothing: the next
+    /// time it connects, the settings app saves the same entry again.
+    #[cfg(feature = "fs")]
+    pub(super) fn drop_misread_serials(&mut self) {
+        let before = self.devices.len();
+        self.devices.retain(|key, device| {
+            let key = PhysicalDeviceKey::parse(key.as_str());
+            let serial = match key.as_ref().map(PhysicalDeviceKey::parts) {
+                Some(DeviceKeyParts::Identity(DeviceIdentity::Serial(serial))) => {
+                    Some(serial.as_str())
+                }
+                Some(DeviceKeyParts::Route(DeviceStableId::RawHid { identity, .. })) => {
+                    identity.strip_prefix("serial:")
+                }
+                _ => None,
+            };
+            serial.is_none_or(|serial| serial.chars().count() != 1) || device.holds_settings()
+        });
+        let dropped = before - self.devices.len();
+        if dropped > 0 {
+            tracing::info!(dropped, "dropped devices saved under a misread serial");
         }
     }
 
@@ -179,23 +210,33 @@ impl Config {
                 fold(device, legacy, route_key);
             }
         });
-        if folded {
-            self.repoint_references(route_key, canonical.as_ref());
+        if route_key != canonical.as_str() {
+            changed |= self.repoint_references(route_key, canonical.as_ref());
         }
         changed || folded
     }
 
-    fn repoint_references(&mut self, old: &str, new: &ConfigKey) {
+    pub(super) fn repoint_references(&mut self, old: &str, new: &ConfigKey) -> bool {
+        let mut changed = false;
         if self.selected_device.as_deref() == Some(old) {
             self.selected_device = Some(new.clone());
+            changed = true;
         }
         for device in self.devices.values_mut() {
             for target in &mut device.host_switch_targets {
                 if target.as_str() == old {
                     target.clone_from(new);
+                    changed = true;
                 }
             }
+            let mut seen = std::collections::BTreeSet::new();
+            device.host_switch_targets.retain(|target| {
+                let first = seen.insert(target.clone());
+                changed |= !first;
+                first
+            });
         }
+        changed
     }
 }
 
@@ -307,14 +348,9 @@ pub(super) fn fold(device: &mut DeviceConfig, legacy: DeviceConfig, route_key: &
     fold_field!(lighting);
     fold_field!(smartshift);
 
-    // `invert_scroll` is a bare bool, so `false` is indistinguishable from
-    // never-set: only a legacy `true` is evidence the user chose anything.
-    // Recording an override for a legacy `false` would fire far more often
-    // wrongly (a device that simply never had the setting touched) than
-    // rightly.
-    if device.invert_scroll != invert_scroll && invert_scroll {
-        link.overrides.invert_scroll = Some(invert_scroll);
-    }
+    // A bare false is indistinguishable from never-set. A legacy opt-in belongs
+    // to the device, just like smooth_wheel, so it follows a connection change.
+    device.invert_scroll |= invert_scroll;
     // `smooth_wheel` is a bare opt-in with no per-link slot: for the same
     // reason only a legacy `true` is evidence of a choice, so it carries over.
     device.smooth_wheel |= smooth_wheel;

@@ -54,9 +54,9 @@ fn wrapped_commands_join_under_either_line_ending() {
 /// Only the jobs whose plan does not depend on the host are compared. The
 /// other eight pick their invocation — or whether they can run at all — from
 /// what the machine has: `typos` needs typos-cli and `ast-grep` its binary (CI
-/// runs both through actions), `shell` needs shellcheck and shfmt, `msrv` a
-/// toolchain, `cargo-deny` either the binary or nix, `clippy (windows)` a cross
-/// std, `wasm` the wasm32 std, `lean proofs` elan and bubblewrap. Each is
+/// runs both through actions), `shell` needs prek, shellcheck and shfmt, `msrv`
+/// a toolchain, `cargo-deny` either the binary or nix, `clippy (windows)` a
+/// cross std, `wasm` the wasm32 std, `lean proofs` elan and bubblewrap. Each is
 /// documented as a proxy for its CI job rather than a copy of it. `wasm` gets
 /// [`wasm_checks_the_crates_ci_checks`] and `lean proofs`
 /// [`lean_runs_the_checks_ci_runs`] instead, which compare what they run rather

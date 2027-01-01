@@ -342,8 +342,22 @@ impl FeatureEndpoint {
         function: u8,
         args: [u8; 16],
     ) -> Result<v20::Message, Hidpp20Error> {
+        self.call_long_write_through_until(function, args, std::future::pending())
+            .await
+    }
+
+    pub(crate) async fn call_long_write_through_until(
+        &self,
+        function: u8,
+        args: [u8; 16],
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<v20::Message, Hidpp20Error> {
         self.chan
-            .send_v20_write_through(v20::Message::Long(self.header(function)?, args), |_| true)
+            .send_v20_write_through_until(
+                v20::Message::Long(self.header(function)?, args),
+                |_| true,
+                withdrawn,
+            )
             .await
     }
 

@@ -415,6 +415,55 @@ fn a_failed_gui_write_puts_back_only_what_no_newer_change_replaced() {
 }
 
 #[test]
+fn overlapping_writes_cannot_restore_a_change_older_than_a_successful_write() {
+    for success_first in [false, true] {
+        for newer_press in [false, true] {
+            let mut orch = with_glow(config_with(settings(true, 80, 4000)));
+            orch.light_changed(&route(), pressed_everything());
+            let first = orch.light_writing(
+                &route(),
+                LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(70)),
+            );
+            let second = orch.light_writing(
+                &route(),
+                LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(90)),
+            );
+            if newer_press {
+                orch.light_changed(
+                    &route(),
+                    change(state(false, 158, 5000), false, true, false),
+                );
+            }
+            if success_first {
+                if let Some(claim) = second {
+                    orch.light_written(claim);
+                }
+                if let Some(claim) = first {
+                    orch.light_write_failed(claim);
+                }
+            } else {
+                if let Some(claim) = first {
+                    orch.light_write_failed(claim);
+                }
+                if let Some(claim) = second {
+                    orch.light_written(claim);
+                }
+            }
+            assert_eq!(
+                changed_on_light(&orch),
+                ChangedOnLight {
+                    enabled: Some(false),
+                    brightness_percent: newer_press
+                        .then_some(openlogi_core::hid::Percent::clamped(60)),
+                    temperature_kelvin: Some(5000),
+                },
+                "success_first={success_first}, newer_press={newer_press}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_failed_gui_write_puts_the_change_back_after_the_light_went_offline() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), pressed_everything());

@@ -41,7 +41,8 @@ impl Orchestrator {
     /// the firmware (dead bindings) until the re-arm races through. The session
     /// instead stays up across sleeps — its channel is to the always-present
     /// receiver — and re-arms diversion on the device's `0x1d4b` reconnection
-    /// broadcast.
+    /// broadcast. A system resume does restart the session, because the machine
+    /// can sleep through that broadcast.
     ///
     /// Two inventory entries can share a route — a direct route names a VID/PID, so
     /// two identical wired devices are indistinguishable there.
@@ -98,6 +99,7 @@ impl Orchestrator {
             }
             specs.push(KeyboardSpec {
                 config_key: chosen.dev.config_key.clone(),
+                resumes: self.reapply.resumes,
                 route,
                 online: chosen.dev.online,
                 wanted: chosen.divert.wanted,

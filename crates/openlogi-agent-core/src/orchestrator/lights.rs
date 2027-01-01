@@ -35,13 +35,29 @@ pub struct TakenLightChange {
     pub changed: ChangedOnLight,
 }
 
-/// The orchestrator holds the taken change until
+/// The orchestrator tracks every write, even one that took no change, until
 /// [`Orchestrator::light_written`] or [`Orchestrator::light_write_failed`]
-/// settles the write, so a reload during the write replaces it as it replaces
-/// the others.
+/// settles the write. A newer physical change or a successful overlapping write
+/// retires the claim before its answer arrives.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "settle the write with `light_written` or `light_write_failed`"]
 pub struct LightWriteClaim(u64);
+
+/// A write still owns its control even when it took no physical change.
+#[derive(Debug)]
+pub(super) struct PendingLightWrite {
+    taken: TakenLightChange,
+    control: LightControls,
+}
+
+impl PendingLightWrite {
+    fn touches(&self, key: &ConfigKey, controls: LightControls) -> bool {
+        self.taken.key == *key
+            && ((self.control.power && controls.power)
+                || (self.control.brightness && controls.brightness)
+                || (self.control.temperature && controls.temperature))
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) struct LightWrite {
@@ -66,7 +82,7 @@ pub(super) struct Lights {
     /// A reload replaces these as it replaces the changes above, and a failed write
     /// puts back what is left. A write whose RPC is cancelled before it settles
     /// leaves its claim here; it is never put back.
-    pub(super) writes: BTreeMap<u64, TakenLightChange>,
+    pub(super) writes: BTreeMap<u64, PendingLightWrite>,
     next_write: u64,
 }
 
@@ -96,6 +112,9 @@ impl Orchestrator {
             return;
         };
         let LightChange { state, on_light } = change;
+        self.lights
+            .writes
+            .retain(|_, write| !write.touches(&key, on_light));
         self.lights
             .states
             .insert(key.clone(), (route.clone(), state));
@@ -145,52 +164,78 @@ impl Orchestrator {
         command: LightCommand,
     ) -> Option<LightWriteClaim> {
         let key = self.online_light_key(route)?;
-        let changed = self.lights.changed_on_light.get_mut(&key)?;
-        let mut taken = ChangedOnLight::default();
-        match command {
-            LightCommand::Power(_) => taken.enabled = changed.enabled.take(),
+        let control = match command {
+            LightCommand::Power(_) => LightControls {
+                power: true,
+                ..LightControls::default()
+            },
             LightCommand::BrightnessPercent(_) | LightCommand::BrightnessNative(_) => {
-                taken.brightness_percent = changed.brightness_percent.take();
+                LightControls {
+                    brightness: true,
+                    ..LightControls::default()
+                }
             }
-            LightCommand::TemperatureKelvin(_) => {
-                taken.temperature_kelvin = changed.temperature_kelvin.take();
-            }
-        }
+            LightCommand::TemperatureKelvin(_) => LightControls {
+                temperature: true,
+                ..LightControls::default()
+            },
+        };
+        let changed = self.lights.changed_on_light.entry(key.clone()).or_default();
+        let taken = take_light_changes(changed, control);
         if changed.is_empty() {
             self.lights.changed_on_light.remove(&key);
         }
-        if taken.is_empty() {
-            return None;
+        if !taken.is_empty() {
+            self.publish_lights();
         }
-        self.publish_lights();
         let claim = self.lights.next_write;
         self.lights.next_write += 1;
         self.lights.writes.insert(
             claim,
-            TakenLightChange {
-                key,
-                changed: taken,
+            PendingLightWrite {
+                taken: TakenLightChange {
+                    key,
+                    changed: taken,
+                },
+                control,
             },
         );
         Some(LightWriteClaim(claim))
     }
 
-    /// The light holds the user's choice, so what the write took is gone.
+    /// No newer physical change retired this claim, so the write replaces every
+    /// older change of its control, including one another failed write restored.
     pub fn light_written(&mut self, LightWriteClaim(claim): LightWriteClaim) {
-        self.lights.writes.remove(&claim);
+        let Some(write) = self.lights.writes.remove(&claim) else {
+            return;
+        };
+        let key = &write.taken.key;
+        self.lights
+            .writes
+            .retain(|_, other| !other.touches(key, write.control));
+        if let Some(changed) = self.lights.changed_on_light.get_mut(key) {
+            take_light_changes(changed, write.control);
+            if changed.is_empty() {
+                self.lights.changed_on_light.remove(key);
+            }
+        }
+        self.publish_lights();
     }
 
     /// The light may still hold the value changed on it. That holds as well for a
     /// light that went offline during the write, so its reconnect writes the change
     /// back too.
     pub fn light_write_failed(&mut self, LightWriteClaim(claim): LightWriteClaim) {
-        let Some(TakenLightChange {
-            key,
-            changed: taken,
-        }) = self.lights.writes.remove(&claim)
-        else {
+        let Some(write) = self.lights.writes.remove(&claim) else {
             return;
         };
+        let TakenLightChange {
+            key,
+            changed: taken,
+        } = write.taken;
+        if taken.is_empty() {
+            return;
+        }
         let changed = self.lights.changed_on_light.entry(key).or_default();
         changed.enabled = changed.enabled.or(taken.enabled);
         changed.brightness_percent = changed.brightness_percent.or(taken.brightness_percent);
@@ -200,7 +245,11 @@ impl Orchestrator {
 
     #[cfg(test)]
     pub(super) fn claimed(&self, claim: &LightWriteClaim) -> Option<&TakenLightChange> {
-        self.lights.writes.get(&claim.0)
+        self.lights
+            .writes
+            .get(&claim.0)
+            .map(|write| &write.taken)
+            .filter(|taken| !taken.changed.is_empty())
     }
 
     /// Parameter-only edits must not erase a transient manual choice while the light
@@ -227,10 +276,10 @@ impl Orchestrator {
             forget_saved_changes(key, changed, previous, config, source);
             !changed.is_empty()
         });
-        self.lights.writes.retain(|_, taken| {
+        for write in self.lights.writes.values_mut() {
+            let taken = &mut write.taken;
             forget_saved_changes(&taken.key, &mut taken.changed, previous, config, source);
-            !taken.changed.is_empty()
-        });
+        }
     }
 
     /// A light read on a route it no longer has is left out until its new watch
@@ -461,6 +510,26 @@ impl<'a> ConfigSource<'a> {
         } else {
             Self::Loaded
         }
+    }
+}
+
+fn take_light_changes(changed: &mut ChangedOnLight, controls: LightControls) -> ChangedOnLight {
+    ChangedOnLight {
+        enabled: if controls.power {
+            changed.enabled.take()
+        } else {
+            None
+        },
+        brightness_percent: if controls.brightness {
+            changed.brightness_percent.take()
+        } else {
+            None
+        },
+        temperature_kelvin: if controls.temperature {
+            changed.temperature_kelvin.take()
+        } else {
+            None
+        },
     }
 }
 

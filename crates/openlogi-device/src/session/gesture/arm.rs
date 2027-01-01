@@ -171,10 +171,22 @@ impl ArmedControls {
         )
     }
 
-    pub(super) async fn rearm(&self) -> Result<(), CaptureError> {
+    pub(super) async fn rearm(
+        &self,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<(), CaptureError> {
+        let mut withdrawn = std::pin::pin!(withdrawn);
         if let Some(rc) = self.reprog.as_ref() {
-            rc.rearm().await?;
+            rc.rearm(withdrawn.as_mut()).await?;
         }
+        tokio::select! {
+            biased;
+            () = withdrawn => Err(CaptureError::DeviceNotFound),
+            rearmed = self.rearm_wheels_and_onboard() => rearmed,
+        }
+    }
+
+    async fn rearm_wheels_and_onboard(&self) -> Result<(), CaptureError> {
         if let Some(thumb) = self.thumb.as_ref() {
             thumb.divert().await?;
         }
@@ -252,7 +264,7 @@ pub(super) async fn plan_diverts(
         .get_feature(reprog_controls::FEATURE_ID)
         .await?
     {
-        let rc = ReprogControlsV4::new(Arc::clone(chan), slot, info.index);
+        let rc = ReprogControlsV4::new(Arc::clone(chan), slot, info.index).drain_writes();
         plan.controls = enumerate_controls(&rc).await?;
         let DivertPlan {
             controls,

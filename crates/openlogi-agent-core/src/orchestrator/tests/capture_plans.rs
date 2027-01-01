@@ -45,6 +45,61 @@ fn a_new_route_does_not_rearm_an_existing_capture() {
 }
 
 #[test]
+fn only_a_system_resume_restarts_a_keyboard_capture_on_its_route() {
+    let mut keyboard = direct_inventory(Some("keyboard"), [1, 2, 3, 4].into());
+    keyboard.paired[0].kind = DeviceKind::Keyboard;
+    let refresh = |orch: &mut Orchestrator, online: bool| {
+        let mut inventory = keyboard.clone();
+        inventory.paired[0].online = online;
+        orch.refresh_inventory(
+            InventorySnapshot {
+                inventories: vec![inventory],
+                standalone: Vec::new(),
+                hid_open_failures: false,
+            },
+            InventoryRefreshKind::Observed,
+        );
+        sole_keyboard_spec(orch)
+    };
+    let mut orch = orchestrator(Config::default());
+    refresh(&mut orch, true);
+    let mut config = orch.config.clone();
+    config.edit_device(&orch.devices[0].config_key, |device| {
+        device
+            .bindings
+            .insert(ButtonId::control(0x00e7), Binding::Single(Action::Copy));
+    });
+    orch.reload_config(config);
+    let before = sole_keyboard_spec(&orch).expect("bound keyboard");
+
+    orch.reapply_reconnected_on_next_refresh();
+    assert_eq!(
+        refresh(&mut orch, true).as_ref(),
+        Some(&before),
+        "the running session re-arms itself on the keyboard's own reconnect broadcast"
+    );
+    refresh(&mut orch, false);
+    assert_eq!(
+        refresh(&mut orch, true).as_ref(),
+        Some(&before),
+        "the session outlives the keyboard's naps"
+    );
+
+    orch.reapply_after_system_resume();
+    let resumed = refresh(&mut orch, true).expect("bound keyboard");
+    assert_eq!(resumed.route, before.route);
+    assert_ne!(
+        resumed, before,
+        "the machine's sleep can lose the reconnect broadcast"
+    );
+    assert_eq!(
+        refresh(&mut orch, true),
+        Some(resumed),
+        "one resume restarts the session once"
+    );
+}
+
+#[test]
 fn settings_reapply_after_a_node_change_does_not_rearm_other_captures() {
     let mut orch = orchestrator(Config::default());
     let inventory = direct_inventory(Some("old"), [1, 2, 3, 4].into());

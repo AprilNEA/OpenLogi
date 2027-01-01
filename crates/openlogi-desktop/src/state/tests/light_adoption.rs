@@ -525,3 +525,135 @@ fn a_save_after_a_write_chooses_nothing() {
     }
     assert!(saved_and_reloaded(&drain(&mut receiver)));
 }
+
+#[test]
+fn a_successful_light_edit_keeps_policy_fields_despite_other_batches_failing() {
+    for fail_after_success in [false, true] {
+        let (mut state, mut receiver) = state_with(&saved_glow(), Config::default());
+        let key = state.current_record().expect("light record").device_key();
+        let mut replies = Vec::new();
+        let mut accepted = LightSettings::new(false, 37, Some(4100));
+        for batch in 0..if fail_after_success { 3 } else { 2 } {
+            let mut settings = accepted;
+            settings.auto_camera = batch == 1;
+            let _ = state.commit_light(settings);
+            for command in drain(&mut receiver) {
+                let Command::SetLight(SetLight {
+                    command,
+                    request_id,
+                    ..
+                }) = command
+                else {
+                    panic!("expected a light command");
+                };
+                replies.push((request_id, command, batch == 1));
+            }
+        }
+        // Delivery order must not turn an older batch into the newest edit.
+        for (request_id, command, success) in replies.into_iter().rev() {
+            let result = if success {
+                Ok(())
+            } else {
+                Err(WriteError::AgentUnavailable)
+            };
+            let _ = state.apply_light_command_result(key.clone(), request_id, command, result);
+        }
+        accepted.auto_camera = true;
+        assert_eq!(
+            state.light(),
+            accepted,
+            "fail_after_success = {fail_after_success}"
+        );
+        assert_eq!(state.config.device(&key).light, Some(accepted));
+        assert!(!matches!(
+            state.light_command_status(),
+            Some(LightCommandStatus::Pending)
+        ));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_light_write_cannot_restore_an_override_from_before_a_camera_transition() {
+    for transition in [false, true] {
+        for partial in [false, true] {
+            let (mut state, mut receiver) = state_with(&saved_glow(), Config::default());
+            let key = state.current_record().expect("light record").device_key();
+            let settings = LightSettings {
+                auto_camera: true,
+                ..LightSettings::default()
+            };
+            let _ = state.commit_light(settings);
+            for command in drain(&mut receiver) {
+                let Command::SetLight(SetLight {
+                    command,
+                    request_id,
+                    ..
+                }) = command
+                else {
+                    panic!("expected a light command");
+                };
+                let _ = state.apply_light_command_result(key.clone(), request_id, command, Ok(()));
+            }
+            drain(&mut receiver);
+            // Accept an override that disagrees with the camera after the two edges.
+            let _ = state.commit_manual_light_power(true);
+            let Command::SetLightManualPower(SetLightManualPower { request_id, .. }) =
+                drain(&mut receiver).pop().expect("manual power command")
+            else {
+                panic!("expected a manual power command");
+            };
+            let _ = state.apply_light_command_result(
+                key.clone(),
+                request_id,
+                openlogi_core::hid::LightCommand::Power(true),
+                Ok(()),
+            );
+            drain(&mut receiver);
+            let _ = state.commit_manual_light_power(false);
+            let pending = drain(&mut receiver);
+            if partial {
+                let _ = state.commit_light(LightSettings {
+                    brightness_percent: openlogi_core::hid::Percent::clamped(42),
+                    ..state.light()
+                });
+            }
+            let mut pending = pending;
+            pending.extend(drain(&mut receiver));
+            let _ = state.set_camera_active(false); // No edge must keep the rollback.
+            if transition {
+                let _ = state.set_camera_active(true);
+                let _ = state.set_camera_active(false);
+            }
+            for command in pending {
+                let (request_id, command) = match command {
+                    Command::SetLightManualPower(SetLightManualPower {
+                        request_id,
+                        enabled,
+                        ..
+                    }) => (request_id, openlogi_core::hid::LightCommand::Power(enabled)),
+                    Command::SetLight(SetLight {
+                        request_id,
+                        command,
+                        ..
+                    }) => (request_id, command),
+                    _ => panic!("expected a light command"),
+                };
+                let result = if matches!(
+                    command,
+                    openlogi_core::hid::LightCommand::BrightnessPercent(_)
+                ) {
+                    Ok(())
+                } else {
+                    Err(WriteError::AgentUnavailable)
+                };
+                let _ = state.apply_light_command_result(key.clone(), request_id, command, result);
+            }
+            assert_eq!(
+                state.light_enabled(),
+                !transition,
+                "transition={transition}, partial={partial}"
+            );
+        }
+    }
+}

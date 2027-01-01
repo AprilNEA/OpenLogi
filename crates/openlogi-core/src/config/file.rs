@@ -314,6 +314,7 @@ fn parse_config(path: &Path, source: &str) -> Result<(Config, u32), ConfigError>
         config.migrate_thumbwheel_native_direction();
     }
     config.repair_duplicate_routes();
+    config.drop_misread_serials();
     if let Some((device, key)) = config.undefined_app_alias() {
         return Err(ConfigError::UndefinedAppAlias {
             path: path.to_path_buf(),
@@ -394,6 +395,11 @@ fn reconcile_table(current: &mut Table, generated: &Table) {
         } else {
             current.insert(key, generated_item.clone());
         }
+    }
+    // Removing the last child of an implicit parent must not hide a table
+    // that the serializer deliberately emits, such as an empty route index.
+    if current.is_empty() {
+        current.set_implicit(generated.is_implicit());
     }
 }
 
