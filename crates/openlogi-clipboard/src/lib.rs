@@ -89,8 +89,8 @@ pub fn read_text(max_bytes: usize) -> Result<ClipboardText, ClipboardError> {
 /// A number that differs whenever the clipboard's contents changed in between.
 /// Does not block.
 ///
-/// Windows also counts the first read of contents their program renders on
-/// demand, so take the number that belongs to a text after reading it.
+/// An advance need not be a user copy: Windows also synthesizes clipboard
+/// formats. The counter alone cannot identify the cause of an advance.
 #[must_use]
 pub fn change_count() -> u32 {
     platform::change_count()
@@ -104,8 +104,10 @@ pub fn change_count() -> u32 {
 /// Comparing the contents can take as long as their program needs to render
 /// them. `still_wanted` is asked after that, right before the replacement.
 ///
-/// Returns the change count with `text` on the clipboard, or `None` when the
-/// contents had changed or `text` was no longer wanted.
+/// Returns the change count sampled while the clipboard is still held open,
+/// or `None` when the contents had changed or `text` was no longer wanted.
+/// Windows may advance the count again when the clipboard closes. Do not adopt
+/// a later count as part of this replacement: another program can copy then.
 pub fn replace_text(
     text: &str,
     unchanged_since: u32,

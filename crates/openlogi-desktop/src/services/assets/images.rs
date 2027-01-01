@@ -309,6 +309,7 @@ enum SlotState {
         ticket: WorkTicket,
         fallback: Option<ScaledImageEntry>,
         prev_ready: Option<(FileStamp, ScaledImageEntry)>,
+        needs_recheck: bool,
     },
     Ready {
         stamp: FileStamp,
@@ -326,6 +327,12 @@ pub(crate) enum RequestStep {
         ticket: WorkTicket,
         display: Option<ScaledImageEntry>,
     },
+}
+
+#[derive(Default)]
+pub(crate) struct BuildResult {
+    pub(crate) image: Option<ScaledImageEntry>,
+    pub(crate) recheck: bool,
 }
 
 enum CacheTransition {
@@ -426,16 +433,12 @@ impl ScaledCacheState {
                 TransitionOutcome::Cleared
             }
             CacheTransition::MarkForRefresh => {
-                self.epoch = self.epoch.wrapping_add(1);
-                self.slots.retain(|_, state| {
-                    if let SlotState::Ready { needs_recheck, .. } = state {
-                        *needs_recheck = true;
-                        true
-                    } else {
-                        false
+                for state in self.slots.values_mut() {
+                    match state {
+                        SlotState::Ready { needs_recheck, .. }
+                        | SlotState::Building { needs_recheck, .. } => *needs_recheck = true,
                     }
-                });
-                self.slot_order.retain(|k| self.slots.contains_key(k));
+                }
                 TransitionOutcome::Refreshed
             }
             CacheTransition::BeginRequest { key } => {
@@ -492,6 +495,7 @@ impl ScaledCacheState {
                             ticket,
                             fallback: Some(image.clone()),
                             prev_ready: Some((stamp, image.clone())),
+                            needs_recheck: false,
                         },
                     );
                     RequestStep::Spawn {
@@ -510,6 +514,7 @@ impl ScaledCacheState {
                 ticket,
                 fallback: fallback.clone(),
                 prev_ready: None,
+                needs_recheck: false,
             },
         );
         RequestStep::Spawn {
@@ -527,16 +532,18 @@ impl ScaledCacheState {
         if ticket.epoch != self.epoch {
             return false;
         }
-        let owns_slot = matches!(
-            self.slots.get(&key),
-            Some(SlotState::Building {
-                ticket: active,
-                ..
-            }) if *active == ticket
-        );
-        if !owns_slot {
+        let Some(SlotState::Building {
+            ticket: active,
+            needs_recheck,
+            ..
+        }) = self.slots.get(&key)
+        else {
+            return false;
+        };
+        if *active != ticket {
             return false;
         }
+        let needs_recheck = *needs_recheck;
         if let Some((stamp, image)) = built {
             self.record_fallback(key.0.clone(), image.clone());
             self.slots.insert(
@@ -544,14 +551,16 @@ impl ScaledCacheState {
                 SlotState::Ready {
                     stamp,
                     image,
-                    needs_recheck: false,
+                    // Publish and wake the renderer even if a download finished
+                    // during this build. The next frame rechecks the source.
+                    needs_recheck,
                 },
             );
             true
         } else {
             self.slots.remove(&key);
             self.slot_order.retain(|k| k != &key);
-            false
+            needs_recheck
         }
     }
 
@@ -605,21 +614,21 @@ impl ScaledImageCache {
         }
     }
 
-    /// Old workers from a cleared epoch or superseded ticket are rejected and
-    /// return `None`.
-    pub fn run_ticket(
-        &self,
-        path: &Path,
-        bounds: ImageSize,
-        ticket: WorkTicket,
-    ) -> Option<ScaledImageEntry> {
+    /// A download that overtook a failed build still needs a frame to retry.
+    /// Cleared epochs and superseded tickets cannot repaint their successors.
+    pub fn run_ticket(&self, path: &Path, bounds: ImageSize, ticket: WorkTicket) -> BuildResult {
         let key = (path.to_path_buf(), bounds);
         let built = self.compute_for_epoch(&key, ticket);
-        let mut guard = self.inner.lock().ok()?;
+        let Ok(mut guard) = self.inner.lock() else {
+            return BuildResult::default();
+        };
         let result = built.as_ref().map(|(_, entry)| entry.clone());
         match guard.transition(CacheTransition::FinishBuild { key, ticket, built }) {
-            TransitionOutcome::Published(true) => result,
-            _ => None,
+            TransitionOutcome::Published(true) => BuildResult {
+                recheck: result.is_none(),
+                image: result,
+            },
+            _ => BuildResult::default(),
         }
     }
 
@@ -691,7 +700,7 @@ impl ScaledImageCache {
     pub fn get_or_build(&self, path: &Path, bounds: ImageSize) -> Option<ScaledImageEntry> {
         match self.begin_request(path, bounds) {
             RequestStep::Ready(entry) => Some(entry),
-            RequestStep::Spawn { ticket, .. } => self.run_ticket(path, bounds, ticket),
+            RequestStep::Spawn { ticket, .. } => self.run_ticket(path, bounds, ticket).image,
             RequestStep::InFlight { display } => display,
         }
     }
@@ -931,7 +940,7 @@ fn request_scaled_render_image(
                         async move { global_scaled_cache().run_ticket(&bg_path, bounds, ticket) },
                     )
                     .await;
-                if published.is_some() {
+                if published.image.is_some() || published.recheck {
                     cx.update(App::refresh_windows);
                 }
             })

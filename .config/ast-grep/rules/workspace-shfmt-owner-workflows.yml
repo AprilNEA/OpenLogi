@@ -1,0 +1,24 @@
+# Owner: the `shfmt` hook in prek.toml — which scripts are formatted, and how.
+id: workspace-shfmt-owner-workflows
+language: yaml
+severity: error
+message: shfmt's options and file set are decided by the `shfmt` hook in prek.toml; run `prek run --all-files shfmt` instead of calling shfmt here.
+note: |
+  `cargo xtask ci shell` and CI each called shfmt themselves.
+  Known limit: a `run` script that calls both `prek run` and shfmt passes.
+  See "Single source of truth" in AGENTS.md.
+files:
+  - .github/workflows/**
+  - .github/actions/**
+rule:
+  kind: block_mapping_pair
+  all:
+    - has:
+        field: key
+        regex: ^run$
+    - has:
+        field: value
+        all:
+          - regex: \bshfmt\b
+          - not:
+              regex: \bprek run\b

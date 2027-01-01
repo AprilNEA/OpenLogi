@@ -15,7 +15,7 @@ use std::{
 
 use openlogi_flow::{
     discovery::{CandidateFuture, CandidateSource, ManualCandidateSource},
-    frame::FrameKind,
+    frame::{FrameError, FrameKind},
     generated as proto,
     sas::PublicKey,
     session::{
@@ -24,7 +24,7 @@ use openlogi_flow::{
     },
     transport::{
         ConnectionDirection, FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent,
-        PeerTrust,
+        PeerTrust, TransportError,
     },
 };
 use tokio::{
@@ -274,6 +274,70 @@ async fn simultaneous_dial_converges_on_the_key_order_tiebreak() -> TestResult {
 
     first_manager.shutdown().await;
     second_manager.shutdown().await;
+    Ok(())
+}
+
+/// The survivor has not observed the old endpoint's death yet. A fresh
+/// endpoint with the same pinned identity must replace that stale connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_peer_replaces_a_connection_that_has_not_timed_out() -> TestResult {
+    let survivor_identity = MachineIdentity::generate()?;
+    let peer_identity = MachineIdentity::generate()?;
+    let survivor = endpoint(&survivor_identity, peer_identity.public_key())?;
+    let old_peer = endpoint(&peer_identity, survivor_identity.public_key())?;
+    let manager = SessionManager::start(
+        Arc::clone(&survivor),
+        [incoming_only_peer(peer_identity.public_key())],
+        Arc::new(CountingProvider::new(1)),
+        test_policy(),
+    )?;
+    let _old_connection = old_peer.connect(survivor.local_addr()?).await?;
+    let handle = manager.peer(peer_identity.public_key()).unwrap();
+    let old = wait_for_connection(handle).await?;
+    let mut connections = handle.subscribe_connection();
+    connections.borrow_and_update();
+
+    match old_peer.connect(survivor.local_addr()?).await {
+        Ok(duplicate) => {
+            tokio::time::timeout(Duration::from_secs(1), duplicate.read_datagram())
+                .await?
+                .expect_err("a repeated dial from the live endpoint must be closed");
+        }
+        Err(TransportError::Frame(FrameError::Io(error))) => {
+            // The peer can close before the dialer finishes flushing Hello.
+            assert_eq!(error.kind(), std::io::ErrorKind::NotConnected);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    assert!(Arc::ptr_eq(&wait_for_connection(handle).await?, &old));
+
+    // Keep the old endpoint alive but silent: this is the survivor's view
+    // after a crash, before QUIC's idle timeout or a stateless reset.
+    let restarted = endpoint(&peer_identity, survivor_identity.public_key())?;
+    let replacement = restarted.connect(survivor.local_addr()?).await?;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            connections.changed().await.unwrap();
+            if connections
+                .borrow_and_update()
+                .as_ref()
+                .is_some_and(|current| !Arc::ptr_eq(current, &old))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the new endpoint must not wait for the old connection's timeout");
+    assert_eq!(
+        next_notification_kind(&replacement).await?,
+        FrameKind::AnnounceDevices
+    );
+    assert_eq!(
+        next_notification_kind(&replacement).await?,
+        FrameKind::PeerState
+    );
+    manager.shutdown().await;
     Ok(())
 }
 

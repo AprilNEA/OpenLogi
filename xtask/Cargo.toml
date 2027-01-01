@@ -48,7 +48,7 @@ sha2_hasher = { version = "0.3.2", features = ["sync"] }
 strum = { version = "0.27", features = ["derive"] }
 syn = "2.0.117"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
-tempfile = "3.27.0"
+tempfile = { workspace = true }
 time = { version = "0.3", features = ["formatting"] }
 toml.workspace = true
 toml_edit = "0.22"

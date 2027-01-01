@@ -83,13 +83,20 @@ impl fmt::Debug for HostSwitchRestorePlan {
 }
 
 impl RestorePlan for HostSwitchRestorePlan {
-    async fn restore_on(&self, current: &SharedChannel) -> bool {
+    async fn restore_on(&self, current: &SharedChannel, registry: &ChannelRegistry) -> bool {
         let controls = ReprogControlsV4::new(
             Arc::clone(current.channel()),
             current.device_index(),
             self.feature_index,
         );
-        restore_host_controls(&controls, &self.controls).await
+        // A withdrawal leaves the whole plan owed. Do not keep a retired channel
+        // alive through one timeout per remaining control while inventory waits
+        // for it to drain.
+        tokio::select! {
+            biased;
+            () = registry.wait_until_withdrawn(current) => false,
+            restored = restore_host_controls(&controls, &self.controls) => restored,
+        }
     }
 }
 

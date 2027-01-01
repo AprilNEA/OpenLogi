@@ -24,7 +24,7 @@ use super::sender::{self, FlowHardware, Negotiation, SendReport};
 use super::{Event, unix_millis};
 use crate::flow::devices::{InventoryDevice, OutgoingDevice, Presence};
 use crate::flow::edge::{ArmedSides, EdgeCrossing};
-use crate::flow::follow_up::{FollowUp, Validity};
+use crate::flow::follow_up::{AttemptOutcome, FollowUp, Validity};
 use crate::flow::handoff::{
     ArmDecision, CancelOutcome, CompletedTransfer, IncomingLedger, TransferId, entry_point,
 };
@@ -96,8 +96,8 @@ pub(super) struct Actor {
     hardware: FlowHardware,
     clipboard: ClipboardSync,
     outgoing: Option<Outgoing>,
-    /// `None` once none of them is left, the peer goes away, or a peer sends
-    /// devices here.
+    /// Ends when the leader leaves the peer or the link is lost. An empty
+    /// plan still covers a keyboard whose request has not reached us yet.
     follow_up: Option<FollowUp>,
     events: mpsc::Receiver<Event>,
     events_tx: mpsc::Sender<Event>,
@@ -327,10 +327,11 @@ impl Actor {
     }
 
     fn follow_up(&mut self) {
+        let now = Instant::now();
         let Some(follow_up) = self.follow_up.as_mut() else {
             return;
         };
-        if !follow_up.observe(&self.presence, Instant::now()) {
+        if !follow_up.observe(&self.presence, now) {
             self.follow_up = None;
             return;
         }
@@ -391,6 +392,7 @@ impl Actor {
         let (result_tx, result_rx) = oneshot::channel();
         let hardware = self.hardware.clone();
         let clipboard = self.clipboard.clone();
+        let state = self.state.subscribe();
         let stop = self.stop.clone();
         let events = self.events_tx.clone();
         let task = tokio::spawn(async move {
@@ -404,6 +406,7 @@ impl Actor {
                         result: result_rx,
                         follows,
                         clipboard,
+                        state,
                         stop,
                         device_io: hardware.device_io.clone(),
                     };
@@ -435,6 +438,19 @@ impl Actor {
             .is_some_and(|outgoing| outgoing.transfer_id == transfer_id)
         {
             self.outgoing = None;
+            if let Some(follow_up) = &mut self.follow_up {
+                follow_up.sent(match report {
+                    SendReport::Withdrawn
+                    | SendReport::Cancelled(proto::HandoffCancelReason::Superseded) => {
+                        AttemptOutcome::Withdrawn
+                    }
+                    _ => AttemptOutcome::Finished,
+                });
+            }
+            // A request can sample an already-empty state after its HID
+            // checks. Publish a strict successor even if no inventory changes,
+            // so that request cannot leave an equal-revision hold behind.
+            self.publish_state();
         }
         info!(transfer = transfer_id.get(), ?report, "Flow handoff sent");
     }
@@ -504,9 +520,22 @@ impl Actor {
                     }
                 }
                 info!(transfer = accept.transfer_id, "Flow handoff armed");
-                self.follow_up = None;
                 if self.presence.peer_sends(peer, request, now) {
                     self.devices_changed();
+                }
+                if self.follow_up.is_none() {
+                    self.follow_up = FollowUp::receiving(peer, request, self.presence.devices());
+                }
+                if let Some(follow_up) = &mut self.follow_up
+                    && let Some(target) = self.peers.iter().find(|p| p.key == follow_up.peer())
+                {
+                    follow_up.include(self.presence.resting_here(&target.name, now).filter(
+                        |key| {
+                            request.devices.iter().any(|identity| {
+                                self.presence.devices().key_of(identity) == Some(*key)
+                            })
+                        },
+                    ));
                 }
                 message_envelope(FrameKind::HandoffAccept, accept)
             }
@@ -561,13 +590,17 @@ impl Actor {
                 if let Some(waiting) = waiting {
                     // Now, not when the sender reports back: it may still be
                     // writing, and the peer can let go in the meantime.
-                    let arrived: Vec<_> = result
-                        .arrivals
-                        .iter()
-                        .filter(|arrival| arrival.arrived)
-                        .filter_map(|arrival| arrival.device.as_option().cloned())
-                        .collect();
-                    if self.presence.peer_holds(peer, &arrived) {
+                    let mut changed = false;
+                    for arrival in result.arrivals.iter().filter(|arrival| arrival.arrived) {
+                        if let Some(identity) = arrival.device.as_option() {
+                            changed |= self.presence.peer_holds(
+                                peer,
+                                std::slice::from_ref(identity),
+                                arrival.state_revision,
+                            );
+                        }
+                    }
+                    if changed {
                         self.devices_changed();
                     }
                     // The sender may have given up already.
@@ -603,7 +636,9 @@ impl Actor {
     }
 
     fn devices_changed(&mut self) {
-        let observation = self.ledger.observe(self.presence.devices(), Instant::now());
+        let observation =
+            self.ledger
+                .observe(self.presence.devices(), Instant::now(), self.revision);
         if let Some(entry) = observation.entry {
             debug!("the first pointing device arrived; placing the cursor");
             self.pointer.place(entry);

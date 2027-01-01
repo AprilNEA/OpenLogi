@@ -47,8 +47,6 @@ pub(super) struct ConfigState {
     persisted: Config,
     persistence: ConfigPersistence,
     issue: Option<ConfigIssue>,
-    /// `None` before the agent's first report.
-    agent_revision: Option<ConfigRevision>,
 }
 
 impl ConfigState {
@@ -63,7 +61,6 @@ impl ConfigState {
             persisted,
             persistence,
             issue,
-            agent_revision: None,
         }
     }
 
@@ -86,24 +83,19 @@ impl ConfigState {
         }
     }
 
-    /// The agent's report only says when to look. A report the agent made before,
-    /// or of this process's own revision, needs no look. Any other is read from the
-    /// file, which answers: the agent may only be behind, still at an earlier save
-    /// of this process, and then the file is unchanged. A report whose file could
-    /// not be read is looked at again with the next.
+    /// The agent's report only says when to look. Only this process's current
+    /// revision needs no look: another writer can restore a revision the agent
+    /// reported before a local save. The file answers whether the agent is merely
+    /// behind or the GUI must adopt an external edit.
     pub(super) fn saved_elsewhere(&mut self, reported: ConfigRevision) -> bool {
-        if self.agent_revision == Some(reported) || reported == self.revision() {
-            self.agent_revision = Some(reported);
+        if reported == self.revision() {
             return false;
         }
         let ConfigPersistence::UserFile(file) = &self.persistence else {
             return false;
         };
         match file.reload() {
-            Ok((_, on_disk)) => {
-                self.agent_revision = Some(reported);
-                on_disk.revision() != file.revision()
-            }
+            Ok((_, on_disk)) => on_disk.revision() != file.revision(),
             Err(error) => {
                 warn!(%error, "could not read config.toml the agent reloaded");
                 false
@@ -159,6 +151,9 @@ impl ConfigState {
                 self.current = config.clone();
                 self.persisted = config;
                 self.persistence = ConfigPersistence::UserFile(file);
+                if matches!(&self.issue, Some(ConfigIssue::Persistence(_))) {
+                    self.issue = None;
+                }
                 Ok(())
             }
             ConfigPersistence::ReadOnly(error) => Err(ConfigStateError::ReadOnly(error.clone())),

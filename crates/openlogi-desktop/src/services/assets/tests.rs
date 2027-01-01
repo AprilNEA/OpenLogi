@@ -1577,6 +1577,7 @@ fn clear_rejects_old_worker() {
     assert!(
         cache
             .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), old_ticket)
+            .image
             .is_none(),
         "old worker from previous cache generation must be rejected"
     );
@@ -1599,6 +1600,7 @@ fn clear_rejects_old_worker() {
             ImageSize::new(100, 50).unwrap(),
             replacement_ticket,
         )
+        .image
         .expect("replacement worker publishes");
     assert_eq!(Some(size), ImageSize::new(100, 50));
     let super::images::RequestStep::Ready((ready_arc, _)) =
@@ -1607,6 +1609,59 @@ fn clear_rejects_old_worker() {
         panic!("expected Ready after replacement finishes");
     };
     assert!(Arc::ptr_eq(&published_arc, &ready_arc));
+}
+
+#[test]
+fn a_download_during_an_image_build_still_publishes_and_rechecks() {
+    use super::images::{RequestStep, ScaledImageCache};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending.png");
+    image::RgbaImage::from_pixel(20, 10, image::Rgba([240, 20, 40, 255]))
+        .save(&path)
+        .unwrap();
+    let cache = ScaledImageCache::new();
+    let bounds = ImageSize::new(10, 5).unwrap();
+    let RequestStep::Spawn { ticket, .. } = cache.begin_request(&path, bounds) else {
+        panic!("cold image must build");
+    };
+    cache.mark_for_refresh();
+    let (image, _) = cache
+        .run_ticket(&path, bounds, ticket)
+        .image
+        .expect("the pending build must publish so its completion repaints");
+    assert_eq!(&image.as_bytes(0).unwrap()[..4], &[40, 20, 240, 255]);
+    let RequestStep::Spawn { ticket, display } = cache.begin_request(&path, bounds) else {
+        panic!("the next frame must recheck a download that overtook the build");
+    };
+    assert!(
+        display.is_some(),
+        "keep the published texture during recheck"
+    );
+    cache.run_ticket(&path, bounds, ticket).image.unwrap();
+    assert!(matches!(
+        cache.begin_request(&path, bounds),
+        RequestStep::Ready(_)
+    ));
+}
+
+#[test]
+fn an_invalidated_failed_image_build_repaints_once_without_a_retry_loop() {
+    use super::images::{RequestStep, ScaledImageCache};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("not-yet-downloaded.png");
+    let cache = ScaledImageCache::new();
+    let bounds = ImageSize::new(10, 5).unwrap();
+    for invalidated in [true, false] {
+        let RequestStep::Spawn { ticket, .. } = cache.begin_request(&path, bounds) else {
+            panic!("missing source starts a build");
+        };
+        if invalidated {
+            cache.mark_for_refresh();
+        }
+        let result = cache.run_ticket(&path, bounds, ticket);
+        assert!(result.image.is_none());
+        assert_eq!(result.recheck, invalidated);
+    }
 }
 
 #[test]
@@ -1625,6 +1680,7 @@ fn refresh_replaces_same_path_artwork() {
     };
     let (red_arc, _) = cache
         .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), t1)
+        .image
         .expect("build red image");
     let red_bgra = red_arc.as_bytes(0).expect("red bytes");
     assert_eq!(&red_bgra[0..4], &[40, 20, 240, 255]);
@@ -1651,6 +1707,7 @@ fn refresh_replaces_same_path_artwork() {
 
     let (blue_arc, _) = cache
         .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), t2)
+        .image
         .expect("build refreshed blue image");
     assert!(!Arc::ptr_eq(&red_arc, &blue_arc));
 
@@ -1752,6 +1809,7 @@ fn ready_image_requests_do_not_read_source() {
 
     let (built_arc, _) = cache
         .run_ticket(&png_path, ImageSize::new(100, 50).unwrap(), ticket)
+        .image
         .expect("background worker builds texture");
     assert_eq!(cache.source_read_count(), 1);
     assert_eq!(cache.decode_count(&png_path), 1);

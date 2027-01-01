@@ -608,6 +608,21 @@ impl HidppChannel {
         response_predicate: impl Fn(&HidppMessage) -> bool + Send + 'static,
         response_timeout: Duration,
     ) -> Result<HidppMessage, ChannelError> {
+        self.send_write_through_until(msg, response_predicate, async move {
+            futures_timer::Delay::new(response_timeout).await;
+        })
+        .await
+    }
+
+    /// Drains the native write, then waits for a response until `response_deadline`
+    /// resolves. That signal returns [`ChannelError::Timeout`] without cancelling
+    /// an accepted write. The caller must drive this future to completion.
+    pub async fn send_write_through_until(
+        &self,
+        msg: HidppMessage,
+        response_predicate: impl Fn(&HidppMessage) -> bool + Send + 'static,
+        response_deadline: impl Future<Output = ()>,
+    ) -> Result<HidppMessage, ChannelError> {
         let msg = self.normalize_outgoing(msg);
         if !self.supports_msg(&msg) {
             return Err(ChannelError::MessageTypeNotSupported);
@@ -639,11 +654,10 @@ impl HidppChannel {
                 } else {
                     let mut response =
                         std::pin::pin!(receive_in_turn(&mut pending_request, turn).fuse());
+                    let mut deadline = std::pin::pin!(response_deadline.fuse());
                     select! {
                         response = response => response.into(),
-                        () = futures_timer::Delay::new(response_timeout).fuse() => {
-                            PendingRequestCompletion::TimedOut
-                        },
+                        () = deadline => PendingRequestCompletion::TimedOut,
                     }
                 }
             }

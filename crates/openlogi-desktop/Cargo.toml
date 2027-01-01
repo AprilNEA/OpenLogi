@@ -83,7 +83,7 @@ workspace = true
 openlogi-ipc = { path = "../openlogi-ipc", features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 openlogi-fixture = { workspace = true, features = ["fs"] }
-tempfile = "3.27.0"
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.bundle]

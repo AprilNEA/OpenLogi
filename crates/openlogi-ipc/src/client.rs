@@ -10,12 +10,12 @@
 //! this crate's `ipc-*.yml` ast-grep guards fail any consumer that recombines
 //! them a second way.
 //!
-//! The one caller that legitimately judges a version without declaring itself
-//! is the agent's own takeover handshake, which must recognise an *older* lock
-//! holder without waking it. It gets [`probe_version`] and judges the answer
-//! with [`ProtocolSkew::check`], the same rule.
+//! The agent's takeover handshake must recognise an *older* lock holder without
+//! waking it. On Unix, `probe_process` binds that answer to the peer PID before
+//! the agent judges it with [`ProtocolSkew::check`], the same rule. Diagnostic
+//! callers can use [`probe_version`] without declaring or signalling the peer.
 //!
-//! Both entry points reach the socket and finish the handshake within
+//! All entry points reach the socket and finish the handshake within
 //! [`HANDSHAKE_TIMEOUT`], so no caller wraps them in a timeout of its own: an
 //! agent that cannot accept a connection and answer the two handshake calls
 //! from memory in that window is wedged, not busy.
@@ -125,8 +125,8 @@ pub async fn connect_as(kind: ClientKind) -> Result<AgentClient, ConnectError> {
     connect_with(open(), kind).await
 }
 
-/// For the agent's takeover handshake, which must judge a lock holder without
-/// declaring itself a client of it. Everything else uses [`connect_as`].
+/// Probe an agent without declaring or arming a client, for diagnostics.
+/// Clients that need other RPCs use [`connect_as`].
 ///
 /// # Errors
 ///
@@ -135,6 +135,50 @@ pub async fn connect_as(kind: ClientKind) -> Result<AgentClient, ConnectError> {
 /// [`ConnectError::Timeout`] when reaching it and asking outrun the timeout.
 pub async fn probe_version() -> Result<u32, ConnectError> {
     probe_with(open()).await
+}
+
+/// The protocol and OS-authenticated process identity of one IPC peer.
+#[cfg(unix)]
+pub struct AgentProcess {
+    /// The protocol reported on this process's connection.
+    pub version: u32,
+    /// The process that accepted the connection, not a same-name process.
+    pub pid: u32,
+}
+
+/// Probe the process a stale-agent takeover may signal, without declaring a
+/// client. The PID and version come from the same connection.
+///
+/// # Errors
+///
+/// Returns the same errors as [`probe_version`], including an endpoint error
+/// when the OS cannot identify the peer process.
+#[cfg(unix)]
+pub async fn probe_process() -> Result<AgentProcess, ConnectError> {
+    probe_process_with(transport::connect()).await
+}
+
+#[cfg(unix)]
+async fn probe_process_with(
+    open: impl Future<Output = std::io::Result<interprocess::local_socket::tokio::Stream>>,
+) -> Result<AgentProcess, ConnectError> {
+    within_timeout(async {
+        let stream = open.await?;
+        let interprocess::local_socket::tokio::Stream::UdSocket(peer) = &stream;
+        let pid = peer
+            .inner()
+            .peer_cred()?
+            .pid()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0)
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::Unsupported, "IPC peer PID unavailable")
+            })?;
+        let client = AgentClient::new(client::Config::default(), transport::wrap(stream)).spawn();
+        let version = client.protocol_version(context::current()).await?;
+        Ok(AgentProcess { version, pid })
+    })
+    .await
 }
 
 async fn open() -> Result<AgentClient, ConnectError> {
@@ -418,6 +462,38 @@ mod tests {
             .expect("matching versions establish a client");
 
         assert_eq!(*declared.lock().unwrap(), [ClientKind::Overlay]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_takeover_probe_identifies_the_process_that_answered() {
+        use futures_lite::StreamExt as _;
+        use interprocess::local_socket::tokio::Stream;
+        use tarpc::server::{BaseChannel, Channel as _};
+
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let server = transport::wrap(Stream::UdSocket(server.into()));
+        let serve = tarpc::server::serve(|_: Context, request: AgentRequest| async move {
+            match request {
+                AgentRequest::ProtocolVersion {} => {
+                    Ok(AgentResponse::ProtocolVersion(PROTOCOL_VERSION - 1))
+                }
+                other => panic!("a probe must not declare or arm the agent: {other:?}"),
+            }
+        });
+        let serving = tokio::spawn(async move {
+            let responses = BaseChannel::with_defaults(server).execute(serve);
+            let mut responses = std::pin::pin!(responses);
+            while let Some(response) = responses.next().await {
+                tokio::spawn(response);
+            }
+        });
+        let peer = probe_process_with(std::future::ready(Ok(Stream::UdSocket(client.into()))))
+            .await
+            .unwrap();
+        assert_eq!(peer.pid, std::process::id());
+        assert_eq!(peer.version, PROTOCOL_VERSION - 1);
+        serving.abort();
     }
 
     #[tokio::test]

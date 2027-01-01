@@ -19,7 +19,6 @@ openlogi-hid = { path = "../openlogi-hid", version = "0.9.1" }
 openlogi-camera = { path = "../openlogi-camera", version = "0.9.1" }
 openlogi-assets = { path = "../openlogi-assets", version = "0.9.1" }
 openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.1" }
-atomic-write-file = { workspace = true }
 tarpc = { workspace = true }
 png = "0.17"
 clap = { workspace = true }
@@ -32,7 +31,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 futures = "0.3"
 openlogi-ipc = { path = "../openlogi-ipc", version = "0.9.1", features = ["test-support"] }
-tempfile = "3"
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

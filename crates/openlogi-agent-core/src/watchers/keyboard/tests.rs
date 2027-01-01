@@ -11,6 +11,7 @@ fn target() -> KeyboardTarget {
             vendor_id: 0x046d,
             product_id: 0xc548,
         },
+        resumes: 0,
     }
 }
 
@@ -18,6 +19,7 @@ fn spec_at(config_key: &ConfigKey, route: DeviceRoute) -> KeyboardSpec {
     KeyboardSpec {
         config_key: config_key.to_owned(),
         route,
+        resumes: 0,
         online: true,
         wanted: dispatch(Action::MissionControl).keys.controls,
         grid: dispatch(Action::MissionControl).keys.grid,
@@ -250,28 +252,35 @@ async fn divert_set_changes_reach_the_running_session_in_place() {
 
 #[test]
 fn target_changes_freeze_dispatch_until_teardown_finishes() {
-    let mut session = live_session(7);
-    let old_dispatch = session.dispatch().clone();
-    let replacement = KeyboardTarget {
+    let new_route = KeyboardTarget {
         route: DeviceRoute::Direct {
             vendor_id: 0x046d,
             product_id: 0xc52b,
         },
+        ..target()
     };
-    let new_dispatch = dispatch(Action::ShowDesktop);
+    let resumed = KeyboardSpec {
+        resumes: 1,
+        ..spec_at(&ConfigKey::legacy_model("keyboard"), target().route)
+    };
+    for replacement in [new_route, KeyboardTarget::for_spec(&resumed)] {
+        let mut session = live_session(7);
+        let old_dispatch = session.dispatch().clone();
+        let new_dispatch = dispatch(Action::ShowDesktop);
 
-    assert!(
-        replacement != *session.target(),
-        "the test must require different firmware capture"
-    );
-    assert_eq!(
-        session.reconcile_with(Some((&replacement, &new_dispatch)), |_, _| {
-            CaptureSessionStop::Shutdown
-        }),
-        ReconcileAction::Retiring
-    );
-    assert!(!session.is_active());
-    assert_eq!(session.dispatch(), &old_dispatch);
+        assert!(
+            replacement != *session.target(),
+            "the test must require different firmware capture"
+        );
+        assert_eq!(
+            session.reconcile_with(Some((&replacement, &new_dispatch)), |_, _| {
+                CaptureSessionStop::Shutdown
+            }),
+            ReconcileAction::Retiring
+        );
+        assert!(!session.is_active());
+        assert_eq!(session.dispatch(), &old_dispatch);
+    }
 }
 
 #[test]
@@ -339,6 +348,7 @@ fn input_is_matched_to_its_own_keyboard_route() {
         (
             KeyboardTarget {
                 route: keypad_route(),
+                ..target()
             },
             dispatch(Action::ShowDesktop),
         ),
@@ -830,7 +840,7 @@ impl UnreachableKeyboard {
         );
         let deadline = self
             .state
-            .deadline(&ReceiverRequestState::default(), true)
+            .deadline(&ReceiverRequestState::default(), true, &specs.borrow())
             .expect("the failed attempt is retried");
         deadline - tokio::time::Instant::now()
     }

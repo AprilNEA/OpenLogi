@@ -22,7 +22,6 @@ futures-lite = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 serde_json.workspace = true
-atomic-write-file = { workspace = true }
 openlogi-device = { version = "0.9.1", path = "../openlogi-device" }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 
@@ -55,4 +54,4 @@ workspace = true
 [dev-dependencies]
 # The keypad LCD probe example encodes its test tiles as JPEG.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-tempfile = "3"
+tempfile = { workspace = true }

@@ -21,8 +21,12 @@ Rust sources, in `crates/openlogi-agent-core/src/` unless a path says otherwise:
 
 What the model assumes about the Rust code:
 
-* A request that waits for no lock ends. Device I/O has a deadline in every path.
-* A capture or host-switch session ends once an exclusive request wants one of its devices.
+* The theorem concerns lock waits: `Runs` means that no modelled lock blocks the request, not that
+  native device I/O has returned. Eventual request completion additionally requires native I/O
+  termination and fair scheduling. Gesture-owned writes deliberately retain their lease until
+  accepted native writes finish, even after a response deadline or channel withdrawal.
+* An exclusive request asks capture and host-switch sessions on covered devices to stop. A stalled
+  native writer may keep its shared lease; the proof does not promise exclusive-lease acquisition.
 * The holder of an exclusive lease takes none of these locks.
 * A future that waits for a lock is polled or dropped, never kept idle.
 

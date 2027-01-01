@@ -1265,10 +1265,6 @@ mod controls {
         });
         assert_eq!(Failure::of(&conflict), Failure::Conflict);
         assert_eq!(
-            Failure::of(&SettingError::Refused(DeviceEditError::LinkOverride)),
-            Failure::LinkOverride
-        );
-        assert_eq!(
             Failure::of(&SettingError::Write(WriteError::DeviceNotFound)),
             Failure::Device
         );
@@ -1279,10 +1275,10 @@ mod controls {
 
         let row = row(mouse(true), &Config::default());
         let mut memory = DeviceMemory::default();
-        memory.failure = Some(Failure::LinkOverride);
+        memory.failure = Some(Failure::Conflict);
         assert_eq!(
             notes(&row.entries(&memory))[0],
-            "Not saved: this connection has its own value. Change it in OpenLogi."
+            "Not saved: the settings changed elsewhere. Try again."
         );
     }
 

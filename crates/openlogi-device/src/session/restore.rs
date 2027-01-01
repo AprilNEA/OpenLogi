@@ -21,8 +21,13 @@ pub trait RestorePlan {
     ///
     /// How a write is bounded and whether it is repeated is the plan's own
     /// policy: the host-switch plan times each write and tries it twice, the
-    /// capture plan makes one untimed attempt.
-    fn restore_on(&self, current: &SharedChannel) -> impl Future<Output = bool> + Send;
+    /// capture plan makes one untimed attempt. Each plan also stops early once
+    /// `registry` withdraws `current`.
+    fn restore_on(
+        &self,
+        current: &SharedChannel,
+        registry: &ChannelRegistry,
+    ) -> impl Future<Output = bool> + Send;
 }
 
 #[derive(Clone, Copy)]
@@ -39,9 +44,10 @@ enum RetiredChannelPolicy {
 
 /// Opaque firmware ownership that survives the transport which armed it.
 ///
-/// The token holds only a weak reference to the retired channel: every retry
-/// resolves the exact-route winner from the current inventory publication. It
-/// is consumed by every retry, and a failed retry returns it through
+/// Every retry resolves the exact-route winner from the current inventory
+/// publication. A running attempt retains its channel until its accepted write
+/// finishes; idle tokens hold the retired channel weakly. The token is consumed
+/// by every retry, and a failed retry returns it through
 /// [`RestoreOutcome::RestorePending`], so callers cannot accidentally treat a
 /// borrowed `false` as completion.
 pub struct PendingRestore<P> {
@@ -84,16 +90,10 @@ impl<P> PendingRestore<P> {
         self
     }
 
-    /// The route the next retry looks up.
+    /// The reserved route.
     #[must_use]
     pub fn route(&self) -> &DeviceRoute {
         &self.route
-    }
-
-    pub(crate) fn retarget(mut self, route: DeviceRoute) -> Self {
-        self.route = route;
-        self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
-        self
     }
 }
 
@@ -112,6 +112,9 @@ impl<P: RestorePlan> PendingRestore<P> {
     /// is a new publication. Inventory does exactly that with a cached
     /// channel whose node it unpublished for one pass; refusing it then would
     /// owe the restore, and block the successor, forever (#2674).
+    /// The task owning this future must drive it to completion: dropping it
+    /// can abandon a native write the host accepted. What a withdrawal of the
+    /// publication ends is the plan's own policy.
     pub async fn retry(mut self, registry: &ChannelRegistry) -> RestoreOutcome<P> {
         let Some(current) = registry.lookup(&self.route) else {
             self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
@@ -128,14 +131,7 @@ impl<P: RestorePlan> PendingRestore<P> {
         } else {
             self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
         }
-        // The whole plan stays owed on a withdrawal, including any write
-        // in flight. Do not keep a retired channel alive through one timeout
-        // per remaining control while inventory waits for it to drain.
-        let restored = tokio::select! {
-            biased;
-            () = registry.wait_until_withdrawn(&current) => false,
-            restored = self.plan.restore_on(&current) => restored,
-        };
+        let restored = Box::pin(self.plan.restore_on(&current, registry)).await;
         if restored && registry.is_current(&current) {
             RestoreOutcome::Restored
         } else {
@@ -147,12 +143,16 @@ impl<P: RestorePlan> PendingRestore<P> {
     ///
     /// The route sticks, so a later retry keeps following the device when the
     /// first elected transport is not published yet.
+    /// Tokens return from a retry only after its accepted write has finished.
+    /// The caller must keep both routes unavailable until completion.
     pub async fn retry_via(
-        self,
+        mut self,
         route: DeviceRoute,
         registry: &ChannelRegistry,
     ) -> RestoreOutcome<P> {
-        self.retarget(route).retry(registry).await
+        self.route = route;
+        self.retired_policy = RetiredChannelPolicy::CurrentAllowed;
+        self.retry(registry).await
     }
 }
 

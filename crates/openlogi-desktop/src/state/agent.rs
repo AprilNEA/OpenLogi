@@ -20,6 +20,7 @@ impl SnapshotChanges {
 
 pub(super) struct AgentSession {
     link: AgentLink,
+    refresh_on_ready: bool,
     foreground: ForegroundApps,
     pub(super) flow: FlowStatus,
     /// Kept until the pairing phase moves on or another command is sent.
@@ -35,6 +36,7 @@ impl Default for AgentSession {
     fn default() -> Self {
         Self {
             link: AgentLink::Connecting,
+            refresh_on_ready: false,
             foreground: ForegroundApps::default(),
             flow: FlowStatus::default(),
             flow_pairing_refusal: None,
@@ -68,6 +70,24 @@ impl AppState {
             StateEvents::none()
         };
         if inventory_ready {
+            // Revisions belong to an agent lifetime. After reconnect, equal
+            // counters cannot establish that a retained reading is still fresh.
+            if self.agent.refresh_on_ready {
+                self.agent.refresh_on_ready = false;
+                let keys: Vec<_> = self
+                    .devices
+                    .records
+                    .iter()
+                    .map(super::DeviceRecord::device_key)
+                    .collect();
+                for key in keys {
+                    self.revalidate_device_settings(&key);
+                    self.pointer.reads.retry_failed(&key);
+                    if matches!(self.disable_keys_reads.load(&key), super::Load::Failed(_)) {
+                        self.disable_keys_reads.retry(&key);
+                    }
+                }
+            }
             // An empty receiver still matters to Add Device even when the
             // merged paired-device list has not changed.
             if self.last_inventory() != snapshot.inventory {
@@ -175,6 +195,9 @@ impl AppState {
     /// Most observed snapshots leave the link as it was, and those must not refresh
     /// the window.
     pub fn set_agent_link(&mut self, link: AgentLink) -> StateEvents {
+        if !matches!(link, AgentLink::Ready(_)) {
+            self.agent.refresh_on_ready = true;
+        }
         if self.agent.link == link {
             return StateEvents::none();
         }

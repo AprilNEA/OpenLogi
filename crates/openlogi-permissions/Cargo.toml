@@ -24,7 +24,7 @@ openlogi-core = { version = "0.9.1", path = "../openlogi-core" }
 thiserror = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-tempfile = "3.27.0"
+tempfile = { workspace = true }
 
 [lints]
 workspace = true
