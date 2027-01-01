@@ -554,7 +554,8 @@ pub struct FlashPlan {
 pub enum FlashSync {
     /// The profile's configuration is what the agent last brought it to:
     /// the flash stays as it is, whatever another tool made of it, and the
-    /// plan only reads which agent buttons it holds for the agent-run slots.
+    /// plan reads which agent buttons it holds for the agent-run slots. Only
+    /// a slot still owed a button ([`ProfileRequest::unrouted`]) changes.
     #[default]
     Observe,
     /// The profile's configuration changed since: the plan lays out what it
@@ -573,6 +574,10 @@ pub struct ProfileRequest {
     /// [`AGENT_BUTTONS`] button the agent may take back. A profile another
     /// tool made can press those buttons on purpose.
     pub owned: BTreeMap<MouseButtonNumber, ButtonId>,
+    /// The agent-run slots no agent button was free for when the agent last
+    /// wrote the profile. The mouse's other profiles may have given one up
+    /// since, so an observed profile is offered one again.
+    pub unrouted: Vec<ButtonId>,
     /// Whether the plan may change the profile.
     pub sync: FlashSync,
 }
@@ -584,6 +589,7 @@ impl ProfileRequest {
         Self {
             intents,
             owned: BTreeMap::new(),
+            unrouted: Vec::new(),
             sync: FlashSync::Write,
         }
     }
@@ -593,7 +599,8 @@ impl ProfileRequest {
 /// holds `current` now, so that it does what `request` asks.
 ///
 /// Observed ([`FlashSync::Observe`]), the profile keeps `current`, and an
-/// agent-run slot is routed to the agent button it already presses, if any.
+/// agent-run slot is routed to the agent button it already presses, if any;
+/// a slot of [`ProfileRequest::unrouted`] takes a free one as if written.
 ///
 /// Written ([`FlashSync::Write`]), a slot the agent runs presses an
 /// [`AGENT_BUTTONS`] button nothing else presses: no other slot of the
@@ -603,7 +610,8 @@ impl ProfileRequest {
 /// [`ProfileRequest::owned`] stays this profile's even where a copy of it
 /// presses it too. A slot that already presses a free agent button keeps it,
 /// so a write moves no assignment that need not move; the rest take the
-/// highest free one. A slot the configuration no longer names that still
+/// highest free one. One left without keeps what it presses, and no slot is
+/// routed to a button it presses. A slot the configuration no longer names that still
 /// presses the agent button the agent gave it goes back to `layout`'s
 /// default: kept, it would press a button the hook no longer catches.
 /// Slots past the shorter of `current` and the intents are left as they
@@ -616,8 +624,13 @@ pub fn plan_flash_bindings(
     request: &ProfileRequest,
 ) -> FlashPlan {
     let intents = &request.intents;
+    let reserved: BTreeSet<MouseButtonNumber> = reserved
+        .iter()
+        .filter(|button| !request.owned.contains_key(button))
+        .copied()
+        .collect();
     if request.sync == FlashSync::Observe {
-        return observed_plan(layout, current, intents);
+        return observed_plan(layout, current, reserved, request);
     }
     let mut bindings = current.to_vec();
     for (slot, (binding, intent)) in bindings.iter_mut().zip(intents).enumerate() {
@@ -647,80 +660,143 @@ pub fn plan_flash_bindings(
         .enumerate()
         .filter_map(|(slot, intent)| (*intent == SlotIntent::Agent).then_some(slot))
         .collect();
-    let mut taken: BTreeSet<MouseButtonNumber> = reserved
-        .iter()
-        .filter(|button| !request.owned.contains_key(button))
-        .copied()
-        .collect();
-    taken.extend(
+    let mut pressed = reserved;
+    pressed.extend(
         bindings
             .iter()
             .enumerate()
             .filter(|(slot, _)| !agent_slots.contains(slot))
             .flat_map(|(_, binding)| binding.buttons()),
     );
-    let mut routed = BTreeMap::new();
-    let mut waiting = Vec::new();
-    for &slot in &agent_slots {
-        match current[slot].single_button() {
-            Some(button) if is_agent_button(button) && taken.insert(button) => {
-                routed.insert(button, slot);
-            }
-            _ => waiting.push(slot),
-        }
-    }
-    let mut unrouted = Vec::new();
-    for slot in waiting {
-        let free = AGENT_BUTTONS
-            .rev()
-            .filter_map(|n| MouseButtonNumber::try_new(n).ok())
-            .find(|button| !taken.contains(button));
-        match free {
-            Some(button) => {
-                taken.insert(button);
-                bindings[slot] = FlashBinding::MouseButtons(button.mask());
-                routed.insert(button, slot);
-            }
-            None => unrouted.extend(layout.slots.get(slot).map(|slot| slot.button)),
-        }
+    let routes = route_agent_slots(current, &agent_slots, &pressed);
+    for (button, &slot) in &routes.routed {
+        bindings[slot] = FlashBinding::MouseButtons(button.mask());
     }
     FlashPlan {
         bindings,
-        routed: routed
+        routed: routes
+            .routed
             .into_iter()
             .filter_map(|(button, slot)| Some((button, layout.slots.get(slot)?.button)))
             .collect(),
-        unrouted,
+        unrouted: slot_buttons(layout, &routes.unrouted),
     }
 }
 
-/// The plan that leaves `current` as it is: each agent-run slot that
-/// presses one agent button, and no other slot presses it, is routed there.
+/// Where [`route_agent_slots`] sent each slot.
+struct AgentRoutes {
+    /// The agent button a slot presses, and the slot.
+    routed: BTreeMap<MouseButtonNumber, usize>,
+    /// The slots no button was free for.
+    unrouted: BTreeSet<usize>,
+}
+
+/// Gives each of `slots` an agent button nothing else presses: none of
+/// `pressed`, and no other of `slots`, those left without included. Such a
+/// slot keeps its binding in `current`, so a button it presses is withdrawn
+/// from the slot that was given it, until no two share one.
+fn route_agent_slots(
+    current: &[FlashBinding],
+    slots: &[usize],
+    pressed: &BTreeSet<MouseButtonNumber>,
+) -> AgentRoutes {
+    let mut unrouted = BTreeSet::new();
+    loop {
+        let mut taken = pressed.clone();
+        taken.extend(
+            unrouted
+                .iter()
+                .flat_map(|&slot: &usize| current[slot].buttons()),
+        );
+        let mut routed = BTreeMap::new();
+        let mut waiting = Vec::new();
+        for &slot in slots.iter().filter(|slot| !unrouted.contains(*slot)) {
+            match current[slot].single_button() {
+                Some(button) if is_agent_button(button) && taken.insert(button) => {
+                    routed.insert(button, slot);
+                }
+                _ => waiting.push(slot),
+            }
+        }
+        let settled = unrouted.len();
+        for slot in waiting {
+            let free = AGENT_BUTTONS
+                .rev()
+                .filter_map(|n| MouseButtonNumber::try_new(n).ok())
+                .find(|button| !taken.contains(button));
+            if let Some(button) = free {
+                taken.insert(button);
+                routed.insert(button, slot);
+            } else {
+                unrouted.insert(slot);
+            }
+        }
+        if unrouted.len() == settled {
+            return AgentRoutes { routed, unrouted };
+        }
+    }
+}
+
+/// The buttons of `slots` of `layout`, in slot order.
+fn slot_buttons(layout: &GamingLayout, slots: &BTreeSet<usize>) -> Vec<ButtonId> {
+    slots
+        .iter()
+        .filter_map(|&slot| Some(layout.slots.get(slot)?.button))
+        .collect()
+}
+
+/// The plan that leaves `current` as it is, but for the slots `request` is
+/// still owed a button for: each agent-run slot that presses one agent
+/// button, and no other slot presses it, is routed there.
 fn observed_plan(
     layout: &GamingLayout,
     current: &[FlashBinding],
-    intents: &[SlotIntent],
+    reserved: BTreeSet<MouseButtonNumber>,
+    request: &ProfileRequest,
 ) -> FlashPlan {
-    let presses = |button: MouseButtonNumber| {
+    let agent_slots = |owed: bool| {
         current
+            .iter()
+            .zip(&request.intents)
+            .zip(layout.slots)
+            .enumerate()
+            .filter(move |(_, ((_, intent), slot))| {
+                **intent == SlotIntent::Agent && request.unrouted.contains(&slot.button) == owed
+            })
+            .map(|(slot, _)| slot)
+    };
+    let owed: Vec<usize> = agent_slots(true).collect();
+    let mut pressed = reserved;
+    pressed.extend(
+        current
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| !owed.contains(slot))
+            .flat_map(|(_, binding)| binding.buttons()),
+    );
+    let owed_routes = route_agent_slots(current, &owed, &pressed);
+    let mut bindings = current.to_vec();
+    for (button, &slot) in &owed_routes.routed {
+        bindings[slot] = FlashBinding::MouseButtons(button.mask());
+    }
+    let press_count = |button: MouseButtonNumber| {
+        bindings
             .iter()
             .filter(|binding| binding.buttons().any(|b| b == button))
             .count()
     };
-    let routed = current
-        .iter()
-        .zip(intents)
-        .zip(layout.slots)
-        .filter(|((_, intent), _)| **intent == SlotIntent::Agent)
-        .filter_map(|((binding, _), slot)| {
-            let button = binding.single_button()?;
-            (is_agent_button(button) && presses(button) == 1).then_some((button, slot.button))
-        })
+    let held = agent_slots(false).filter_map(|slot| {
+        let button = bindings[slot].single_button()?;
+        (is_agent_button(button) && press_count(button) == 1).then_some((button, slot))
+    });
+    let routed = held
+        .chain(owed_routes.routed)
+        .map(|(button, slot)| (button, layout.slots[slot].button))
         .collect();
     FlashPlan {
-        bindings: current.to_vec(),
         routed,
-        unrouted: Vec::new(),
+        unrouted: slot_buttons(layout, &owed_routes.unrouted),
+        bindings,
     }
 }
 

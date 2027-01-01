@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use openlogi_core::binding::flash::plan_flash_bindings;
 use openlogi_core::binding::{ButtonId, FlashBinding, G700, MouseButtonNumber};
 use tokio::sync::Semaphore;
 
@@ -43,6 +44,7 @@ fn first(intents: &[SlotIntent]) -> ProfileRequest {
     ProfileRequest {
         intents: intents.to_vec(),
         owned: BTreeMap::new(),
+        unrouted: Vec::new(),
         sync: if intents.iter().all(|i| *i == SlotIntent::Keep) {
             FlashSync::Observe
         } else {
@@ -134,6 +136,58 @@ fn a_profile_whose_configuration_is_gone_is_written_back_to_keep() {
     assert_eq!(request.sync, FlashSync::Write);
     assert_eq!(request.intents, vec![SlotIntent::Keep; G700.slots.len()]);
     assert_eq!(request.owned.get(&sixteen()), Some(&ButtonId::G6));
+}
+
+/// Every spare button was taken when the profile was written, so G6 stayed
+/// as it was. The slot is still owed one: the next job that finds the mouse
+/// on the profile with a button free gives it, though nothing else of the
+/// unchanged profile is written.
+#[test]
+fn unrouted_profile_recovers_after_button_release_boundary() {
+    let now = Instant::now();
+    let due = now + DEBOUNCE;
+    let g6 = usize::from(G700.slot_of(ButtonId::G6).expect("a slot"));
+    let held = G700.flash_defaults.to_vec();
+    let mut wanted = vec![SlotIntent::Keep; held.len()];
+    wanted[g6] = SlotIntent::Agent;
+    let pressed_elsewhere = |last: u8| {
+        (9..=last)
+            .map(|n| MouseButtonNumber::try_new(n).expect("a mouse button number"))
+            .collect::<BTreeSet<_>>()
+    };
+    let mut queue = FlashQueue::default();
+    queue.request(route(1), job(&wanted), now);
+    let mut sync = |last: u8| {
+        let (route, job) = queue.start_due(due).expect("a due job");
+        queue.finish();
+        let request = &job.bindings[&PLAYED];
+        let plan = plan_flash_bindings(&G700, &held, &pressed_elsewhere(last), request);
+        let outcome = FlashOutcome {
+            plan: plan.clone(),
+            ..outcome(1)
+        };
+        queue.record(&route, &job, &outcome);
+        queue.request(route, FlashJob::default(), now);
+        (request.sync, plan)
+    };
+
+    let (written, plan) = sync(16);
+    assert_eq!(written, FlashSync::Write);
+    assert_eq!(plan.unrouted, [ButtonId::G6]);
+    let (observed, plan) = sync(16);
+    assert_eq!(observed, FlashSync::Observe);
+    assert_eq!(plan.unrouted, [ButtonId::G6], "still none free, still said");
+    assert_eq!(plan.bindings, held);
+
+    let (observed, plan) = sync(15);
+    assert_eq!(observed, FlashSync::Observe);
+    assert_eq!(plan.routed, BTreeMap::from([(sixteen(), ButtonId::G6)]));
+    let mut given = held.clone();
+    given[g6] = FlashBinding::MouseButtons(sixteen().mask());
+    assert_eq!(plan.bindings, given);
+    let applied = queue.records().applied(OWNER, PLAYED).expect("recorded");
+    assert_eq!(applied.routed, plan.routed);
+    assert!(applied.unrouted.is_empty(), "owed nothing more");
 }
 
 #[test]

@@ -3,7 +3,8 @@
 //! A profile's flash is written only when its OpenLogi configuration changed
 //! since the agent last applied it: a profile switch, a reconnect or an agent
 //! start rewrites nothing, so a profile another tool shaped keeps its shape
-//! until the user edits it here. Telling "changed" from "as applied" across
+//! until the user edits it here. The one exception is a slot no agent button
+//! was free for, which takes one as soon as the mouse has it. Telling "changed" from "as applied" across
 //! agent restarts needs a record of what was applied, and so does telling the
 //! agent buttons the agent itself gave a profile's slots from ones another
 //! tool set on purpose, which only the former may be taken back. This module
@@ -24,8 +25,11 @@ use serde::{Deserialize, Serialize};
 pub struct AppliedProfile {
     /// The profile's configuration, as intents, when it was applied.
     pub intents: Vec<SlotIntent>,
-    /// The agent buttons the write gave the profile's agent-run slots.
+    /// The agent buttons the agent gave the profile's agent-run slots.
     pub routed: BTreeMap<MouseButtonNumber, ButtonId>,
+    /// The agent-run slots no agent button was free for, still owed one.
+    #[serde(default)]
+    pub unrouted: Vec<ButtonId>,
 }
 
 /// The record of every flash mouse, by its configuration entry and then by
@@ -95,6 +99,7 @@ impl FlashRecords {
                 };
                 let request = ProfileRequest {
                     owned: record.map_or_default(|record| record.routed.clone()),
+                    unrouted: record.map_or_default(|record| record.unrouted.clone()),
                     sync: if changed {
                         FlashSync::Write
                     } else {
@@ -107,24 +112,17 @@ impl FlashRecords {
             .collect()
     }
 
-    /// Note that `page` of `owner`'s mouse now holds what `intents` asked,
-    /// its agent-run slots on `routed`. A profile left asking nothing and
-    /// holding no agent button is forgotten. Returns whether the record
-    /// changed.
-    pub fn apply(
-        &mut self,
-        owner: &str,
-        page: u8,
-        intents: Vec<SlotIntent>,
-        routed: BTreeMap<MouseButtonNumber, ButtonId>,
-    ) -> bool {
-        let empty = routed.is_empty() && intents.iter().all(|i| *i == SlotIntent::Keep);
+    /// Note that `page` of `owner`'s mouse now holds `profile`. A profile left
+    /// asking nothing and holding no agent button is forgotten. Returns
+    /// whether the record changed.
+    pub fn apply(&mut self, owner: &str, page: u8, profile: AppliedProfile) -> bool {
+        let empty =
+            profile.routed.is_empty() && profile.intents.iter().all(|i| *i == SlotIntent::Keep);
         let profiles = self.devices.entry(owner.to_owned()).or_default();
         let changed = if empty {
             profiles.remove(&page).is_some()
         } else {
-            let record = AppliedProfile { intents, routed };
-            profiles.insert(page, record.clone()) != Some(record)
+            profiles.insert(page, profile.clone()) != Some(profile)
         };
         if profiles.is_empty() {
             self.devices.remove(owner);

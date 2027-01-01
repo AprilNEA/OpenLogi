@@ -390,6 +390,32 @@ fn agent_buttons_never_collide_with_buttons_any_profile_presses() {
     }
 }
 
+/// A slot left without an agent button keeps what it presses. Where that is
+/// the button of another slot, the hook could not tell the two apart and
+/// would run one's action for both, so neither is routed.
+#[test]
+fn duplicate_agent_button_exhaustion_boundary() {
+    let mut current = dumped_profile();
+    current[5] = FlashBinding::MouseButtons(button(16).mask());
+    current[6] = FlashBinding::MouseButtons(button(16).mask());
+    let wanted = intents(&[(5, SlotIntent::Agent), (6, SlotIntent::Agent)]);
+
+    let reserved = (9..=15).map(button).collect();
+    let plan = lay_out(&G700, &current, &reserved, &wanted);
+    assert_eq!(plan.bindings, current, "no button is free to move to");
+    assert_eq!(plan.routed, BTreeMap::new());
+    assert_eq!(plan.unrouted, [ButtonId::G6, ButtonId::G7]);
+
+    // With one free, G7 moves off G6's.
+    let reserved = (9..=14).map(button).collect();
+    let plan = lay_out(&G700, &current, &reserved, &wanted);
+    assert_eq!(
+        plan.routed,
+        BTreeMap::from([(button(16), ButtonId::G6), (button(15), ButtonId::G7)])
+    );
+    assert!(plan.unrouted.is_empty());
+}
+
 #[test]
 fn a_slot_keeps_the_agent_button_it_already_presses() {
     let mut current = dumped_profile();
@@ -731,6 +757,7 @@ fn a_cleared_slot_goes_back_to_its_default_only_on_the_button_the_agent_gave_it(
     let request = ProfileRequest {
         intents: wanted,
         owned: BTreeMap::from([(button(16), ButtonId::G7), (button(15), ButtonId::G8)]),
+        unrouted: Vec::new(),
         sync: FlashSync::Write,
     };
 
@@ -765,6 +792,7 @@ fn an_observed_profile_keeps_its_flash_and_routes_what_it_holds() {
     let request = ProfileRequest {
         intents: wanted,
         owned: BTreeMap::new(),
+        unrouted: Vec::new(),
         sync: FlashSync::Observe,
     };
 
@@ -787,6 +815,7 @@ fn an_owned_button_stays_with_its_profile_where_a_copy_presses_it_too() {
     let owner = ProfileRequest {
         intents: wanted.clone(),
         owned: BTreeMap::from([(button(16), ButtonId::G6)]),
+        unrouted: Vec::new(),
         sync: FlashSync::Write,
     };
     let plan = plan_flash_bindings(&G700, &held, &reserved, &owner);

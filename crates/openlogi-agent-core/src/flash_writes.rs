@@ -17,8 +17,8 @@
 //! Each onboard profile keeps its own bindings: a job writes only the
 //! profile the mouse plays, and only when that profile's configuration
 //! changed since the agent last applied it ([`records`]). A profile switch
-//! writes nothing; it only tells the hook which agent buttons the played
-//! profile holds.
+//! writes nothing but a slot still owed an agent button, when one is free
+//! now; it tells the hook which agent buttons the played profile holds.
 //!
 //! The decisions live in [`FlashQueue`], a sans-I/O object driven with an
 //! explicit `now`; the task around it only sleeps, runs jobs and publishes.
@@ -43,7 +43,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use self::records::FlashRecords;
+use self::records::{AppliedProfile, FlashRecords};
 use crate::hardware::{DeviceAccess, WriteOrder};
 use crate::runtime::hook::{FlashRoute, SharedHookMaps};
 
@@ -505,23 +505,42 @@ impl FlashQueue {
 
     /// Record what `job`, run for `route`, applied: the played profile it
     /// found (`outcome`) holds what its configuration asked, if the job was
-    /// to write it. Returns whether the record changed.
+    /// to write it, but for the slots no agent button was free for, which
+    /// stay owed one. An observed profile is recorded for those slots alone.
+    /// Returns whether the record changed.
     pub fn record(&mut self, route: &DeviceRoute, job: &G700Job, outcome: &FlashOutcome) -> bool {
         let Some(owner) = self.asked.get(route).map(|asked| asked.owner.clone()) else {
             return false;
         };
-        let Some(page) = outcome.page else {
+        let Some((page, request)) = outcome
+            .page
+            .and_then(|page| Some((page, job.bindings.get(&page)?)))
+        else {
             return false;
         };
-        match job.bindings.get(&page) {
-            Some(request) if request.sync == FlashSync::Write => self.records.apply(
-                &owner,
-                page,
-                request.intents.clone(),
-                outcome.plan.routed.clone(),
-            ),
-            _ => false,
-        }
+        let plan = &outcome.plan;
+        let routed = match request.sync {
+            FlashSync::Write => plan.routed.clone(),
+            FlashSync::Observe if request.unrouted.is_empty() => return false,
+            FlashSync::Observe => {
+                let given = plan
+                    .routed
+                    .iter()
+                    .filter(|(_, slot)| request.unrouted.contains(slot));
+                let mut routed = request.owned.clone();
+                routed.extend(given);
+                routed
+            }
+        };
+        self.records.apply(
+            &owner,
+            page,
+            AppliedProfile {
+                intents: request.intents.clone(),
+                routed,
+                unrouted: plan.unrouted.clone(),
+            },
+        )
     }
 
     /// Start from the record `records`, as read back from its file.
