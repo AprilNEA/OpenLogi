@@ -75,7 +75,7 @@ use objc2_foundation::{
 use openlogi_agent_core::observable::ObservableState;
 use openlogi_agent_core::orchestrator::{SettingError, SharedHandles};
 use openlogi_core::brand::{self, DeeplinkCommand};
-use openlogi_core::config::{AppIcon, Config};
+use openlogi_core::config::{AppIcon, Config, ConfigKey};
 use openlogi_core::device::{BatteryAttention, BatteryInfo, DeviceKind};
 use openlogi_hid::{DeviceIoSignal, DeviceRoute, WriteError};
 use openlogi_ipc::Observation;
@@ -593,7 +593,7 @@ fn scan_cameras(runtime: &tokio::runtime::Handle) {
             .into_iter()
             .map(|camera| SeenCamera {
                 in_use: in_use.contains(&camera.unique_id),
-                key: camera.config_key(),
+                key: ConfigKey::legacy_model(camera.config_key()),
                 name: camera.name,
             })
             .collect();

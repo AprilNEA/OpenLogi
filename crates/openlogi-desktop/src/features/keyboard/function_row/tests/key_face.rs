@@ -504,7 +504,12 @@ fn key_image_pick_rejects_changed_device() {
         page: KeypadPage::FIRST,
         key: GridKey::TopLeft,
     };
-    let target = |device: &str, profile: Option<&str>| (device.to_owned(), profile.map(Into::into));
+    let target = |device: &str, profile: Option<&str>| {
+        (
+            openlogi_core::config::ConfigKey::legacy_model(device),
+            profile.map(Into::into),
+        )
+    };
     let pick = FacePick::new(target("keypad-a", None), slot);
 
     assert!(pick.is_current(Some(&target("keypad-a", None)), Some(slot)));

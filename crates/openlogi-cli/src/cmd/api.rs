@@ -9,7 +9,8 @@ use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
 use openlogi_core::config::{DeviceSetting, KeyDisplayBrightness};
 use openlogi_core::hid::{
-    DeviceRoute, Dpi, EasySwitchSlot, HostConnection, ReportRate, SmartShiftMode, WriteError,
+    DeviceRoute, Dpi, EasySwitchSlot, HostConnection, HostSlot, ReportRate, SmartShiftMode,
+    WriteError,
 };
 use openlogi_ipc::{AgentClient, AgentSnapshot};
 use serde_json::{Value, json};
@@ -451,7 +452,8 @@ async fn easy_switch(
     let device = route.to_string();
     let hosts = match rename {
         Some((channel, name)) => {
-            let slot = channel - 1;
+            let slot = HostSlot::try_from(channel - 1)
+                .map_err(|error| ApiError::new(Code::InvalidValue, error.to_string()))?;
             let hosts = agent::call(client.rename_easy_switch_host(
                 context::current(),
                 route,
@@ -474,7 +476,7 @@ async fn easy_switch(
     Ok(json!({
         "device": device,
         "persistence": Persistence::NotSaved,
-        "current_channel": hosts.current.map(|slot| u16::from(slot) + 1),
+        "current_channel": hosts.current.map(HostSlot::display_number),
         "can_rename": hosts.can_rename,
         "channels": hosts.slots.iter().map(channel_json).collect::<Vec<_>>(),
     }))
@@ -482,7 +484,7 @@ async fn easy_switch(
 
 fn channel_json(slot: &EasySwitchSlot) -> Value {
     json!({
-        "channel": u16::from(slot.index) + 1,
+        "channel": slot.index.display_number(),
         "paired": slot.paired,
         "connection": match slot.connection {
             HostConnection::Unknown => "unknown",

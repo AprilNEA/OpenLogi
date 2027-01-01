@@ -38,7 +38,7 @@ pub async fn set_dpi_led_on(shared: &SharedChannel, on: bool) -> Result<DpiLed, 
     }
     let state = if on { LedState::On } else { LedState::Off };
     leds.set_led_state(led, state).await.map_err(led_error)?;
-    debug!(index, led, on, "DPI LED written");
+    debug!(index = index.get(), led, on, "DPI LED written");
     Ok(DpiLed::Set)
 }
 

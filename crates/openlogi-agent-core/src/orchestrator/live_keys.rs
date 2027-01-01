@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use openlogi_core::binding::{Action, ButtonId};
-use openlogi_core::config::{LiveKey, LiveSource, PictureRevisions};
+use openlogi_core::config::{ConfigKey, LiveKey, LiveSource, PictureRevisions};
 use openlogi_core::device::BatteryInfo;
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_hid::key_display_for;
@@ -21,20 +21,15 @@ impl Orchestrator {
     fn configured_live_keys(&self) -> Vec<(LiveKeyId, LiveKey)> {
         self.devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
             .filter(|dev| {
                 dev.route
                     .as_ref()
                     .is_some_and(|route| key_display_for(route).is_some())
             })
-            .filter_map(|dev| {
+            .flat_map(|dev| {
                 self.config
-                    .devices
-                    .get(dev.config_key.as_str())
-                    .map(|config| (dev, config))
-            })
-            .flat_map(|(dev, config)| {
-                config
+                    .device(&dev.config_key)
                     .live_keys
                     .iter()
                     .filter(|(slot, _)| slot.grid_slot().is_some())
@@ -118,18 +113,12 @@ impl Orchestrator {
     /// Answers the action to run.
     pub fn press_live_key(
         &mut self,
-        device_key: Option<&str>,
+        device_key: Option<&ConfigKey>,
         slot: ButtonId,
         now: Instant,
     ) -> Option<Action> {
         let key = device_key?.to_owned();
-        let live = self
-            .config
-            .devices
-            .get(key.as_str())?
-            .live_keys
-            .get(&slot)?
-            .clone();
+        let live = self.config.device(&key).live_keys.get(&slot)?.clone();
         let action = self.live.press((key, slot), &live, now);
         self.publish_device_runtime();
         action
@@ -142,12 +131,12 @@ impl Orchestrator {
 /// device is the fallback while none is. The inventory keys a device by its
 /// serial when it has one, but a hand-edited source may name it by its unit
 /// id.
-pub(super) fn live_battery(devices: &[AgentDevice], config_key: &str) -> Option<BatteryInfo> {
+pub(super) fn live_battery(devices: &[AgentDevice], config_key: &ConfigKey) -> Option<BatteryInfo> {
     let identity = PhysicalDeviceKey::parse(config_key).and_then(|key| key.to_identity());
     devices
         .iter()
         .filter(|dev| {
-            dev.config_key == config_key
+            dev.config_key == *config_key
                 || identity
                     .as_ref()
                     .is_some_and(|key| key.names_identity(dev.serial.as_deref(), dev.unit_id))

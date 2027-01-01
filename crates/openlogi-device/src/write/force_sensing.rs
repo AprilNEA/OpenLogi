@@ -66,7 +66,7 @@ pub async fn set_force_sensing_on(
     let force = before.clamp(requested);
     if force != requested {
         debug!(
-            index,
+            index = index.get(),
             requested,
             clamped = force,
             min = before.min,
@@ -75,7 +75,7 @@ pub async fn set_force_sensing_on(
         );
     }
     if before.current == force {
-        debug!(index, force, "press force already set");
+        debug!(index = index.get(), force, "press force already set");
         return Ok(before);
     }
     button
@@ -101,7 +101,7 @@ pub async fn set_force_sensing_on(
             actual,
         });
     }
-    debug!(index, force, "press force written");
+    debug!(index = index.get(), force, "press force written");
     Ok(ForceSensingInfo {
         current: actual,
         ..before

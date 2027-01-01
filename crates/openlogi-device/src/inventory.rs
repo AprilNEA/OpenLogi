@@ -9,7 +9,7 @@ use std::{
 
 use futures_concurrency::future::Join as _;
 use hidpp::channel::HidppChannel;
-use openlogi_core::device::DeviceInventory;
+use openlogi_core::device::{DeviceInventory, ReceiverUid};
 use thiserror::Error;
 use tracing::{debug, warn};
 
@@ -497,8 +497,7 @@ impl Enumerator {
                     // events are recognizable immediately; per-device feature
                     // indexes are registered during the ensuing table walk.
                     let events = self.event_notifier.as_ref().map(|notifier| {
-                        let protocol = find_receiver(info.vendor_id, info.product_id)
-                            .map(|receiver| receiver.protocol);
+                        let protocol = find_receiver(info.usb).map(|receiver| receiver.protocol);
                         ChannelEventSubscriptions::attach(&channel, protocol, notifier.clone())
                     });
                     let event_handle = events.as_ref().map(ChannelEventSubscriptions::handle);
@@ -707,8 +706,8 @@ impl Enumerator {
         // recover an identifiable target without choosing a different receiver.
         let missing_receiver_identity = inventories.iter().any(|inventory| {
             let receiver = &inventory.receiver;
-            find_receiver(receiver.vendor_id, receiver.product_id).is_some()
-                && receiver.unique_id.as_ref().is_none_or(String::is_empty)
+            let uid = receiver.unique_id.as_ref();
+            find_receiver(receiver.usb_id()).is_some() && uid.is_none_or(ReceiverUid::is_empty)
         });
         self.retry_needed_last_tick =
             !all_healthy || !self.misses.is_empty() || missing_receiver_identity;

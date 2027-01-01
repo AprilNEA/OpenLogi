@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use openlogi_core::config::{Config, DeviceIdentity};
+use openlogi_core::config::{Config, ConfigKey, DeviceIdentity};
 use openlogi_core::device::{DeviceInventory, StandaloneDevice};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_core::hid::{DeviceRoute, SmartShiftStatus};
@@ -14,7 +14,6 @@ use crate::state::devices::{
     fold_by_inventory_key, persisted_display_name, record_wire_pid, sort_device_list,
 };
 
-use super::device_key::DeviceKey;
 use super::events::{RemovalOrigin, StateEvents};
 use super::load::Load;
 use super::{AppState, StateEvent};
@@ -126,7 +125,7 @@ impl AppState {
             .unwrap_or(0);
         let connected_keys = merged_list
             .iter()
-            .map(|r| r.config_key.as_str())
+            .map(|r| &r.config_key)
             .collect::<Vec<_>>();
         debug!(
             count = merged_list.len(),
@@ -136,7 +135,7 @@ impl AppState {
 
         // A device that came back on a different route must re-run its device
         // queries — their subscriptions targeted the now-dead route.
-        let rerouted: Vec<DeviceKey> = merged_list
+        let rerouted: Vec<ConfigKey> = merged_list
             .iter()
             .filter(|new| {
                 self.devices
@@ -148,7 +147,7 @@ impl AppState {
             .collect();
         let settings_moved = settings_moved(&self.devices.records, &merged_list);
         let reconnected = reconnected(&self.devices.records, &merged_list);
-        let disable_keys_invalidated: Vec<DeviceKey> = merged_list
+        let disable_keys_invalidated: Vec<ConfigKey> = merged_list
             .iter()
             .filter(|new| {
                 self.devices.records.iter().any(|old| {
@@ -185,7 +184,7 @@ impl AppState {
             .devices
             .records
             .iter()
-            .map(|record| record.config_key.as_str())
+            .map(|record| &record.config_key)
             .collect();
         self.pointer
             .reads
@@ -265,7 +264,7 @@ impl AppState {
         // Adopted records whose known card was never in the previous list
         // (identity known only from config) still belong in the gallery.
         merged.extend(adopted.into_values());
-        let live: HashSet<DeviceKey> = merged.iter().map(DeviceRecord::device_key).collect();
+        let live: HashSet<ConfigKey> = merged.iter().map(DeviceRecord::device_key).collect();
         self.devices.sessions.retain(|key, _| live.contains(key));
         // `merged` is `previous-order + newly-appeared`, so re-apply the
         // canonical route order or a new device would be stuck at the end of
@@ -298,7 +297,7 @@ impl AppState {
         let transient_keys: Vec<(String, Option<String>)> = by_key
             .values()
             .filter(|record| !record.is_persistent())
-            .map(|record| (record.config_key.clone(), record_wire_pid(record)))
+            .map(|record| (record.inventory_key(), record_wire_pid(record)))
             .collect();
         let mut adopted = BTreeMap::new();
         for (key, transient_wire_pid) in transient_keys {
@@ -311,7 +310,7 @@ impl AppState {
                         || self
                             .config
                             .devices
-                            .get(record.config_key.as_str())
+                            .get(&record.config_key)
                             .is_some_and(|device| device.links.contains_key(prefix))
                         || transient_wire_pid.is_some()
                             && record_wire_pid(record) == transient_wire_pid)
@@ -326,10 +325,10 @@ impl AppState {
                 .collect();
             for previous in &self.devices.records {
                 if same_wire(previous)
-                    && !by_key.contains_key(&previous.config_key)
-                    && !candidates.contains(&previous.config_key)
+                    && !by_key.contains_key(&previous.inventory_key())
+                    && !candidates.contains(&previous.inventory_key())
                 {
-                    candidates.push(previous.config_key.clone());
+                    candidates.push(previous.inventory_key());
                 }
             }
             let [known_key] = candidates.as_slice() else {
@@ -347,7 +346,7 @@ impl AppState {
                 .devices
                 .records
                 .iter()
-                .find(|record| record.config_key == *known_key)
+                .find(|record| record.inventory_key() == *known_key)
                 .cloned()
                 .or_else(|| by_key.get(known_key).cloned());
             let Some(known) = known else {
@@ -381,7 +380,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             debug!("transient device selection not persisted");
             return selected;
@@ -393,7 +392,7 @@ impl AppState {
         selected
     }
 
-    fn retry_failed_reads(&mut self, key: &DeviceKey) {
+    fn retry_failed_reads(&mut self, key: &ConfigKey) {
         if matches!(
             self.pointer.reads.load::<SmartShiftStatus>(key),
             Some(Load::Failed(_))
@@ -612,7 +611,7 @@ impl super::AppState {
     ) -> StateEvents {
         if let Some(config_key) = config_key {
             self.config
-                .edit(|config| config.remove_device(config_key.as_str()));
+                .edit(|config| config.remove_device(config_key.device_key()));
             if !self.persist_and_reload("device removed") {
                 return StateEvents::none();
             }
@@ -658,7 +657,7 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
         // offline asset catalog cannot downgrade the device (and the card or
         // tray that read the same config) back to that codename.
         let persisted_name =
-            persisted_display_name(config, config_key, record.canonical_key.as_deref());
+            persisted_display_name(config, config_key, record.canonical_key.as_ref());
         let display_name = if record.asset.is_some() && !record.model_name.trim().is_empty() {
             record.model_name.clone()
         } else {
@@ -675,8 +674,8 @@ pub(super) fn persist_identities(config: &mut Config, list: &[DeviceRecord]) -> 
             registry_model_id: record.registry_model_id.clone(),
         }
         .without_unit_identifiers();
-        if config.device_identity(config_key) != Some(&identity) {
-            config.set_device_identity(config_key, identity);
+        if config.device(config_key).identity.as_ref() != Some(&identity) {
+            config.edit_device(config_key, |device| device.set_identity(identity));
             changed = true;
         }
     }
@@ -715,10 +714,7 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
         {
             continue;
         }
-        let canonical = record
-            .canonical_key
-            .as_deref()
-            .unwrap_or(&record.config_key);
+        let canonical = record.canonical_key.as_ref().unwrap_or(&record.config_key);
         let Some(key) = PhysicalDeviceKey::parse(canonical) else {
             continue;
         };
@@ -730,7 +726,7 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
 /// These devices' readings must be re-read. Only a record still on its route
 /// qualifies: a revision is counted per channel, and a device that moved has
 /// its reads dropped instead.
-pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
+pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<ConfigKey> {
     new.iter()
         .filter(|new| {
             old.iter().any(|old| {
@@ -744,7 +740,7 @@ pub(super) fn settings_moved(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<
 }
 
 /// The agent writes a device's saved settings again when it connects.
-pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<DeviceKey> {
+pub(super) fn reconnected(old: &[DeviceRecord], new: &[DeviceRecord]) -> Vec<ConfigKey> {
     new.iter()
         .filter(|new| {
             new.is_online()

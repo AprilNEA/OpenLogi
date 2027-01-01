@@ -24,7 +24,7 @@ use tracing::debug;
 
 use super::pointer_speed::{PointerSpeedFacts, PointerSpeedSlider, pointer_speed_section};
 use super::report_rate::{ReportRateFacts, report_rate_section};
-use crate::state::{AppState, DeviceKey, DpiLoad, StateEvent};
+use crate::state::{AppState, ConfigKey, DpiLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
 use crate::ui::components::PresetChip;
 use crate::ui::slider_row::SliderRow;
@@ -41,7 +41,7 @@ pub struct DpiPanel {
 }
 
 struct DpiSlider {
-    key: DeviceKey,
+    key: ConfigKey,
     shape: SliderShape,
     slider: CommitSlider<Dpi>,
 }
@@ -54,7 +54,7 @@ struct SliderShape {
 }
 
 struct DpiPanelSnapshot {
-    device_key: Option<DeviceKey>,
+    device_key: Option<ConfigKey>,
     dpi: Dpi,
     presets: Vec<Dpi>,
     status: Option<DpiLoad>,
@@ -83,7 +83,7 @@ impl DpiPanel {
 
     fn ensure_slider(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         capabilities: &DpiCapabilities,
         dpi: Dpi,
         window: &mut Window,
@@ -305,7 +305,7 @@ fn slider_element(
     status: &DpiLoad,
     slider_state: Option<&Entity<SliderState>>,
     reachable: bool,
-    key: Option<DeviceKey>,
+    key: Option<ConfigKey>,
     pal: Palette,
 ) -> AnyElement {
     match (status, slider_state) {

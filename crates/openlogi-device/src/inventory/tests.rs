@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -7,7 +8,7 @@ use hidpp::protocol::v10::{Message, MessageHeader};
 use hidpp::receiver::unifying::{Event as UnifyingEvent, decode_notification};
 use openlogi_core::device::{
     Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports, PairedDevice,
-    ReceiverInfo,
+    ReceiverInfo, UnitId,
 };
 
 use super::cache::{
@@ -60,7 +61,7 @@ fn inventory(slots: &[u8]) -> Vec<DeviceInventory> {
             name: "Unifying Receiver".to_string(),
             vendor_id: 0x046d,
             product_id: 0xc52b,
-            unique_id: Some("receiver-1".to_string()),
+            unique_id: Some("receiver-1".into()),
         },
         paired: slots
             .iter()
@@ -86,7 +87,7 @@ fn bolt_receiver_info() -> ReceiverInfo {
         name: "Logi Bolt Receiver".to_string(),
         vendor_id: 0x046d,
         product_id: 0xc548,
-        unique_id: Some("bolt-1".to_string()),
+        unique_id: Some("bolt-1".into()),
     }
 }
 
@@ -94,12 +95,12 @@ fn bolt_receiver_info() -> ReceiverInfo {
 /// still surfaces from its pairing-register identity, so a timed-out slot counts
 /// as readable here.
 fn bolt_slot(slot: u8) -> (PairedDevice, CacheOutcome) {
-    bolt_slot_with_identity(slot, [0, 0, 0, slot], true)
+    bolt_slot_with_identity(slot, [0, 0, 0, slot].into(), true)
 }
 
 fn bolt_slot_with_identity(
     slot: u8,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     online: bool,
 ) -> (PairedDevice, CacheOutcome) {
     (
@@ -119,7 +120,7 @@ fn bolt_slot_with_identity(
     )
 }
 
-fn model(unit_id: [u8; 4], serial: Option<&str>) -> DeviceModelInfo {
+fn model(unit_id: UnitId, serial: Option<&str>) -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 1,
         serial_number: serial.map(str::to_string),

@@ -4,8 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openlogi_core::device::DeviceKind;
+use openlogi_core::hid::HostSlot;
 use openlogi_flow::frame::{Envelope, FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
+use openlogi_flow::session::TrustedInitialState;
 use openlogi_flow::transport::{
     FlowConnection, FlowEndpoint, MachineIdentity, NotificationEvent, PeerTrust, RpcEvent,
     message_envelope,
@@ -126,6 +128,14 @@ fn start_following(
         result: result_rx,
         follows,
         clipboard: ClipboardSync::default(),
+        state: watch::channel(TrustedInitialState {
+            peer_state: proto::PeerState {
+                revision: 17,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .1,
         stop: stop_rx,
         device_io,
     };
@@ -214,6 +224,7 @@ async fn an_accepted_transfer_writes_every_device_and_reports_the_result() {
     let run = start(&pair, 7, Duration::ZERO, false);
     let request = answer(&pair.peer, |request| accept(request.transfer_id, 5_000)).await;
     assert_eq!(request.transfer_id, 7);
+    assert_eq!(request.state_revision, Some(17));
     assert_eq!(
         request.devices,
         vec![unit_identity(0x0a), unit_identity(0x0b)]
@@ -343,7 +354,7 @@ async fn devices_that_need_not_follow_any_more_are_not_written() {
     let follows = Some(plan().validity());
     let run = start_following(&pair, 16, Duration::ZERO, false, follows);
     let (report, started) = report(run.report, &run.started).await;
-    assert!(matches!(report, SendReport::NotStarted(_)), "{report:?}");
+    assert_eq!(report, SendReport::Withdrawn);
     assert_eq!(started, 0);
 }
 
@@ -443,7 +454,9 @@ async fn one_device_that_cannot_switch_keeps_every_device_here() {
             Ok(Some(switch()))
         } else {
             Err(PrepareHostSwitchError::CannotSwitch(
-                HostSwitchError::HostSlotEmpty { host: 1 },
+                HostSwitchError::HostSlotEmpty {
+                    host: HostSlot::new(1).unwrap(),
+                },
             ))
         };
         std::future::ready(prepared)

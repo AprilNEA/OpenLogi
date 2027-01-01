@@ -10,13 +10,18 @@
 //! the hardware writer resolves each requested DPI against the sensor.
 
 use std::collections::BTreeMap;
+
 use std::sync::{Arc, Mutex};
 
 use openlogi_core::app::{AppId, ForegroundApp};
 use openlogi_core::binding::KeypadPage;
-use openlogi_core::config::{Config, MouseProfileTarget, PictureRevisions, canonical_device_key};
-use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities};
+use openlogi_core::config::{
+    Config, ConfigKey, MouseProfileTarget, PictureRevisions, canonical_device_key,
+};
+use openlogi_core::device::{BatteryInfo, Capabilities, DeviceKind, LightCapabilities, UnitId};
 use openlogi_core::device_order::{DeviceIdentity, PhysicalDeviceKey};
+use openlogi_core::hid::HostSlot;
+use openlogi_device_registry::UsbId;
 use openlogi_hid::DeviceRoute;
 use openlogi_ipc::LockKeyChange;
 use tracing::{debug, info};
@@ -55,12 +60,12 @@ use reload::desktop_switch;
 /// no-selection fallback agrees with the GUI carousel (see
 /// [`openlogi_core::device_order`]).
 struct AgentDevice {
-    config_key: String,
+    config_key: ConfigKey,
     model_key: String,
     route: Option<DeviceRoute>,
     slot: u8,
     serial: Option<String>,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     capabilities: Option<Capabilities>,
     /// Identity only: capability decisions come from the feature table.
     kind: DeviceKind,
@@ -78,7 +83,7 @@ struct AgentDevice {
     /// direct attachment, and what [`devices::PairedInput`] names for a paired one.
     /// `None` for a standalone raw-HID device, and for a paired one whose source
     /// cannot be named.
-    transport: Option<(u16, u16)>,
+    transport: Option<UsbId>,
 }
 
 impl AgentDevice {
@@ -122,7 +127,7 @@ pub struct Orchestrator {
     /// Runtime state nothing persists: a fresh agent starts every keypad on page 1.
     /// Read through [`Self::keypad_page`], which clamps a page the config has since
     /// removed.
-    keypad_pages: BTreeMap<String, KeypadPage>,
+    keypad_pages: BTreeMap<ConfigKey, KeypadPage>,
     /// Back/Forward gesture motion comes from HID++, but diversion is published
     /// only while the broader mouse-remapping path is available so losing the hook
     /// leaves the side buttons native.
@@ -208,8 +213,8 @@ impl Orchestrator {
             .filter(|device| is_hidpp_device(device))
     }
 
-    fn current_key(&self) -> Option<&str> {
-        self.current_device().map(|d| d.config_key.as_str())
+    fn current_key(&self) -> Option<&ConfigKey> {
+        self.current_device().map(|d| &d.config_key)
     }
 
     /// A keyboard with linked pointing devices, or a device linked to a keyboard,
@@ -220,28 +225,28 @@ impl Orchestrator {
     /// are the selected device's, so the selected device is the one that
     /// fired. A global function key reaches the hook too, but its binding
     /// never carries these actions (`Action::needs_firing_device`).
-    pub fn switch_host_for_action(&self, device_key: Option<&str>, slot: u8) {
+    pub fn switch_host_for_action(&self, device_key: Option<&ConfigKey>, slot: HostSlot) {
         let Some(key) = device_key.or_else(|| self.current_key()) else {
-            debug!(slot, "Easy-Switch action without a device — ignored");
+            debug!(%slot, "Easy-Switch action without a device — ignored");
             return;
         };
         let Some((route, unit_id)) = self
             .devices
             .iter()
-            .find(|device| device.config_key == key && device.online)
+            .find(|device| &device.config_key == key && device.online)
             .and_then(|device| Some((device.route.clone()?, device.unit_id)))
         else {
             debug!(
-                key,
-                slot, "Easy-Switch action for an offline device — ignored"
+                %key,
+                %slot, "Easy-Switch action for an offline device — ignored"
             );
             return;
         };
         if self.shared.linked_host_switch.request(&route, slot) {
-            info!(key, slot, "Easy-Switch action → switching linked devices");
+            info!(%key, %slot, "Easy-Switch action → switching linked devices");
             return;
         }
-        debug!(key, slot, "Easy-Switch action → switching host");
+        debug!(%key, %slot, "Easy-Switch action → switching host");
         let ticket = self.shared.write_orders.host_switch.request(&route);
         crate::hardware::switch_host_in_background(
             self.shared.device(&route),
@@ -282,14 +287,14 @@ impl Orchestrator {
     #[must_use]
     pub fn action_ring_session(
         &self,
-        triggering_device: Option<&str>,
+        triggering_device: Option<&ConfigKey>,
     ) -> Option<ActionRingSessionSpec> {
         let key = triggering_device.or_else(|| self.current_key())?;
         let device = self
             .devices
             .iter()
-            .find(|device| device.config_key == key)?;
-        let ring = self.config.action_ring(key);
+            .find(|device| &device.config_key == key)?;
+        let ring = &self.config.device(key).action_ring;
         if !ring.enabled {
             return None;
         }

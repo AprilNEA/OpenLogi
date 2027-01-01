@@ -22,14 +22,14 @@ use gpui_kit::component::{
 };
 use openlogi_core::hid::ForceSensingInfo;
 
-use crate::state::{AppState, DeviceKey, ForceSensingLoad};
+use crate::state::{AppState, ConfigKey, ForceSensingLoad};
 use crate::ui::commit_slider::{DeviceSlider, SliderRange};
 use crate::ui::slider_row::SliderRow;
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{Palette, Typography as _};
 
 pub(super) struct ForceSensingFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: ForceSensingLoad,
     /// `None` while the slider must not show.
     reading: Option<ForceSensingInfo>,

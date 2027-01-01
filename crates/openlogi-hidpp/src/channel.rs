@@ -28,6 +28,7 @@ use std::{
 };
 
 use futures::{FutureExt, channel::oneshot, select};
+use openlogi_device_registry::UsbId;
 use tracing::trace;
 
 use crate::{nibble::U4, sync::lock};
@@ -296,6 +297,15 @@ impl Drop for HidppChannel {
 }
 
 impl HidppChannel {
+    /// The connected device's USB vendor and product identity.
+    #[must_use]
+    pub const fn usb_id(&self) -> UsbId {
+        UsbId {
+            vendor: self.vendor_id,
+            product: self.product_id,
+        }
+    }
+
     /// Reads run on a thread this owns, joined on drop — so the underlying OS
     /// handle is closed by the time a dropped channel's `drop` returns. Callers
     /// that reopen the same node right after closing one depend on that.
@@ -469,7 +479,7 @@ impl HidppChannel {
             feature: feat,
             function: func,
         } = msg.header();
-        trace!(dev, feat, func, "hidpp request");
+        trace!(dev = dev.get(), feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
         let observation = RequestObservation::new(self.observer.as_deref(), pending_id);
@@ -509,7 +519,7 @@ impl HidppChannel {
             }
         };
 
-        finish_request(completion, observation, dev, feat)
+        finish_request(completion, observation, dev.get(), feat)
     }
 
     /// Sends a HID++ message without timing out its transport write, then
@@ -534,6 +544,21 @@ impl HidppChannel {
         response_predicate: impl Fn(&HidppMessage) -> bool + Send + 'static,
         response_timeout: Duration,
     ) -> Result<HidppMessage, ChannelError> {
+        self.send_write_through_until(msg, response_predicate, async move {
+            futures_timer::Delay::new(response_timeout).await;
+        })
+        .await
+    }
+
+    /// Drains the native write, then waits for a response until `response_deadline`
+    /// resolves. That signal returns [`ChannelError::Timeout`] without cancelling
+    /// an accepted write. The caller must drive this future to completion.
+    pub async fn send_write_through_until(
+        &self,
+        msg: HidppMessage,
+        response_predicate: impl Fn(&HidppMessage) -> bool + Send + 'static,
+        response_deadline: impl Future<Output = ()>,
+    ) -> Result<HidppMessage, ChannelError> {
         let msg = self.normalize_outgoing(msg);
         if !self.supports_msg(&msg) {
             return Err(ChannelError::MessageTypeNotSupported);
@@ -544,7 +569,7 @@ impl HidppChannel {
             feature: feat,
             function: func,
         } = msg.header();
-        trace!(dev, feat, func, "hidpp request");
+        trace!(dev = dev.get(), feat, func, "hidpp request");
 
         let pending_id = self.pending_message_id.fetch_add(1, Ordering::SeqCst);
         let observation = RequestObservation::new(self.observer.as_deref(), pending_id);
@@ -562,18 +587,19 @@ impl HidppChannel {
             PendingRequestCompletion::WriteFailed(error)
         } else {
             let mut response = std::pin::pin!(pending_request.receive().fuse());
+            let mut deadline = std::pin::pin!(response_deadline.fuse());
             select! {
                 response = response => response.map_or(
                     PendingRequestCompletion::NoResponse,
                     PendingRequestCompletion::Response,
                 ),
-                () = futures_timer::Delay::new(response_timeout).fuse() => {
+                () = deadline => {
                     PendingRequestCompletion::TimedOut
                 },
             }
         };
 
-        finish_request(completion, observation, dev, feat)
+        finish_request(completion, observation, dev.get(), feat)
     }
 
     /// Sends a HID++ message across the channel without waiting for a response.

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::ConfigKey;
 use crate::binding::Action;
 
 /// What a live key shows.
@@ -23,7 +24,7 @@ pub enum LiveSource {
     /// The output volume, in percent.
     Volume,
     /// The battery of the device with this config key.
-    Battery(String),
+    Battery(ConfigKey),
     /// The local time, `HH:MM`.
     Clock,
 }

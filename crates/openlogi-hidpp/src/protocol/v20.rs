@@ -9,10 +9,46 @@ use crate::{
         SEND_RESPONSE_TIMEOUT, SHORT_REPORT_LENGTH,
     },
     nibble::{self, U4},
+    protocol::DeviceIndex,
 };
 
 pub(crate) fn be16(payload: &[u8], offset: usize) -> u16 {
     u16::from_be_bytes([payload[offset], payload[offset + 1]])
+}
+
+/// An index in a device's HID++ 2.0 feature table, not a feature ID.
+///
+/// The header also uses this byte for the error-response marker, so decoding
+/// preserves every byte. Device feature discovery determines which indices exist.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct FeatureIndex(u8);
+
+impl FeatureIndex {
+    /// The Root feature is always at index zero (`x0000`, Overview).
+    pub const ROOT: Self = Self(0);
+
+    /// Header marker for a HID++ 2.0 error response, not an addressable feature.
+    pub const ERROR: Self = Self(0xff);
+
+    /// Wraps a feature-index byte at a protocol or discovery boundary.
+    #[must_use]
+    pub const fn new(index: u8) -> Self {
+        Self(index)
+    }
+
+    /// Returns the wire byte.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl From<FeatureIndex> for u8 {
+    fn from(index: FeatureIndex) -> Self {
+        index.0
+    }
 }
 
 /// Represents the header that every [`HidppMessage`] of HID++2.0 starts with.
@@ -20,10 +56,10 @@ pub(crate) fn be16(payload: &[u8], offset: usize) -> u16 {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MessageHeader {
     /// The index of the device involved in the communication.
-    pub device_index: u8,
+    pub device_index: DeviceIndex,
 
     /// The index returned from a feature enumeration request, not the feature ID.
-    pub feature_index: u8,
+    pub feature_index: FeatureIndex,
 
     /// The ID of the function involved in the communication.
     pub function_id: U4,
@@ -96,8 +132,9 @@ impl Message {
     fn is_error_for(&self, request: MessageHeader) -> bool {
         let header = self.header();
         header.device_index == request.device_index
-            && header.feature_index == 0xff
-            && nibble::combine(header.function_id, header.software_id) == request.feature_index
+            && header.feature_index == FeatureIndex::ERROR
+            && nibble::combine(header.function_id, header.software_id)
+                == request.feature_index.get()
             && self.extend_payload()[0] == nibble::combine(request.function_id, request.software_id)
     }
 }
@@ -109,8 +146,8 @@ impl From<HidppMessage> for Message {
                 let [_, _, _, rest @ ..] = payload;
                 Message::Short(
                     MessageHeader {
-                        device_index: payload[0],
-                        feature_index: payload[1],
+                        device_index: DeviceIndex::new(payload[0]),
+                        feature_index: FeatureIndex::new(payload[1]),
                         function_id: U4::from_hi(payload[2]),
                         software_id: U4::from_lo(payload[2]),
                     },
@@ -121,8 +158,8 @@ impl From<HidppMessage> for Message {
                 let [_, _, _, rest @ ..] = payload;
                 Message::Long(
                     MessageHeader {
-                        device_index: payload[0],
-                        feature_index: payload[1],
+                        device_index: DeviceIndex::new(payload[0]),
+                        feature_index: FeatureIndex::new(payload[1]),
                         function_id: U4::from_hi(payload[2]),
                         software_id: U4::from_lo(payload[2]),
                     },
@@ -138,8 +175,8 @@ impl From<Message> for HidppMessage {
         match msg {
             Message::Short(header, payload) => {
                 let mut data = [0u8; SHORT_REPORT_LENGTH - 1];
-                data[0] = header.device_index;
-                data[1] = header.feature_index;
+                data[0] = header.device_index.get();
+                data[1] = header.feature_index.get();
                 data[2] = nibble::combine(header.function_id, header.software_id);
                 data[3..].copy_from_slice(&payload);
 
@@ -147,8 +184,8 @@ impl From<Message> for HidppMessage {
             }
             Message::Long(header, payload) => {
                 let mut data = [0u8; LONG_REPORT_LENGTH - 1];
-                data[0] = header.device_index;
-                data[1] = header.feature_index;
+                data[0] = header.device_index.get();
+                data[1] = header.feature_index.get();
                 data[2] = nibble::combine(header.function_id, header.software_id);
                 data[3..].copy_from_slice(&payload);
 
@@ -196,16 +233,36 @@ impl HidppChannel {
         msg: Message,
         matches_payload: impl Fn(&Message) -> bool + Send + 'static,
     ) -> Result<Message, Hidpp20Error> {
+        self.send_v20_write_through_until(msg, matches_payload, std::future::pending())
+            .await
+    }
+
+    /// Ends the response wait on `withdrawn`, but only after the native write
+    /// completes. The ordinary response timeout still applies. Withdrawal
+    /// returns [`ChannelError::Timeout`]; the owner must retain unfinished debt.
+    pub async fn send_v20_write_through_until(
+        &self,
+        msg: Message,
+        matches_payload: impl Fn(&Message) -> bool + Send + 'static,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<Message, Hidpp20Error> {
         let matches_header = v20_response_predicate(msg.header());
         let response = self
-            .send_write_through(
+            .send_write_through_until(
                 msg.into(),
                 move |raw| {
                     let response = Message::from(*raw);
                     matches_header(raw)
-                        && (response.header().feature_index == 0xff || matches_payload(&response))
+                        && (response.header().feature_index == FeatureIndex::ERROR
+                            || matches_payload(&response))
                 },
-                SEND_RESPONSE_TIMEOUT,
+                async move {
+                    let _ = futures::future::select(
+                        std::pin::pin!(withdrawn),
+                        std::pin::pin!(futures_timer::Delay::new(SEND_RESPONSE_TIMEOUT)),
+                    )
+                    .await;
+                },
             )
             .await?;
         decode_v20_response(response)
@@ -223,7 +280,7 @@ fn v20_response_predicate(
 
 fn decode_v20_response(response: HidppMessage) -> Result<Message, Hidpp20Error> {
     let response = Message::from(response);
-    if response.header().feature_index == 0xff {
+    if response.header().feature_index == FeatureIndex::ERROR {
         let err = ErrorType::try_from(response.extend_payload()[1])
             .map_err(|_| Hidpp20Error::UnsupportedResponse)?;
 
@@ -284,8 +341,8 @@ mod tests {
 
     fn request() -> MessageHeader {
         MessageHeader {
-            device_index: 0x01,
-            feature_index: 0x07,
+            device_index: DeviceIndex::new(0x01),
+            feature_index: FeatureIndex::new(0x07),
             function_id: U4::from_lo(0x3),
             software_id: U4::from_lo(0xa),
         }
@@ -294,6 +351,32 @@ mod tests {
     /// A short report `[device, feature, function byte, payload..]`.
     fn short(bytes: [u8; SHORT_REPORT_LENGTH - 1]) -> Message {
         Message::from(HidppMessage::Short(bytes))
+    }
+
+    #[test]
+    fn indices_preserve_each_wire_byte_in_both_report_widths() {
+        for index in u8::MIN..=u8::MAX {
+            for [device, feature] in [[2, index], [index, 7]] {
+                let short = HidppMessage::Short([device, feature, 0x3a, 0x54, 0x87, 0x12]);
+                let mut long_payload = [0x65; LONG_REPORT_LENGTH - 1];
+                long_payload[..3].copy_from_slice(&[device, feature, 0x3a]);
+                for raw in [short, HidppMessage::Long(long_payload)] {
+                    let decoded = Message::from(raw);
+                    assert_eq!(decoded.header().device_index.get(), device);
+                    assert_eq!(decoded.header().feature_index.get(), feature);
+                    assert_eq!(HidppMessage::from(decoded), raw);
+
+                    let decoded = crate::protocol::v10::Message::from(raw);
+                    assert_eq!(decoded.header().device_index.get(), device);
+                    assert_eq!(decoded.header().sub_id, feature);
+                    assert_eq!(HidppMessage::from(decoded), raw);
+                }
+            }
+        }
+        assert_eq!(FeatureIndex::ROOT.get(), 0);
+        assert_eq!(FeatureIndex::ERROR.get(), 0xff);
+        assert_eq!(DeviceIndex::RECEIVER.get(), 0xff);
+        assert_eq!(DeviceIndex::DIRECT.get(), 0xff);
     }
 
     #[test]

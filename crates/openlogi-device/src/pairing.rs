@@ -26,6 +26,8 @@ use hidpp::{
     channel::{HidppChannel, HidppMessage},
     receiver::{self, NotificationFlags},
 };
+use openlogi_core::device::ReceiverUid;
+use openlogi_device_registry::UsbId;
 use tokio::sync::mpsc;
 use tracing::{debug, trace, warn};
 
@@ -130,7 +132,7 @@ pub struct PairingReceiver {
     /// The Bolt unique ID or the Unifying serial number, in the form
     /// [`ReceiverSelector::ReceiverUid`] matches. `None` when the read fails or
     /// another OpenLogi process holds the receiver's register phase.
-    pub uid: Option<String>,
+    pub uid: Option<ReceiverUid>,
     /// Receiver protocol family.
     pub family: ReceiverProtocol,
     /// USB product ID of the receiver.
@@ -207,7 +209,7 @@ pub async fn list_pairing_receivers(
 ) -> Result<Vec<PairingReceiver>, PairingError> {
     let mut out = Vec::new();
     for node in backend.enumerate_hidpp().await? {
-        let Some(receiver) = crate::find_receiver(node.vendor_id, node.product_id) else {
+        let Some(receiver) = crate::find_receiver(node.usb) else {
             continue;
         };
         let Some(channel) = backend.open_hidpp(&node).await? else {
@@ -222,17 +224,17 @@ pub async fn list_pairing_receivers(
     Ok(out)
 }
 
-async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<String> {
+async fn read_receiver_uid(channel: &Arc<HidppChannel>, node: &NodeId) -> Option<ReceiverUid> {
     let receiver = receiver::detect(Arc::clone(channel))?;
     let _registers = lock_receiver_registers(node, RECEIVER_REGISTER_TIMEOUT).await?;
-    receiver.get_unique_id().await.ok()
+    receiver.get_unique_id().await.ok().map(Into::into)
 }
 
 enum ReceiverTarget<'a> {
     Selector(&'a ReceiverSelector),
     Route {
         family: ReceiverProtocol,
-        uid: &'a str,
+        uid: &'a ReceiverUid,
     },
 }
 
@@ -260,29 +262,27 @@ impl ReceiverTarget<'_> {
         match self {
             Self::Selector(ReceiverSelector::First) => true,
             Self::Selector(ReceiverSelector::BoltUid(_)) => {
-                crate::find_receiver(crate::LOGITECH_VENDOR_ID, product_id)
+                crate::find_receiver(UsbId::logitech(product_id))
                     .is_some_and(|receiver| receiver.protocol == ReceiverProtocol::Bolt)
             }
             Self::Selector(ReceiverSelector::ReceiverUid {
                 product_id: wanted,
                 uid,
             }) => product_id == *wanted && !uid.is_empty(),
-            Self::Route { family, .. } => {
-                crate::find_receiver(crate::LOGITECH_VENDOR_ID, product_id)
-                    .is_some_and(|receiver| receiver.protocol == *family)
-            }
+            Self::Route { family, .. } => crate::find_receiver(UsbId::logitech(product_id))
+                .is_some_and(|receiver| receiver.protocol == *family),
         }
     }
 
-    fn matches_identity(&self, product_id: u16, uid: &str) -> bool {
+    fn matches_identity(&self, product_id: u16, uid: &ReceiverUid) -> bool {
         let wanted = match self {
             Self::Selector(ReceiverSelector::First) => return true,
             Self::Selector(
                 ReceiverSelector::ReceiverUid { uid, .. } | ReceiverSelector::BoltUid(uid),
-            ) => uid.as_str(),
+            ) => uid,
             Self::Route { uid, .. } => uid,
         };
-        self.matches_product(product_id) && uid.eq_ignore_ascii_case(wanted)
+        self.matches_product(product_id) && uid.same_receiver(wanted)
     }
 }
 
@@ -292,13 +292,13 @@ async fn open_receiver_with_inventory(
     identities: Option<&ReceiverIdentityCache>,
 ) -> Result<OpenReceiver, PairingError> {
     for node in backend.enumerate_hidpp().await? {
-        if crate::find_receiver(node.vendor_id, node.product_id).is_none() {
+        if crate::find_receiver(node.usb).is_none() {
             continue;
         }
         // Do not open unrelated devices before reaching an explicitly chosen
         // receiver: a failed open on one must not prevent pairing on another.
         if let ReceiverTarget::Selector(ReceiverSelector::ReceiverUid { product_id, .. }) = target
-            && node.product_id != *product_id
+            && node.usb.product != *product_id
         {
             continue;
         }
@@ -319,8 +319,8 @@ async fn open_receiver_with_inventory(
                 if identities
                     .and_then(|cache| cache.identity(&node.id))
                     .is_some_and(|(product_id, uid)| {
-                        node.vendor_id == crate::LOGITECH_VENDOR_ID
-                            && node.product_id == product_id
+                        node.usb.vendor == crate::LOGITECH_VENDOR_ID
+                            && node.usb.product == product_id
                             && target.matches_identity(product_id, &uid)
                     })
                 {
@@ -334,7 +334,7 @@ async fn open_receiver_with_inventory(
             }
             Err(error) => return Err(error.into()),
         };
-        let Some(receiver) = crate::find_receiver(channel.vendor_id, channel.product_id) else {
+        let Some(receiver) = crate::find_receiver(channel.usb_id()) else {
             continue;
         };
         if !target.matches_product(channel.product_id) {
@@ -560,14 +560,14 @@ async fn drive(
                         return Err(PairingError::MalformedNotification("passkey digits"));
                     }
                     Notification::PairingSucceeded { slot } => {
-                        let _ = events.send(PairingEvent::Paired { slot });
+                        let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                         return Ok(());
                     }
                     Notification::PairingError(code) => return Err(PairingError::Device(code)),
                     Notification::Connected { slot, established }
                         if matches!(state, SessionState::UnifyingPairing) => {
                         if established {
-                            let _ = events.send(PairingEvent::Paired { slot });
+                            let _ = events.send(PairingEvent::Paired { slot: slot.get() });
                             return Ok(());
                         }
                     }

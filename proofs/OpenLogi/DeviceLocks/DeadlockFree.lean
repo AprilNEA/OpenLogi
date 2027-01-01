@@ -10,7 +10,10 @@ public import Mathlib.Order.WellFounded
 For any number of devices, transports, and requests, in every state that the agent can reach:
 
 * `no_wait_cycle`: no request waits, directly or through others, for itself;
-* `deadlock_free`: behind every request that waits there is one that runs.
+* `deadlock_free`: behind every request that waits there is one not blocked by a modelled lock.
+
+Neither statement implies native I/O termination. A lock-runnable request can still be waiting
+inside a native write, retaining its lease and delaying an exclusive request on the same device.
 
 The proof ranks the locks. A request takes locks only in rising rank: slot, then the turns that come
 before the lease, lease, setting turn, transport turn. Where two requests wait at the same rank, the
@@ -216,7 +219,7 @@ theorem no_wait_cycle {transport : Device → Transport} {s : State Device Trans
   | single h => exact h.depth_lt hs
   | tail _ h ih => exact (h.depth_lt hs).trans ih
 
-/-- Behind every active request, along the requests it waits for, there is one that runs. -/
+/-- Behind every active request there is one not blocked by any modelled lock. -/
 theorem deadlock_free {transport : Device → Transport} {s : State Device Transport}
     (hs : Reachable transport s) {i : ℕ} (hi : (s.active i).isSome) :
     ∃ j, Relation.ReflTransGen s.WaitsFor i j ∧ s.Runs j := by

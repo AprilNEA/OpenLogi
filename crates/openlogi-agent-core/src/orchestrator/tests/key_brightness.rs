@@ -247,16 +247,19 @@ fn live_battery_prefers_online_route() {
         with_battery("pad", 2, true, 80),
     ];
     assert_eq!(
-        super::super::live_keys::live_battery(&devices, "pad"),
+        super::super::live_keys::live_battery(&devices, &ConfigKey::legacy_model("pad")),
         Some(battery(80))
     );
     assert_eq!(
-        super::super::live_keys::live_battery(&[with_battery("pad", 1, false, 12)], "pad"),
+        super::super::live_keys::live_battery(
+            &[with_battery("pad", 1, false, 12)],
+            &ConfigKey::legacy_model("pad")
+        ),
         Some(battery(12)),
         "the only record stands in while none is online"
     );
     assert_eq!(
-        super::super::live_keys::live_battery(&devices, "missing"),
+        super::super::live_keys::live_battery(&devices, &ConfigKey::legacy_model("missing")),
         None
     );
 }
@@ -274,7 +277,7 @@ fn live_battery_matches_unit_and_serial() {
     let record = |slot, online, percentage| {
         let mut device = dev("serial:abc123", slot, online);
         device.serial = Some("ABC123".into());
-        device.unit_id = [1, 2, 3, 4];
+        device.unit_id = [1, 2, 3, 4].into();
         device.battery = Some(battery(percentage));
         device
     };
@@ -282,13 +285,13 @@ fn live_battery_matches_unit_and_serial() {
 
     for key in ["serial:abc123", "unit:01020304"] {
         assert_eq!(
-            super::super::live_keys::live_battery(&devices, key),
+            super::super::live_keys::live_battery(&devices, &ConfigKey::legacy_model(key)),
             Some(battery(80)),
             "{key}"
         );
     }
     assert_eq!(
-        super::super::live_keys::live_battery(&devices, "unit:01020305"),
+        super::super::live_keys::live_battery(&devices, &ConfigKey::legacy_model("unit:01020305")),
         None
     );
 }

@@ -1,7 +1,7 @@
 use super::images::{contain_fit_bounds, scaled_render_image};
 use super::*;
 use openlogi_assets::DeviceEntry;
-use openlogi_core::device::DeviceTransports;
+use openlogi_core::device::{DeviceTransports, UnitId};
 use std::collections::BTreeMap;
 
 /// The bundle comes first when there are two roots, as in production.
@@ -56,7 +56,7 @@ fn btle_3s_model() -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports {
             btle: true,
             ..Default::default()
@@ -207,7 +207,7 @@ fn bare_model() -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [0; 3],
         extended_model_id: 0,
@@ -646,7 +646,7 @@ fn m650_plain_model() -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports {
             btle: true,
             ..Default::default()

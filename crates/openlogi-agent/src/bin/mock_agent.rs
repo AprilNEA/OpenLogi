@@ -61,9 +61,9 @@ use openlogi_core::binding::ActionRingSlot;
 use openlogi_core::config::{AppSettings, Config, KeyDisplayBrightness, Lighting};
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind, LockKey,
-    PairedDevice, StandaloneDevice, prettify_codename,
+    PairedDevice, ReceiverUid, StandaloneDevice, prettify_codename,
 };
-use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
+use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation, HostSlot};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
@@ -411,7 +411,7 @@ impl State {
         let next_slot = profile
             .inventories
             .iter()
-            .filter(|inventory| inventory.receiver.unique_id.as_deref() == Some(RECEIVER_UID))
+            .filter(|inventory| on_mock_receiver(inventory))
             .flat_map(|inventory| inventory.paired.iter().map(|device| device.slot))
             .max()
             .unwrap_or(0)
@@ -543,7 +543,7 @@ impl State {
             .profile
             .inventories
             .iter()
-            .find(|inventory| inventory.receiver.unique_id.as_deref() == Some(RECEIVER_UID))?
+            .find(|inventory| on_mock_receiver(inventory))?
             .paired
             .iter()
             .find(|device| device.slot == MOUSE_SLOT)?;
@@ -566,7 +566,7 @@ impl State {
         if self.clock.is_demo()
             && let Some(mouse) = inventories
                 .iter_mut()
-                .find(|inventory| inventory.receiver.unique_id.as_deref() == Some(RECEIVER_UID))
+                .find(|inventory| on_mock_receiver(inventory))
                 .and_then(|inventory| {
                     inventory
                         .paired
@@ -578,7 +578,7 @@ impl State {
         }
         if let Some(receiver) = inventories
             .iter_mut()
-            .find(|inventory| inventory.receiver.unique_id.as_deref() == Some(RECEIVER_UID))
+            .find(|inventory| on_mock_receiver(inventory))
         {
             receiver.paired.extend_from_slice(&self.paired_extra);
         }
@@ -707,7 +707,7 @@ impl State {
         if let Some(device) = self.paired_extra.iter_mut().find(|device| {
             *route
                 == DeviceRoute::Bolt {
-                    receiver_uid: RECEIVER_UID.to_string(),
+                    receiver_uid: RECEIVER_UID.into(),
                     slot: device.slot,
                 }
         }) {
@@ -745,15 +745,15 @@ impl State {
             return Err(PairingFailure::ReceiverNotFound);
         };
         let names =
-            |uid: Option<&str>| uid.is_some_and(|uid| uid.eq_ignore_ascii_case(receiver_uid));
+            |uid: Option<&ReceiverUid>| uid.is_some_and(|uid| uid.same_receiver(receiver_uid));
         let inventory = self
             .profile
             .inventories
             .iter_mut()
-            .find(|inventory| names(inventory.receiver.unique_id.as_deref()))
+            .find(|inventory| names(inventory.receiver.unique_id.as_ref()))
             .ok_or(PairingFailure::ReceiverNotFound)?;
         inventory.paired.retain(|device| device.slot != *slot);
-        if names(Some(RECEIVER_UID)) {
+        if names(Some(&RECEIVER_UID.into())) {
             self.paired_extra.retain(|device| device.slot != *slot);
         }
         self.battery_overrides
@@ -784,11 +784,19 @@ impl State {
         self.profile
             .settings
             .push(unsupported_settings(DeviceRoute::Bolt {
-                receiver_uid: RECEIVER_UID.to_string(),
+                receiver_uid: RECEIVER_UID.into(),
                 slot,
             }));
         slot
     }
+}
+
+fn on_mock_receiver(inventory: &DeviceInventory) -> bool {
+    inventory
+        .receiver
+        .unique_id
+        .as_ref()
+        .is_some_and(|uid| uid.as_str() == RECEIVER_UID)
 }
 
 fn slot_routes(inventory: &DeviceInventory) -> Vec<Option<DeviceRoute>> {
@@ -1301,7 +1309,7 @@ impl Agent for MockAgent {
         self,
         _: Context,
         route: DeviceRoute,
-        slot: u8,
+        slot: HostSlot,
         name: String,
     ) -> Result<EasySwitchHosts, WriteError> {
         let mut state = self.state.lock().await;
@@ -1311,13 +1319,18 @@ impl Agent for MockAgent {
         if let Some(host) = stored.slots.iter_mut().find(|host| host.index == slot) {
             host.name = Some(name);
         }
-        info!(%route, slot, "rename_easy_switch_host");
+        info!(%route, %slot, "rename_easy_switch_host");
         Ok(stored.clone())
     }
 
-    async fn switch_host(self, _: Context, route: DeviceRoute, host: u8) -> Result<(), WriteError> {
+    async fn switch_host(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        host: HostSlot,
+    ) -> Result<(), WriteError> {
         self.state.lock().await.settings_for(&route)?;
-        info!(%route, host, "switch_host (no-op in the mock)");
+        info!(%route, %host, "switch_host (no-op in the mock)");
         Ok(())
     }
     /// The mock reports no changes on its lights, so it has none to keep.

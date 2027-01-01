@@ -29,6 +29,7 @@
 )]
 
 use std::collections::BTreeMap;
+
 use std::fmt::Write;
 
 use bincode::Options;
@@ -38,18 +39,20 @@ use openlogi_core::binding::{
     GridKey, GridSlot, KeyCombo, KeypadPage, ModeKey,
 };
 use openlogi_core::config::{
-    ConfigRevision, FlowPeerName, FlowPublicKey, KeyDisplayBrightness, Lighting, ScrollResolution,
+    ConfigKey, ConfigRevision, FlowPeerName, FlowPublicKey, KeyDisplayBrightness, Lighting,
+    ScrollResolution,
 };
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, ChangedOnLight, DeviceInventory,
     DeviceKind, DeviceModelInfo, DeviceTransports, LightCapabilities, LightState, LightValueRange,
-    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    LightValueUnit, LockKey, PairedDevice, RawDeviceAddress, ReceiverInfo, ReceiverUid,
+    StandaloneDevice, UnitId,
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightDuration, BacklightMode, BacklightState,
     BacklightStatus, Click, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiCapabilities,
     DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState, ForceSensingInfo, HidppFeatureErrorKind,
-    HidppOperation, HostConnection, HostOsInfo, HostOsKind, LightCommand, OnboardMode,
+    HidppOperation, HostConnection, HostOsInfo, HostOsKind, HostSlot, LightCommand, OnboardMode,
     OnboardProfile, OnboardState, PasskeyMethod, ProfileIndex, ReceiverSelector, ReportRate,
     ReportRateInfo, ScrollReportingTarget, ScrollWheelMode, SidetoneLevel, SmartShiftAutoDisengage,
     SmartShiftMode, SmartShiftStatus, SmartShiftThreshold, TunableTorque, WriteError,
@@ -323,7 +326,7 @@ fn semantic_read_requests() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             name: "Desk".into(),
         },
         "23000846303044434146450101044465736b",
@@ -338,7 +341,7 @@ fn reload_saved_config() {
             saved: SavedConfig {
                 revision: ConfigRevision::of(""),
                 chosen: vec![ChosenLight {
-                    device: "serial:ABC123".into(),
+                    device: ConfigKey::legacy_model("serial:ABC123"),
                     power: false,
                     brightness: true,
                     temperature: true,
@@ -363,7 +366,7 @@ fn reload_saved_config() {
             saved: SavedConfig {
                 revision: ConfigRevision::of(""),
                 chosen: vec![ChosenLight {
-                    device: "serial:ABC123".into(),
+                    device: ConfigKey::legacy_model("serial:ABC123"),
                     power: false,
                     brightness: true,
                     temperature: true,
@@ -507,10 +510,20 @@ fn switch_host() {
                 receiver_uid: "F00DCAFE".into(),
                 slot: 1,
             },
-            host: 2,
+            host: HostSlot::new(2).unwrap(),
         },
         "30000846303044434146450102",
     );
+}
+
+#[test]
+fn host_slots_preserve_valid_bytes_and_reject_the_current_host_sentinel() {
+    for (index, bytes) in [(0, "00"), (2, "02"), (254, "fe")] {
+        assert_wire(&HostSlot::new(index).unwrap(), bytes);
+    }
+    bincode::DefaultOptions::new()
+        .deserialize::<HostSlot>(&[255])
+        .expect_err("the current-host sentinel cannot cross an explicit-slot boundary");
 }
 
 /// A chord crosses the wire as its modifier bits and the key's HID usage.
@@ -969,6 +982,10 @@ fn pairing_phases() {
 
 #[test]
 fn device_inventory() {
+    assert_wire(&UnitId::UNKNOWN, "00000000");
+    assert_wire(&UnitId::new([0, 0x80, 1, 0xff]), "008001ff");
+    assert_wire(&ReceiverUid::from(""), "00");
+    assert_wire(&ReceiverUid::from("00aF"), "0430306146");
     // `Light` was appended after `Unknown`; preserve every existing kind's
     // bincode discriminant.
     assert_wire(&DeviceKind::Light, "0d");
@@ -1006,7 +1023,7 @@ fn device_inventory() {
             model_info: Some(DeviceModelInfo {
                 entity_count: 3,
                 serial_number: Some("2140LZ".into()),
-                unit_id: [0x01, 0x02, 0x03, 0x04],
+                unit_id: [0x01, 0x02, 0x03, 0x04].into(),
                 transports: DeviceTransports {
                     usb: false,
                     equad: true,
@@ -1333,7 +1350,7 @@ fn standalone_light_dtos_commands_and_errors() {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -1403,10 +1420,10 @@ fn standalone_light_dtos_commands_and_errors() {
 fn easy_switch_hosts_and_errors() {
     assert_wire(
         &EasySwitchHosts {
-            current: Some(1),
+            current: HostSlot::new(1),
             slots: vec![
                 EasySwitchSlot {
-                    index: 0,
+                    index: HostSlot::new(0).unwrap(),
                     paired: true,
                     connection: HostConnection::Bluetooth,
                     name: Some("Desk".into()),
@@ -1419,7 +1436,7 @@ fn easy_switch_hosts_and_errors() {
                     }),
                 },
                 EasySwitchSlot {
-                    index: 1,
+                    index: HostSlot::new(1).unwrap(),
                     paired: false,
                     connection: HostConnection::Unknown,
                     name: None,
@@ -1436,7 +1453,12 @@ fn easy_switch_hosts_and_errors() {
     assert_wire(&HidppOperation::WriteLed, "17");
     assert_wire(&HidppOperation::ChangeHost, "1e");
     assert_wire(&WriteError::HostRenameUnsupported, "16");
-    assert_wire(&WriteError::HostSlotEmpty { slot: 2 }, "1702");
+    assert_wire(
+        &WriteError::HostSlotEmpty {
+            slot: HostSlot::new(2).unwrap(),
+        },
+        "1702",
+    );
     assert_wire(&WriteError::HostNameRejected { max_len: 24 }, "1818");
     assert_wire(
         &WriteError::HostNameNotApplied {
@@ -1447,7 +1469,7 @@ fn easy_switch_hosts_and_errors() {
     );
     assert_wire(
         &WriteError::HostOutOfRange {
-            slot: 3,
+            slot: HostSlot::new(3).unwrap(),
             host_count: 2,
         },
         "1f0302",

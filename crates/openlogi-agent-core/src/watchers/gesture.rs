@@ -38,11 +38,11 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use self::dispatch::{InputDispatcher, LiveDrags, SharedDragOutput};
-use super::capture_manager::{self, CaptureManager, ManagerInputs, PendingRestore};
+use super::capture_manager::{self, CaptureManager, ManagerInputs, OwedRestore, PendingRestore};
 use super::capture_session::{
     CaptureRecovery, CaptureSession, CaptureSlot, ReconcileAction, settle_capture_task,
 };
-use super::retry::RETRY_DELAY;
+use super::retry::{RETRY_DELAY, wait_for_deadline};
 use super::shutdown::{ManagerCompletion, WatcherHandle};
 use crate::capture_plan::{
     CapturePublication, CaptureTarget, DeviceCapturePlan, DispatchPlan, SharedCapturePlans,
@@ -129,7 +129,24 @@ pub fn spawn(
 }
 
 type RunningSession = CaptureSession<CaptureTarget, DispatchPlan, CaptureSessionStop>;
-type GestureSlot = CaptureSlot<CaptureTarget, DispatchPlan, PendingRestore, CaptureSessionStop>;
+type GestureSlot = CaptureSlot<CaptureTarget, DispatchPlan, GestureRestore, CaptureSessionStop>;
+
+enum GestureRestore {
+    Ready(PendingRestore),
+    Running {
+        id: HidppSessionId,
+        routes: Vec<DeviceRoute>,
+    },
+}
+
+impl OwedRestore for GestureRestore {
+    fn waiting_mut(&mut self) -> Option<&mut PendingRestore> {
+        match self {
+            Self::Ready(pending) => Some(pending),
+            Self::Running { .. } => None,
+        }
+    }
+}
 
 struct CapturedEvent {
     physical_key: PhysicalDeviceKey,
@@ -146,6 +163,7 @@ struct SessionDone {
 enum SessionEvent {
     Input(CapturedEvent),
     Done(SessionDone),
+    Restored(SessionDone),
 }
 
 struct GestureManagerState {
@@ -170,8 +188,7 @@ struct GestureManagerContext {
 
 /// The session's own forwarder and completion tasks write this, not the manager
 /// loop. The hook must know a button's owner before the kernel's echo of the
-/// button's first press arrives (#2158), and the manager can be busy awaiting
-/// another device's I/O.
+/// button's first press arrives (#2158), before the manager processes its input.
 #[derive(Clone)]
 struct DivertedButtonRecord {
     hook_maps: SharedHookMaps,
@@ -328,6 +345,45 @@ fn reconcile_session(
     }
 }
 
+/// A retiring session can still write both its original and handoff routes.
+fn session_uses_route(session: &RunningSession, route: &DeviceRoute) -> bool {
+    session.target().route == *route
+        || matches!(session.stop_command(), Some(CaptureSessionStop::Handoff(next)) if next == route)
+}
+
+fn slot_uses_route(slot: &GestureSlot, route: &DeviceRoute) -> bool {
+    match slot {
+        GestureSlot::Running(session) => session_uses_route(session, route),
+        GestureSlot::Recovering(recovery) => {
+            recovery
+                .pending_restore
+                .as_ref()
+                .is_some_and(|pending| match pending {
+                    GestureRestore::Ready(pending) => pending.token.route() == route,
+                    GestureRestore::Running { routes, .. } => routes.contains(route),
+                })
+        }
+    }
+}
+
+/// Both publication and input reconciliation must reserve a handoff before
+/// sending it to the task. A busy destination restores only the original route.
+fn reconcile_slot(
+    slots: &mut HashMap<PhysicalDeviceKey, GestureSlot>,
+    key: &PhysicalDeviceKey,
+    wanted: Option<(&CaptureTarget, &DispatchPlan)>,
+    dispatcher: &mut InputDispatcher,
+) {
+    let wanted = wanted.filter(|(target, _)| {
+        !slots
+            .iter()
+            .any(|(other, slot)| other != key && slot_uses_route(slot, &target.route))
+    });
+    if let Some(session) = slots.get_mut(key).and_then(GestureSlot::session_mut) {
+        reconcile_session(session, wanted, dispatcher);
+    }
+}
+
 /// A different route must be restored through the successor; the same route,
 /// including a reconnect rearm, uses shutdown.
 fn stop_for_target_change(
@@ -362,7 +418,7 @@ fn lease_handoff(
 /// a hot action update and processing its notification.
 fn reconcile_published_session(
     key: &PhysicalDeviceKey,
-    session: &mut RunningSession,
+    slots: &mut HashMap<PhysicalDeviceKey, GestureSlot>,
     receiver_requests: &watch::Receiver<ReceiverRequestState>,
     capture_plans: &SharedCapturePlans,
     dispatcher: &mut InputDispatcher,
@@ -372,24 +428,22 @@ fn reconcile_published_session(
         .into_iter()
         .find(|plan| plan.target.physical_key == *key)
         .map(|plan| (&plan.target, &plan.dispatch));
-    reconcile_session(session, wanted, dispatcher);
+    reconcile_slot(slots, key, wanted, dispatcher);
 }
 
-/// A restore on a device that an exclusive operation holds stays owed. Returns
-/// the leases of the others.
-async fn retry_pending_restores(
+/// Native I/O belongs to a task, never to the manager's control loop. Both
+/// routes and their leases stay reserved until the task reports completion.
+fn retry_pending_restores(
     slots: &mut HashMap<PhysicalDeviceKey, GestureSlot>,
-    access: &DeviceAccess,
+    channels: &SessionChannels,
     published: &CapturePublication,
     now: Instant,
-) -> Vec<SessionReceiverLease> {
-    let mut leases = Vec::new();
+) {
     let keys: Vec<_> = slots
         .iter()
         .filter(|(_, slot)| {
-            slot.recovery()
-                .and_then(|recovery| recovery.pending_restore.as_ref())
-                .is_some_and(|pending| pending.retry_at <= now)
+            matches!(slot.recovery().and_then(|r| r.pending_restore.as_ref()),
+                Some(GestureRestore::Ready(pending)) if pending.retry_at <= now)
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -397,7 +451,7 @@ async fn retry_pending_restores(
         let Some(GestureSlot::Recovering(mut recovery)) = slots.remove(&key) else {
             continue;
         };
-        let Some(pending) = recovery.pending_restore.take() else {
+        let Some(GestureRestore::Ready(mut pending)) = recovery.pending_restore.take() else {
             slots.insert(key, GestureSlot::Recovering(recovery));
             continue;
         };
@@ -407,45 +461,87 @@ async fn retry_pending_restores(
             .restore_route(&key)
             .filter(|route| *route != pending.token.route())
             .cloned();
-        let route = elected.as_ref().unwrap_or_else(|| pending.token.route());
-        let Some(lease) = access
+        let mut routes = vec![pending.token.route().clone()];
+        if let Some(route) = &elected {
+            routes.push(route.clone());
+        }
+        if slots.values().any(|slot| {
+            let writes = slot.session().is_some()
+                || matches!(
+                    slot.recovery().and_then(|r| r.pending_restore.as_ref()),
+                    Some(GestureRestore::Running { .. })
+                );
+            writes && routes.iter().any(|route| slot_uses_route(slot, route))
+        }) {
+            pending.retry_at = now + RETRY_DELAY;
+            recovery.pending_restore = Some(GestureRestore::Ready(pending));
+            slots.insert(key, GestureSlot::Recovering(recovery));
+            continue;
+        }
+        let Some(lease) = channels
+            .access
             .receiver_access
-            .try_acquire_for_session(std::slice::from_ref(route))
+            .try_acquire_for_session(&routes)
         else {
-            recovery.pending_restore = Some(pending);
+            recovery.pending_restore = Some(GestureRestore::Ready(pending));
             slots.insert(key, GestureSlot::Recovering(recovery));
             continue;
         };
-        leases.push(lease);
-        let outcome = match elected {
-            Some(route) => pending.token.retry_via(route, &access.registry).await,
-            None => pending.token.retry(&access.registry).await,
-        };
-        if let CaptureSessionOutcome::RestorePending(token) = outcome {
-            recovery.pending_restore = Some(PendingRestore {
-                token,
-                retry_at: Instant::now() + RETRY_DELAY,
+        let id = HidppSessionId::new(key.as_ref());
+        recovery.pending_restore = Some(GestureRestore::Running {
+            id: id.clone(),
+            routes,
+        });
+        slots.insert(key.clone(), GestureSlot::Recovering(recovery));
+        let registry = channels.access.registry.clone();
+        let events = channels.events.clone();
+        tokio::spawn(async move {
+            let task = tokio::spawn(async move {
+                let _lease = lease;
+                let outcome = match elected {
+                    Some(route) => pending.token.retry_via(route, &registry).await,
+                    None => pending.token.retry(&registry).await,
+                };
+                match outcome {
+                    CaptureSessionOutcome::Restored => None,
+                    CaptureSessionOutcome::RestorePending(token) => Some(token),
+                }
             });
-        }
-        if !recovery.is_empty() {
-            slots.insert(key, GestureSlot::Recovering(recovery));
-        }
+            let pending_restore = settle_capture_task(task, "gesture restore").await;
+            let _ = events.send(SessionEvent::Restored(SessionDone {
+                physical_key: key,
+                session: id,
+                pending_restore,
+            }));
+        });
     }
-    leases
 }
 
 fn next_deadline(
     requests: &ReceiverRequestState,
     device_io_allowed: bool,
     slots: &HashMap<PhysicalDeviceKey, GestureSlot>,
+    published: &CapturePublication,
 ) -> Option<Instant> {
-    if requests.any() || !device_io_allowed {
+    if !device_io_allowed {
         return None;
     }
     slots
-        .values()
-        .filter_map(GestureSlot::recovery)
-        .filter_map(|recovery| recovery.next_deadline(|pending| pending.retry_at))
+        .iter()
+        .filter_map(|(key, slot)| {
+            let recovery = slot.recovery()?;
+            let elected = published.restore_route(key);
+            if elected.is_some_and(|route| requests.covers(route)) {
+                return None;
+            }
+            match &recovery.pending_restore {
+                Some(GestureRestore::Ready(pending)) => {
+                    (!requests.covers(pending.token.route())).then_some(pending.retry_at)
+                }
+                Some(GestureRestore::Running { .. }) => None,
+                None => elected.and(recovery.restart_at),
+            }
+        })
         .min()
 }
 
@@ -467,8 +563,9 @@ impl CaptureManager for GestureManagerState {
         &self,
         requests: &ReceiverRequestState,
         device_io_allowed: bool,
+        published: &Self::Published,
     ) -> Option<Instant> {
-        next_deadline(requests, device_io_allowed, &self.slots)
+        next_deadline(requests, device_io_allowed, &self.slots, published)
     }
 
     fn expedite_pending_restores(&mut self) {
@@ -483,23 +580,21 @@ impl CaptureManager for GestureManagerState {
         capture_manager::has_pending_restores(self.slots.values().filter_map(CaptureSlot::recovery))
     }
 
-    async fn reconcile(
+    fn reconcile(
         &mut self,
         requests: &ReceiverRequestState,
         published: &Self::Published,
         channels: &SessionChannels,
-    ) {
+    ) -> impl Future<Output = ()> {
         let now = Instant::now();
         let wanted = wanted_sessions(requests, published);
-        for (key, slot) in &mut self.slots {
-            let Some(session) = slot.session_mut() else {
-                continue;
-            };
+        let keys: Vec<_> = self.slots.keys().cloned().collect();
+        for key in keys {
             let wanted = wanted
                 .iter()
-                .find(|plan| plan.target.physical_key == *key)
+                .find(|plan| plan.target.physical_key == key)
                 .map(|plan| (&plan.target, &plan.dispatch));
-            reconcile_session(session, wanted, &mut self.input_dispatcher);
+            reconcile_slot(&mut self.slots, &key, wanted, &mut self.input_dispatcher);
         }
         self.slots.retain(|key, slot| {
             let Some(recovery) = slot.recovery_mut() else {
@@ -515,13 +610,28 @@ impl CaptureManager for GestureManagerState {
             !recovery.is_empty()
         });
 
-        // Firmware ownership outlives the desired plan. Keep the leases
-        // through successor spawning so restore→rearm is uninterrupted.
-        let _restored =
-            retry_pending_restores(&mut self.slots, &channels.access, published, now).await;
+        retry_pending_restores(&mut self.slots, channels, published, now);
 
         for plan in wanted {
             let key = &plan.target.physical_key;
+            // Physical identity may improve after probing, and identical
+            // direct devices share one route winner. Neither permits a second
+            // firmware owner, even while the old key drains or owes a restore.
+            if self
+                .slots
+                .values()
+                .any(|slot| slot_uses_route(slot, &plan.target.route))
+            {
+                if let Some(recovery) = self.slots.get_mut(key).and_then(GestureSlot::recovery_mut)
+                    && recovery.pending_restore.is_none()
+                    && recovery.restart_at.is_some_and(|at| at <= now)
+                {
+                    // The route owner's completion, not an expired cooldown,
+                    // must wake the manager before this slot can restart.
+                    recovery.restart_at = None;
+                }
+                continue;
+            }
             if self.slots.get(key).is_some_and(|slot| match slot {
                 GestureSlot::Running(_) => true,
                 GestureSlot::Recovering(recovery) => recovery.blocks_restart(now),
@@ -544,6 +654,7 @@ impl CaptureManager for GestureManagerState {
             self.slots
                 .insert(key.clone(), GestureSlot::running(session));
         }
+        std::future::ready(())
     }
 
     fn handle_session_event(
@@ -556,13 +667,10 @@ impl CaptureManager for GestureManagerState {
         match event {
             SessionEvent::Input(event) => {
                 let key = &event.physical_key;
-                if device_io_allowed
-                    && let Some(session) =
-                        self.slots.get_mut(key).and_then(GestureSlot::session_mut)
-                {
+                if device_io_allowed {
                     reconcile_published_session(
                         key,
-                        session,
+                        &mut self.slots,
                         receiver_requests,
                         capture_plans,
                         &mut self.input_dispatcher,
@@ -588,9 +696,11 @@ impl CaptureManager for GestureManagerState {
                 // accepted during restoration, so cancellation cannot
                 // overtake the last diverted edge.
                 let now = Instant::now();
-                let pending_restore = done.pending_restore.map(|token| PendingRestore {
-                    token,
-                    retry_at: now + RETRY_DELAY,
+                let pending_restore = done.pending_restore.map(|token| {
+                    GestureRestore::Ready(PendingRestore {
+                        token,
+                        retry_at: now + RETRY_DELAY,
+                    })
                 });
                 let restart_at = device_io_allowed.then_some(now + RETRY_DELAY);
                 let Some(slot) = self.slots.get_mut(key) else {
@@ -611,6 +721,29 @@ impl CaptureManager for GestureManagerState {
                 }
                 if recovery_finished {
                     self.slots.remove(key);
+                }
+                true
+            }
+            SessionEvent::Restored(done) => {
+                let Some(recovery) = self
+                    .slots
+                    .get_mut(&done.physical_key)
+                    .and_then(GestureSlot::recovery_mut)
+                else {
+                    return false;
+                };
+                if !matches!(&recovery.pending_restore, Some(GestureRestore::Running { id, .. }) if id.same_epoch(&done.session))
+                {
+                    return false;
+                }
+                recovery.pending_restore = done.pending_restore.map(|token| {
+                    GestureRestore::Ready(PendingRestore {
+                        token,
+                        retry_at: Instant::now() + RETRY_DELAY,
+                    })
+                });
+                if recovery.is_empty() {
+                    self.slots.remove(&done.physical_key);
                 }
                 true
             }
@@ -639,32 +772,46 @@ impl CaptureManager for GestureManagerState {
             );
         }
 
+        for recovery in self
+            .slots
+            .values_mut()
+            .filter_map(GestureSlot::recovery_mut)
+        {
+            recovery.restart_at = None;
+        }
         self.expedite_pending_restores();
         if self.has_pending_restores() {
             warn!("capture watcher is waiting for pending firmware restoration before stopping");
         }
         let mut device_io = channels.access.device_io.clone();
+        let mut registry_changes = channels.access.registry.subscribe();
+        let mut plans = capture_plans.clone();
+        let mut requests = receiver_requests.clone();
+        // A closed suspended gate cannot prove firmware is native. The process
+        // lifecycle bounds terminal exits; confirmed replacement deliberately
+        // remains here rather than losing these tokens.
         while self.has_pending_restores() {
-            if !device_io.allows_io() && !device_io.wait_until_allowed().await {
-                // A closed suspended gate cannot prove firmware is native. The
-                // process lifecycle bounds terminal exits; confirmed replacement
-                // deliberately remains here rather than losing these tokens.
-                std::future::pending::<()>().await;
+            if device_io.allows_io() {
+                // Only this publication can move a stale handoff onto the
+                // route inventory still names, including a device whose
+                // capture plan was withdrawn.
+                retry_pending_restores(&mut self.slots, channels, &plans.borrow(), Instant::now());
             }
-            // Clone before the await. Only this publication can move a stale
-            // handoff onto the route inventory still names, including a device
-            // whose capture plan was withdrawn.
-            let publication = Arc::clone(&capture_plans.borrow());
-            retry_pending_restores(
-                &mut self.slots,
-                &channels.access,
-                &publication,
-                Instant::now(),
-            )
-            .await;
-            if self.has_pending_restores() {
-                tokio::time::sleep(RETRY_DELAY).await;
-                self.expedite_pending_restores();
+            let deadline = next_deadline(
+                &requests.borrow(),
+                device_io.allows_io(),
+                &self.slots,
+                &plans.borrow(),
+            );
+            tokio::select! {
+                Some(event) = event_rx.recv() => {
+                    self.handle_session_event(event, device_io.allows_io(), &requests, &plans);
+                }
+                Ok(()) = registry_changes.changed() => self.expedite_pending_restores(),
+                Ok(()) = plans.changed() => self.expedite_pending_restores(),
+                Ok(()) = requests.changed() => {},
+                Some(_) = device_io.changed() => {},
+                () = wait_for_deadline(deadline) => {},
             }
         }
     }

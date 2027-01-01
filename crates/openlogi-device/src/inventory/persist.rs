@@ -22,6 +22,9 @@
 //! the file-backed one every native build uses.
 
 use std::collections::HashMap;
+
+use openlogi_core::device::UnitId;
+
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -92,7 +95,7 @@ struct PersistedEntry {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 enum PersistedKey {
-    Bolt { unit_id: [u8; 4] },
+    Bolt { unit_id: UnitId },
 }
 
 fn persistable(key: &CacheKey) -> Option<PersistedKey> {
@@ -201,37 +204,38 @@ mod tests {
     use super::super::events::EventFeatureIndices;
     use super::super::features::{BatteryProbe, BatteryRead, ProbedFeatures};
     use super::{ProbeCacheSnapshot, SCHEMA_VERSION};
+    use crate::{DeviceIndex, FeatureIndex};
 
     #[test]
     fn a_snapshot_keeps_bolt_identity_and_drops_the_volatile_reading() {
         let model = DeviceModelInfo {
             entity_count: 1,
             serial_number: Some("TESTSERIAL01".into()),
-            unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+            unit_id: [0xaa, 0xbb, 0xcc, 0xdd].into(),
             transports: DeviceTransports::default(),
             model_ids: [0xb042, 0, 0],
             extended_model_id: 0,
         };
         let events = EventFeatureIndices {
-            wireless_status: Some(7),
-            unified_battery: Some(9),
-            battery_status: Some(12),
-            battery_voltage: Some(13),
-            adc_measurement: Some(11),
+            wireless_status: Some(FeatureIndex::new(7)),
+            unified_battery: Some(FeatureIndex::new(9)),
+            battery_status: Some(FeatureIndex::new(12)),
+            battery_voltage: Some(FeatureIndex::new(13)),
+            adc_measurement: Some(FeatureIndex::new(11)),
             fn_inversion: None,
             fn_inversion_multi_host: None,
             extended_dpi: None,
-            multi_platform: Some(14),
-            disable_keys: Some(18),
-            extended_report_rate: Some(15),
-            backlight: Some(16),
-            lock_key_state: Some(17),
-            hires_wheel: Some(19),
+            multi_platform: Some(FeatureIndex::new(14)),
+            disable_keys: Some(FeatureIndex::new(18)),
+            extended_report_rate: Some(FeatureIndex::new(15)),
+            backlight: Some(FeatureIndex::new(16)),
+            lock_key_state: Some(FeatureIndex::new(17)),
+            hires_wheel: Some(FeatureIndex::new(19)),
         };
         let mut cache = HashMap::new();
         cache.insert(
             CacheKey::Bolt {
-                unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+                unit_id: [0xaa, 0xbb, 0xcc, 0xdd].into(),
             },
             Cached {
                 probe: ProbedFeatures {
@@ -244,7 +248,7 @@ mod tests {
                     ..Default::default()
                 },
                 battery: Some(BatteryProbe::Unified {
-                    index: 9,
+                    index: FeatureIndex::new(9),
                     state_of_charge: true,
                 }),
                 events,
@@ -255,7 +259,7 @@ mod tests {
         cache.insert(
             CacheKey::UnifyingSlot {
                 receiver_uid: "DA2699E1".into(),
-                slot: 2,
+                slot: DeviceIndex::new(2),
             },
             Cached {
                 probe: ProbedFeatures::default(),
@@ -272,14 +276,14 @@ mod tests {
 
         let bolt = restored
             .get(&CacheKey::Bolt {
-                unit_id: [0xaa, 0xbb, 0xcc, 0xdd],
+                unit_id: [0xaa, 0xbb, 0xcc, 0xdd].into(),
             })
             .expect("a Bolt entry survives");
         assert_eq!(bolt.probe.model_info.as_ref(), Some(&model));
         assert_eq!(
             bolt.battery,
             Some(BatteryProbe::Unified {
-                index: 9,
+                index: FeatureIndex::new(9),
                 state_of_charge: true,
             }),
             "the battery *feature index* is immutable and kept"
@@ -300,7 +304,7 @@ mod tests {
         assert!(
             !restored.contains_key(&CacheKey::UnifyingSlot {
                 receiver_uid: "DA2699E1".into(),
-                slot: 2,
+                slot: DeviceIndex::new(2),
             }),
             "unifying entries are slot-keyed, so a re-pair while the agent is \
              down could hand them to a different device — never persisted"
@@ -329,8 +333,23 @@ mod tests {
                         "protocol": "Unanswered",
                         "identity_incomplete": false,
                     },
-                    "battery": null,
-                    "events": {},
+                    "battery": {"Unified": {"index": 9, "state_of_charge": true}},
+                    "events": {
+                        "wireless_status": 7,
+                        "unified_battery": 9,
+                        "battery_status": 12,
+                        "battery_voltage": 13,
+                        "adc_measurement": 11,
+                        "fn_inversion": null,
+                        "fn_inversion_multi_host": null,
+                        "extended_dpi": null,
+                        "multi_platform": 14,
+                        "disable_keys": 18,
+                        "extended_report_rate": 15,
+                        "backlight": 16,
+                        "lock_key_state": 17,
+                        "hires_wheel": 19
+                    },
                 }],
             });
             let snapshot: ProbeCacheSnapshot = serde_json::from_value(legacy.clone()).unwrap();
@@ -340,6 +359,9 @@ mod tests {
                 encoded["entries"][0]["probe"],
                 legacy["entries"][0]["probe"]
             );
+            for field in ["battery", "events"] {
+                assert_eq!(encoded["entries"][0][field], legacy["entries"][0][field]);
+            }
             let restored = snapshot.into_entries();
             assert_eq!(restored.len(), 1);
             let persisted = ProbeCacheSnapshot::of(&restored);

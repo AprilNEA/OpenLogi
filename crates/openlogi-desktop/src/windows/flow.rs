@@ -25,6 +25,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use openlogi_core::config::{FlowConfig, FlowEdge, FlowPeerName};
+use openlogi_core::hid::HostSlot;
 use openlogi_ipc::{FlowEdgeOff, FlowLinkState};
 
 use crate::state::{
@@ -33,6 +34,17 @@ use crate::state::{
 use crate::ui::components::Toggle;
 use crate::ui::theme::{self, Palette, Typography as _};
 use crate::windows::{self, AuxWindow};
+
+const EDGES: [FlowEdge; 4] = [
+    FlowEdge::Left,
+    FlowEdge::Right,
+    FlowEdge::Top,
+    FlowEdge::Bottom,
+];
+
+fn caption(text: SharedString, pal: Palette) -> impl IntoElement {
+    div().text_caption().text_color(pal.text_muted).child(text)
+}
 
 /// Open the Flow window, or focus it when it is already open.
 pub fn open(cx: &mut App) {
@@ -493,10 +505,11 @@ fn channel_segment(
         let chosen = current == Some(slot);
         let key = device.key.clone();
         let host = host.clone();
-        let selector = id(&(index + 1).to_string());
+        let channel = HostSlot::from(slot).display_number();
+        let selector = id(&channel.to_string());
         Some(
             Button::new(selector.clone())
-                .label(SharedString::from((index + 1).to_string()))
+                .label(SharedString::from(channel.to_string()))
                 .selected(chosen)
                 .selected_segment(chosen, cx)
                 .disabled(!chosen && (!device.switchable || device.slot_taken(&host, slot)))

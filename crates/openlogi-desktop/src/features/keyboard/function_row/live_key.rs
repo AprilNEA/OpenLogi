@@ -12,12 +12,12 @@ use gpui::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Selectable as _, h_flex, v_flex};
 use openlogi_core::binding::{Action, GridSlot};
-use openlogi_core::config::{LiveKey, LiveSource};
+use openlogi_core::config::{ConfigKey, LiveKey, LiveSource};
 
 use super::FunctionRowView;
 use crate::features::binding_editor::editor_section;
 use crate::features::keyboard::editors::TextEditorKind;
-use crate::state::AppState;
+use crate::state::{AppState, DeviceRecord};
 use crate::ui::components::{Pill, Toggle, control_input, localize_placeholder};
 use crate::ui::theme::{Palette, Typography as _};
 
@@ -31,7 +31,7 @@ pub(super) struct LiveDraft {
     /// filled from: a draft for another device, or for a key changed under
     /// it (a restored config version), is made afresh rather than shown, and
     /// committed, over it.
-    device: Option<String>,
+    device: Option<ConfigKey>,
     seeded: Option<LiveKey>,
     /// The source command, then the press, decrement and increment commands.
     pub(super) fields: [Entity<InputState>; 4],
@@ -90,7 +90,7 @@ impl FunctionRowView {
         let state = AppState::try_read(cx);
         let device = state
             .and_then(AppState::current_record)
-            .map(|record| record.device_key().to_string());
+            .map(DeviceRecord::device_key);
         let live = state.and_then(|state| state.current_live_key(slot));
         if let Some(draft) = &self.live
             && draft.slot == slot
@@ -183,7 +183,8 @@ impl FunctionRowView {
     pub(super) fn live_panel(&self, slot: GridSlot, pal: Palette, cx: &App) -> impl IntoElement {
         let state = AppState::try_read(cx);
         let live = state.and_then(|state| state.current_live_key(slot));
-        let batteries: Vec<(String, String)> = state.map_or_default(AppState::live_battery_devices);
+        let batteries: Vec<(ConfigKey, String)> =
+            state.map_or_default(AppState::live_battery_devices);
         let enabled = live.is_some();
         let toggle = Toggle::new("live-key-enabled")
             .accessibility_label(tr!("keyboard.live_show_value"))
@@ -260,7 +261,7 @@ impl FunctionRowView {
 }
 
 /// One pill per source; a battery source offers each device.
-fn source_pills(slot: GridSlot, live: &LiveKey, batteries: &[(String, String)]) -> gpui::Div {
+fn source_pills(slot: GridSlot, live: &LiveKey, batteries: &[(ConfigKey, String)]) -> gpui::Div {
     let choice = |id: String, label: SharedString, source: LiveSource, selected: bool| {
         let mut next = live.clone();
         next.source = source;

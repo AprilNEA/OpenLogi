@@ -43,7 +43,7 @@ fn dialpad_state_on(
             model_info: model_ids.map(|model_ids| DeviceModelInfo {
                 entity_count: 3,
                 serial_number: Some("DIALPAD-0001".to_string()),
-                unit_id: [0x4f, 0x4c, 0x44, 0x04],
+                unit_id: [0x4f, 0x4c, 0x44, 0x04].into(),
                 transports: DeviceTransports::default(),
                 model_ids,
                 extended_model_id: 0,
@@ -98,7 +98,7 @@ fn a_dialpad_on_a_bolt_receiver_is_the_dialpad() {
                 name: "Logi Bolt Receiver".to_string(),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some("AABBCC".to_string()),
+                unique_id: Some("AABBCC".into()),
             },
             3,
             wpid,
@@ -107,7 +107,7 @@ fn a_dialpad_on_a_bolt_receiver_is_the_dialpad() {
         assert_eq!(
             state.current_record().unwrap().route,
             Some(openlogi_core::hid::DeviceRoute::Bolt {
-                receiver_uid: "AABBCC".to_string(),
+                receiver_uid: "AABBCC".into(),
                 slot: 3,
             })
         );
@@ -125,9 +125,9 @@ fn a_dialpad_on_a_bolt_receiver_is_the_dialpad() {
 fn an_offline_dialpad_is_still_the_dialpad() {
     let offline = |route_key: &str| {
         let mut config = Config::default();
-        config.set_device_identity(
-            "serial:dialpad-0001",
-            DeviceIdentity {
+        let canonical = PhysicalDeviceKey::parse("serial:dialpad-0001").unwrap();
+        config.edit_device(&canonical.clone().into(), |device| {
+            device.set_identity(DeviceIdentity {
                 display_name: "MX Creative Dialpad".to_string(),
                 kind: DeviceKind::Dialpad,
                 capabilities: Capabilities::presumed_from_kind(DeviceKind::Dialpad),
@@ -136,9 +136,8 @@ fn an_offline_dialpad_is_still_the_dialpad() {
                 codename: None,
                 driver_id: None,
                 registry_model_id: None,
-            },
-        );
-        let canonical = PhysicalDeviceKey::parse("serial:dialpad-0001").unwrap();
+            });
+        });
         assert!(config.adopt_route(&canonical, route_key, None));
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         AppState::new(Sources::in_memory(config, &AssetResolver::new(), commands))
@@ -235,7 +234,8 @@ fn a_key_face_saves_per_key_and_page_and_resets_away() {
     assert_eq!(
         state
             .config
-            .key_face_style(&record.config_key, ButtonId::Grid(slot)),
+            .device(&record.config_key)
+            .key_face_in_profile(ButtonId::Grid(slot), None),
         None,
         "a default face leaves no entry behind"
     );
@@ -280,7 +280,8 @@ fn a_key_face_edited_in_an_app_profile_stays_in_that_profile() {
     assert_eq!(
         state
             .config
-            .key_face_in_profile(&key, ButtonId::Grid(slot), None),
+            .device(&key)
+            .key_face_in_profile(ButtonId::Grid(slot), None),
         Some(&labelled("Next tab")),
         "the device-wide face is untouched"
     );
@@ -292,7 +293,9 @@ fn a_key_face_edited_in_an_app_profile_stays_in_that_profile() {
     let _ = state.commit_key_face(slot, KeyFaceStyle::default());
     assert_eq!(state.current_key_face(slot), labelled("Next tab"));
     state.config.edit(|config| {
-        config.set_per_app_binding(&key, &app.into(), ButtonId::Grid(slot), Some(Action::Undo));
+        config.edit_device(&key, |device| {
+            device.set_per_app_binding(&app.into(), ButtonId::Grid(slot), Some(Action::Undo));
+        });
     });
     assert!(
         state.current_key_face(slot).is_default(),
@@ -360,8 +363,10 @@ fn face_profile_changes_refresh_binding_projections() {
     };
     let button = ButtonId::Grid(slot);
     state.config.edit(|config| {
-        config.set_binding(&key, button, Binding::Single(Action::Cut));
-        config.set_per_app_binding(&key, &"exe:editor.exe".into(), button, Some(Action::Copy));
+        config.edit_device(&key, |device| {
+            device.bindings.insert(button, Binding::Single(Action::Cut));
+            device.set_per_app_binding(&"exe:editor.exe".into(), button, Some(Action::Copy));
+        });
     });
     let _ = state.set_editing_app(Some(r"c:\tools\editor.exe".into()));
     assert_eq!(state.button_bindings()[&button], Action::Copy);

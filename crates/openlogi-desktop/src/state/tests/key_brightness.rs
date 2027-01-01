@@ -6,7 +6,7 @@ use super::fn_lock::drain;
 use super::*;
 use crate::services::ipc::{Command, ReadKeyBrightness, SetKeyBrightness};
 use crate::state::{Load, WriteId};
-use openlogi_core::config::KeyDisplayBrightness;
+use openlogi_core::config::{ConfigKey, KeyDisplayBrightness};
 
 fn level(percent: u8) -> KeyDisplayBrightness {
     KeyDisplayBrightness::try_new(percent).expect("a valid brightness")
@@ -68,8 +68,8 @@ fn installed(
     reading: KeyDisplayBrightness,
     cx: &mut gpui::TestAppContext,
 ) -> (
-    DeviceKey,
-    String,
+    ConfigKey,
+    ConfigKey,
     tokio::sync::mpsc::UnboundedReceiver<Command>,
 ) {
     let (state, mut receiver) = super::keypad_pages::keypad_state();
@@ -85,7 +85,7 @@ fn with_state<R>(cx: &mut gpui::TestAppContext, f: impl FnOnce(&mut AppState) ->
     cx.update(|cx| AppState::update(cx, |state, _| f(state)))
 }
 
-fn saved(cx: &mut gpui::TestAppContext, config_key: &str) -> Option<KeyDisplayBrightness> {
+fn saved(cx: &mut gpui::TestAppContext, config_key: &ConfigKey) -> Option<KeyDisplayBrightness> {
     with_state(cx, |state| state.device_key_display_brightness(config_key))
 }
 

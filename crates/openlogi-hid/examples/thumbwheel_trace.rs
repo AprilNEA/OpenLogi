@@ -20,7 +20,7 @@ use hidpp::feature::thumbwheel::{
     self, ThumbwheelEvent, ThumbwheelFeature, ThumbwheelReportingMode,
 };
 use openlogi_hid::thumbwheel::status_to_restore;
-use openlogi_hid::{ChannelPool, DeviceRoute, host};
+use openlogi_hid::{ChannelPool, DeviceIndex, DeviceRoute, host};
 
 const WATCH: Duration = Duration::from_secs(30);
 
@@ -31,12 +31,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: thumbwheel_trace <receiver-uid> <slot>".into());
     };
     let slot: u8 = slot.parse()?;
-    let route = DeviceRoute::Bolt { receiver_uid, slot };
+    let route = DeviceRoute::Bolt {
+        receiver_uid: receiver_uid.into(),
+        slot,
+    };
 
     let pool = ChannelPool::with_backend(host::backend());
     let Some(chan) = pool.open(&route).await? else {
         return Err("no device on that route".into());
     };
+    let slot = DeviceIndex::new(slot);
     let device = hidpp::device::Device::new(Arc::clone(&chan), slot)
         .await
         .map_err(|e| format!("device did not answer HID++: {e:?}"))?;
@@ -65,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    println!("0x2150 resolved at feature index {}", feature.index);
+    println!("0x2150 resolved at feature index {}", feature.index.get());
     let feature_index = feature.index;
     let listener = chan.add_msg_listener_guarded(move |raw, matched| {
         let msg = hidpp::protocol::v20::Message::from(raw);
@@ -78,8 +82,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // apart from "reports arriving under something unexpected".
             println!(
                 "   other: dev={} feat={} fn={} sw={} matched={matched}",
-                header.device_index,
-                header.feature_index,
+                header.device_index.get(),
+                header.feature_index.get(),
                 header.function_id.to_lo(),
                 header.software_id.to_lo(),
             );

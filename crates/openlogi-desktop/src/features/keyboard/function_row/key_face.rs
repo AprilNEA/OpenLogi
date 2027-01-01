@@ -18,7 +18,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use openlogi_core::app::AppProfileKey;
 use openlogi_core::binding::GridSlot;
-use openlogi_core::config::{KeyFaceStyle, KeySymbol, is_local_picture_path};
+use openlogi_core::config::{ConfigKey, KeyFaceStyle, KeySymbol, is_local_picture_path};
 use tracing::debug;
 
 use super::FunctionRowView;
@@ -222,7 +222,7 @@ pub(super) struct FacePick {
 
 /// Where a key face edit saves to: the device's config key and the app
 /// profile open on it (`None`: device-wide).
-pub(super) type FaceTarget = (String, Option<AppProfileKey>);
+pub(super) type FaceTarget = (ConfigKey, Option<AppProfileKey>);
 
 impl FacePick {
     /// A pick for `slot` saving to `target`.

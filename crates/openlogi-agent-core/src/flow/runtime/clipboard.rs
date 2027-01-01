@@ -53,9 +53,10 @@ const BUSY_PAUSE: Duration = Duration::from_millis(500);
 
 pub(in crate::flow) trait Clipboard: Send + Sync {
     fn read_text(&self, max_bytes: usize) -> Result<ClipboardText, ClipboardError>;
-    /// Put `text` in place of the contents and return the change count with it,
-    /// or `None` when they changed since `unchanged_since` or `still_wanted`
-    /// says no. Contents that are this text already stay.
+    /// Put `text` in place of the contents and sample the change count under
+    /// the same clipboard lock, or return `None` when they changed since
+    /// `unchanged_since` or `still_wanted` says no. Contents that are this text
+    /// already stay. Changes after unlock are outside this write's receipt.
     fn replace_text(
         &self,
         text: &str,

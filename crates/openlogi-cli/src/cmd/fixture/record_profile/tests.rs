@@ -3,9 +3,10 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use openlogi_core::app::ForegroundApp;
+use openlogi_core::device::{ReceiverUid, UnitId};
 use openlogi_core::hid::{
     BacklightControls, BacklightMode, BacklightState, BacklightStatus, DpiInfo, EasySwitchHosts,
-    EasySwitchSlot, ForceSensingInfo, HostConnection, PasskeyMethod, ScrollWheelMode,
+    EasySwitchSlot, ForceSensingInfo, HostConnection, HostSlot, PasskeyMethod, ScrollWheelMode,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -181,7 +182,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
     profile
         .settings
         .retain(|settings| !matches!(settings.route, DeviceRoute::Bolt { slot: 2, .. }));
-    profile.inventories[0].receiver.unique_id = Some(RAW_RECEIVER_UID.to_string());
+    profile.inventories[0].receiver.unique_id = Some(RAW_RECEIVER_UID.into());
     for device in &mut profile.inventories[0].paired {
         if let Some(model) = &mut device.model_info {
             model.serial_number = Some(format!("{RAW_DEVICE_SERIAL}-{}", device.slot));
@@ -189,7 +190,7 @@ fn fixture_agent_with(edit: impl FnOnce(&mut DeviceProfile)) -> TestAgent {
     }
     for settings in &mut profile.settings {
         if let DeviceRoute::Bolt { receiver_uid, .. } = &mut settings.route {
-            *receiver_uid = RAW_RECEIVER_UID.to_string();
+            *receiver_uid = RAW_RECEIVER_UID.into();
         }
     }
     let mouse = profile
@@ -320,13 +321,13 @@ async fn receiver_capture_uses_agent_reads_and_writes_validated_profile_only() {
     assert!(profile.standalone.is_empty());
     assert_eq!(profile.settings.len(), 2);
     assert_eq!(
-        profile.inventories[0].receiver.unique_id.as_deref(),
-        Some("OL-BOLT-UID-0001")
+        profile.inventories[0].receiver.unique_id,
+        Some("OL-BOLT-UID-0001".into())
     );
     assert!(profile.settings.iter().all(|settings| {
         matches!(
             &settings.route,
-            DeviceRoute::Bolt { receiver_uid, .. } if receiver_uid == "OL-BOLT-UID-0001"
+            DeviceRoute::Bolt { receiver_uid, .. } if receiver_uid.as_str() == "OL-BOLT-UID-0001"
         )
     }));
     classify_synthetic_profile_identity(
@@ -334,15 +335,18 @@ async fn receiver_capture_uses_agent_reads_and_writes_validated_profile_only() {
         profile.inventories[0]
             .receiver
             .unique_id
-            .as_deref()
+            .as_ref()
+            .map(ReceiverUid::as_str)
             .expect("captured receiver identity"),
     )
     .expect("captured receiver follows the shared fixture policy");
     for device in &profile.inventories[0].paired {
         let model = device.model_info.as_ref().expect("captured model info");
-        let unit_ordinal =
-            classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, &model.unit_id)
-                .expect("captured unit ID follows the shared fixture policy");
+        let unit_ordinal = classify_synthetic_identity_bytes(
+            SyntheticIdentityKind::DeviceUnitId,
+            model.unit_id.as_bytes(),
+        )
+        .expect("captured unit ID follows the shared fixture policy");
         let serial_ordinal = classify_synthetic_profile_identity(
             SyntheticIdentityKind::DeviceSerialNumber,
             model
@@ -387,7 +391,7 @@ async fn standalone_capture_retains_only_the_selected_semantic_device() {
     .expect("captured raw-HID identity follows the shared fixture policy");
     let unit_ordinal = classify_synthetic_identity_bytes(
         SyntheticIdentityKind::DeviceUnitId,
-        &profile.standalone[0].unit_id,
+        profile.standalone[0].unit_id.as_bytes(),
     )
     .expect("captured standalone unit ID follows the shared fixture policy");
     let serial_ordinal = classify_synthetic_profile_identity(
@@ -467,7 +471,7 @@ async fn online_transient_read_aborts_without_output_or_error_detail_leak() {
     let output = directory.path().join("profile.json");
     let agent = fixture_agent();
     let route = DeviceRoute::Bolt {
-        receiver_uid: RAW_RECEIVER_UID.to_string(),
+        receiver_uid: RAW_RECEIVER_UID.into(),
         slot: 1,
     };
     let agent = agent.fail(
@@ -662,7 +666,7 @@ async fn capture_replaces_every_easy_switch_computer_name() {
     let directory = tempfile::tempdir().expect("tempdir");
     let output = directory.path().join("profile.json");
     let host = |index, name: Option<&str>, name_max_len| EasySwitchSlot {
-        index,
+        index: HostSlot::new(index).unwrap(),
         paired: name.is_some(),
         connection: HostConnection::Bluetooth,
         name: name.map(str::to_owned),
@@ -686,7 +690,7 @@ async fn capture_replaces_every_easy_switch_computer_name() {
             .find(|settings| matches!(settings.route, DeviceRoute::Bolt { slot: 1, .. }))
             .expect("mouse settings");
         settings.easy_switch = ProfileSetting::Supported(EasySwitchHosts {
-            current: Some(0),
+            current: HostSlot::new(0),
             slots: vec![
                 host(0, Some("Alice's MacBook Pro"), 24),
                 // Too short for "Computer 2": the synthetic name is cut.
@@ -799,7 +803,7 @@ async fn receiver_capture_drops_a_sibling_device_with_no_identity() {
             .find(|device| device.slot == 3)
             .expect("synthetic RGB keyboard");
         let model = keyboard.model_info.as_mut().expect("keyboard model info");
-        model.unit_id = [0; 4];
+        model.unit_id = UnitId::UNKNOWN;
         model.serial_number = None;
     });
 

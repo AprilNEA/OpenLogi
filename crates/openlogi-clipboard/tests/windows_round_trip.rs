@@ -14,6 +14,7 @@
 )]
 
 use std::{
+    cell::RefCell,
     io, iter, panic, ptr,
     sync::{Mutex, PoisonError},
     thread,
@@ -21,7 +22,7 @@ use std::{
 };
 
 use openlogi_clipboard::{ClipboardError, ClipboardText, change_count, read_text, replace_text};
-use windows_sys::Win32::Foundation::GENERIC_ALL;
+use windows_sys::Win32::Foundation::{GENERIC_ALL, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
@@ -32,6 +33,9 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     GetUserObjectInformationW, HDESK, HWINSTA, SetProcessWindowStation, SetThreadDesktop, UOI_NAME,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, HCBT_DESTROYWND, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
+};
 
 /// The interactive window station, whose clipboard is the user's.
 const INTERACTIVE_STATION: &str = "WinSta0";
@@ -329,9 +333,10 @@ fn a_later_copy_is_not_replaced() {
         let before = change_count();
         read_text(64).expect("read text");
         assert_eq!(change_count(), before, "reading changes nothing");
-        let after = replace_text("from a peer", before, &|| true).expect("replace the text");
-        assert_eq!(after, Some(change_count()));
-        assert_ne!(after, Some(before));
+        let after = replace_text("from a peer", before, &|| true)
+            .expect("replace the text")
+            .expect("the replacement ran");
+        assert_ne!(after, before);
 
         let late = replace_text("late", before, &|| true).expect("compare");
         assert_eq!(late, None);
@@ -386,6 +391,71 @@ fn a_copy_that_finishes_while_the_replacement_waits_is_kept() {
         assert_eq!(
             read_text(64).expect("read text"),
             ClipboardText::Text("the user's copy".to_owned())
+        );
+    })
+    .expect("enter a non-interactive window station");
+}
+
+thread_local! {
+    static COPY_ON_DESTROY: RefCell<Option<io::Result<u32>>> = const { RefCell::new(None) };
+}
+
+/// Runs synchronously inside the replacement's DestroyWindow, after CloseClipboard.
+///
+/// # Safety
+/// Windows must supply the arguments from a `WH_CBT` hook on this thread.
+unsafe extern "system" fn copy_on_owner_destroy(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code.cast_unsigned() == HCBT_DESTROYWND {
+        let copied = (|| {
+            let open = OtherProgram::open()?;
+            place(
+                &open,
+                u32::from(CF_UNICODETEXT),
+                &wide("copied after unlock"),
+            )?;
+            drop(open);
+            Ok(change_count())
+        })();
+        COPY_ON_DESTROY.with(|result| *result.borrow_mut() = Some(copied));
+    }
+    // SAFETY: forwards the hook's unchanged arguments; the first parameter is ignored.
+    unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
+}
+
+#[test]
+fn the_receipt_does_not_include_a_copy_after_unlock() {
+    on_a_separate_clipboard(|| {
+        write_text("older").expect("write text");
+        // SAFETY: plain query of the calling thread.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: the callback stays valid until the thread-local hook is removed.
+        let hook = unsafe {
+            SetWindowsHookExW(WH_CBT, Some(copy_on_owner_destroy), ptr::null_mut(), thread)
+        };
+        assert!(!hook.is_null(), "install the destruction hook");
+        let receipt = replace_text("from the peer", change_count(), &|| true);
+        // SAFETY: removes the live hook installed on this thread above.
+        let removed = unsafe { UnhookWindowsHookEx(hook) };
+        assert_ne!(removed, 0, "remove the destruction hook");
+
+        let copied = COPY_ON_DESTROY
+            .with(|result| result.borrow_mut().take())
+            .expect("the owner window was destroyed")
+            .expect("copy after unlock");
+        let receipt = receipt.expect("replace text").expect("the replacement ran");
+        assert_ne!(receipt, copied, "a user copy is outside the write receipt");
+        assert_ne!(receipt, change_count(), "the receipt predates unlock");
+        assert_eq!(
+            replace_text("queued text", receipt, &|| true).expect("compare"),
+            None
+        );
+        assert_eq!(
+            read_text(64).expect("read the user's copy"),
+            ClipboardText::Text("copied after unlock".to_owned())
         );
     })
     .expect("enter a non-interactive window station");

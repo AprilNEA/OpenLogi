@@ -1,14 +1,17 @@
 use std::collections::btree_map::Entry;
+
 use std::collections::{BTreeMap, HashSet};
 
 use openlogi_camera::{Camera, CameraId, PanTilt};
-use openlogi_core::config::{Config, DeviceConfig, DeviceIdentity, canonical_device_key};
+use openlogi_core::config::{
+    Config, ConfigKey, DeviceConfig, DeviceIdentity, canonical_device_key,
+};
 use openlogi_core::device::{
     BatteryInfo, Capabilities, DeviceInventory, DeviceKind, DeviceModelInfo, DeviceTransports,
-    LightCapabilities, PairedDevice, StandaloneDevice, prettify_codename,
+    LightCapabilities, PairedDevice, ReceiverUid, StandaloneDevice, UnitId, prettify_codename,
 };
 use openlogi_core::device_order::{
-    DeviceIdentity as RouteIdentity, DeviceStableId, PhysicalDeviceKey,
+    DeviceIdentity as RouteIdentity, DeviceKeyParts, DeviceStableId, PhysicalDeviceKey,
 };
 use openlogi_core::hid::{
     DeviceRoute, DialpadDescriptor, KeypadDescriptor, LOGITECH_VENDOR_ID, ReceiverBrand,
@@ -16,7 +19,6 @@ use openlogi_core::hid::{
 };
 use tracing::debug;
 
-use super::device_key::DeviceKey;
 use super::device_session::ObservedConnection;
 use crate::services::assets::{AssetResolver, ResolvedAsset};
 
@@ -28,22 +30,16 @@ pub(crate) use presence::{Link, Presence};
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
 pub(crate) struct RecordKey(String);
 
-impl RecordKey {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// A settings identity issued only for a persistent device record.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SettingsKey(DeviceKey);
+pub(crate) struct SettingsKey(ConfigKey);
 
 impl SettingsKey {
     pub(crate) fn as_str(&self) -> &str {
         self.0.as_str()
     }
 
-    pub(super) fn device_key(&self) -> &DeviceKey {
+    pub(super) fn device_key(&self) -> &ConfigKey {
         &self.0
     }
 }
@@ -67,7 +63,7 @@ pub struct DeviceRecord {
     /// A serial-less camera uses a model-scoped key here, so use
     /// [`Self::record_key`] when one user-facing record must be distinguished from
     /// another.
-    pub config_key: String,
+    pub config_key: ConfigKey,
     /// Derived from the device's own identity, not from the route it was reached
     /// on.
     ///
@@ -77,7 +73,7 @@ pub struct DeviceRecord {
     /// names where [`Config::adopt_route`] will move them. `None` for a record with
     /// no identity-derived key of its own — a camera, an offline placeholder, a
     /// transient probe, the dev-only demo keyboard.
-    pub(crate) canonical_key: Option<String>,
+    pub(crate) canonical_key: Option<ConfigKey>,
     /// Whether `config_key` identifies one physical device and may be written to
     /// configuration. False for a direct/routeless all-zero unit identity.
     pub(crate) persistent: bool,
@@ -101,7 +97,7 @@ pub struct DeviceRecord {
     /// [`PairedDevice::wpid`]: openlogi_core::device::PairedDevice::wpid
     pub wpid: Option<u16>,
     pub serial_number: Option<String>,
-    pub unit_id: [u8; 4],
+    pub unit_id: UnitId,
     /// `None` for a HID++ record.
     pub driver_id: Option<String>,
     /// Model-level asset registry identity for standalone devices.
@@ -157,8 +153,8 @@ impl DeviceRecord {
         })
     }
 
-    pub(crate) fn device_key(&self) -> DeviceKey {
-        DeviceKey::of_record(&self.config_key)
+    pub(crate) fn device_key(&self) -> ConfigKey {
+        self.config_key.clone()
     }
 
     pub(crate) fn settings_key(&self) -> Option<SettingsKey> {
@@ -169,8 +165,17 @@ impl DeviceRecord {
         RecordKey(self.record_key())
     }
 
-    pub(super) fn persistent_config_key(&self) -> Option<&str> {
-        self.persistent.then_some(self.config_key.as_str())
+    pub(super) fn name_key(&self) -> ConfigKey {
+        let record_key = self.record_key();
+        if record_key == self.config_key.as_str() {
+            self.config_key.clone()
+        } else {
+            ConfigKey::transient_runtime(record_key)
+        }
+    }
+
+    pub(super) fn persistent_config_key(&self) -> Option<&ConfigKey> {
+        self.persistent.then_some(&self.config_key)
     }
 
     pub(super) fn is_persistent(&self) -> bool {
@@ -186,7 +191,7 @@ impl DeviceRecord {
         {
             return format!("cam-live:{}", camera.capture_id);
         }
-        self.config_key.clone()
+        self.config_key.to_string()
     }
 
     /// Serial-less same-model cameras have no unique hardware settings key, so
@@ -201,7 +206,7 @@ impl DeviceRecord {
         {
             return self.inventory_key();
         }
-        self.config_key.clone()
+        self.config_key.to_string()
     }
 }
 
@@ -295,12 +300,14 @@ impl super::AppState {
 /// Falls back to `canonical_key` while route adoption is pending.
 pub(super) fn persisted_display_name(
     config: &Config,
-    config_key: &str,
-    canonical_key: Option<&str>,
+    config_key: &ConfigKey,
+    canonical_key: Option<&ConfigKey>,
 ) -> Option<String> {
     let lookup = |key| {
         config
-            .device_identity(key)
+            .device(key)
+            .identity
+            .as_ref()
             .map(|identity| identity.display_name.trim())
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
@@ -314,8 +321,8 @@ pub(super) fn persisted_display_name(
 fn paired_display_name(
     asset: Option<&ResolvedAsset>,
     config: &Config,
-    config_key: &str,
-    canonical_key: Option<&str>,
+    config_key: &ConfigKey,
+    canonical_key: Option<&ConfigKey>,
     paired: &PairedDevice,
 ) -> String {
     asset
@@ -327,6 +334,28 @@ fn paired_display_name(
         })
 }
 
+struct RecordKeys {
+    config_key: ConfigKey,
+    canonical_key: Option<ConfigKey>,
+    persistent: bool,
+    route_key: String,
+}
+
+impl RecordKeys {
+    fn new(config: &Config, stable: &DeviceStableId, identity: Option<&RouteIdentity>) -> Self {
+        let (config_key, persistent) = config.resolve_device_key(stable, identity).map_or_else(
+            || (ConfigKey::transient_runtime(stable.runtime_key()), false),
+            |key| (key.into(), true),
+        );
+        Self {
+            config_key,
+            canonical_key: canonical_device_key(stable, identity).map(ConfigKey::from),
+            persistent,
+            route_key: stable.route_key(),
+        }
+    }
+}
+
 fn paired_record(
     inv: &DeviceInventory,
     paired: &PairedDevice,
@@ -334,8 +363,7 @@ fn paired_record(
     config: &Config,
 ) -> DeviceRecord {
     let route = DeviceRoute::for_slot(inv, paired.slot);
-    let receiver_brand =
-        find_receiver(inv.receiver.vendor_id, inv.receiver.product_id).map(|r| r.brand);
+    let receiver_brand = find_receiver(inv.receiver.usb_id()).map(|r| r.brand);
     let (model_key, asset, model_info, codename, serial_number, unit_id) =
         if let Some(model) = paired.model_info.as_ref() {
             let asset = resolver.resolve(model, paired.codename.as_deref());
@@ -354,7 +382,14 @@ fn paired_record(
                 || format!("slot{}", paired.slot),
                 |w| format!("wpid{w:04x}"),
             );
-            (key, None, None, paired.codename.clone(), None, [0u8; 4])
+            (
+                key,
+                None,
+                None,
+                paired.codename.clone(),
+                None,
+                UnitId::UNKNOWN,
+            )
         };
     let stable_id = DeviceStableId::from_parts(
         route.as_ref(),
@@ -363,21 +398,18 @@ fn paired_record(
         unit_id,
     );
     let identity = RouteIdentity::from_parts(serial_number.as_deref(), unit_id);
-    let (config_key, persistent) = config
-        .resolve_device_key(&stable_id, paired.online.then_some(&identity))
-        .map_or_else(
-            || (stable_id.runtime_key(), false),
-            |key| (key.into_string(), true),
-        );
-    let canonical_key = canonical_device_key(&stable_id, paired.online.then_some(&identity))
-        .map(PhysicalDeviceKey::into_string);
-    let route_key = stable_id.route_key();
+    let RecordKeys {
+        config_key,
+        canonical_key,
+        persistent,
+        route_key,
+    } = RecordKeys::new(config, &stable_id, paired.online.then_some(&identity));
 
     let display_name = paired_display_name(
         asset.as_ref(),
         config,
         &config_key,
-        canonical_key.as_deref(),
+        canonical_key.as_ref(),
         paired,
     );
     let kind = effective_kind(paired.kind, asset.as_ref().and_then(|a| a.kind));
@@ -436,10 +468,10 @@ pub(super) fn build_device_list(
     if std::env::var_os("OPENLOGI_DEMO_KEYBOARD").is_some() {
         list.push(demo_keyboard());
     }
-    let present_receivers: HashSet<String> = inventories
+    let present_receivers: HashSet<ReceiverUid> = inventories
         .iter()
-        .filter_map(|inv| inv.receiver.unique_id.as_deref())
-        .map(str::to_ascii_lowercase)
+        .filter_map(|inv| inv.receiver.unique_id.as_ref())
+        .map(ReceiverUid::case_folded)
         .collect();
     let known = config
         .known_identities()
@@ -468,8 +500,11 @@ pub(super) fn build_device_list(
 ///
 /// Returns the config keys of the folded slots, so a saved identity under one
 /// of them does not come back as an offline placeholder.
-fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) -> HashSet<String> {
-    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+fn collapse_duplicate_pairings(
+    list: &mut Vec<DeviceRecord>,
+    config: &Config,
+) -> HashSet<ConfigKey> {
+    let mut groups: BTreeMap<(ReceiverUid, PhysicalDeviceKey), Vec<usize>> = BTreeMap::new();
     for (index, record) in list.iter().enumerate() {
         let Some(
             DeviceRoute::Bolt { receiver_uid, .. } | DeviceRoute::Unifying { receiver_uid, .. },
@@ -478,12 +513,13 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             continue;
         };
         let Some(identity) =
-            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id).config_key()
+            RouteIdentity::from_parts(record.serial_number.as_deref(), record.unit_id)
+                .physical_key()
         else {
             continue;
         };
         groups
-            .entry((receiver_uid.to_ascii_lowercase(), identity))
+            .entry((receiver_uid.case_folded(), identity))
             .or_default()
             .push(index);
     }
@@ -493,7 +529,7 @@ fn collapse_duplicate_pairings(list: &mut Vec<DeviceRecord>, config: &Config) ->
             let record = &list[index];
             (
                 record.is_online(),
-                record.config_key == identity,
+                &record.config_key == identity.as_ref(),
                 config
                     .devices
                     .get(&record.config_key)
@@ -535,8 +571,8 @@ fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
         if !record.is_persistent() {
             continue;
         }
-        let key = record.record_key();
-        if let Some(name) = config.device_custom_name(&key) {
+        let key = record.name_key();
+        if let Some(name) = config.device(&key).custom_name.as_deref() {
             record.display_name = name.to_string();
         }
     }
@@ -545,8 +581,8 @@ fn apply_custom_names(list: &mut [DeviceRecord], config: &Config) {
 /// `route: None` / `capabilities: None` keep the record out of every HID++ path
 /// — its only detail surface is the live preview tab.
 fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
-    let config_key = camera.config_key();
-    let route_key = config_key.clone();
+    let route_key = camera.config_key();
+    let config_key = ConfigKey::legacy_model(route_key.clone());
     let model_info = camera_model_info(camera);
     let asset = resolver.resolve(&model_info, Some(&camera.name));
     DeviceRecord {
@@ -564,7 +600,7 @@ fn camera_record(camera: &Camera, resolver: &AssetResolver) -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: camera.serial_number.clone(),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -591,7 +627,7 @@ pub(crate) fn camera_model_info(camera: &Camera) -> DeviceModelInfo {
     DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [camera.product_id, 0, 0],
         extended_model_id: 0,
@@ -613,15 +649,12 @@ fn append_standalone(
             device.unit_id,
         );
         let identity = RouteIdentity::from_parts(device.serial_number.as_deref(), device.unit_id);
-        let (config_key, persistent) = config
-            .resolve_device_key(&stable_id, device.online.then_some(&identity))
-            .map_or_else(
-                || (stable_id.runtime_key(), false),
-                |key| (key.into_string(), true),
-            );
-        let canonical_key = canonical_device_key(&stable_id, device.online.then_some(&identity))
-            .map(PhysicalDeviceKey::into_string);
-        let route_key = stable_id.route_key();
+        let RecordKeys {
+            config_key,
+            canonical_key,
+            persistent,
+            route_key,
+        } = RecordKeys::new(config, &stable_id, device.online.then_some(&identity));
         let asset = device
             .registry_model_id
             .as_deref()
@@ -679,12 +712,12 @@ fn append_standalone(
 ///   without hiding a second physical device of the same model.
 fn append_offline_known<'a>(
     list: &mut Vec<DeviceRecord>,
-    known: impl Iterator<Item = (&'a str, &'a DeviceIdentity)>,
+    known: impl Iterator<Item = (&'a ConfigKey, &'a DeviceIdentity)>,
     resolver: &AssetResolver,
-    present_receivers: &HashSet<String>,
+    present_receivers: &HashSet<ReceiverUid>,
     config: &Config,
 ) {
-    let mut present_keys: HashSet<String> = list
+    let mut present_keys: HashSet<ConfigKey> = list
         .iter()
         .map(|record| record.config_key.clone())
         .collect();
@@ -731,10 +764,14 @@ fn append_offline_known<'a>(
     }
 }
 
-fn receiver_uid_of(key: &str) -> Option<String> {
-    key.strip_prefix("receiver:")
-        .and_then(|rest| rest.split(':').next())
-        .map(str::to_ascii_lowercase)
+fn receiver_uid_of(key: &str) -> Option<ReceiverUid> {
+    let key = PhysicalDeviceKey::parse(key)?;
+    match key.parts() {
+        DeviceKeyParts::Route(DeviceStableId::Bolt { receiver_uid, .. }) => {
+            Some(receiver_uid.case_folded())
+        }
+        _ => None,
+    }
 }
 
 /// The entry key itself is checked for a device never adopted since Task 6:
@@ -747,24 +784,29 @@ fn receiver_uid_of(key: &str) -> Option<String> {
 /// only an entry whose *every* route is receiver-shaped is judged by receiver
 /// presence alone. A device with no receiver-shaped route at all is never
 /// considered unreachable by this check.
-fn entry_is_unreachable(key: &str, config: &Config, present_receivers: &HashSet<String>) -> bool {
+fn entry_is_unreachable(
+    key: &str,
+    config: &Config,
+    present_receivers: &HashSet<ReceiverUid>,
+) -> bool {
     let linked_routes: Vec<&str> = config
         .devices
         .get(key)
         .into_iter()
         .flat_map(|device| device.links.keys().map(String::as_str))
         .collect();
-    if linked_routes
-        .iter()
-        .any(|route| receiver_uid_of(route).is_none())
-    {
-        return false;
+    let mut receiver_uids = Vec::new();
+    for route in linked_routes {
+        let Some(uid) = receiver_uid_of(route) else {
+            return false;
+        };
+        receiver_uids.push(uid);
     }
-    let mut receiver_uids = std::iter::once(key)
-        .chain(linked_routes)
-        .filter_map(receiver_uid_of)
-        .peekable();
-    receiver_uids.peek().is_some() && receiver_uids.all(|uid| !present_receivers.contains(&uid))
+    receiver_uids.extend(receiver_uid_of(key));
+    !receiver_uids.is_empty()
+        && receiver_uids
+            .iter()
+            .all(|uid| !present_receivers.contains(uid))
 }
 
 /// Suppresses legacy same-model duplicate cards without conflating physical
@@ -789,7 +831,7 @@ pub(super) fn record_wire_pid(record: &DeviceRecord) -> Option<String> {
 /// model info, the cached asset is resolved immediately so cold-start cards do
 /// not flash the synthetic silhouette while waiting for live inventory.
 fn offline_record(
-    config_key: &str,
+    config_key: &ConfigKey,
     identity: &DeviceIdentity,
     resolver: &AssetResolver,
 ) -> DeviceRecord {
@@ -819,7 +861,7 @@ fn offline_record(
             |asset| asset.display_name.clone(),
         );
     DeviceRecord {
-        config_key: config_key.to_string(),
+        config_key: config_key.clone(),
         // Nothing was probed this session: the persisted key is all there is.
         canonical_key: None,
         persistent: true,
@@ -832,7 +874,7 @@ fn offline_record(
         codename: identity.codename.clone(),
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: identity.driver_id.clone(),
         registry_model_id: identity.registry_model_id.clone(),
         route: None,
@@ -859,7 +901,7 @@ fn model_info_from_legacy_model_key(key: &str) -> Option<DeviceModelInfo> {
     Some(DeviceModelInfo {
         entity_count: 0,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         transports: DeviceTransports::default(),
         model_ids: [u16::from_str_radix(pid, 16).ok()?, 0, 0],
         extended_model_id: u8::from_str_radix(ext, 16).ok()?,
@@ -982,7 +1024,7 @@ fn device_order_key(record: &DeviceRecord) -> (DeviceStableId, String, String) {
 #[cfg(debug_assertions)]
 fn demo_keyboard() -> DeviceRecord {
     DeviceRecord {
-        config_key: "demo-g513".to_string(),
+        config_key: ConfigKey::transient_runtime("demo-g513"),
         canonical_key: None,
         persistent: true,
         route_key: "demo-g513".to_string(),
@@ -994,7 +1036,7 @@ fn demo_keyboard() -> DeviceRecord {
         codename: None,
         wpid: None,
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         driver_id: None,
         registry_model_id: None,
         route: None,
@@ -1051,11 +1093,11 @@ fn effective_kind(hid_kind: DeviceKind, asset_kind: Option<DeviceKind>) -> Devic
     asset_kind
 }
 
-pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&str>) -> usize {
+pub(super) fn pick_initial_device(list: &[DeviceRecord], saved: Option<&ConfigKey>) -> usize {
     saved
         .and_then(|key| {
             list.iter()
-                .position(|record| record.is_persistent() && record.config_key == key)
+                .position(|record| record.is_persistent() && &record.config_key == key)
         })
         .unwrap_or(0)
 }

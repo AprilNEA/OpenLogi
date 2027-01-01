@@ -1,4 +1,5 @@
 use openlogi_core::config::{SMARTSHIFT_AUTO_DISENGAGE_DEFAULT, SmartShift};
+use openlogi_core::device::UnitId;
 
 use super::fn_lock::drain;
 use super::*;
@@ -45,7 +46,7 @@ fn stale_smartshift_reads_do_not_resolve_newer_writes(cx: &mut gpui::TestAppCont
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
-        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+        inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
         ..Sources::in_memory(Config::default(), &resolver, commands)
     });
     install(state, cx);
@@ -99,7 +100,7 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
         let resolver = AssetResolver::new();
         let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut state = AppState::new(Sources {
-            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0])],
+            inventories: &[direct_inventory([0xa3, 0x93, 0xca, 0xe0].into())],
             ..Sources::in_memory(Config::default(), &resolver, commands)
         });
         drain(&mut receiver);
@@ -117,7 +118,8 @@ fn a_write_saves_only_a_threshold_the_config_loader_accepts() {
 
         let persisted = state
             .config
-            .smartshift(KNOWN_MOUSE_KEY)
+            .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
+            .smartshift
             .expect("the write is saved for the known mouse");
         assert!(
             SmartShift::accepts_auto_disengage(persisted.auto_disengage),
@@ -168,7 +170,7 @@ fn answer_smartshift_read(
     route
 }
 
-fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad {
+fn smartshift_load(cx: &gpui::TestAppContext, key: &ConfigKey) -> SmartShiftLoad {
     cx.read(|cx| {
         AppState::try_read(cx)
             .expect("state installed")
@@ -181,7 +183,7 @@ fn smartshift_load(cx: &gpui::TestAppContext, key: &DeviceKey) -> SmartShiftLoad
 /// `settings_revision`.
 #[gpui::test]
 fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppContext) {
-    let unit_id = [0xa3, 0x93, 0xca, 0xe0];
+    let unit_id = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {
@@ -215,7 +217,7 @@ fn a_mode_change_the_mouse_reports_re_reads_smartshift(cx: &mut gpui::TestAppCon
 /// waiting for it.
 #[gpui::test]
 fn a_mode_change_during_a_read_starts_a_new_read(cx: &mut gpui::TestAppContext) {
-    let unit_id = [0xa3, 0x93, 0xca, 0xe0];
+    let unit_id = UnitId::new([0xa3, 0x93, 0xca, 0xe0]);
     let resolver = AssetResolver::new();
     let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let state = AppState::new(Sources {

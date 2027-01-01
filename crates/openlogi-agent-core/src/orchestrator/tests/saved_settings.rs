@@ -3,6 +3,9 @@
 //! is not overwritten, and an offline device's settings are only saved.
 
 use std::collections::BTreeSet;
+
+use openlogi_core::device::UnitId;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -57,10 +60,12 @@ impl Agent {
         };
         let route = mouse.route.clone().unwrap();
         let mut config = Config::default();
-        config.set_dpi("unit:87654321", Dpi::new(2600));
+        config.edit_device(&ConfigKey::legacy_model("unit:87654321"), |device| {
+            device.dpi = Some(Dpi::new(2600));
+        });
         config
             .devices
-            .entry(KEY.to_string())
+            .entry(ConfigKey::legacy_model(KEY))
             .or_default()
             .links
             .insert(stable_id(&mouse).route_key(), LinkConfig::default());
@@ -127,11 +132,23 @@ async fn an_online_dpi_is_written_saved_and_reloaded() {
 
     assert_eq!(agent.device_dpi().await, Dpi::new(1600));
     let saved = Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.dpi(KEY), Some(Dpi::new(1600)));
-    assert_eq!(saved.dpi("unit:87654321"), Some(Dpi::new(2600)));
+    assert_eq!(
+        saved.device(&ConfigKey::legacy_model(KEY)).dpi,
+        Some(Dpi::new(1600))
+    );
+    assert_eq!(
+        saved.device(&ConfigKey::legacy_model("unit:87654321")).dpi,
+        Some(Dpi::new(2600))
+    );
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 1);
     assert_eq!(
-        agent.orchestrator.lock().await.config.dpi(KEY),
+        agent
+            .orchestrator
+            .lock()
+            .await
+            .config
+            .device(&ConfigKey::legacy_model(KEY))
+            .dpi,
         Some(Dpi::new(1600))
     );
 }
@@ -223,16 +240,33 @@ async fn an_offline_device_is_only_saved() {
         .unwrap();
 
     let saved = Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.dpi(KEY), Some(Dpi::new(1600)));
-    let saved_wheel: SmartShift = saved.smartshift(KEY).unwrap();
+    assert_eq!(
+        saved.device(&ConfigKey::legacy_model(KEY)).dpi,
+        Some(Dpi::new(1600))
+    );
+    let saved_wheel: SmartShift = saved
+        .device(&ConfigKey::legacy_model(KEY))
+        .smartshift
+        .unwrap();
     assert_eq!(saved_wheel.mode, WheelMode::Free);
     assert_eq!(u8::from(saved_wheel.auto_disengage), 20);
-    assert!(!saved.device_enabled(KEY));
+    assert!(!saved.device(&ConfigKey::legacy_model(KEY)).enabled);
     assert_eq!(saved.devices.len(), 2, "{:?}", saved.devices.keys());
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 3);
     let orchestrator = agent.orchestrator.lock().await;
-    assert_eq!(orchestrator.config.dpi(KEY), Some(Dpi::new(1600)));
-    assert!(!orchestrator.config.device_enabled(KEY));
+    assert_eq!(
+        orchestrator
+            .config
+            .device(&ConfigKey::legacy_model(KEY))
+            .dpi,
+        Some(Dpi::new(1600))
+    );
+    assert!(
+        !orchestrator
+            .config
+            .device(&ConfigKey::legacy_model(KEY))
+            .enabled
+    );
 }
 
 #[tokio::test]
@@ -254,9 +288,15 @@ async fn an_offline_keyboards_fn_lock_and_disabled_keys_are_only_saved() {
         .unwrap();
 
     let saved = Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.fn_lock(KEY), Some(true));
     assert_eq!(
-        saved.disabled_keys(KEY),
+        saved.device(&ConfigKey::legacy_model(KEY)).fn_lock,
+        Some(true)
+    );
+    assert_eq!(
+        saved
+            .device(&ConfigKey::legacy_model(KEY))
+            .disabled_keys
+            .as_ref(),
         Some(&BTreeSet::from([DisableKey::CapsLock]))
     );
     assert_eq!(agent.reloads.load(Ordering::SeqCst), 2);
@@ -277,7 +317,7 @@ async fn a_replaced_receiver_slot_refuses_an_old_menu_action() {
         )
         .await;
         let before = std::fs::read_to_string(&path).unwrap();
-        let other = [0x87, 0x65, 0x43, 0x21];
+        let other = UnitId::new([0x87, 0x65, 0x43, 0x21]);
 
         *unit.lock().unwrap() = other;
         let error = agent
@@ -340,10 +380,15 @@ async fn a_disabled_key_change_keeps_a_key_this_version_does_not_know() {
     let saved = Config::load_from_path(&path).unwrap();
     assert!(
         saved
-            .disabled_keys(KEY)
+            .device(&ConfigKey::legacy_model(KEY))
+            .disabled_keys
+            .as_ref()
             .is_none_or(|keys| !keys.contains(&DisableKey::CapsLock)),
         "{:?}",
-        saved.disabled_keys(KEY)
+        saved
+            .device(&ConfigKey::legacy_model(KEY))
+            .disabled_keys
+            .as_ref()
     );
 }
 
@@ -448,7 +493,7 @@ async fn an_unknown_route_changes_nothing() {
     let agent = Agent::new(&path, true);
     let before = std::fs::read_to_string(&path).unwrap();
     let elsewhere = DeviceRoute::Bolt {
-        receiver_uid: "AA00".to_string(),
+        receiver_uid: "AA00".into(),
         slot: 2,
     };
 

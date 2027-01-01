@@ -5,15 +5,16 @@
 
 use super::theme::FocusRingStyle as _;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement, Interactivity,
+    IntoElement, ParentElement, PathBuilder, Pixels, Point, RenderOnce, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, hsla, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Sizable,
-    button::ButtonVariants as _,
-    dialog::{Cancel, Confirm, DialogFooter},
+    Disableable, Icon, IconName, Selectable, Sizable, WindowExt as _,
+    button::{ButtonVariant, ButtonVariants as _},
+    dialog::{Cancel, Confirm, DialogButtonProps, DialogFooter},
     h_flex,
     input::{Input, InputState},
     searchable_list::SearchableListDelegate,
@@ -24,6 +25,66 @@ use gpui_kit::component::{
 };
 
 use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography as _};
+
+/// Padding lets the final list row scroll clear of the bottom fade.
+pub(crate) const LIST_FADE_H: f32 = 24.;
+
+/// Fade a clipped list into its containing panel.
+pub(crate) fn list_fade(pal: theme::Palette) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(LIST_FADE_H))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(pal.panel.opacity(0.), 0.),
+            linear_color_stop(pal.panel, 1.),
+        ))
+}
+
+/// The color of a callout that is not highlighted.
+pub(crate) fn leader_rest_color() -> Hsla {
+    hsla(0., 0., 0.55, 0.35)
+}
+
+/// Paint a routed callout in canvas-local coordinates without changing its route.
+pub(crate) fn paint_leader(
+    origin: Point<Pixels>,
+    corners: &[(f32, f32)],
+    highlighted: bool,
+    window: &mut Window,
+) {
+    let (width, color) = if highlighted {
+        (px(2.), theme::accent())
+    } else {
+        (px(1.), leader_rest_color())
+    };
+    paint_leader_line(origin, corners, width, color, window);
+}
+
+/// [`paint_leader`] for a view whose callouts have more states than two.
+pub(crate) fn paint_leader_line(
+    origin: Point<Pixels>,
+    corners: &[(f32, f32)],
+    width: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(width);
+    for (i, &(x, y)) in corners.iter().enumerate() {
+        let corner = origin + point(px(x), px(y));
+        if i == 0 {
+            path.move_to(corner);
+        } else {
+            path.line_to(corner);
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
 
 /// gpui-component's size ladder (20/24/32/44 px) has no step at the app's 30 px
 /// control rhythm, and this rev's custom `Size::Size` is broken for heights
@@ -65,6 +126,56 @@ pub(crate) fn save_cancel_footer() -> DialogFooter {
                     window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
                 }),
         )
+}
+
+/// A confirmation always offers Cancel and closes after the requested action.
+pub(crate) struct Confirmation<F> {
+    content: F,
+    danger: bool,
+}
+
+impl<F: Fn() -> (SharedString, SharedString, SharedString) + 'static> Confirmation<F> {
+    /// Resolve title, description and action label on each repaint so an open
+    /// dialog follows language changes.
+    pub(crate) fn new(content: F) -> Self {
+        Self {
+            content,
+            danger: false,
+        }
+    }
+
+    pub(crate) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub(crate) fn open(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let on_confirm = std::rc::Rc::new(on_confirm);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (title, description, label) = (self.content)();
+            let mut buttons = DialogButtonProps::default()
+                .ok_text(label)
+                .cancel_text(tr!("common.cancel"))
+                .show_cancel(true);
+            if self.danger {
+                buttons = buttons.ok_variant(ButtonVariant::Danger);
+            }
+            let on_confirm = on_confirm.clone();
+            alert
+                .title(title)
+                .description(description)
+                .button_props(buttons)
+                .on_ok(move |_, window, cx| {
+                    on_confirm(window, cx);
+                    true
+                })
+        });
+    }
 }
 
 /// Placeholders are stored inside [`InputState`] at construction, so a live

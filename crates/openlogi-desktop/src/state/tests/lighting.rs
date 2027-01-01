@@ -1,4 +1,6 @@
 use super::*;
+use openlogi_core::device::UnitId;
+
 use openlogi_core::hid::Percent;
 
 fn next_light_command(
@@ -28,7 +30,7 @@ fn light_write_failure_reaches_the_gui_state() {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-1".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -69,7 +71,7 @@ fn light_write_failure_reaches_the_gui_state() {
     assert_eq!(percent.into_inner(), 50);
     assert_eq!(brightness_request_id, request_id);
     assert_eq!(state.light(), requested);
-    assert_eq!(state.config.light(key.as_str()), None);
+    assert_eq!(state.config.device(key.as_ref()).light, None);
     assert!(matches!(
         state.light_command_status(),
         Some(LightCommandStatus::Pending)
@@ -105,7 +107,7 @@ fn light_write_failure_reaches_the_gui_state() {
             None
         )
     );
-    assert_eq!(state.config.light(key.as_str()), Some(state.light()));
+    assert_eq!(state.config.device(key.as_ref()).light, Some(state.light()));
 }
 
 #[test]
@@ -187,7 +189,7 @@ fn superseded_light_write_keeps_prior_successes_for_reconciliation() {
         Some(LightCommandStatus::Failed(message)) if message.contains("multiple raw HID")
     ));
     assert_eq!(state.light(), LightSettings::new(true, 40, None));
-    assert_eq!(state.config.light(key.as_str()), Some(state.light()));
+    assert_eq!(state.config.device(key.as_ref()).light, Some(state.light()));
 }
 
 #[test]
@@ -232,7 +234,10 @@ fn a_change_made_while_the_light_is_offline_replaces_a_write_still_in_flight() {
         Some(LightCommandStatus::Offline)
     );
     assert_eq!(state.light(), offline_choice);
-    assert_eq!(state.config.light(key.as_str()), Some(offline_choice));
+    assert_eq!(
+        state.config.device(key.as_ref()).light,
+        Some(offline_choice)
+    );
 }
 
 #[test]
@@ -248,7 +253,7 @@ fn transient_light_state_is_kept_in_memory_and_only_supported_commands_are_sent(
         display_name: "Brightness-only light".into(),
         manufacturer: Some("Test".into()),
         serial_number: None,
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,

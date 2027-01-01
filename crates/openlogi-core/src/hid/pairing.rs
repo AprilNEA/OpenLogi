@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::device::ReceiverUid;
+
 /// Crosses the agent↔GUI IPC (`start_pairing`), so variant order is wire
 /// format — changes require a `PROTOCOL_VERSION` bump (guarded by
 /// `openlogi-ipc/tests/wire_format.rs`).
@@ -11,14 +13,14 @@ pub enum ReceiverSelector {
     /// The first supported receiver found — fine for the common single-receiver case.
     First,
     /// A specific Bolt receiver by its unique ID.
-    BoltUid(String),
+    BoltUid(ReceiverUid),
     /// A specific Bolt or Unifying receiver. A missing receiver is an error;
     /// never fall back to another receiver.
     ReceiverUid {
         /// USB product ID of the selected receiver.
         product_id: u16,
         /// HID++ unique ID from the receiver inventory.
-        uid: String,
+        uid: ReceiverUid,
     },
 }
 

@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 use futures_concurrency::future::Join as _;
 use openlogi_flow::frame::{FrameKind, InboundRole};
 use openlogi_flow::generated as proto;
+use openlogi_flow::session::TrustedInitialState;
 use openlogi_flow::transport::{FlowConnection, message_envelope};
 use openlogi_hid::{
     ChannelPool, ChannelRegistry, DeviceIoGate, DeviceRoute, HostSwitchError,
@@ -57,6 +58,8 @@ pub(crate) struct FlowHardware {
 #[derive(Debug, PartialEq)]
 pub(super) enum SendReport {
     NotStarted(&'static str),
+    /// The follow-up paused or ended before any request was sent.
+    Withdrawn,
     Rejected(proto::HandoffRejectReason),
     /// No write started; the peer was told to disarm.
     Cancelled(proto::HandoffCancelReason),
@@ -88,6 +91,7 @@ pub(super) struct Negotiation<S> {
     pub(super) follows: Option<Validity>,
     /// Goes along when the pointer crosses with the devices.
     pub(super) clipboard: ClipboardSync,
+    pub(super) state: watch::Receiver<TrustedInitialState>,
     pub(super) stop: watch::Receiver<bool>,
     pub(super) device_io: DeviceIoGate,
 }
@@ -118,12 +122,12 @@ pub(super) async fn acquire_and_prepare(
     let switches = prepare_all(devices, |device| async move {
         let started = Instant::now();
         let switch = if let Some(shared) = hardware.registry.lookup(&device.route) {
-            prepare_host_switch_on(&shared, device.slot.get(), PREPARE_TIMEOUT).await?
+            prepare_host_switch_on(&shared, device.slot.into(), PREPARE_TIMEOUT).await?
         } else {
             prepare_host_switch(
                 &hardware.channel_pool,
                 &device.route,
-                device.slot.get(),
+                device.slot.into(),
                 PREPARE_TIMEOUT,
             )
             .await?
@@ -201,12 +205,13 @@ pub(super) async fn negotiate<S: Switch>(
         result,
         follows,
         clipboard,
+        state,
         mut stop,
         device_io,
     } = negotiation;
     let withdrawn = || follows.as_ref().is_some_and(|plan| !plan.stands());
     if withdrawn() {
-        return SendReport::NotStarted("the devices no longer follow");
+        return SendReport::Withdrawn;
     }
     let mut request = proto::HandoffRequest {
         transfer_id: transfer_id.get(),
@@ -215,6 +220,7 @@ pub(super) async fn negotiate<S: Switch>(
             .map(|(identity, _)| identity.clone())
             .collect(),
         sent_at_ms: unix_millis(),
+        state_revision: Some(state.borrow().peer_state.revision),
         ..Default::default()
     };
     *request.entry.get_or_insert_default() = entry;

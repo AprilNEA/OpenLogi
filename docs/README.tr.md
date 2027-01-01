@@ -230,6 +230,21 @@ Betiği çalıştırmadan önce okumak ve AUR paketi, Flatpak, NixOS ile systemd
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="Windows için indir: taşınabilir (.zip)"></a>
 </p>
 
+Veya WinGet, Scoop ya da Chocolatey ile:
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## Kullanım (CLI)
 
 [USAGE.md](USAGE.md)'ye bakın

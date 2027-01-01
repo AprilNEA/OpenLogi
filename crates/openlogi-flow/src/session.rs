@@ -26,7 +26,9 @@ use crate::{
     frame::{FrameKind, InboundRole},
     generated as proto,
     sas::PublicKey,
-    transport::{ConnectionDirection, FlowConnection, FlowEndpoint, message_envelope},
+    transport::{
+        ConnectionDirection, FlowConnection, FlowEndpoint, SessionTrust, message_envelope,
+    },
 };
 
 const INCOMING_QUEUE: usize = 4;
@@ -608,6 +610,18 @@ async fn run_connection(
                 let Some(candidate) = candidate else {
                     return LiveOutcome::Closed;
                 };
+                let old_instance = &connection.peer_hello().endpoint_instance;
+                let new_instance = &candidate.peer_hello().endpoint_instance;
+                // A restarted pinned peer cannot close its old connection.
+                // Repeated dials from the same endpoint still use the key tie.
+                if candidate.trust() == SessionTrust::Trusted
+                    && old_instance.len() == 16
+                    && new_instance.len() == 16
+                    && new_instance != old_instance
+                {
+                    connection.close();
+                    return LiveOutcome::Replace(Arc::new(candidate));
+                }
                 if connection.direction() == ConnectionDirection::Outgoing
                     && connection.close_if_outgoing_loses_tie()
                 {

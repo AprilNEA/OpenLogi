@@ -631,8 +631,8 @@ impl HidBackend for ReplayBackend {
                 state.nodes[index].node.channel.clone().ok_or_else(|| {
                     BackendError::Backend("replay node has no channel".to_string())
                 })?;
-            let vendor_id = state.nodes[index].node.info.vendor_id;
-            let product_id = state.nodes[index].node.info.product_id;
+            let vendor_id = state.nodes[index].node.info.usb.vendor;
+            let product_id = state.nodes[index].node.info.usb.product;
             let channel = state.channels.get_mut(&channel_id).ok_or_else(|| {
                 BackendError::Backend(format!("replay channel {channel_id} is missing"))
             })?;

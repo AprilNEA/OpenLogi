@@ -22,9 +22,12 @@ use std::sync::Arc;
 
 use futures_lite::{Stream, StreamExt as _};
 use hidpp::{
-    channel::HidppChannel,
+    channel::{ChannelError, HidppChannel},
     feature::{CreatableFeature, EmittingFeature as _, reprog_controls as hidpp_reprog},
-    protocol::v20::Hidpp20Error,
+    protocol::{
+        DeviceIndex,
+        v20::{FeatureIndex, Hidpp20Error},
+    },
 };
 
 mod event;
@@ -96,13 +99,18 @@ pub const FORWARD_CIDS: [u16; 2] = [0x0056, 0x00CF];
 #[derive(Clone)]
 pub struct ReprogControlsV4 {
     inner: Arc<hidpp_reprog::ReprogControlsFeature>,
-    feature_index: u8,
+    feature_index: FeatureIndex,
+    drain_writes: bool,
 }
 
 impl ReprogControlsV4 {
     /// Bind the feature to `(device_index, feature_index)` on `chan`.
     #[must_use]
-    pub fn new(chan: Arc<HidppChannel>, device_index: u8, feature_index: u8) -> Self {
+    pub fn new(
+        chan: Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        feature_index: FeatureIndex,
+    ) -> Self {
         Self {
             inner: Arc::new(hidpp_reprog::ReprogControlsFeature::new(
                 chan,
@@ -110,12 +118,19 @@ impl ReprogControlsV4 {
                 feature_index,
             )),
             feature_index,
+            drain_writes: false,
         }
+    }
+
+    /// Gesture owners retain their task and lease until native writes finish.
+    pub(crate) fn drain_writes(mut self) -> Self {
+        self.drain_writes = true;
+        self
     }
 
     /// The feature index this accessor talks to.
     #[must_use]
-    pub fn feature_index(&self) -> u8 {
+    pub fn feature_index(&self) -> FeatureIndex {
         self.feature_index
     }
 
@@ -140,7 +155,30 @@ impl ReprogControlsV4 {
         cid: ControlId,
         change: CidReportingChange,
     ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
-        self.inner.set_cid_reporting(cid, change).await
+        self.set_cid_reporting_until(cid, change, std::future::pending())
+            .await
+    }
+
+    /// As [`Self::set_cid_reporting`], but ends with [`ChannelError::Timeout`]
+    /// once `withdrawn` resolves. A draining accessor first lets the native
+    /// write finish, so the owner must drive the future to completion.
+    pub(crate) async fn set_cid_reporting_until(
+        &self,
+        cid: ControlId,
+        change: CidReportingChange,
+        withdrawn: impl Future<Output = ()>,
+    ) -> Result<CidReportingChangeEcho, Hidpp20Error> {
+        if self.drain_writes {
+            return self
+                .inner
+                .set_cid_reporting_write_through(cid, change, withdrawn)
+                .await;
+        }
+        tokio::select! {
+            biased;
+            () = withdrawn => Err(ChannelError::Timeout.into()),
+            echo = self.inner.set_cid_reporting(cid, change) => echo,
+        }
     }
 
     /// The reporting changes that other clients make on this feature. Another

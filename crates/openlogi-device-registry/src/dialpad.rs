@@ -8,7 +8,7 @@
 //!
 //! Facts are from hardware (`docs/hardware/mx-creative-console.md`).
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::UsbId;
 
 /// Where one of a dialpad's keys sits around its dial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,10 +35,9 @@ pub struct DialpadKey {
 /// A known Logitech dialpad identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DialpadDescriptor {
-    /// USB vendor ID.
-    pub vendor_id: u16,
-    /// Product ID (the Bluetooth PID for a Bluetooth-only device).
-    pub product_id: u16,
+    /// Vendor and product identity (the Bluetooth PID for a Bluetooth-only
+    /// device).
+    pub usb: UsbId,
     /// Marketed product name.
     pub name: &'static str,
     /// The `0x4610` roller id of the large dial.
@@ -54,8 +53,7 @@ pub struct DialpadDescriptor {
 /// roller reported `0`, and pressing the keys top-left, top-right,
 /// bottom-left, bottom-right reported `0x0053`, `0x0056`, `0x0059`, `0x005a`.
 const MX_CREATIVE_DIALPAD: DialpadDescriptor = DialpadDescriptor {
-    vendor_id: LOGITECH_VENDOR_ID,
-    product_id: 0xbc00,
+    usb: UsbId::logitech(0xbc00),
     name: "MX Creative Dialpad",
     dial_roller: 1,
     roller_roller: 0,
@@ -84,10 +82,8 @@ pub const DIALPADS: &[DialpadDescriptor] = &[MX_CREATIVE_DIALPAD];
 
 /// Finds a dialpad descriptor by its USB / Bluetooth identity.
 #[must_use]
-pub fn find_dialpad(vendor_id: u16, product_id: u16) -> Option<&'static DialpadDescriptor> {
-    DIALPADS
-        .iter()
-        .find(|d| d.vendor_id == vendor_id && d.product_id == product_id)
+pub fn find_dialpad(usb: UsbId) -> Option<&'static DialpadDescriptor> {
+    DIALPADS.iter().find(|dialpad| dialpad.usb == usb)
 }
 
 impl DialpadDescriptor {
@@ -104,13 +100,13 @@ mod tests {
 
     #[test]
     fn finds_the_mx_creative_dialpad_by_its_bluetooth_pid() {
-        let dialpad = find_dialpad(LOGITECH_VENDOR_ID, 0xbc00).expect("registered");
+        let dialpad = find_dialpad(UsbId::logitech(0xbc00)).expect("registered");
         assert_eq!(dialpad.name, "MX Creative Dialpad");
         assert_ne!(dialpad.dial_roller, dialpad.roller_roller);
         assert_eq!(
             dialpad.key(0x005a).map(|k| k.position),
             Some(DialpadKeyPosition::BottomRight)
         );
-        assert!(find_dialpad(LOGITECH_VENDOR_ID, 0xc354).is_none());
+        assert!(find_dialpad(UsbId::logitech(0xc354)).is_none());
     }
 }

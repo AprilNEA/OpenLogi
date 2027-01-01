@@ -75,7 +75,7 @@ async fn panel_channel(panel: &Arc<Mutex<Panel>>) -> SharedChannel {
         panel.lock().expect("panel lock").respond(request)
     });
     let route = DeviceRoute::Unifying {
-        receiver_uid: "BOLT".to_string(),
+        receiver_uid: "BOLT".into(),
         slot: 2,
     };
     SharedChannel::new(scripted_channel(raw).await, route)

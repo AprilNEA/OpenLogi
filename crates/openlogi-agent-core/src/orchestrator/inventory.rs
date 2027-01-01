@@ -236,11 +236,15 @@ impl Orchestrator {
             // The same precedence the tray and the GUI use.
             let name = self
                 .config
-                .device_custom_name(&device.config_key)
+                .device(&device.config_key)
+                .custom_name
+                .as_deref()
                 .map(str::to_owned)
                 .or_else(|| {
                     self.config
-                        .device_identity(&device.config_key)
+                        .device(&device.config_key)
+                        .identity
+                        .as_ref()
                         .map(|identity| identity.display_name.trim().to_owned())
                         .filter(|name| !name.is_empty())
                 })

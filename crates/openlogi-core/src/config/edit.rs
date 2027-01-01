@@ -10,7 +10,8 @@ use std::time::Duration;
 use thiserror::Error;
 
 use super::{
-    Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, KeyDisplayBrightness, SmartShift,
+    Config, ConfigError, ConfigFile, ConfigKey, ConfigRevision, DisableKey, KeyDisplayBrightness,
+    SmartShift,
 };
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
@@ -116,7 +117,7 @@ pub enum DeviceEditError {
 #[derive(Debug)]
 pub struct DeviceEdit {
     edit: ConfigEdit,
-    key: String,
+    key: ConfigKey,
     link: String,
 }
 
@@ -143,7 +144,7 @@ impl DeviceEdit {
         }
         Ok(Self {
             edit,
-            key: key.into_string(),
+            key: key.into(),
             link,
         })
     }
@@ -175,27 +176,39 @@ impl DeviceEdit {
         }
         let key = &self.key;
         match setting {
-            DeviceSetting::Dpi(dpi) => config.set_dpi(key, dpi),
+            DeviceSetting::Dpi(dpi) => config.edit_device(key, |device| device.dpi = Some(dpi)),
             DeviceSetting::SmartShift(smartshift) => {
                 if !SmartShift::accepts_auto_disengage(smartshift.auto_disengage) {
                     return Err(DeviceEditError::SmartShiftThreshold);
                 }
-                config.set_smartshift(key, smartshift);
+                config.edit_device(key, |device| device.smartshift = Some(smartshift));
             }
-            DeviceSetting::Enabled(enabled) => config.set_device_enabled(key, enabled),
-            DeviceSetting::FnLock(fn_lock) => config.set_fn_lock(key, fn_lock),
-            DeviceSetting::KeepOsLayout(keep) => config.set_keep_os_layout(key, keep),
-            DeviceSetting::ReportRate(rate) => config.set_report_rate(key, rate),
+            DeviceSetting::Enabled(enabled) => {
+                config.edit_device(key, |device| device.enabled = enabled);
+            }
+            DeviceSetting::FnLock(fn_lock) => {
+                config.edit_device(key, |device| device.fn_lock = Some(fn_lock));
+            }
+            DeviceSetting::KeepOsLayout(keep) => {
+                config.edit_device(key, |device| device.keep_os_layout = Some(keep));
+            }
+            DeviceSetting::ReportRate(rate) => {
+                config.edit_device(key, |device| device.report_rate = Some(rate));
+            }
             DeviceSetting::KeyDisplayBrightness(brightness) => {
-                config.set_key_display_brightness(key, Some(brightness));
+                config.edit_device(key, |device| {
+                    device.key_display_brightness = Some(brightness);
+                });
             }
             DeviceSetting::DisabledKeys(mask) => {
-                config.set_disabled_keys(key, DisableKey::disabled_in(mask));
+                config.edit_device(key, |device| {
+                    device.disabled_keys = Some(DisableKey::disabled_in(mask));
+                });
             }
             DeviceSetting::Light(command) => {
-                if let Some(mut light) = config.light(key) {
+                if let Some(mut light) = config.device(key).light {
                     light.apply(command);
-                    config.set_light(key, light);
+                    config.edit_device(key, |device| device.light = Some(light));
                 }
             }
         }

@@ -45,6 +45,8 @@ pub use channel::route::{
 };
 pub use channel::{ChannelPool, ChannelRegistry, SharedChannel, WeakSharedChannel};
 pub use device_io::{DeviceIoGate, DeviceIoSignal, IoSuspended, device_io_channel};
+pub use hidpp::protocol::DeviceIndex;
+pub use hidpp::protocol::v20::FeatureIndex;
 pub use inventory::hotplug::watch_hotplug;
 pub use inventory::standalone::enumerate_standalone;
 pub use inventory::{Enumerator, InventoryError, enumerate};

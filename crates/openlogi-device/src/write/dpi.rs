@@ -1,4 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
+
+use openlogi_core::device::UnitId;
+
 use std::time::Duration;
 
 use hidpp::{
@@ -13,7 +16,10 @@ use hidpp::{
         },
         root::FeatureInformation,
     },
-    protocol::v20::{ErrorType, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{ErrorType, FeatureIndex, Hidpp20Error},
+    },
 };
 use tracing::debug;
 
@@ -47,11 +53,11 @@ const CACHE_IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 #[derive(Clone, Copy)]
 enum CachedDpiKind {
     Adjustable {
-        feature_index: u8,
+        feature_index: FeatureIndex,
         version: u8,
     },
     Extended {
-        feature_index: u8,
+        feature_index: FeatureIndex,
         sensor_capabilities: Option<SensorCapabilities>,
     },
 }
@@ -68,8 +74,8 @@ enum CachedDpiIdentity {
     /// pairing changes. Every cache hit verifies this `0x0003` unit ID before
     /// reusing the cached feature index or supported-DPI table.
     ReceiverUnit {
-        info_feature_index: u8,
-        unit_id: [u8; 4],
+        info_feature_index: FeatureIndex,
+        unit_id: UnitId,
     },
 }
 
@@ -144,7 +150,7 @@ enum DpiFeature {
     /// `0x2201` — one DPI per sensor, described as a flat list of values.
     Adjustable {
         feature: Arc<AdjustableDpiFeature>,
-        feature_index: u8,
+        feature_index: FeatureIndex,
         version: u8,
     },
 
@@ -152,14 +158,18 @@ enum DpiFeature {
     /// mix of fixed values and stepped ranges.
     Extended {
         feature: Arc<ExtendedDpiFeature>,
-        feature_index: u8,
+        feature_index: FeatureIndex,
         sensor_capabilities: Option<SensorCapabilities>,
     },
 }
 
 impl DpiFeature {
     /// Avoids a `Device::new` ping and `root().get_feature` lookup.
-    fn from_cached(channel: &Arc<HidppChannel>, device_index: u8, kind: CachedDpiKind) -> Self {
+    fn from_cached(
+        channel: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+        kind: CachedDpiKind,
+    ) -> Self {
         match kind {
             CachedDpiKind::Adjustable {
                 feature_index,
@@ -457,7 +467,7 @@ async fn verify_cached_dpi(
             match tokio::time::timeout(CACHE_IDENTITY_PROBE_TIMEOUT, feature.get_device_info())
                 .await
             {
-                Ok(Ok(info)) if info.unit_id == unit_id => Ok(Some((kind, supported))),
+                Ok(Ok(info)) if info.unit_id == unit_id.into_inner() => Ok(Some((kind, supported))),
                 Ok(Ok(_)) => {
                     evict_cached_dpi(shared);
                     Ok(None)
@@ -468,7 +478,7 @@ async fn verify_cached_dpi(
                 }
                 Err(_) => {
                     debug!(
-                        index,
+                        index = index.get(),
                         timeout = ?CACHE_IDENTITY_PROBE_TIMEOUT,
                         "cached DPI identity check timed out; evicting cache"
                     );
@@ -508,7 +518,7 @@ async fn probe_cache_identity(
         let dev_info = feature.get_device_info().await.ok()?;
         Some(CachedDpiIdentity::ReceiverUnit {
             info_feature_index: info.index,
-            unit_id: dev_info.unit_id,
+            unit_id: dev_info.unit_id.into(),
         })
     })
     .await
@@ -516,7 +526,7 @@ async fn probe_cache_identity(
         identity
     } else {
         debug!(
-            index,
+            index = index.get(),
             timeout = ?CACHE_IDENTITY_PROBE_TIMEOUT,
             "DPI cache identity probe timed out; continuing uncached"
         );
@@ -682,7 +692,10 @@ async fn apply_dpi_target(
         DpiTarget::Lowest => supported.min(),
         DpiTarget::Default => {
             let Some(default) = feature.default_dpi().await.map_err(write_error)? else {
-                debug!(index, "sensor reports no default DPI — nothing written");
+                debug!(
+                    index = index.get(),
+                    "sensor reports no default DPI — nothing written"
+                );
                 return Ok(None);
             };
             supported.nearest(default)
@@ -700,18 +713,18 @@ async fn apply_dpi_target(
     // value after that has not applied the request, which the caller is told.
     // A failed read-back leaves the acknowledged write standing.
     let Ok(actual) = feature.current_dpi().await else {
-        debug!(index, %dpi, "wrote DPI (read-back skipped)");
+        debug!(index = index.get(), %dpi, "wrote DPI (read-back skipped)");
         return Ok(Some(dpi));
     };
     if actual == dpi {
-        debug!(index, %dpi, "wrote DPI (verified)");
+        debug!(index = index.get(), %dpi, "wrote DPI (verified)");
         return Ok(Some(dpi));
     }
     feature.set_dpi(shared, dpi).await.map_err(write_error)?;
     match feature.current_dpi().await {
         Ok(retried) if retried == dpi => {
             tracing::info!(
-                index,
+                index = index.get(),
                 %dpi,
                 first_readback = %actual,
                 "DPI write landed on retry — first write was ACKed but dropped \
@@ -724,7 +737,7 @@ async fn apply_dpi_target(
             actual: retried,
         }),
         Err(_) => {
-            debug!(index, %dpi, "re-wrote DPI (read-back skipped)");
+            debug!(index = index.get(), %dpi, "re-wrote DPI (read-back skipped)");
             Ok(Some(dpi))
         }
     }

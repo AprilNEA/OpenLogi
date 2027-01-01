@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use openlogi_core::device::DeviceModelInfo;
+use openlogi_core::device::{DeviceModelInfo, UnitId};
 use openlogi_core::hid::{DeviceRoute, speaks_unifying_protocol};
 
 use super::{
@@ -52,10 +52,11 @@ fn build_profile_ledger(profile: &DeviceProfile) -> Result<Vec<IdentityLedgerEnt
     let mut device_number = 0usize;
 
     for inventory in &profile.inventories {
-        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_deref() {
+        let receiver = if let Some(identity) = inventory.receiver.unique_id.as_ref() {
             receiver_number = receiver_number.saturating_add(1);
             let id = format!("receiver-{receiver_number}");
-            let representation = receiver_representation(inventory.receiver.product_id, identity)?;
+            let representation =
+                receiver_representation(inventory.receiver.product_id, identity.as_str())?;
             ledger.push(IdentityLedgerEntry {
                 principal: FixturePrincipal::Receiver { id: id.clone() },
                 representations: vec![representation],
@@ -179,11 +180,11 @@ fn device_representations(
 
 fn add_device_identity_representations(
     representations: &mut Vec<IdentityRepresentation>,
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     serial_number: Option<&str>,
 ) -> Result<(), FixtureError> {
-    if unit_id != [0; 4] {
-        classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, &unit_id)
+    if unit_id.is_known() {
+        classify_synthetic_identity_bytes(SyntheticIdentityKind::DeviceUnitId, unit_id.as_bytes())
             .map_err(|error| manifest_error(error.to_string()))?;
         representations.push(IdentityRepresentation::DeviceUnitId {
             value: unit_id,
@@ -247,11 +248,11 @@ fn resolve_profile_route<'a>(
     let receiver = match route {
         DeviceRoute::Bolt { receiver_uid, .. } => Some((
             SyntheticIdentityKind::BoltReceiverUid,
-            receiver_uid.as_bytes(),
+            receiver_uid.as_str().as_bytes(),
         )),
         DeviceRoute::Unifying { receiver_uid, .. } => Some((
             SyntheticIdentityKind::UnifyingReceiverRoute,
-            receiver_uid.as_bytes(),
+            receiver_uid.as_str().as_bytes(),
         )),
         DeviceRoute::Direct { .. } | DeviceRoute::RawHid { .. } => None,
     };

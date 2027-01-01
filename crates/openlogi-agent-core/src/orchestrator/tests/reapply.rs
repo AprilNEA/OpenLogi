@@ -1,8 +1,119 @@
 //! Which devices re-apply their volatile settings, and how many confirming passes they get.
 
 use super::*;
+use openlogi_core::device::UnitId;
+
 use crate::orchestrator::reapply::ForcedReapply;
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+use openlogi_core::color::Rgb;
+use openlogi_core::config::{Lighting, SmartShift, WheelMode};
+use openlogi_device::test_support::publish_scripted_channel;
+use tokio::sync::mpsc;
+
+#[tokio::test]
+async fn re_enabling_an_online_device_restores_unchanged_volatile_settings() {
+    let key = ConfigKey::legacy_model("serial:mouse");
+    let mut config = Config::default();
+    config.edit_device(&key, |device| {
+        device.enabled = false;
+        device.dpi = Some(Dpi::new(1600));
+        device.report_rate = Some(ReportRate::new(1000));
+        device.smartshift = Some(SmartShift {
+            mode: WheelMode::Free,
+            auto_disengage: openlogi_hid::SmartShiftAutoDisengage::try_from(30).unwrap(),
+            tunable_torque: None,
+        });
+        device.lighting = Some(Lighting {
+            enabled: true,
+            color: Rgb::new(0x24, 0x68, 0xac),
+            brightness: openlogi_core::hid::Percent::clamped(50),
+        });
+    });
+    let mut orch = orchestrator(config.clone());
+    let mut mouse = dev("serial:mouse", 1, true);
+    mouse.serial = Some("mouse".into());
+    mouse.capabilities = Some(Capabilities {
+        pointer: true,
+        report_rate: true,
+        ..Capabilities::default()
+    });
+    orch.devices = vec![mouse];
+    orch.rebuild();
+    let (written, mut writes) = mpsc::unbounded_channel();
+    let mut_dpi = std::sync::Mutex::new(800u16);
+    let mut_rate = std::sync::Mutex::new(8u8);
+    publish_scripted_channel(
+        &orch.shared.channel_registry,
+        "reenabled-mouse",
+        orch.devices[0].route.clone().unwrap(),
+        move |request| {
+            let call = (request[2], request[3] >> 4);
+            let mut reply = vec![0; 20];
+            reply[..4].copy_from_slice(&request[..4]);
+            reply[0] = 0x11;
+            match call {
+                (0, 1) => reply[4] = 4,
+                (0, 0) => {
+                    reply[4] = match &request[4..6] {
+                        [0x22, 0x01] => 2,
+                        [0x21, 0x10] => 3,
+                        [0x80, 0x60] => 4,
+                        [0x80, 0x81] => 5,
+                        _ => 0,
+                    }
+                }
+                (2, 0) => reply[4] = 1,
+                (2, 1) => reply[5..11].copy_from_slice(&[0x03, 0x20, 0x06, 0x40, 0, 0]),
+                (2, 2) => reply[5..7].copy_from_slice(&mut_dpi.lock().unwrap().to_be_bytes()),
+                (2, 3) => *mut_dpi.lock().unwrap() = u16::from_be_bytes([request[5], request[6]]),
+                (3, 0) => reply[4..7].copy_from_slice(&[2, 10, 0]),
+                (4, 0) => reply[4] = 0x81,
+                (4, 1) => reply[4] = *mut_rate.lock().unwrap(),
+                (4, 2) => *mut_rate.lock().unwrap() = request[4],
+                (5, 0) => {
+                    reply[4..6].copy_from_slice(&request[4..6]);
+                    if request[5] == 0 {
+                        reply[6] = 2;
+                    }
+                }
+                (3, 1) | (5, 6 | 7) => reply[..request.len()].copy_from_slice(request),
+                _ => panic!("unexpected request: {request:02x?}"),
+            }
+            if matches!(call, (2, 3) | (3, 1) | (4, 2) | (5, 6)) {
+                written.send((request[2], request[4..7].to_vec())).unwrap();
+            }
+            Some(reply)
+        },
+    )
+    .await;
+
+    // No value changes: only the device's enabled state moves.
+    config.edit_device(&key, |device| device.enabled = true);
+    orch.reload_config(config.clone());
+    let mut restored = Vec::new();
+    for _ in 0..4 {
+        let write = tokio::time::timeout(Duration::from_secs(2), writes.recv())
+            .await
+            .expect("reenabling must write DPI, SmartShift, report rate, and RGB");
+        restored.push(write.unwrap());
+    }
+    restored.sort();
+    assert_eq!(
+        restored,
+        vec![
+            (2, vec![0, 0x06, 0x40]),
+            (3, vec![1, 30, 0]),
+            (4, vec![1, 0, 0]),
+            (5, vec![0x12, 0x34, 0x56]),
+        ]
+    );
+    orch.reload_config(config);
+    tokio::time::timeout(Duration::from_millis(20), writes.recv())
+        .await
+        .expect_err("an unrelated reload must not replay volatile settings");
+}
 
 #[test]
 fn direct_identity_enrichment_carries_the_spent_followup_budget() {
@@ -12,7 +123,7 @@ fn direct_identity_enrichment_carries_the_spent_followup_budget() {
             product_id: 0xb35b,
         }),
         serial: serial.map(str::to_string),
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("keyboard", DIRECT_DEVICE_INDEX, true)
     });
     for pair in snapshots.windows(2) {
@@ -64,11 +175,11 @@ fn direct_and_routeless_enrichment_requires_matching_nonzero_units() {
         None,
     ] {
         for (before_unit, after_unit, expected) in [
-            ([1, 2, 3, 4], [1, 2, 3, 4], true),
-            ([1, 2, 3, 4], [5, 6, 7, 8], false),
-            ([0; 4], [1, 2, 3, 4], false),
-            ([1, 2, 3, 4], [0; 4], false),
-            ([0; 4], [0; 4], false),
+            ([1, 2, 3, 4].into(), [1, 2, 3, 4].into(), true),
+            ([1, 2, 3, 4].into(), [5, 6, 7, 8].into(), false),
+            (UnitId::UNKNOWN, [1, 2, 3, 4].into(), false),
+            ([1, 2, 3, 4].into(), UnitId::UNKNOWN, false),
+            (UnitId::UNKNOWN, UnitId::UNKNOWN, false),
         ] {
             let previous = AgentDevice {
                 route: route.clone(),
@@ -95,11 +206,11 @@ fn direct_and_routeless_enrichment_requires_matching_nonzero_units() {
 #[test]
 fn regression_reapply_budget_does_not_transfer_to_replacement_in_same_slot() {
     let previous = [AgentDevice {
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("legacy-slot", 1, true)
     }];
     let replacement = [AgentDevice {
-        unit_id: [5, 6, 7, 8],
+        unit_id: [5, 6, 7, 8].into(),
         ..dev("legacy-slot", 1, true)
     }];
     let (_, mut followup) = plan_reapply(
@@ -139,17 +250,17 @@ fn regression_reapply_budget_does_not_transfer_to_replacement_in_same_slot() {
 fn reapply_budget_survives_receiver_identity_enrichment() {
     let unknown = dev("legacy-slot", 1, true);
     let unit = AgentDevice {
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("legacy-slot", 1, true)
     };
     let serial = AgentDevice {
         serial: Some("KEYBOARD".into()),
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("legacy-slot", 1, true)
     };
     let normalized_serial = AgentDevice {
         serial: Some("keyboard".into()),
-        unit_id: [1, 2, 3, 4],
+        unit_id: [1, 2, 3, 4].into(),
         ..dev("serial:keyboard", 1, true)
     };
     for pair in [unknown, unit, serial, normalized_serial].windows(2) {
@@ -208,7 +319,7 @@ fn reapply_budget_restarts_when_a_serial_only_receiver_device_is_replaced() {
     );
 }
 
-fn receiver_inventory(unit_id: [u8; 4]) -> DeviceInventory {
+fn receiver_inventory(unit_id: UnitId) -> DeviceInventory {
     let mut inventory = direct_inventory(None, unit_id);
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
@@ -221,9 +332,9 @@ fn receiver_inventory(unit_id: [u8; 4]) -> DeviceInventory {
 fn receiver_replacement_and_removal_retire_scoped_recovery_and_late_requests() {
     use openlogi_hid::DisableKeysMask;
 
-    for replacement in [None, Some(receiver_inventory([5, 6, 7, 8]))] {
+    for replacement in [None, Some(receiver_inventory([5, 6, 7, 8].into()))] {
         let mut orchestrator = orchestrator(Config::default());
-        let previous = [receiver_inventory([1, 2, 3, 4])];
+        let previous = [receiver_inventory([1, 2, 3, 4].into())];
         orchestrator.refresh_inventory(
             InventorySnapshot {
                 inventories: previous.to_vec(),
@@ -310,7 +421,7 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
     use openlogi_hid::DisableKeysMask;
 
     let mut orchestrator = orchestrator(Config::default());
-    let mut inventory = receiver_inventory([0; 4]);
+    let mut inventory = receiver_inventory(UnitId::UNKNOWN);
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -333,7 +444,7 @@ fn receiver_identity_enrichment_preserves_requests_and_scoped_recovery() {
         .model_info
         .as_mut()
         .expect("model")
-        .unit_id = [1, 2, 3, 4];
+        .unit_id = [1, 2, 3, 4].into();
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -655,8 +766,10 @@ fn confirmation_budget_survives_config_key_adoption() {
 
     let legacy = "receiver:aa00:slot:1";
     let mut config = Config::default();
-    config.set_disabled_keys(legacy, BTreeSet::from([DisableKey::CapsLock]));
-    let mut inventory = direct_inventory(None, [1, 2, 3, 4]);
+    config.edit_device(&ConfigKey::legacy_model(legacy), |device| {
+        device.disabled_keys = Some(BTreeSet::from([DisableKey::CapsLock]));
+    });
+    let mut inventory = direct_inventory(None, [1, 2, 3, 4].into());
     inventory.receiver.product_id = 0xc548;
     inventory.receiver.unique_id = Some("AA00".into());
     inventory.paired[0].slot = 1;
@@ -670,7 +783,10 @@ fn confirmation_budget_survives_config_key_adoption() {
         },
         InventoryRefreshKind::Observed,
     );
-    assert_eq!(orchestrator.devices[0].config_key, legacy);
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::legacy_model(legacy)
+    );
     assert!(orchestrator.needs_reapply_confirmation());
 
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
@@ -685,7 +801,10 @@ fn confirmation_budget_survives_config_key_adoption() {
         InventoryRefreshKind::SettingsConfirmation,
     );
 
-    assert_eq!(orchestrator.devices[0].config_key, canonical.as_str());
+    assert_eq!(
+        orchestrator.devices[0].config_key,
+        ConfigKey::from(canonical.clone())
+    );
     assert_eq!(
         orchestrator
             .reapply
@@ -699,7 +818,7 @@ fn confirmation_budget_survives_config_key_adoption() {
 #[test]
 fn orchestrator_exposes_only_the_bounded_confirmation_run() {
     let mut orchestrator = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
 
     orchestrator.refresh_inventory(
         InventorySnapshot {
@@ -745,7 +864,7 @@ fn orchestrator_exposes_only_the_bounded_confirmation_run() {
 #[test]
 fn reconnect_broadcast_forces_one_confirming_reapply() {
     let mut orchestrator = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),
@@ -789,7 +908,7 @@ fn reconnect_broadcast_forces_one_confirming_reapply() {
 #[test]
 fn forced_reapply_requests_coalesce_to_the_larger_budget() {
     let mut orchestrator = orchestrator(Config::default());
-    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4]);
+    let inventory = direct_inventory(Some("serial-1"), [1, 2, 3, 4].into());
     orchestrator.refresh_inventory(
         InventorySnapshot {
             inventories: (std::slice::from_ref(&inventory)).to_vec(),

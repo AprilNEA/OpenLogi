@@ -1,4 +1,7 @@
 use std::sync::{Arc, Mutex};
+
+use openlogi_core::device::UnitId;
+
 use std::time::Duration;
 
 use hidpp::{
@@ -13,7 +16,7 @@ use hidpp::{
 };
 use tracing::debug;
 
-use crate::{SharedChannel, WeakSharedChannel};
+use crate::{FeatureIndex, SharedChannel, WeakSharedChannel};
 
 use super::unit_id::unit_id;
 use super::{HidppOperation, WriteError, classify_hidpp_error};
@@ -28,7 +31,7 @@ const STATUS_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct Haptics {
     feature: Arc<HapticFeedbackFeature>,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     waveforms: SupportedWaveforms,
     /// `None` when the device did not answer within [`STATUS_READ_TIMEOUT`].
     status: Option<HapticStatus>,
@@ -43,7 +46,7 @@ impl Haptics {
 
 async fn resolve_feature(
     device: &mut Device,
-) -> Result<(Arc<HapticFeedbackFeature>, u8), WriteError> {
+) -> Result<(Arc<HapticFeedbackFeature>, FeatureIndex), WriteError> {
     let info = device
         .root()
         .get_feature(HapticFeedbackFeature::ID)
@@ -133,7 +136,7 @@ fn ensure_ready(status: Option<HapticStatus>) -> Result<(), WriteError> {
 /// recycled into a false match) and the feature is re-resolved.
 struct FeatureLocation {
     channel: WeakSharedChannel,
-    feature_index: u8,
+    feature_index: FeatureIndex,
     waveforms: SupportedWaveforms,
     status: Option<HapticStatus>,
 }
@@ -182,7 +185,7 @@ fn clear_cached_location() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HapticRestore {
     /// The `0x0003` unit ID, or `None` for a device without that feature.
-    unit: Option<[u8; 4]>,
+    unit: Option<UnitId>,
     armed: HapticConfiguration,
 }
 
@@ -348,8 +351,8 @@ mod tests {
     use hidpp::feature::device_information::DeviceInformationFeature;
 
     use super::*;
-    use crate::DeviceRoute;
     use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+    use crate::{DeviceIndex, DeviceRoute};
 
     /// Serializes the tests that touch the one process-wide cache slot.
     static CACHE_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -394,7 +397,7 @@ mod tests {
     const DEVICE_INFO_INDEX: u8 = 0x02;
 
     /// Holding `None`, `getDeviceInfo` answers with an error.
-    type Unit = Arc<StdMutex<Option<[u8; 4]>>>;
+    type Unit = Arc<StdMutex<Option<UnitId>>>;
 
     /// The device has `0x0003` only when `unit` is given.
     fn haptics_identified(
@@ -426,7 +429,7 @@ mod tests {
                     // getDeviceInfo: a long reply, the unit ID in payload
                     // bytes 1..5.
                     let mut response = vec![0x11, request[1], request[2], request[3], 1];
-                    response.extend_from_slice(&id);
+                    response.extend_from_slice(id.as_bytes());
                     response.resize(20, 0);
                     return Some(response);
                 }
@@ -691,7 +694,7 @@ mod tests {
         let _slot = CACHE_SLOT.lock().await;
         // Another mouse took the receiver slot after the session, with the
         // same configuration.
-        let armed_unit = Some([0x12, 0x34, 0x56, 0x78]);
+        let armed_unit = Some([0x12, 0x34, 0x56, 0x78].into());
         let unit: Unit = Arc::new(StdMutex::new(armed_unit));
         let (raw, handle) = haptics_identified(
             [0x82, 60, 0x34],
@@ -705,7 +708,7 @@ mod tests {
             .await
             .expect("arming succeeds")
             .expect("arming turned the engine on");
-        *unit.lock().expect("unit") = Some([0x9a, 0xbc, 0xde, 0xf0]);
+        *unit.lock().expect("unit") = Some([0x9a, 0xbc, 0xde, 0xf0].into());
         assert_matches!(
             restore_haptics_on(&shared, restore).await,
             Ok(HapticRestoreOutcome::OtherDevice)
@@ -761,10 +764,10 @@ mod tests {
         let haptics = Haptics {
             feature: Arc::new(HapticFeedbackFeature::new(
                 Arc::clone(channel.channel()),
-                2,
-                7,
+                DeviceIndex::new(2),
+                FeatureIndex::new(7),
             )),
-            feature_index: 7,
+            feature_index: FeatureIndex::new(7),
             waveforms: SupportedWaveforms::empty(),
             status: None,
         };

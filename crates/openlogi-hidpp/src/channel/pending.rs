@@ -426,7 +426,7 @@ impl PendingRequest {
             match wait {
                 Wait::InFlight => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat, func, "hidpp request parked — same header in flight"
                     );
                     // A dropped waker only means the queue changed; re-check
@@ -435,14 +435,14 @@ impl PendingRequest {
                 }
                 Wait::Paused => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat, func, "hidpp request parked — a raw transaction holds the channel"
                     );
                     let _ = parked.await;
                 }
                 Wait::Stale(expires) => {
                     trace!(
-                        dev,
+                        dev = dev.get(),
                         feat,
                         func,
                         "hidpp request parked — replies with its header are still outstanding"

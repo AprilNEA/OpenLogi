@@ -37,7 +37,7 @@ use hidpp::feature::thumbwheel::{
     self as thumbwheel_feature, ThumbwheelEvent, ThumbwheelRotationStatus as RotationStatus,
     ThumbwheelStatusUpdate,
 };
-use hidpp::protocol::v20;
+use hidpp::protocol::{DeviceIndex, v20};
 use openlogi_core::binding::{ButtonId, GestureDirection, Rotary};
 use tokio::sync::mpsc;
 use tracing::{debug, info};
@@ -307,10 +307,10 @@ impl ArmedCapture for GestureCapture {
     const NAME: &'static str = "control";
     const LIVENESS: Liveness = Liveness::Watched;
 
-    fn log_active(&self, device_index: u8, wake_rearm: bool) {
+    fn log_active(&self, device_index: DeviceIndex, wake_rearm: bool) {
         let armed = &self.armed;
         info!(
-            index = device_index,
+            index = device_index.get(),
             controls = ?armed.controls,
             thumbwheel = armed.thumb.is_some(),
             gesture_thumbwheel = matches!(armed.thumb, Some(ArmedThumb::Gesture46(_))),
@@ -326,7 +326,7 @@ impl ArmedCapture for GestureCapture {
 
     fn report_handler(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
         sink: mpsc::UnboundedSender<CapturedInput>,
     ) -> impl Fn(&v20::Message) + Send + Sync + 'static {
         let armed = &self.armed;
@@ -412,7 +412,7 @@ impl ArmedCapture for GestureCapture {
                     // Not input. The inventory's listener on this channel
                     // counts it as a setting change, so clients re-read
                     // SmartShift.
-                    debug!(index = device_index, ?state, "wheel ratchet switched");
+                    debug!(index = device_index.get(), ?state, "wheel ratchet switched");
                 } else if let Some(input) = main_wheel::movement_input(event, per_notch) {
                     let _ = sink.send(input);
                 }
@@ -434,8 +434,8 @@ impl ArmedCapture for GestureCapture {
             .interrupt();
     }
 
-    async fn rearm(&self) -> Result<(), CaptureError> {
-        self.armed.rearm().await
+    async fn rearm(&self, withdrawn: impl Future<Output = ()>) -> Result<(), CaptureError> {
+        self.armed.rearm(withdrawn).await
     }
 
     fn armed_reporting(&self) -> Option<(&ReprogControlsV4, &[ArmedReporting])> {

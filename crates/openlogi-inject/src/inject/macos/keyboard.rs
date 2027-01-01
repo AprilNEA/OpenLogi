@@ -63,9 +63,14 @@ fn key_for(usage: KeyboardUsage, command: bool) -> Option<u16> {
 
 /// ⌃←/⌃→ use CGEvents to retain Fn and numeric-pad flags.
 pub(super) fn post_key(vk: u16, flags: CGEventFlags) {
-    if needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
-        post_keystroke(vk, flags);
-    }
+    with_held_modifiers(|held| {
+        if held_key_down(vk) {
+            return;
+        }
+        if needs_arrow_flags(vk, flags) || !virtual_keyboard::tap(vk, flags) {
+            post_keystroke(vk, flags, held);
+        }
+    });
 }
 
 /// The macOS Space shortcuts ⌃←/⌃→ need arrow flags the virtual HID keyboard
@@ -88,16 +93,14 @@ pub(super) fn needs_arrow_flags(virtual_key: u16, flags: CGEventFlags) -> bool {
 /// No edge is offered to the virtual keyboard again. It declines a press of
 /// a key a held chord keeps down on it, but would accept that key's up edge
 /// and release the key under the chord.
-fn post_keystroke(virtual_key: u16, flags: CGEventFlags) {
-    with_held_modifiers(|held| {
-        let Some(edges) = keystroke(virtual_key, flags, held) else {
-            tracing::warn!(virtual_key, "could not build the shortcut's key events");
-            return;
-        };
-        for edge in edges {
-            edge.event.post();
-        }
-    });
+fn post_keystroke(virtual_key: u16, flags: CGEventFlags, held: Modifiers) {
+    let Some(edges) = keystroke(virtual_key, flags, held) else {
+        tracing::warn!(virtual_key, "could not build the shortcut's key events");
+        return;
+    };
+    for edge in edges {
+        edge.event.post();
+    }
 }
 
 /// The modifiers a physical keyboard presses as keys of their own, in press

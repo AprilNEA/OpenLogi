@@ -1,3 +1,4 @@
+use openlogi_device_registry::{HidUsage, UsbId};
 use openlogi_fixture::{
     CassetteExchange, FIXTURE_SCHEMA_VERSION, HidCassette, ReportSupport, RequestMatch,
 };
@@ -37,10 +38,11 @@ fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
     let mut nodes = vec![ReplayNode {
         info: NodeInfo {
             id: node_id(tag, "denied-keyboard"),
-            vendor_id: 0x046d,
-            product_id: 0xb35b,
-            usage_page: 0xff00,
-            usage_id: 2,
+            usb: UsbId::logitech(0xb35b),
+            usage: HidUsage {
+                page: 0xff00,
+                id: 2,
+            },
             name: "Unrelated keyboard".into(),
             manufacturer: None,
             serial_number: None,
@@ -57,10 +59,11 @@ fn backend_with(tag: &str, receivers: &[(&str, u16, &str)]) -> ReplayBackend {
         nodes.push(ReplayNode {
             info: NodeInfo {
                 id: node_id(tag, name),
-                vendor_id: 0x046d,
-                product_id,
-                usage_page: 0xff00,
-                usage_id: 2,
+                usb: UsbId::logitech(product_id),
+                usage: HidUsage {
+                    page: 0xff00,
+                    id: 2,
+                },
                 name: name.into(),
                 manufacturer: None,
                 serial_number: None,
@@ -135,7 +138,7 @@ async fn route_selection_reports_an_open_error() {
             &backend,
             &ReceiverTarget::Route {
                 family: ReceiverProtocol::Unifying,
-                uid: "11223344",
+                uid: &"11223344".into(),
             }
         )
         .await,
@@ -509,17 +512,9 @@ async fn listing_reports_the_unique_id_of_every_receiver_family() {
     assert_eq!(
         listed,
         vec![
-            (
-                ReceiverProtocol::Unifying,
-                0xc52b,
-                Some(UNIFYING_A.to_owned())
-            ),
-            (
-                ReceiverProtocol::Unifying,
-                0xc52b,
-                Some(UNIFYING_B.to_owned())
-            ),
-            (ReceiverProtocol::Bolt, 0xc548, Some(BOLT_A.to_owned())),
+            (ReceiverProtocol::Unifying, 0xc52b, Some(UNIFYING_A.into())),
+            (ReceiverProtocol::Unifying, 0xc52b, Some(UNIFYING_B.into())),
+            (ReceiverProtocol::Bolt, 0xc548, Some(BOLT_A.into())),
         ],
         "each listed ID must be one a `ReceiverUid` selection can name"
     );

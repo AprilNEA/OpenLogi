@@ -11,11 +11,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, img,
     prelude::FluentBuilder as _, px, rgb, svg,
 };
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogButtonProps;
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
 };
 use openlogi_core::binding::{Cid, GridKey, KeypadPage};
 use openlogi_core::config::{KeyFaceStyle, KeySymbol, PictureRevisions, is_local_picture_path};
@@ -34,6 +33,7 @@ use super::{
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::services::assets::ResolvedAsset;
 use crate::state::AppState;
+use crate::ui::components::Confirmation;
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SelectableStyle as _, Typography as _,
 };
@@ -103,21 +103,16 @@ pub(super) fn keypad_page_bar(
                 AppState::apply(cx, |state| state.commit_keypad_pages(remaining));
                 return;
             }
-            window.open_alert_dialog(cx, move |alert, _, _| {
-                alert
-                    .title(tr!("keyboard.remove_page_question", page => last.number()))
-                    .description(tr!("keyboard.remove_page_description"))
-                    .button_props(
-                        DialogButtonProps::default()
-                            .ok_text(tr!("keyboard.remove_page", page => last.number()))
-                            .ok_variant(ButtonVariant::Danger)
-                            .cancel_text(tr!("common.cancel"))
-                            .show_cancel(true),
-                    )
-                    .on_ok(move |_, _, cx| {
-                        AppState::apply(cx, |state| state.commit_keypad_pages(remaining));
-                        true
-                    })
+            Confirmation::new(move || {
+                (
+                    tr!("keyboard.remove_page_question", page => last.number()),
+                    tr!("keyboard.remove_page_description"),
+                    tr!("keyboard.remove_page", page => last.number()),
+                )
+            })
+            .danger()
+            .open(window, cx, move |_, cx| {
+                AppState::apply(cx, |state| state.commit_keypad_pages(remaining));
             });
         });
     h_flex()
@@ -609,8 +604,8 @@ fn grid_glyph(key: GridKey) -> &'static str {
 /// As printed on the keys.
 fn paging_glyph(cid: Cid) -> Option<&'static str> {
     match cid {
-        cid if cid == Cid::new(0x01a1) => Some("‹"),
-        cid if cid == Cid::new(0x01a2) => Some("›"),
+        Cid::LEFT_PAGING => Some("‹"),
+        Cid::RIGHT_PAGING => Some("›"),
         _ => None,
     }
 }

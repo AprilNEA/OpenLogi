@@ -231,6 +231,21 @@ yay -S openlogi
     <a href="https://openlogi.org/download/windows-zip"><img src="https://assets.openlogi.org/brand/buttons/download-windows-zip.png" width="260" alt="下载 Windows 版：便携版（.zip）"></a>
 </p>
 
+也可以用 WinGet、Scoop 或 Chocolatey 安装：
+
+```powershell
+winget install AprilNEA.OpenLogi
+```
+
+```powershell
+scoop bucket add extras
+scoop install openlogi
+```
+
+```powershell
+choco install openlogi
+```
+
 ## 使用（CLI）
 
 见 [USAGE.md](USAGE.md)。

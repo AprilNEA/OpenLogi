@@ -35,7 +35,7 @@ fn lit() -> BacklightState {
 }
 
 fn keyboard_inventory(backlight: bool) -> DeviceInventory {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()
@@ -95,7 +95,7 @@ fn installed_and_read(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
     state: AppState,
     reading: BacklightState,
-) -> (DeviceKey, DeviceRoute) {
+) -> (ConfigKey, DeviceRoute) {
     let key = state.current_record().expect("keyboard").device_key();
     install(state, cx);
     let route = answer_backlight_read(receiver, reading);
@@ -110,7 +110,7 @@ fn commit(cx: &mut gpui::TestAppContext, change: BacklightChange) -> StateEvents
 
 fn written(
     cx: &mut gpui::TestAppContext,
-    key: &DeviceKey,
+    key: &ConfigKey,
     route: &DeviceRoute,
     write: crate::state::WriteId,
     result: Result<BacklightState, WriteError>,

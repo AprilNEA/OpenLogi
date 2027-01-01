@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use openlogi_core::config::Config;
+use openlogi_core::config::{Config, ConfigKey};
 use openlogi_core::device_order::DeviceStableId;
 use openlogi_hid::{DeviceRoute, DisableKeysMask, HostOs};
 use tracing::debug;
@@ -84,6 +84,10 @@ pub(super) struct Reapply {
     /// Rearm epochs belong to exact routes. Discovery or wake on one link
     /// must not retire a still-running capture on another link.
     pub(super) capture_generations: RouteEpochs,
+    /// System resumes so far. A keyboard's capture follows this count instead of
+    /// [`Self::capture_generations`], which also advance when a keyboard comes
+    /// back from a nap its session outlives.
+    pub(super) resumes: u64,
     /// Advanced with every re-apply of the route's volatile settings: the LCD
     /// images live in device RAM like them, and a reconnect the snapshot cannot
     /// show (a `0x1d4b` broadcast, a replaced channel) re-applies settings without
@@ -139,7 +143,11 @@ impl Reapply {
     }
 
     pub(super) fn take_forced(&mut self) -> ForcedReapply {
-        std::mem::take(&mut self.forced)
+        let forced = std::mem::take(&mut self.forced);
+        if forced.rearms_every_capture() {
+            self.resumes = self.resumes.wrapping_add(1);
+        }
+        forced
     }
 
     pub(super) fn carry_disabled_keys_recovery(
@@ -255,7 +263,7 @@ impl Orchestrator {
     /// came online with it would still look offline.
     pub(super) fn reapply_volatile_settings(&self, dev: &AgentDevice, devices: &[AgentDevice]) {
         // A disabled device is left fully native — no writes of any kind.
-        if !self.config.device_enabled(&dev.config_key) {
+        if !self.config.device(&dev.config_key).enabled {
             return;
         }
         let Some(route) = dev.route.clone() else {
@@ -458,7 +466,7 @@ impl Orchestrator {
         self.shared.write_orders.disabled_keys.sync_policy(
             route,
             dev.resolve_config_key(&self.config)
-                .and_then(|key| configured_disabled_keys(&self.config, key.as_str())),
+                .and_then(|key| configured_disabled_keys(&self.config, key.as_ref())),
         )
     }
 
@@ -484,13 +492,17 @@ impl Orchestrator {
 
 pub(super) fn configured_disabled_keys(
     config: &Config,
-    device_key: &str,
+    device_key: &ConfigKey,
 ) -> Option<DisableKeysMask> {
-    if !config.device_enabled(device_key) {
+    if !config.device(device_key).enabled {
         return None;
     }
-    config.disabled_keys(device_key).map(|keys| {
-        keys.iter()
-            .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
-    })
+    config
+        .device(device_key)
+        .disabled_keys
+        .as_ref()
+        .map(|keys| {
+            keys.iter()
+                .fold(DisableKeysMask::EMPTY, |mask, key| mask | key.mask())
+        })
 }

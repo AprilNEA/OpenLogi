@@ -166,7 +166,7 @@ mod tests {
             pid_file.display()
         )));
         let id = (
-            "pad".to_owned(),
+            openlogi_core::config::ConfigKey::legacy_model("pad"),
             ButtonId::Grid(GridSlot {
                 page: KeypadPage::FIRST,
                 key: GridKey::Middle,

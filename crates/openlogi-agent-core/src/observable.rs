@@ -3,9 +3,9 @@
 //! Every fact in [`AgentSnapshot`] already has an event source inside the
 //! agent — the inventory watcher, the camera watcher, the accessibility
 //! watcher, a config reload, the hook being installed or dropped. Holding the
-//! composed value here carries those edges across the process boundary: a write
-//! that changes nothing notifies nobody, so a reader can be told *when* to look
-//! instead of resampling on a timer.
+//! composed value here carries those edges across the process boundary. A config
+//! reload also reports an unchanged revision: a fresh disk read can settle a save
+//! the GUI made since the previous report. Other unchanged writes notify nobody.
 //!
 //! The cell has more than one writer — [`Orchestrator`](crate::orchestrator::Orchestrator)
 //! for the device and config facts, the agent binary for the hook ones — so it
@@ -270,13 +270,10 @@ impl ObservableState {
         });
     }
 
-    /// Publish the revision of the `config.toml` the agent just loaded. A
-    /// reload of the same file notifies nobody.
+    /// Publish every completed config read, even at the same revision: the file
+    /// can change away and back while the GUI handles the previous report.
     pub fn set_config_revision(&self, revision: ConfigRevision) {
         self.update(|snapshot| {
-            if snapshot.config_revision == revision {
-                return false;
-            }
             snapshot.config_revision = revision;
             true
         });
@@ -651,6 +648,21 @@ mod tests {
             observed.snapshot.status.inventory,
             InventoryHealth::Scanning
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reloading_the_same_revision_reports_a_fresh_disk_read() {
+        let state = state();
+        let revision = openlogi_core::config::ConfigRevision::of("the file returned to x");
+        state.set_config_revision(revision);
+        let previous = state.observe(0).await.generation;
+
+        state.set_config_revision(revision);
+        let observed = tokio::time::timeout(Duration::from_millis(1), state.observe(previous))
+            .await
+            .expect("a repeated revision must still tell the GUI to recheck disk");
+        assert!(observed.generation > previous);
+        assert_eq!(observed.snapshot.config_revision, revision);
     }
 
     #[tokio::test]

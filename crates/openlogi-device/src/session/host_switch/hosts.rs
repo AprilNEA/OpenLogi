@@ -10,8 +10,12 @@ use hidpp::{
         CreatableFeature,
         hosts_info::{HostIndex, HostsInfoFeature},
     },
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
+use openlogi_core::hid::HostSlot;
 use tokio::time::timeout;
 use tracing::debug;
 
@@ -19,7 +23,7 @@ use super::{HIDPP_OPERATION_TIMEOUT, timed_hidpp};
 use crate::write::{host_slot_is_paired, read_host_friendly_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum HostSlot {
+enum HostPairing {
     Empty,
     /// A paired slot may have no friendly name.
     Paired(Option<String>),
@@ -27,37 +31,39 @@ enum HostSlot {
 
 /// Indexed by zero-based host.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct HostTable(Vec<HostSlot>);
+pub(super) struct HostTable(Vec<HostPairing>);
 
 impl HostTable {
-    pub(super) fn is_empty_slot(&self, host: u8) -> bool {
-        matches!(self.slot(host), Some(HostSlot::Empty))
+    pub(super) fn is_empty_slot(&self, host: HostSlot) -> bool {
+        matches!(self.slot(host), Some(HostPairing::Empty))
     }
 
-    pub(super) fn name(&self, host: u8) -> Option<&str> {
+    pub(super) fn name(&self, host: HostSlot) -> Option<&str> {
         match self.slot(host) {
-            Some(HostSlot::Paired(name)) => name.as_deref(),
-            Some(HostSlot::Empty) | None => None,
+            Some(HostPairing::Paired(name)) => name.as_deref(),
+            Some(HostPairing::Empty) | None => None,
         }
     }
 
-    fn hosts_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = u8> + 'a {
-        (0..=u8::MAX)
+    fn hosts_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = HostSlot> + 'a {
+        (0..u8::MAX)
             .zip(&self.0)
             .filter(
-                move |(_, slot)| matches!(slot, HostSlot::Paired(Some(stored)) if stored == name),
+                move |(_, slot)| matches!(slot, HostPairing::Paired(Some(stored)) if stored == name),
             )
-            .map(|(host, _)| host)
+            .filter_map(|(host, _)| HostSlot::new(host))
     }
 
-    fn slot(&self, host: u8) -> Option<&HostSlot> {
-        self.0.get(usize::from(host))
+    fn slot(&self, host: HostSlot) -> Option<&HostPairing> {
+        self.0.get(usize::from(host.get()))
     }
 }
 
 const SET_HOST_FRIENDLY_NAME: u8 = 4;
 
-pub(super) async fn locate_hosts_info(device: &mut Device) -> Option<(u8, Arc<HostsInfoFeature>)> {
+pub(super) async fn locate_hosts_info(
+    device: &mut Device,
+) -> Option<(FeatureIndex, Arc<HostsInfoFeature>)> {
     match timed_hidpp(
         "locating hosts-info feature",
         device.root().get_feature(HostsInfoFeature::ID),
@@ -100,7 +106,7 @@ async fn read_table(feature: &HostsInfoFeature) -> Option<HostTable> {
 /// keyboard is still on this host.
 #[derive(Default)]
 pub(super) struct KeyboardHosts {
-    feature: Option<(u8, Arc<HostsInfoFeature>)>,
+    feature: Option<(FeatureIndex, Arc<HostsInfoFeature>)>,
     table: Option<HostTable>,
 }
 
@@ -112,7 +118,7 @@ impl KeyboardHosts {
         }
     }
 
-    pub(super) fn feature_index(&self) -> Option<u8> {
+    pub(super) fn feature_index(&self) -> Option<FeatureIndex> {
         self.feature.as_ref().map(|(index, _)| *index)
     }
 
@@ -143,7 +149,11 @@ impl KeyboardHosts {
 }
 
 /// An error reply uses feature index `0xff` and does not match.
-pub(super) fn renames_host(message: &v20::Message, device_index: u8, feature_index: u8) -> bool {
+pub(super) fn renames_host(
+    message: &v20::Message,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
+) -> bool {
     let header = message.header();
     header.device_index == device_index
         && header.feature_index == feature_index
@@ -156,14 +166,19 @@ async fn read_slots(feature: &HostsInfoFeature) -> Result<HostTable, Hidpp20Erro
     for host in 0..info.host_count {
         let slot = feature.get_host_info(HostIndex::Slot(host)).await?;
         let name = if slot.name_len > 0 {
-            read_host_friendly_name(feature, host, slot.name_len).await?
+            read_host_friendly_name(
+                feature,
+                HostSlot::new(host).ok_or(Hidpp20Error::UnsupportedResponse)?,
+                slot.name_len,
+            )
+            .await?
         } else {
             None
         };
         slots.push(if host_slot_is_paired(slot) {
-            HostSlot::Paired(name)
+            HostPairing::Paired(name)
         } else {
-            HostSlot::Empty
+            HostPairing::Empty
         });
     }
     Ok(HostTable(slots))
@@ -178,8 +193,8 @@ async fn read_slots(feature: &HostsInfoFeature) -> Result<HostTable, Hidpp20Erro
 pub(super) fn follower_host(
     keyboard: Option<&HostTable>,
     follower: Option<&HostTable>,
-    host: u8,
-) -> u8 {
+    host: HostSlot,
+) -> HostSlot {
     let (Some(keyboard), Some(follower)) = (keyboard, follower) else {
         return host;
     };
@@ -198,15 +213,17 @@ pub(super) fn follower_host(
 
 #[cfg(test)]
 mod tests {
-    use super::{HostSlot, HostTable, follower_host};
+    use openlogi_core::hid::HostSlot;
+
+    use super::{HostPairing, HostTable, follower_host};
 
     fn table(slots: &[Option<&str>]) -> HostTable {
         HostTable(
             slots
                 .iter()
                 .map(|name| match name {
-                    Some(name) => HostSlot::Paired(Some((*name).to_owned())),
-                    None => HostSlot::Empty,
+                    Some(name) => HostPairing::Paired(Some((*name).to_owned())),
+                    None => HostPairing::Empty,
                 })
                 .collect(),
         )
@@ -216,8 +233,14 @@ mod tests {
     fn a_unique_name_moves_the_follower_to_the_slot_that_stores_it() {
         let keyboard = table(&[Some("Desk"), Some("Laptop"), None]);
         let follower = table(&[Some("Laptop"), Some("Desk"), None]);
-        assert_eq!(follower_host(Some(&keyboard), Some(&follower), 1), 0);
-        assert_eq!(follower_host(Some(&keyboard), Some(&follower), 0), 1);
+        assert_eq!(
+            follower_host(Some(&keyboard), Some(&follower), HostSlot::new(1).unwrap()),
+            HostSlot::new(0).unwrap()
+        );
+        assert_eq!(
+            follower_host(Some(&keyboard), Some(&follower), HostSlot::new(0).unwrap()),
+            HostSlot::new(1).unwrap()
+        );
     }
 
     #[test]
@@ -238,8 +261,8 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                follower_host(Some(&keyboard), Some(&follower), 1),
-                1,
+                follower_host(Some(&keyboard), Some(&follower), HostSlot::new(1).unwrap()),
+                HostSlot::new(1).unwrap(),
                 "{why}"
             );
         }
@@ -249,28 +272,40 @@ mod tests {
     fn a_name_that_two_keyboard_slots_store_keeps_the_slot_number() {
         let keyboard = table(&[Some("Mac"), Some("Mac"), None]);
         let follower = table(&[None, None, Some("Mac")]);
-        assert_eq!(follower_host(Some(&keyboard), Some(&follower), 1), 1);
+        assert_eq!(
+            follower_host(Some(&keyboard), Some(&follower), HostSlot::new(1).unwrap()),
+            HostSlot::new(1).unwrap()
+        );
     }
 
     #[test]
     fn a_missing_name_or_table_keeps_the_slot_number() {
         let keyboard = table(&[Some("Desk"), None, None]);
         let follower = table(&[None, Some("Desk"), None]);
-        assert_eq!(follower_host(Some(&keyboard), Some(&follower), 1), 1);
-        assert_eq!(follower_host(None, Some(&follower), 0), 0);
-        assert_eq!(follower_host(Some(&keyboard), None, 0), 0);
+        assert_eq!(
+            follower_host(Some(&keyboard), Some(&follower), HostSlot::new(1).unwrap()),
+            HostSlot::new(1).unwrap()
+        );
+        assert_eq!(
+            follower_host(None, Some(&follower), HostSlot::new(0).unwrap()),
+            HostSlot::new(0).unwrap()
+        );
+        assert_eq!(
+            follower_host(Some(&keyboard), None, HostSlot::new(0).unwrap()),
+            HostSlot::new(0).unwrap()
+        );
     }
 
     #[test]
     fn only_an_explicitly_empty_slot_is_empty() {
         let mut keyboard = table(&[Some("Desk"), None]);
-        keyboard.0.push(HostSlot::Paired(None));
-        assert!(!keyboard.is_empty_slot(0));
-        assert!(keyboard.is_empty_slot(1));
-        assert!(!keyboard.is_empty_slot(2));
-        assert_eq!(keyboard.name(2), None);
+        keyboard.0.push(HostPairing::Paired(None));
+        assert!(!keyboard.is_empty_slot(HostSlot::new(0).unwrap()));
+        assert!(keyboard.is_empty_slot(HostSlot::new(1).unwrap()));
+        assert!(!keyboard.is_empty_slot(HostSlot::new(2).unwrap()));
+        assert_eq!(keyboard.name(HostSlot::new(2).unwrap()), None);
         assert!(
-            !keyboard.is_empty_slot(3),
+            !keyboard.is_empty_slot(HostSlot::new(3).unwrap()),
             "a slot outside the table is not known to be empty"
         );
     }

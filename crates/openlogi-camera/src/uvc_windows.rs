@@ -25,6 +25,7 @@
 
 use std::marker::PhantomData;
 
+use openlogi_device_registry::UsbId;
 use windows::Win32::Media::DirectShow::{IAMCameraControl, IAMVideoProcAmp, IBaseFilter};
 use windows::Win32::System::Com::StructuredStorage::IPropertyBag;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IEnumMoniker, IMoniker};
@@ -412,15 +413,15 @@ fn monikers(_com: &ComApartment) -> windows::core::Result<Vec<IMoniker>> {
 
 fn camera_from_moniker(moniker: &IMoniker) -> Option<Camera> {
     let unique_id = read_property(moniker, w!("DevicePath"))?;
-    let (vendor_id, product_id) = parse_device_path_ids(&unique_id)?;
+    let usb = parse_device_path_ids(&unique_id)?;
     let name = read_property(moniker, w!("FriendlyName")).unwrap_or_else(|| "Camera".into());
     let serial_number = usb_serial_from_device_path(&unique_id);
     Some(Camera {
         name,
         unique_id: unique_id.parse().ok()?,
         serial_number,
-        vendor_id,
-        product_id,
+        vendor_id: usb.vendor,
+        product_id: usb.product,
         max_resolution: None,
         max_fps: None,
     })
@@ -452,13 +453,16 @@ fn read_property(moniker: &IMoniker, name: windows::core::PCWSTR) -> Option<Stri
     }
 }
 
-fn parse_device_path_ids(path: &str) -> Option<(u16, u16)> {
+fn parse_device_path_ids(path: &str) -> Option<UsbId> {
     let lower = path.to_ascii_lowercase();
     let hex_after = |marker: &str| -> Option<u16> {
         let rest = lower.split(marker).nth(1)?;
         u16::from_str_radix(rest.get(..4)?, 16).ok()
     };
-    Some((hex_after("vid_")?, hex_after("pid_")?))
+    Some(UsbId {
+        vendor: hex_after("vid_")?,
+        product: hex_after("pid_")?,
+    })
 }
 
 #[cfg(test)]

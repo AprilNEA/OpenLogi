@@ -7,6 +7,7 @@ use openlogi_core::device::{
     PairedDevice, ReceiverInfo,
 };
 use openlogi_core::hid::{ReportRate, ReportRateInfo};
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, CassetteExchange, DeviceProfile, FIXTURE_SCHEMA_VERSION,
     FixtureError, HidCassette, ProfileDeviceSettings, ProfileSetting, ProfileSupport, RequestMatch,
@@ -49,8 +50,8 @@ fn canonical_device_profile_is_valid_synthetic_and_privacy_safe() {
     assert_eq!(profile.standalone.len(), 1);
     assert_eq!(profile.settings.len(), 5);
     assert_eq!(
-        profile.inventories[0].receiver.unique_id.as_deref(),
-        Some("OL-BOLT-UID-0001")
+        profile.inventories[0].receiver.unique_id,
+        Some("OL-BOLT-UID-0001".into())
     );
     assert!(
         profile
@@ -443,7 +444,7 @@ async fn hidpp20_rebinds_normal_and_error_responses() {
         ],
     );
     let (raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xb35b).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xb35b)).expect("valid replay channel");
 
     let normal = raw_round_trip(&raw, &[0x10, 0xff, 0x00, 0x1a, 0, 0, 0]).await;
     assert_eq!(normal[3], 0x1a);
@@ -467,7 +468,7 @@ async fn request_keys_allow_receiver_slots_to_interleave_and_repeat_fifo() {
         ],
     );
     let (raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xc548).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xc548)).expect("valid replay channel");
 
     let slot_two = raw_round_trip(&raw, &[0x10, 2, 0x05, 0x21, 0, 0, 0]).await;
     let slot_one_first = raw_round_trip(&raw, &[0x10, 1, 0x05, 0x22, 0, 0, 0]).await;
@@ -494,7 +495,7 @@ async fn exact_requests_do_not_receive_hidpp20_masking() {
         }],
     );
     let (raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xc548).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xc548)).expect("valid replay channel");
 
     let error = raw
         .write_report(&[0x10, 0xff, 0x83, 0xfa, 1, 0, 0])
@@ -522,7 +523,7 @@ fn completion_rejects_unconsumed_required_exchanges() {
         )],
     );
     let (_raw, handle) =
-        ReplayRawHidChannel::new(cassette, 0x046d, 0xb35b).expect("valid replay channel");
+        ReplayRawHidChannel::new(cassette, UsbId::logitech(0xb35b)).expect("valid replay channel");
     let error = handle
         .require_complete()
         .expect_err("required exchange was not used");
@@ -831,7 +832,7 @@ fn receiver_dpi_fixture() -> SyntheticFixture {
     unique_id_response[..4].copy_from_slice(&[0x11, 0xff, 0x83, 0xfb]);
     unique_id_response[4..].copy_from_slice(RECEIVER_UID.as_bytes());
     let route = DeviceRoute::Bolt {
-        receiver_uid: RECEIVER_UID.to_string(),
+        receiver_uid: RECEIVER_UID.into(),
         slot: 1,
     };
     let profile = DeviceProfile {
@@ -843,7 +844,7 @@ fn receiver_dpi_fixture() -> SyntheticFixture {
                 name: name.to_string(),
                 vendor_id: 0x046d,
                 product_id,
-                unique_id: Some(RECEIVER_UID.to_string()),
+                unique_id: Some(RECEIVER_UID.into()),
             },
             paired: vec![PairedDevice {
                 slot: 1,

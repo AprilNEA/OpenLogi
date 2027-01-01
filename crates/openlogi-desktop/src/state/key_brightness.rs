@@ -15,11 +15,10 @@
 //! becomes the setting. A refusal sends the query back to the keypad and
 //! marks it refused until the next write lands or the keypad reconnects.
 
-use openlogi_core::config::KeyDisplayBrightness;
+use openlogi_core::config::{ConfigKey, KeyDisplayBrightness};
 use openlogi_core::hid::{DeviceRoute, WriteError};
 use tracing::{debug, warn};
 
-use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use super::events::StateEvents;
 use super::load::KeyBrightnessLoad;
@@ -45,7 +44,7 @@ impl AppState {
 
     /// The active keypad's device key and the route its brightness is
     /// written on, when [`Self::current_key_brightness_writable`].
-    fn writable_key_brightness(&self) -> Option<(DeviceKey, DeviceRoute)> {
+    fn writable_key_brightness(&self) -> Option<(ConfigKey, DeviceRoute)> {
         let record = self
             .current_record()
             .filter(|record| has_key_brightness(record))?;
@@ -126,7 +125,7 @@ impl AppState {
     /// [`Self::current_key_brightness_refused`].
     pub fn apply_key_brightness_written(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         write: super::WriteId,
         brightness: KeyDisplayBrightness,
         result: Result<KeyDisplayBrightness, WriteError>,
@@ -162,29 +161,31 @@ impl AppState {
     /// `key`'s keypad came back online. The agent writes the saved
     /// brightness again when a keypad connects, so a refused write no longer
     /// stands, and the keypad is read again so the slider follows it.
-    pub(super) fn key_brightness_reconnected(&mut self, key: &DeviceKey) {
+    pub(super) fn key_brightness_reconnected(&mut self, key: &ConfigKey) {
         self.pointer.refused_key_brightness.remove(key);
         self.pointer.reads.refresh::<KeyDisplayBrightness>(key);
     }
 
     /// Save `brightness` as `key`'s display-key brightness when the device
     /// persists settings and the level differs from the saved one.
-    fn save_key_brightness(&mut self, key: &DeviceKey, brightness: KeyDisplayBrightness) {
+    fn save_key_brightness(&mut self, key: &ConfigKey, brightness: KeyDisplayBrightness) {
         let Some(persistent_key) = self
             .devices
             .records
             .iter()
-            .find(|record| record.config_key == key.as_str())
+            .find(|record| &record.config_key == key)
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_string)
+            .cloned()
         else {
             return;
         };
-        if self.config.key_display_brightness(&persistent_key) == Some(brightness) {
+        if self.config.device(&persistent_key).key_display_brightness == Some(brightness) {
             return;
         }
         self.config.edit(|config| {
-            config.set_key_display_brightness(&persistent_key, Some(brightness));
+            config.edit_device(&persistent_key, |device| {
+                device.key_display_brightness = Some(brightness);
+            });
         });
         self.persist_and_reload("key display brightness");
     }

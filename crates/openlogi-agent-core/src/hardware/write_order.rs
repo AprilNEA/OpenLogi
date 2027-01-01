@@ -220,20 +220,12 @@ impl<T: Clone + Default + Eq> WriteOrder<T> {
         state.recovery = Recovery::None;
     }
 
-    /// Reuses the saved policy or the latest accepted intent; neither gives a retry
-    /// new write authority.
+    /// Reuses the latest accepted intent without giving a retry new write authority.
     pub(crate) fn policy(&self, route: &DeviceRoute) -> Option<(T, WriteTicket<T>)> {
         let queue = self.queue(route);
-        let intent = {
-            let state = queue.state();
-            if matches!(state.recovery, Recovery::Scheduled) {
-                // A confirmed RPC can precede its config save. Recovery must
-                // restore that accepted choice, not the older saved value.
-                state.committed.clone()
-            } else {
-                state.policy.clone()
-            }
-        }?;
+        // Reconnects can happen before a confirmed RPC is saved, even outside
+        // recovery. The saved policy only detects config changes in sync_policy.
+        let intent = queue.state().committed.clone()?;
         Some((
             intent.value,
             WriteTicket {
@@ -410,7 +402,9 @@ impl<T: Clone> PendingWrite<T> {
     /// the client never accepted or saved that intermediate value.
     pub(crate) fn confirm(self) -> bool {
         let mut state = self.ticket.queue.state();
-        if state.latest() != self.intent.number {
+        // A newer failed write may already have changed the keyboard. Removing
+        // its pending entry must not revive an older buffered success.
+        if state.next != self.intent.number {
             return false;
         }
         state.committed = Some(self.intent.clone());
@@ -542,8 +536,9 @@ mod tests {
         assert!(old.turn().await.is_none());
         assert!(manual.confirm());
         assert!(!order.sync_policy(&route(1), Some(1)));
-        let (_, retry) = order.policy(&route(1)).expect("policy");
-        assert!(retry.turn().await.is_none());
+        let (value, retry) = order.policy(&route(1)).expect("policy");
+        assert_eq!(value, Some(0));
+        assert!(retry.turn().await.is_some());
         order.sync_policy(&route(1), Some(0));
         assert!(
             order

@@ -313,7 +313,7 @@ fn g915_state(path: &std::path::Path) -> AppState {
     let (config, file) = ConfigFile::load_from_path(path).unwrap();
     let resolver = AssetResolver::new();
     let (commands, _) = tokio::sync::mpsc::unbounded_channel();
-    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x07]);
+    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x07].into());
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = Some(openlogi_core::device::Capabilities {
         g_keys: true,
@@ -358,12 +358,22 @@ fn a_named_profile_labels_its_m_key_card_and_a_blank_name_clears_it() {
     assert_eq!(card(&state).as_ref(), "Work");
     let saved = openlogi_core::config::Config::load_from_path(&path).unwrap();
     let key = "unit:4f4c4407";
-    assert_eq!(saved.g_key_profile_name(key, GKeyProfile::M2), Some("Work"));
+    assert_eq!(
+        saved
+            .device(&ConfigKey::legacy_model(key))
+            .g_key_profile_name(GKeyProfile::M2),
+        Some("Work")
+    );
 
     let _ = state.commit_g_key_profile_name(GKeyProfile::M2, "   ");
     assert_eq!(card(&state).as_ref(), "G1-G5 profile M2");
     let saved = openlogi_core::config::Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.g_key_profile_name(key, GKeyProfile::M2), None);
+    assert_eq!(
+        saved
+            .device(&ConfigKey::legacy_model(key))
+            .g_key_profile_name(GKeyProfile::M2),
+        None
+    );
 }
 
 #[gpui::test]

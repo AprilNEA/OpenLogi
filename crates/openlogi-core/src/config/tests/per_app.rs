@@ -6,24 +6,25 @@ use crate::app::{AppContext, AppId, AppProfileKey};
 #[test]
 fn per_app_overlay_takes_precedence() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Forward,
-        Binding::Single(Action::BrowserForward),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"com.microsoft.VSCode".into(),
-        ButtonId::Back,
-        Some(Action::Undo),
-    );
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Forward, Binding::Single(Action::BrowserForward));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(
+            &"com.microsoft.VSCode".into(),
+            ButtonId::Back,
+            Some(Action::Undo),
+        );
+    });
 
-    let global = cfg.effective_bindings("2b042", None);
+    let global = cfg.effective_bindings(&ConfigKey::legacy_model("2b042"), None);
     assert_eq!(
         global.get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
@@ -34,7 +35,7 @@ fn per_app_overlay_takes_precedence() {
     );
 
     let vscode = cfg.effective_bindings(
-        "2b042",
+        &ConfigKey::legacy_model("2b042"),
         Some(crate::app::AppContext::Foreground(
             &"com.microsoft.VSCode".into(),
         )),
@@ -49,7 +50,7 @@ fn per_app_overlay_takes_precedence() {
     );
 
     let other = cfg.effective_bindings(
-        "2b042",
+        &ConfigKey::legacy_model("2b042"),
         Some(crate::app::AppContext::Foreground(
             &"com.apple.Safari".into(),
         )),
@@ -63,13 +64,16 @@ fn per_app_overlay_takes_precedence() {
 #[test]
 fn per_app_binding_removal_prunes_empty_app() {
     let mut cfg = Config::default();
-    cfg.set_per_app_binding(
-        "2b042",
-        &"com.example.App".into(),
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    cfg.set_per_app_binding("2b042", &"com.example.App".into(), ButtonId::Back, None);
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(
+            &"com.example.App".into(),
+            ButtonId::Back,
+            Some(Action::Copy),
+        );
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(&"com.example.App".into(), ButtonId::Back, None);
+    });
     assert!(
         cfg.devices["2b042"].per_app_bindings.is_empty(),
         "removing last override should prune the app entry"
@@ -79,27 +83,25 @@ fn per_app_binding_removal_prunes_empty_app() {
 #[test]
 fn windows_exe_selector_matches_versioned_path() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:sharex.exe".into(),
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:sharex.exe".into(),
-        ButtonId::Forward,
-        Some(Action::Paste),
-    );
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(&"exe:sharex.exe".into(), ButtonId::Back, Some(Action::Copy));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(
+            &"exe:sharex.exe".into(),
+            ButtonId::Forward,
+            Some(Action::Paste),
+        );
+    });
 
     let store_path = r"c:\program files\windowsapps\sharex_14.0.0.0_x64__abc\sharex.exe";
     let effective = cfg.effective_bindings(
-        "2b042",
+        &ConfigKey::legacy_model("2b042"),
         Some(crate::app::AppContext::Foreground(&store_path.into())),
     );
     assert_eq!(
@@ -110,20 +112,26 @@ fn windows_exe_selector_matches_versioned_path() {
         effective.get(&ButtonId::Forward),
         Some(&Binding::Single(Action::Paste))
     );
-    assert!(cfg.has_app_override("2b042", &store_path.into()));
+    assert!(cfg.has_app_override(&ConfigKey::legacy_model("2b042"), &store_path.into()));
 
     // Forward slash separators still resolve (hand-authored configs).
     let unixish = r"c:/tools/sharex/sharex.exe";
     assert_eq!(
-        cfg.effective_bindings("2b042", Some(AppContext::Foreground(&unixish.into())))
-            .get(&ButtonId::Back),
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model("2b042"),
+            Some(AppContext::Foreground(&unixish.into()))
+        )
+        .get(&ButtonId::Back),
         Some(&Binding::Single(Action::Copy))
     );
 
     let mixed = r"C:\Tools\ShareX\ShareX.EXE";
     assert_eq!(
-        cfg.effective_bindings("2b042", Some(AppContext::Foreground(&mixed.into())))
-            .get(&ButtonId::Back),
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model("2b042"),
+            Some(AppContext::Foreground(&mixed.into()))
+        )
+        .get(&ButtonId::Back),
         Some(&Binding::Single(Action::Copy))
     );
 }
@@ -132,24 +140,29 @@ fn windows_exe_selector_matches_versioned_path() {
 fn windows_exe_selector_exact_path_takes_precedence() {
     let mut cfg = Config::default();
     let exact = r"c:\program files\windowsapps\sharex_14.0.0.0_x64__abc\sharex.exe";
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:sharex.exe".into(),
-        ButtonId::Back,
-        Some(Action::Copy),
-    );
-    cfg.set_per_app_binding("2b042", &exact.into(), ButtonId::Back, Some(Action::Undo));
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(&"exe:sharex.exe".into(), ButtonId::Back, Some(Action::Copy));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(&exact.into(), ButtonId::Back, Some(Action::Undo));
+    });
 
     assert_eq!(
-        cfg.effective_bindings("2b042", Some(AppContext::Foreground(&exact.into())))
-            .get(&ButtonId::Back),
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model("2b042"),
+            Some(AppContext::Foreground(&exact.into()))
+        )
+        .get(&ButtonId::Back),
         Some(&Binding::Single(Action::Undo))
     );
 
     let other = r"c:\program files\windowsapps\sharex_15.0.0.0_x64__abc\sharex.exe";
     assert_eq!(
-        cfg.effective_bindings("2b042", Some(AppContext::Foreground(&other.into())))
-            .get(&ButtonId::Back),
+        cfg.effective_bindings(
+            &ConfigKey::legacy_model("2b042"),
+            Some(AppContext::Foreground(&other.into()))
+        )
+        .get(&ButtonId::Back),
         Some(&Binding::Single(Action::Copy))
     );
 }
@@ -157,27 +170,27 @@ fn windows_exe_selector_exact_path_takes_precedence() {
 #[test]
 fn windows_exe_selector_ignores_non_exe_identifiers() {
     let mut cfg = Config::default();
-    cfg.set_binding(
-        "2b042",
-        ButtonId::Back,
-        Binding::Single(Action::BrowserBack),
-    );
-    cfg.set_per_app_binding(
-        "2b042",
-        &"exe:code.exe".into(),
-        ButtonId::Back,
-        Some(Action::Undo),
-    );
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device
+            .bindings
+            .insert(ButtonId::Back, Binding::Single(Action::BrowserBack));
+    });
+    cfg.edit_device(&ConfigKey::legacy_model("2b042"), |device| {
+        device.set_per_app_binding(&"exe:code.exe".into(), ButtonId::Back, Some(Action::Undo));
+    });
 
     assert_eq!(
         cfg.effective_bindings(
-            "2b042",
+            &ConfigKey::legacy_model("2b042"),
             Some(AppContext::Foreground(&"com.microsoft.VSCode".into()))
         )
         .get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
     );
-    assert!(!cfg.has_app_override("2b042", &"com.microsoft.VSCode".into()));
+    assert!(!cfg.has_app_override(
+        &ConfigKey::legacy_model("2b042"),
+        &"com.microsoft.VSCode".into()
+    ));
 }
 
 /// Load `source` from a file, through every check a real load runs.
@@ -226,14 +239,14 @@ fn the_documented_alias_profile_applies_on_this_platform() {
         .expect("the example names Chrome on every platform")
         .as_str()
         .into();
-    let device = "receiver:aabbccdd:slot:1";
+    let device = ConfigKey::legacy_model("receiver:aabbccdd:slot:1");
     assert_eq!(
-        config.app_profile_for(device, &here),
+        config.app_profile_for(&device, &here),
         Some(&"app:chrome".into())
     );
     assert_eq!(
         config
-            .effective_bindings(device, Some(AppContext::Foreground(&here)))
+            .effective_bindings(&device, Some(AppContext::Foreground(&here)))
             .get(&ButtonId::Back),
         Some(&Binding::Single(Action::PrevTab))
     );
@@ -257,18 +270,24 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
 "#,
     ))
     .expect("alias profiles must load");
-    let ring = config.action_ring("mouse");
+    let ring = &config.device(&ConfigKey::legacy_model("mouse")).action_ring;
     let paste = ActionRingEntry::new(RingAction::new(Action::Paste).expect("ring action"));
     for app in ["com.example.editor", "com.example.editorbeta"] {
         let app: AppId = app.into();
-        assert!(config.has_app_override("mouse", &app), "{app}");
+        assert!(
+            config.has_app_override(&ConfigKey::legacy_model("mouse"), &app),
+            "{app}"
+        );
         assert_eq!(
-            config.app_profile_for("mouse", &app),
+            config.app_profile_for(&ConfigKey::legacy_model("mouse"), &app),
             Some(&"app:editor".into())
         );
         assert_eq!(
             config
-                .effective_bindings("mouse", Some(AppContext::Foreground(&app)))
+                .effective_bindings(
+                    &ConfigKey::legacy_model("mouse"),
+                    Some(AppContext::Foreground(&app))
+                )
                 .get(&ButtonId::Back),
             Some(&Binding::Single(Action::Undo)),
             "{app}"
@@ -286,12 +305,18 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
         );
     }
     let other: AppId = "com.example.other".into();
-    assert!(!config.has_app_override("mouse", &other));
-    assert_eq!(config.app_profile_for("mouse", &other), None);
+    assert!(!config.has_app_override(&ConfigKey::legacy_model("mouse"), &other));
+    assert_eq!(
+        config.app_profile_for(&ConfigKey::legacy_model("mouse"), &other),
+        None
+    );
     assert_eq!(ring.profile_for(&config.apps, &other), None);
     assert_eq!(
         config
-            .effective_bindings("mouse", Some(AppContext::Foreground(&other)))
+            .effective_bindings(
+                &ConfigKey::legacy_model("mouse"),
+                Some(AppContext::Foreground(&other))
+            )
             .get(&ButtonId::Back),
         Some(&Binding::Single(Action::BrowserBack))
     );
@@ -311,13 +336,16 @@ PLATFORM = "com.example.editor"
     ))
     .expect("both profiles must load");
     assert_eq!(
-        config.app_profile_for("mouse", &"com.example.editor".into()),
+        config.app_profile_for(
+            &ConfigKey::legacy_model("mouse"),
+            &"com.example.editor".into()
+        ),
         Some(&"com.example.editor".into())
     );
     assert_eq!(
         config
             .effective_bindings(
-                "mouse",
+                &ConfigKey::legacy_model("mouse"),
                 Some(AppContext::Foreground(&"com.example.editor".into()))
             )
             .get(&ButtonId::Back),
@@ -366,7 +394,10 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     let reloaded = write_and_read(&config);
     assert_eq!(reloaded.apps, config.apps);
     assert_eq!(
-        reloaded.app_profile_for("mouse", &"com.example.editorbeta".into()),
+        reloaded.app_profile_for(
+            &ConfigKey::legacy_model("mouse"),
+            &"com.example.editorbeta".into()
+        ),
         Some(&"app:editor".into())
     );
     assert!(
@@ -395,7 +426,7 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     );
     fs::write(&path, &source).expect("write config");
     let (mut config, mut file) = ConfigFile::load_from_path(&path).expect("load tracked");
-    config.set_selected_device(Some("mouse".into()));
+    config.set_selected_device(Some(ConfigKey::legacy_model("mouse")));
     file.save(&config).expect("save tracked");
     let saved = fs::read_to_string(&path).expect("read saved");
     for kept in [
@@ -417,6 +448,7 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
 /// profile, keeps the device-wide face.
 #[test]
 fn key_faces_follow_the_app_in_front() {
+    let pad = &ConfigKey::legacy_model("pad");
     let config = load(&on_this_platform(
         r#"schema_version = 11
 [devices.pad.bindings]
@@ -450,7 +482,7 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
         |face: Option<&crate::config::KeyFaceStyle>| face.and_then(|face| face.label.clone());
     let editors: [AppId; 2] = ["com.example.editor".into(), "com.example.editorbeta".into()];
     let other: AppId = "com.example.other".into();
-    let in_front = |slot, app| label(config.key_face_in_front("pad", grid(slot), app));
+    let in_front = |slot, app| label(config.key_face_in_front(pad, grid(slot), app));
     for app in &editors {
         assert_eq!(
             in_front("gridBottomRight", Some(app)).as_deref(),
@@ -474,7 +506,8 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
     // The editor reads the profile it has open by its exact key, and decides
     // the same way.
     let editor: AppProfileKey = "app:editor".into();
-    let in_profile = |slot, profile| label(config.key_face_in_profile("pad", grid(slot), profile));
+    let in_profile =
+        |slot, profile| label(config.device(pad).key_face_in_profile(grid(slot), profile));
     assert_eq!(
         in_profile("gridBottomRight", Some(&editor)).as_deref(),
         Some("Best\nPractices")
@@ -485,7 +518,10 @@ PLATFORM = ["com.example.editor", "com.example.editorbeta"]
         Some("Clock")
     );
     assert_eq!(in_profile("gridMiddle", None).as_deref(), Some("Copy"));
-    assert_eq!(config.app_profiles("pad").collect::<Vec<_>>(), [&editor]);
+    assert_eq!(
+        config.device(pad).app_profiles().collect::<Vec<_>>(),
+        [&editor]
+    );
 }
 
 /// A profile that only styles keys is a profile like any other: listed,
@@ -503,24 +539,32 @@ fn a_profile_may_hold_only_key_faces() {
         label: Some(label.into()),
         ..KeyFaceStyle::default()
     };
+    let pad = &ConfigKey::legacy_model("pad");
     let mut config = Config::default();
-    config
-        .devices
-        .entry("pad".into())
-        .or_default()
-        .live_keys
-        .insert(
+    config.edit_device(pad, |device| {
+        device.live_keys.insert(
             live,
             crate::config::LiveKey::new(crate::config::LiveSource::Clock),
-        );
+        )
+    });
 
-    config.set_key_face_in_profile("pad", slot, Some(profile), Some(labelled("Build")));
-    config.set_key_face_in_profile("pad", live, Some(profile), Some(labelled("Clock")));
-    assert_eq!(config.app_profiles("pad").collect::<Vec<_>>(), [profile]);
-    assert_eq!(config.key_face_style("pad", slot), None);
-    assert_eq!(config.key_face_style("pad", live), Some(&labelled("Clock")));
+    config.edit_device(pad, |device| {
+        device.set_key_face_in_profile(slot, Some(profile), Some(labelled("Build")));
+    });
+    config.edit_device(pad, |device| {
+        device.set_key_face_in_profile(live, Some(profile), Some(labelled("Clock")));
+    });
     assert_eq!(
-        config.key_face_in_front("pad", slot, Some(app)),
+        config.device(pad).app_profiles().collect::<Vec<_>>(),
+        [profile]
+    );
+    assert_eq!(config.device(pad).key_face_in_profile(slot, None), None);
+    assert_eq!(
+        config.device(pad).key_face_in_profile(live, None),
+        Some(&labelled("Clock"))
+    );
+    assert_eq!(
+        config.key_face_in_front(pad, slot, Some(app)),
         Some(&labelled("Build"))
     );
 
@@ -531,18 +575,22 @@ fn a_profile_may_hold_only_key_faces() {
     );
     let reloaded: Config = toml::from_str(&saved).expect("a saved face profile reloads");
     assert_eq!(
-        reloaded.key_face_in_profile("pad", slot, Some(profile)),
+        reloaded
+            .device(pad)
+            .key_face_in_profile(slot, Some(profile)),
         Some(&labelled("Build"))
     );
 
     let mut removed = reloaded.clone();
-    removed.remove_app_profile("pad", profile);
-    assert_eq!(removed.app_profiles("pad").count(), 0);
-    assert_eq!(removed.key_face_in_front("pad", slot, Some(app)), None);
+    removed.edit_device(pad, |device| device.remove_app_profile(profile));
+    assert_eq!(removed.device(pad).app_profiles().count(), 0);
+    assert_eq!(removed.key_face_in_front(pad, slot, Some(app)), None);
 
     let mut reset = reloaded;
-    reset.set_key_face_in_profile("pad", slot, Some(profile), Some(KeyFaceStyle::default()));
-    assert_eq!(reset.app_profiles("pad").count(), 0);
+    reset.edit_device(pad, |device| {
+        device.set_key_face_in_profile(slot, Some(profile), Some(KeyFaceStyle::default()));
+    });
+    assert_eq!(reset.device(pad).app_profiles().count(), 0);
     assert!(reset.devices["pad"].per_app_key_faces.is_empty());
 }
 
@@ -553,6 +601,7 @@ fn a_profile_may_hold_only_key_faces() {
 /// exact profile agrees.
 #[test]
 fn exact_binding_profile_does_not_inherit_an_alias_face() {
+    let pad = &ConfigKey::legacy_model("pad");
     let config = load(&on_this_platform(
         r#"schema_version = 11
 [devices.pad.bindings]
@@ -573,13 +622,15 @@ PLATFORM = "com.example.editor"
     let profile = &AppProfileKey::from(app);
     assert_eq!(
         config
-            .effective_bindings("pad", Some(AppContext::Foreground(app)))
+            .effective_bindings(pad, Some(AppContext::Foreground(app)))
             .get(&middle),
         Some(&Binding::Single(Action::Paste))
     );
-    assert_eq!(config.key_face_in_front("pad", middle, Some(app)), None);
+    assert_eq!(config.key_face_in_front(pad, middle, Some(app)), None);
     assert_eq!(
-        config.key_face_in_profile("pad", middle, Some(profile)),
+        config
+            .device(pad)
+            .key_face_in_profile(middle, Some(profile)),
         None
     );
 }
@@ -590,6 +641,7 @@ PLATFORM = "com.example.editor"
 /// overrides its faces were never made for.
 #[test]
 fn an_exact_face_profile_runs_the_app_under_it() {
+    let pad = &ConfigKey::legacy_model("pad");
     let config = load(&on_this_platform(
         r#"schema_version = 11
 [devices.pad.bindings]
@@ -606,17 +658,17 @@ PLATFORM = "com.example.editor"
     let middle = "gridMiddle".parse::<ButtonId>().expect("grid slot");
     let app: &AppId = &"com.example.editor".into();
     let profile = &AppProfileKey::from(app);
-    assert_eq!(config.app_profile_for("pad", app), Some(profile));
-    assert!(!config.has_app_override("pad", app));
+    assert_eq!(config.app_profile_for(pad, app), Some(profile));
+    assert!(!config.has_app_override(pad, app));
     assert_eq!(
         config
-            .effective_bindings("pad", Some(AppContext::Foreground(app)))
+            .effective_bindings(pad, Some(AppContext::Foreground(app)))
             .get(&middle),
         Some(&Binding::Single(Action::Cut))
     );
     assert_eq!(
         config
-            .key_face_in_front("pad", middle, Some(app))
+            .key_face_in_front(pad, middle, Some(app))
             .and_then(|face| face.label.as_deref()),
         Some("Cut")
     );

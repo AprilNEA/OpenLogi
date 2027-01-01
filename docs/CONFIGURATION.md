@@ -198,6 +198,10 @@ A camera without a USB serial has no unique port-stable identity. Its
 remain distinguishable; moving it to another USB port may require naming it
 again.
 
+Two identical Litra lights that report no serial number are listed separately, but
+their settings are not saved: the operating system's device node is all that tells
+them apart, and it can change when a light is plugged in again.
+
 Common device fields are:
 
 - `custom_name`, `enabled`, `dpi`, `dpi_presets`, thumb-wheel sensitivity,
@@ -351,7 +355,9 @@ Common device fields are:
 - `host_switch_targets` for keyboards with Easy-Switch keys (HID++ `0x1814`):
   the config keys of the mice and other devices that move with the keyboard
   when it switches hosts. The desktop app edits the list from the keyboard's
-  Device tab (**Switch together**). A linked device moves to its slot whose host name
+  Device tab (**Switch together**). A switch that cannot start within five
+  seconds, for example because a device of the group is asleep, is dropped.
+  A linked device moves to its slot whose host name
   (HID++ `0x1815`) matches the keyboard's new slot, and otherwise to the slot
   with the same number. The agent also writes the linked device's `0x1814`
   cookies, so that Logi Options+ on the keyboard's other hosts moves the same
@@ -723,7 +729,10 @@ device has no `self` slot, or two machines share one slot.
 Update OpenLogi on every computer that shares devices through Flow. A computer
 on 0.9.0 still connects, but it refuses a handoff while its own device list
 wrongly shows the device as connected, so updating only the other one does not
-help.
+help. Older versions also omit the state revisions used to recover from a
+handoff result overtaken by newer device reports. A mixed-version pair can
+still count a device that came straight back as away until the device or the
+computers reconnect.
 
 A keyboard that is asleep when you move the pointer to another computer cannot
 be switched. It wakes on the computer it was on, and Flow then sends it on while
@@ -756,6 +765,9 @@ goes, up to 1 MiB of UTF-8; formatting, images, and files stay.
 It goes over the same encrypted connection as the handoff, and only to the
 computer the pointer crosses to. What a password manager marks as private never
 goes. A password you select and copy yourself carries no such mark, so it does.
+
+Text you copy here while text from the other computer is on its way stays. On
+Windows, text that came through Flow can be sent back on the next crossing.
 
 Changing `clipboard` reconnects the computers.
 

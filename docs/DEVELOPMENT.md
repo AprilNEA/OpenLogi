@@ -42,7 +42,8 @@ and keep working.
 
 `devenv.nix` provisions sccache, the stable Rust toolchain, platform libraries,
 nfpm on Linux, and the macOS packaging/env helpers GPUI needs
-(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). Tasks:
+(`create-dmg`, `DEVELOPER_DIR`, and `SDKROOT`). It does not run on Intel Macs,
+which nixpkgs no longer supports; build without Nix on those. Tasks:
 
 ```sh
 devenv tasks run openlogi:gui      # run the desktop app
@@ -130,6 +131,10 @@ To install the CLI binary on `PATH`:
 ```sh
 cargo install --path crates/openlogi
 ```
+
+### Input-hook recovery
+
+While mouse capture is enabled and the Accessibility watcher reports a grant, the agent retries failed hook installations, including the first attempt. Retries use the same backoff as a hook that stopped after installation. The retry timer runs without watcher events. The watcher's latest report remains the permission authority: a native installation failure schedules another attempt without changing that report. A reported revocation or disabled mouse capture cancels retries; changing the capture setting requires an agent restart.
 
 ### macOS input-hook safety
 

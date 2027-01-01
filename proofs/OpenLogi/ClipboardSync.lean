@@ -10,15 +10,20 @@ public import Mathlib.Tactic.Set
 When the pointer crosses to this computer, the text copied on the other one is put on this
 clipboard. Meanwhile the user can copy something here, and that copy must stay.
 
-Rust sources, in `crates/openlogi-agent-core/src/flow/runtime/`:
+Rust sources:
 
-* `clipboard/ledger.rs`: `Ledger::announced`, `Ledger::unchanged_since`, `Ledger::received`.
-* `clipboard.rs`: `ClipboardSync::announced`, `Waiting`, and `Shared::fetch`, the one worker.
+* `crates/openlogi-agent-core/src/flow/runtime/clipboard/ledger.rs`:
+  `Ledger::announced`, `Ledger::unchanged_since`, `Ledger::received`.
+* `crates/openlogi-agent-core/src/flow/runtime/clipboard.rs`:
+  `ClipboardSync::announced`, `Waiting`, and `Shared::fetch`, the one worker.
+* `crates/openlogi-clipboard/src/windows.rs`: `replace_text`, including its locked counter sample.
 
 Results, for any number of announces, peers, and copies:
 
 * `write_keeps_copies`: a text is written only when the user copied nothing since its announce came;
 * `newest_is_not_refused`: the clipboard refuses the newest text for no other reason;
+* `change_after_write_refuses_waiting`: a counter advance after the write is outside its receipt,
+  so a text already waiting cannot overwrite that change;
 * `written_in_order`: an older text never lands after a newer one.
 
 What the model assumes about the Rust code and the system:
@@ -26,17 +31,22 @@ What the model assumes about the Rust code and the system:
 * The clipboard has a counter that every copy raises. The Rust counter has 32 bits and wraps; the
   one here does not.
 * Anything else that raises the counter counts as a copy here, because the Rust code cannot tell the
-  difference: the newest text is then refused although the user copied nothing. The comment on
-  `change_count` says that Windows does this when contents that their program renders on demand are
-  first read. That is unconfirmed: the clipboard tests of Wine expect the counter to stay.
+  difference: the newest text is then refused although the user copied nothing. This includes
+  close-time format synthesis. Whether a normal first read of delayed-rendered contents also raises
+  the counter remains unconfirmed: Wine's clipboard tests expect the counter to stay.
 * An announce reads the counter and gets its place in the order in one step. The Rust code reads the
   counter just before it takes the ledger lock.
-* `replace_text` compares the counter, writes, and reads the counter again in one step. The Rust
-  code lets go of the clipboard before it reads the counter again.
+* `replace_text` compares the counter, writes, and samples the receipt counter under one clipboard
+  lock. A later advance, including one caused by releasing the clipboard, is a separate `copy` step
+  even when the worker has not recorded the receipt yet. A notification arriving after that advance
+  records the new counter and does not need the receipt to include it.
 * A write that reports an error changes nothing, also when it missed `ACCESS_TIMEOUT`.
 
 An announce that `Ledger::announced` ignores, because it is older than one from the same peer,
 changes nothing here either.
+
+This model covers receiving only. A close-time advance can also make the sending ledger announce
+the same received text again, since its shared-copy counter still names the locked sample.
 -/
 
 @[expose] public section
@@ -421,5 +431,17 @@ theorem newest_is_not_refused {s : State} (h : Reachable s) {t : Ticket} {before
 /-- An older text never lands after a newer one, whichever peers they come from. -/
 theorem written_in_order {s : State} (h : Reachable s) : s.texts.Pairwise (· > ·) :=
   h.ok.sorted
+
+/-- A user copy or a close-time counter advance after the locked sample refuses a waiting text,
+even before the worker records the receipt. -/
+theorem change_after_write_refuses_waiting {s : State} (h : Reachable s)
+    {before after : ℕ} (hw : s.worker = .written before after)
+    {t : Ticket} (ht : s.waiting = some t) {d : ℕ} (hd : 0 < d) :
+    resolve (some (before, after)) t < s.change + d := by
+  have hfresh := h.ok.waiting_fresh t ht
+  have hrecorded : s.recorded = some (before, after) := by simp [State.recorded, hw]
+  have hle : resolve (some (before, after)) t ≤ s.change := by
+    simpa only [hrecorded] using hfresh.resolve_le
+  omega
 
 end OpenLogi.ClipboardSync

@@ -38,7 +38,7 @@ async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channe
     let inventory = enumerator.enumerate().await.unwrap();
     assert_eq!(inventory.len(), 1);
     assert!(inventory[0].paired.is_empty());
-    assert_eq!(inventory[0].receiver.unique_id.as_deref(), Some(BOLT_UID));
+    assert_eq!(inventory[0].receiver.unique_id, Some(BOLT_UID.into()));
     // Pairing retains identity evidence after exclusive ownership closes the
     // inventory channels. It must not need a paired-device route to do so.
     drop(enumerator);
@@ -51,7 +51,7 @@ async fn empty_receiver_inventory_preserves_its_selected_open_error_after_channe
         &*backend,
         crate::pairing::ReceiverSelector::ReceiverUid {
             product_id: 0xc548,
-            uid: BOLT_UID.to_ascii_lowercase(),
+            uid: BOLT_UID.to_ascii_lowercase().into(),
         },
         command_rx,
         events,
@@ -137,7 +137,7 @@ async fn a_missing_receiver_uid_requests_repair_without_retiring_a_healthy_chann
         ..
     } = enumerator.enumerate_reporting_completeness().await.unwrap();
     assert!(healthy);
-    assert_eq!(second[0].receiver.unique_id.as_deref(), Some(BOLT_UID));
+    assert_eq!(second[0].receiver.unique_id, Some(BOLT_UID.into()));
     assert!(!enumerator.retry_needed_last_tick());
     assert_eq!(backend.open_count(&node_id).unwrap(), 1);
     backend.require_complete().unwrap();
@@ -308,7 +308,7 @@ async fn disconnected_stale_channel_replays_last_good_then_opens_a_replacement()
     );
     let expected = fixture.inventory.clone();
     let route = crate::DeviceRoute::Bolt {
-        receiver_uid: BOLT_UID.to_string(),
+        receiver_uid: BOLT_UID.into(),
         slot: 1,
     };
     let node_id = fixture.node_id.clone();
@@ -793,7 +793,7 @@ async fn a_receiver_slot_capture_report_leaves_the_receiver_channel_published() 
         1,
     );
     let route = crate::DeviceRoute::Bolt {
-        receiver_uid: BOLT_UID.to_string(),
+        receiver_uid: BOLT_UID.into(),
         slot: 1,
     };
     let backend = Arc::new(

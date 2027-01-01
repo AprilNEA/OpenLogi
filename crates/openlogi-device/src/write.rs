@@ -26,7 +26,7 @@ impl SharedChannel {
         let index = self.device_index();
         Device::new(Arc::clone(self.channel()), index)
             .await
-            .map_err(|_| WriteError::DeviceUnreachable { index })
+            .map_err(|_| WriteError::DeviceUnreachable { index: index.get() })
     }
 
     /// Open a required feature without enumerating the full feature table.

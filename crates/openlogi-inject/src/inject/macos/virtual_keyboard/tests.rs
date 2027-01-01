@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use core_graphics::event::CGEventFlags;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
+use openlogi_device_registry::UsbId;
 
 use super::{
     HidModifiers, Installed, KEY_SLOTS, Keyboard, Offer, PRODUCT, PRODUCT_ID, Pressed,
@@ -502,8 +503,15 @@ fn number_property(properties: &CFDictionary<CFString, CFType>, key: &str) -> Op
 
 #[test]
 fn the_device_properties_carry_its_vendor_and_product_id() {
-    let properties = device::properties(PRODUCT, VENDOR_ID, PRODUCT_ID, REPORT_DESCRIPTOR)
-        .expect("the HID property keys are valid UTF-8");
+    let properties = device::properties(
+        PRODUCT,
+        UsbId {
+            vendor: VENDOR_ID,
+            product: PRODUCT_ID,
+        },
+        REPORT_DESCRIPTOR,
+    )
+    .expect("the HID property keys are valid UTF-8");
     assert_eq!(
         number_property(&properties, "VendorID"),
         Some(i32::from(VENDOR_ID))

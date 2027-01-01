@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openlogi_core::binding::{Action, ButtonId};
-use openlogi_core::config::{LiveKey, LiveSource};
+use openlogi_core::config::{ConfigKey, LiveKey, LiveSource};
 use openlogi_core::device::BatteryInfo;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::AbortHandle;
@@ -58,7 +58,7 @@ impl LiveValue {
 }
 
 /// A key: its device's config key and its page-qualified grid key.
-pub type LiveKeyId = (String, ButtonId);
+pub type LiveKeyId = (ConfigKey, ButtonId);
 
 /// Which read of a key a value answers. Issued by [`LiveKeys::due`]; a value
 /// is taken in only while its ticket is the key's read in flight, so a read
@@ -325,13 +325,13 @@ impl LiveKeys {
     /// also once the active key's time is up — it turns the page.
     pub fn paging(
         &mut self,
-        device: &str,
+        device: &ConfigKey,
         increment: bool,
         key_of: impl Fn(&ButtonId) -> Option<LiveKey>,
         now: Instant,
     ) -> Paging {
         self.expire(now);
-        let Some(active) = self.active.as_mut().filter(|active| active.id.0 == device) else {
+        let Some(active) = self.active.as_mut().filter(|active| active.id.0 == *device) else {
             return Paging::TurnPage;
         };
         let Some(key) = key_of(&active.id.1) else {
@@ -663,7 +663,7 @@ mod tests {
 
     fn id(key: GridKey) -> LiveKeyId {
         (
-            "pad".into(),
+            ConfigKey::legacy_model("pad"),
             ButtonId::Grid(GridSlot {
                 page: KeypadPage::FIRST,
                 key,
@@ -784,7 +784,7 @@ mod tests {
         keys.press(key.clone(), &volume, t);
 
         assert!(matches!(
-            keys.paging("pad", true, lookup, t),
+            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
             Paging::Adjust(_)
         ));
         assert!(
@@ -813,7 +813,10 @@ mod tests {
         keys.press(key.clone(), &volume, t);
 
         let late = t + volume.timeout() + Duration::from_secs(1);
-        assert_eq!(keys.paging("pad", true, lookup, late), Paging::TurnPage);
+        assert_eq!(
+            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, late),
+            Paging::TurnPage
+        );
         assert!(!keys.is_active(&key), "the paging key did not renew it");
         assert_eq!(
             keys.press(key.clone(), &volume, late + volume.timeout() * 2),
@@ -949,24 +952,30 @@ mod tests {
         let key = id(GridKey::Middle);
         let lookup = |_: &ButtonId| Some(LiveKey::new(LiveSource::Volume));
 
-        assert_eq!(keys.paging("pad", true, lookup, t), Paging::TurnPage);
+        assert_eq!(
+            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
+            Paging::TurnPage
+        );
         assert_eq!(
             keys.press(key.clone(), &volume, t),
             Some(Action::MuteVolume)
         );
         assert!(keys.is_active(&key));
         assert_eq!(
-            keys.paging("pad", true, lookup, t),
+            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
             Paging::Adjust(Some(Action::VolumeUp))
         );
         assert_eq!(
-            keys.paging("other", false, lookup, t),
+            keys.paging(&ConfigKey::legacy_model("other"), false, lookup, t),
             Paging::TurnPage,
             "another device turns its page"
         );
         assert!(!keys.expire(t + Duration::from_secs(1)));
         assert!(keys.expire(t + volume.timeout() + Duration::from_secs(1)));
-        assert_eq!(keys.paging("pad", true, lookup, t), Paging::TurnPage);
+        assert_eq!(
+            keys.paging(&ConfigKey::legacy_model("pad"), true, lookup, t),
+            Paging::TurnPage
+        );
 
         keys.press(key.clone(), &volume, t);
         assert_eq!(

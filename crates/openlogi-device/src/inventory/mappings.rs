@@ -18,21 +18,14 @@ use hidpp::register::battery::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, DeviceKind, DeviceModelInfo,
 };
-use openlogi_core::hid::{LOGITECH_VENDOR_ID, paired_product_ids};
+use openlogi_core::hid::paired_product_ids;
+use openlogi_device_registry::UsbId;
 use openlogi_device_registry::dialpad::find_dialpad;
 use openlogi_device_registry::keypad::find_keypad;
 
 pub(crate) fn normalize_serial_number(serial: &str) -> Option<String> {
     let trimmed = serial.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// A physical unit id stays the config identity instead of being backfilled with
-/// a host transport serial: `DeviceIdentity::from_parts` prefers a serial, so
-/// inventing one would move settings off an existing `unit:` entry that
-/// `resolve_device_key` would not fold automatically.
-pub(crate) fn unit_id_is_physical(unit_id: [u8; 4]) -> bool {
-    unit_id != [0; 4]
 }
 
 pub(crate) fn map_kind(k: BoltDeviceKind) -> DeviceKind {
@@ -109,10 +102,10 @@ pub(crate) fn resolve_device_kind(probed: Option<DeviceKind>, register: DeviceKi
 /// classifies `Unknown` and silently leaves the keyboard capture plane, so its
 /// bound keys stay native (the MX Creative Keypad, whose `DeviceType` is `None`,
 /// is why this exists).
-pub(crate) fn direct_identity_kind(vendor_id: u16, product_id: u16) -> DeviceKind {
-    if find_keypad(vendor_id, product_id).is_some() {
+pub(crate) fn direct_identity_kind(usb: UsbId) -> DeviceKind {
+    if find_keypad(usb).is_some() {
         DeviceKind::Numpad
-    } else if find_dialpad(vendor_id, product_id).is_some() {
+    } else if find_dialpad(usb).is_some() {
         // The MX Creative Dialpad names no modelled `DeviceType` either.
         DeviceKind::Dialpad
     } else {
@@ -134,7 +127,7 @@ pub(crate) fn bolt_identity_kind(
 ) -> DeviceKind {
     let model_ids = model_info.map_or(&[][..], |model| &model.model_ids[..]);
     paired_product_ids(Some(wpid), model_ids)
-        .map(|id| direct_identity_kind(LOGITECH_VENDOR_ID, id))
+        .map(|id| direct_identity_kind(UsbId::logitech(id)))
         .find(|&kind| kind != DeviceKind::Unknown)
         .unwrap_or(register)
 }
@@ -366,6 +359,8 @@ pub(crate) fn coarse_legacy_battery_level(discharge_level: u8) -> BatteryLevel {
 
 #[cfg(test)]
 mod tests {
+    use openlogi_device_registry::UsbId;
+
     use super::{
         BatteryInfo, BatteryLevel, BatteryStatus, ChargeReading, DeviceKind, DeviceModelInfo,
         HidppLegacyBatteryStatus, HidppVoltageChargingStatus, StatusReading, UnifyingDeviceKind,
@@ -690,12 +685,21 @@ mod tests {
         // The MX Creative Keypad gets a kind despite reporting DeviceType None;
         // every other product must stay Unknown so no other device is affected.
         assert_eq!(
-            direct_identity_kind(0x046d, 0xc354),
+            direct_identity_kind(UsbId::logitech(0xc354)),
             DeviceKind::Numpad,
             "known wired keypad must claim a kind"
         );
-        assert_eq!(direct_identity_kind(0x046d, 0xb034), DeviceKind::Unknown);
-        assert_eq!(direct_identity_kind(0x1234, 0xc354), DeviceKind::Unknown);
+        assert_eq!(
+            direct_identity_kind(UsbId::logitech(0xb034)),
+            DeviceKind::Unknown
+        );
+        assert_eq!(
+            direct_identity_kind(UsbId {
+                vendor: 0x1234,
+                product: 0xc354
+            }),
+            DeviceKind::Unknown
+        );
     }
 
     /// The MX Creative Dialpad's pairing register says `Headset` (hardware).
@@ -705,7 +709,7 @@ mod tests {
         let model = |id| DeviceModelInfo {
             entity_count: 3,
             serial_number: None,
-            unit_id: [1, 2, 3, 4],
+            unit_id: [1, 2, 3, 4].into(),
             transports: DeviceTransports::default(),
             model_ids: [id, 0, 0],
             extended_model_id: 0,

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hidpp::channel::RawHidChannel;
+use openlogi_device_registry::UsbId;
 use openlogi_fixture::{HidCassette, ReportSupport, RequestMatch, format_hex};
 use tokio::sync::mpsc;
 
@@ -388,8 +389,7 @@ impl ReplayRawHidChannel {
     /// Build one connected raw channel over `cassette`.
     pub fn new(
         cassette: HidCassette,
-        vendor_id: u16,
-        product_id: u16,
+        usb: UsbId,
     ) -> Result<(Self, ReplayChannelHandle), ReplayError> {
         let report_support = cassette.report_support;
         let cassette = CassetteState::new(cassette)?;
@@ -398,8 +398,8 @@ impl ReplayRawHidChannel {
         let response_gates = Arc::new(ResponseGates::default());
         let write_completion_gates = Arc::new(WriteCompletionGates::default());
         let channel = Self::from_parts(ReplayChannelParts {
-            vendor_id,
-            product_id,
+            vendor_id: usb.vendor,
+            product_id: usb.product,
             report_support,
             cassette: Arc::clone(&cassette),
             written: Arc::clone(&written),

@@ -10,6 +10,9 @@
 
 use std::sync::Arc;
 
+#[cfg(test)]
+use openlogi_core::device::UnitId;
+
 use hidpp::channel::{HidppChannel, RawHidChannel};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -118,7 +121,7 @@ pub(crate) async fn scripted_channel(raw: impl RawHidChannel) -> Arc<HidppChanne
 
 #[cfg(test)]
 pub(crate) fn bolt_inventory(
-    unit_id: [u8; 4],
+    unit_id: UnitId,
     online: bool,
 ) -> openlogi_core::device::DeviceInventory {
     use openlogi_core::device::{

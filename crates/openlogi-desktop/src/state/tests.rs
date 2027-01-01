@@ -1,6 +1,7 @@
 //! AppState unit tests: the shared fixtures, and one module per area.
 
 use std::collections::BTreeMap;
+
 use std::sync::Arc;
 
 use openlogi_camera::Camera;
@@ -14,7 +15,7 @@ use openlogi_core::config::{
 use openlogi_core::device::{
     BatteryInfo, BatteryLevel, BatteryStatus, Capabilities, DeviceInventory, DeviceKind,
     DeviceModelInfo, DeviceTransports, LightCapabilities, LightValueRange, LightValueUnit,
-    PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice,
+    PairedDevice, RawDeviceAddress, ReceiverInfo, StandaloneDevice, UnitId,
 };
 use openlogi_core::hid::{
     DeviceRoute, Dpi, DpiCapabilities, DpiInfo, SmartShiftAutoDisengage, SmartShiftMode,
@@ -39,7 +40,7 @@ use super::dpi::resolve_dpi;
 use super::scroll::set_scroll_resolution_if_supported;
 use super::smartshift::{ConfirmationOutcome, smartshift_write_outcome};
 use super::{
-    AppState, ConfigPersistence, DeviceKey, DeviceRecord, LightCommandStatus, Link, Load, Presence,
+    AppState, ConfigKey, ConfigPersistence, DeviceRecord, LightCommandStatus, Link, Load, Presence,
     RemovalOrigin, Sources, StateEvent,
 };
 
@@ -114,13 +115,13 @@ fn on_receiver(mut inventory: DeviceInventory) -> DeviceInventory {
         name: "Bolt Receiver".to_string(),
         vendor_id: 0x046d,
         product_id: 0xc548,
-        unique_id: Some("82839805".to_string()),
+        unique_id: Some("82839805".into()),
     };
     inventory.paired[0].slot = 1;
     inventory
 }
 
-pub(crate) fn direct_inventory(unit_id: [u8; 4]) -> DeviceInventory {
+pub(crate) fn direct_inventory(unit_id: UnitId) -> DeviceInventory {
     DeviceInventory {
         receiver: ReceiverInfo {
             name: "MX Master 3S".to_string(),
@@ -162,7 +163,7 @@ fn superseded_litra_light() -> StandaloneDevice {
         display_name: "Litra Glow".into(),
         manufacturer: Some("Logi".into()),
         serial_number: Some("glow-superseded".into()),
-        unit_id: [0; 4],
+        unit_id: UnitId::UNKNOWN,
         kind: DeviceKind::Light,
         online: true,
         capabilities: None,
@@ -178,13 +179,13 @@ fn superseded_litra_light() -> StandaloneDevice {
     }
 }
 
-fn lighting_changed(key: &DeviceKey) -> StateEvent {
+fn lighting_changed(key: &ConfigKey) -> StateEvent {
     StateEvent::LightingChanged(key.clone())
 }
 
 /// A state holding the one persistent mouse, so per-device config has a key.
 pub(super) fn state_with_a_known_mouse() -> AppState {
-    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
     inventory.paired[0]
         .capabilities
         .as_mut()

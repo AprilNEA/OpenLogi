@@ -5,7 +5,7 @@ use super::*;
 use crate::orchestrator::lights::LightWrite;
 use crate::orchestrator::{ConfigSource, TakenLightChange};
 use crate::watchers::light::WatchedLight;
-use openlogi_core::config::ConfigRevision;
+use openlogi_core::config::{ConfigKey, ConfigRevision};
 use openlogi_core::device::{ChangedOnLight, LightState, LightValueRange, LightValueUnit};
 use openlogi_core::hid::WriteError;
 use openlogi_hid::{LITRA_GLOW_PRODUCT_ID, LightChange, LightCommand, LightControls};
@@ -64,7 +64,9 @@ fn settings(enabled: bool, brightness_percent: u8, temperature_kelvin: u16) -> L
 
 fn config_with(light: LightSettings) -> Config {
     let mut config = Config::default();
-    config.set_light(KEY, light);
+    config.edit_device(&ConfigKey::legacy_model(KEY), |device| {
+        device.light = Some(light);
+    });
     config
 }
 
@@ -111,7 +113,7 @@ fn a_change_on_the_light_stands_in_for_the_saved_setting() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), pressed_everything());
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(false, 50, 5000))
     );
     assert_eq!(
@@ -144,7 +146,7 @@ fn only_the_controls_changed_on_the_light_are_kept() {
         }
     );
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(true, 50, 4000))
     );
 }
@@ -171,7 +173,7 @@ fn a_state_an_openlogi_write_read_back_is_published_and_keeps_the_change() {
         }]
     );
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(true, 50, 4000))
     );
 }
@@ -192,7 +194,7 @@ fn an_unrelated_save_keeps_the_change_and_writes_no_light() {
     unrelated.app_settings.smooth_scroll = !unrelated.app_settings.smooth_scroll;
     assert_eq!(orch.replace_config(unrelated), Vec::new());
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(false, 50, 5000))
     );
 }
@@ -248,7 +250,7 @@ fn a_camera_linked_light_keeps_its_power_as_a_manual_choice() {
 
 fn taken(changed: ChangedOnLight) -> TakenLightChange {
     TakenLightChange {
-        key: KEY.to_string(),
+        key: ConfigKey::legacy_model(KEY),
         changed,
     }
 }
@@ -413,6 +415,55 @@ fn a_failed_gui_write_puts_back_only_what_no_newer_change_replaced() {
 }
 
 #[test]
+fn overlapping_writes_cannot_restore_a_change_older_than_a_successful_write() {
+    for success_first in [false, true] {
+        for newer_press in [false, true] {
+            let mut orch = with_glow(config_with(settings(true, 80, 4000)));
+            orch.light_changed(&route(), pressed_everything());
+            let first = orch.light_writing(
+                &route(),
+                LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(70)),
+            );
+            let second = orch.light_writing(
+                &route(),
+                LightCommand::BrightnessPercent(openlogi_core::hid::Percent::clamped(90)),
+            );
+            if newer_press {
+                orch.light_changed(
+                    &route(),
+                    change(state(false, 158, 5000), false, true, false),
+                );
+            }
+            if success_first {
+                if let Some(claim) = second {
+                    orch.light_written(claim);
+                }
+                if let Some(claim) = first {
+                    orch.light_write_failed(claim);
+                }
+            } else {
+                if let Some(claim) = first {
+                    orch.light_write_failed(claim);
+                }
+                if let Some(claim) = second {
+                    orch.light_written(claim);
+                }
+            }
+            assert_eq!(
+                changed_on_light(&orch),
+                ChangedOnLight {
+                    enabled: Some(false),
+                    brightness_percent: newer_press
+                        .then_some(openlogi_core::hid::Percent::clamped(60)),
+                    temperature_kelvin: Some(5000),
+                },
+                "success_first={success_first}, newer_press={newer_press}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_failed_gui_write_puts_the_change_back_after_the_light_went_offline() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     orch.light_changed(&route(), pressed_everything());
@@ -428,7 +479,7 @@ fn a_failed_gui_write_puts_the_change_back_after_the_light_went_offline() {
         "the light may still hold the change, so its reconnect writes it back"
     );
     assert_eq!(
-        orch.effective_light_settings(KEY)
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY))
             .map(|light| light.brightness_percent),
         Some(openlogi_core::hid::Percent::clamped(50))
     );
@@ -458,7 +509,7 @@ fn a_reload_during_a_gui_write_replaces_what_the_write_took() {
         "the failed write does not put the replaced press back"
     );
     assert_eq!(
-        orch.effective_light_settings(KEY)
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY))
             .map(|light| light.brightness_percent),
         Some(openlogi_core::hid::Percent::clamped(70)),
         "the reconnect writes the edit"
@@ -632,7 +683,7 @@ fn a_change_on_a_route_no_online_light_has_is_ignored() {
     orch.light_changed(&glow_route("serial:other"), pressed_everything());
     assert!(orch.lights.changed_on_light.is_empty());
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(true, 80, 4000))
     );
 }
@@ -661,7 +712,7 @@ fn writes_brightness(percent: u8) -> Vec<LightWrite> {
 
 fn chose(power: bool, brightness: bool, temperature: bool) -> ChosenLight {
     ChosenLight {
-        device: KEY.to_owned(),
+        device: ConfigKey::legacy_model(KEY),
         power,
         brightness,
         temperature,
@@ -687,7 +738,7 @@ fn a_gui_save_of_an_earlier_report_keeps_the_newer_change_on_the_light() {
     );
     assert_eq!(brightness_changed_on_light(&orch), Some(60));
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(true, 60, 4000))
     );
     assert_eq!(
@@ -719,7 +770,7 @@ fn a_gui_save_keeps_the_newer_change_on_a_light_that_went_offline() {
         "the reconnect writes the newer press back"
     );
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(true, 60, 4000))
     );
 }
@@ -747,7 +798,7 @@ fn a_file_edited_after_a_gui_save_loads_as_a_hand_edit() {
         "the hand edit replaces the press"
     );
     assert_eq!(
-        orch.effective_light_settings(KEY),
+        orch.effective_light_settings(&ConfigKey::legacy_model(KEY)),
         Some(settings(true, 50, 4000))
     );
 }
@@ -757,9 +808,10 @@ fn only_the_file_the_gui_wrote_is_its_save() {
     let saved = SavedConfig {
         revision: ConfigRevision::of("the GUI's save"),
         chosen: vec![ChosenLight {
-            device: KEY.to_string(),
+            device: ConfigKey::legacy_model(KEY),
+            power: false,
             brightness: true,
-            ..ChosenLight::default()
+            temperature: false,
         }],
     };
     assert!(matches!(
@@ -828,7 +880,7 @@ fn a_control_chosen_for_another_light_keeps_the_change() {
     let mut orch = with_glow(config_with(settings(true, 80, 4000)));
     pressed_to_50_then_60(&mut orch);
     let other = ChosenLight {
-        device: "raw:046d:c900:ff43:0202:serial:other".to_owned(),
+        device: ConfigKey::legacy_model("raw:046d:c900:ff43:0202:serial:other"),
         ..chose(true, true, true)
     };
     assert_eq!(

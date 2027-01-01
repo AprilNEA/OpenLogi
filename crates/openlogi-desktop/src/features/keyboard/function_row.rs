@@ -26,11 +26,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, Entity, FocusHandle, FontWeight,
-    Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Refineable as _, Render,
-    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, TextStyle, Window, canvas, div, hsla, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, rems, rgb, svg,
+    AnyElement, App, AppContext as _, BoxShadow, Context, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Refineable as _, Render, RenderOnce,
+    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    TextStyle, Window, canvas, div, hsla, point, prelude::FluentBuilder as _, px, rems, rgb, svg,
 };
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::slider::{Slider, SliderState};
@@ -53,10 +52,12 @@ use crate::features::binding_editor::{
 use crate::features::mouse::geometry::asset_dimensions_for_png;
 use crate::features::profiles::profile_name;
 use crate::services::assets::{GlowGeometry, ResolvedAsset};
-use crate::state::{AppState, DeviceKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
+use crate::state::{AppState, ConfigKey, DeviceRecord, GamingKeys, StateEvent, StateEvents};
 use crate::ui::action::localized_action_label;
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{MenuRow, control_button};
+use crate::ui::components::{
+    LIST_FADE_H, MenuRow, control_button, leader_rest_color, list_fade, paint_leader_line,
+};
 use crate::ui::theme::{
     self, ACCENT_BLUE, Palette, PressableStyle as _, SCREEN_PAD, Typography as _,
 };
@@ -111,9 +112,6 @@ const KEYS_CONTENT_W: f32 = KEYBOARD_W + INSPECTOR_W;
 const INSPECTOR_H: f32 = 540.;
 /// A shorter window scrolls the tab instead.
 const INSPECTOR_MIN_H: f32 = 240.;
-/// The list ends with as much padding, so its last row can scroll clear of the
-/// fade.
-const OVERVIEW_FADE_H: f32 = 24.;
 /// In rems.
 const OVERVIEW_ICON: f32 = 0.875;
 const OVERVIEW_ICON_GAP: f32 = 0.375;
@@ -271,7 +269,7 @@ pub struct FunctionRowView {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EditScope {
-    device: Option<DeviceKey>,
+    device: Option<ConfigKey>,
     /// `None` for the device's global one.
     profile: Option<openlogi_core::app::AppProfileKey>,
 }
@@ -1635,24 +1633,11 @@ fn key_overview(
                         .child(
                             v_flex()
                                 .children(rows)
-                                .when(overflows, |list| list.pb(px(OVERVIEW_FADE_H))),
+                                .when(overflows, |list| list.pb(px(LIST_FADE_H))),
                         ),
                 )
                 .when(overflows, |list| {
-                    list.child(
-                        div()
-                            .debug_selector(|| "key-overview-fade".into())
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(OVERVIEW_FADE_H))
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(pal.panel.opacity(0.), 0.),
-                                linear_color_stop(pal.panel, 1.),
-                            )),
-                    )
+                    list.child(list_fade(*pal).debug_selector(|| "key-overview-fade".into()))
                 })
                 .vertical_scrollbar(scroll),
         )
@@ -1980,43 +1965,16 @@ fn keyboard_leader_canvas(
         move |_bounds, _, _| (leaders, states),
         move |bounds, payload, window, _app| {
             let (leaders, states) = payload;
-            paint_keyboard_leaders(bounds, &leaders, &states, window);
+            for (corners, state) in leaders.iter().zip(states) {
+                let (width, color) = state.leader_stroke();
+                paint_leader_line(bounds.origin, corners, width, color, window);
+            }
         },
     )
     .absolute()
     .inset_0()
     .w(px(layout.pane_w))
     .h(px(layout.pane_h))
-}
-
-fn paint_keyboard_leaders(
-    bounds: Bounds<gpui::Pixels>,
-    leaders: &[Vec<(f32, f32)>],
-    states: &[KeyState],
-    window: &mut Window,
-) {
-    for (corners, &state) in leaders.iter().zip(states) {
-        let mut path = PathBuilder::stroke(match state {
-            KeyState::Selected => px(3.),
-            KeyState::Hovered => px(1.5),
-            KeyState::Rest => px(1.),
-        });
-        for (i, &(x, y)) in corners.iter().enumerate() {
-            let corner = bounds.origin + point(px(x), px(y));
-            if i == 0 {
-                path.move_to(corner);
-            } else {
-                path.line_to(corner);
-            }
-        }
-        if let Ok(path) = path.build() {
-            match state {
-                KeyState::Selected => window.paint_path(path, rgb(ACCENT_BLUE)),
-                KeyState::Hovered => window.paint_path(path, theme::accent().opacity(0.6)),
-                KeyState::Rest => window.paint_path(path, hsla(0., 0., 0.55, 0.35)),
-            }
-        }
-    }
 }
 
 /// How a bindable key is drawn right now. One key is selected — its panel is
@@ -2036,6 +1994,15 @@ impl KeyState {
             Self::Hovered
         } else {
             Self::Rest
+        }
+    }
+
+    /// The width and color of the line from the key to its callout.
+    fn leader_stroke(self) -> (Pixels, Hsla) {
+        match self {
+            Self::Selected => (px(3.), theme::accent()),
+            Self::Hovered => (px(1.5), theme::accent().opacity(0.6)),
+            Self::Rest => (px(1.), leader_rest_color()),
         }
     }
 
@@ -2492,10 +2459,10 @@ fn image_or_fallback(
     pal: &Palette,
 ) -> AnyElement {
     match img_path {
-        Some(path) if path.exists() => {
+        Some(path) => {
             crate::services::assets::ScaledImage::exact(path, img_w, img_h).into_any_element()
         }
-        Some(_) | None => div()
+        None => div()
             .w(px(img_w))
             .h(px(160.))
             .rounded_md()

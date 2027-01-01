@@ -1,3 +1,4 @@
+use openlogi_core::config::ConfigKey;
 use openlogi_core::device::DeviceKind;
 
 use super::events::StateEvents;
@@ -6,7 +7,7 @@ use super::{AppState, DeviceRecord, StateEvent};
 /// `key` is the stable identity used by the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostSwitchTarget {
-    pub(crate) key: String,
+    pub(crate) key: ConfigKey,
     pub(crate) name: String,
     pub(crate) online: bool,
     pub(crate) selected: bool,
@@ -50,7 +51,11 @@ impl AppState {
         else {
             return Vec::new();
         };
-        let selected = self.config.host_switch_targets(keyboard_key);
+        let selected = self
+            .config
+            .device(keyboard_key)
+            .host_switch_targets
+            .as_slice();
         self.devices
             .records
             .iter()
@@ -63,7 +68,7 @@ impl AppState {
                     return None;
                 }
                 Some(HostSwitchTarget {
-                    key: key.to_string(),
+                    key: key.clone(),
                     name: record.display_name.clone(),
                     online: record.is_online(),
                     selected,
@@ -74,7 +79,7 @@ impl AppState {
 
     /// The agent is reloaded so its existing host-switch watcher uses the new
     /// relationship.
-    pub(crate) fn link_host_switch_target(&mut self, target_key: &str) -> StateEvents {
+    pub(crate) fn link_host_switch_target(&mut self, target_key: &ConfigKey) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some((keyboard_key, _)) = self
             .listed_host_switch_target(target_key)
@@ -83,13 +88,15 @@ impl AppState {
             return events;
         };
         self.config.edit(|config| {
-            config.link_host_switch_target(&keyboard_key, target_key);
+            config.edit_device(&keyboard_key, |device| {
+                device.link_host_switch_target(target_key);
+            });
         });
         self.persist_and_reload("Easy-Switch target");
         events
     }
 
-    pub(crate) fn unlink_host_switch_target(&mut self, target_key: &str) -> StateEvents {
+    pub(crate) fn unlink_host_switch_target(&mut self, target_key: &ConfigKey) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
         let Some((keyboard_key, _)) = self
             .listed_host_switch_target(target_key)
@@ -98,22 +105,27 @@ impl AppState {
             return events;
         };
         self.config.edit(|config| {
-            config.unlink_host_switch_target(&keyboard_key, target_key);
+            config.edit_device(&keyboard_key, |device| {
+                device.unlink_host_switch_target(target_key);
+            });
         });
         self.persist_and_reload("Easy-Switch target");
         events
     }
 
     /// Only a listed row is ever written.
-    fn listed_host_switch_target(&self, target_key: &str) -> Option<(String, HostSwitchTarget)> {
+    fn listed_host_switch_target(
+        &self,
+        target_key: &ConfigKey,
+    ) -> Option<(ConfigKey, HostSwitchTarget)> {
         let target = self
             .current_host_switch_targets()
             .into_iter()
-            .find(|target| target.key == target_key)?;
+            .find(|target| &target.key == target_key)?;
         let keyboard_key = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)?
-            .to_string();
+            .clone();
         Some((keyboard_key, target))
     }
 }
@@ -123,12 +135,12 @@ mod tests {
     use super::*;
     use crate::services::assets::AssetResolver;
     use crate::services::ipc::Command;
-    use crate::state::DeviceKey;
+    use crate::state::ConfigKey;
     use crate::state::{ConfigPersistence, Sources};
     use openlogi_core::config::Config;
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceModelInfo, DeviceTransports, PairedDevice,
-        ReceiverInfo,
+        ReceiverInfo, UnitId,
     };
 
     const CHANGE_HOST: u16 = 0x1814;
@@ -137,7 +149,7 @@ mod tests {
     fn inventory(
         name: &str,
         kind: DeviceKind,
-        unit_id: [u8; 4],
+        unit_id: UnitId,
         host_features: &[u16],
     ) -> DeviceInventory {
         let measured = Capabilities::from_feature_ids(host_features);
@@ -149,7 +161,7 @@ mod tests {
                 name: format!("{name} receiver"),
                 vendor_id: 0x046d,
                 product_id: 0xc548,
-                unique_id: Some(format!("receiver-{name}")),
+                unique_id: Some(format!("receiver-{name}").into()),
             },
             paired: vec![PairedDevice {
                 slot: 1,
@@ -184,32 +196,37 @@ mod tests {
             inventory(
                 "MX Keys",
                 DeviceKind::Keyboard,
-                [1, 2, 3, 4],
+                [1, 2, 3, 4].into(),
                 keyboard_features,
             ),
             inventory(
                 "MX Master",
                 DeviceKind::Mouse,
-                [5, 6, 7, 8],
+                [5, 6, 7, 8].into(),
                 &[CHANGE_HOST, HOSTS_INFO],
             ),
-            inventory("Basic Mouse", DeviceKind::Mouse, [9, 10, 11, 12], &[]),
+            inventory(
+                "Basic Mouse",
+                DeviceKind::Mouse,
+                [9, 10, 11, 12].into(),
+                &[],
+            ),
             // The MX Master 3 has ChangeHost but no HostsInfo.
             inventory(
                 "MX Master 3",
                 DeviceKind::Mouse,
-                [13, 14, 15, 16],
+                [13, 14, 15, 16].into(),
                 &[CHANGE_HOST],
             ),
             inventory(
                 "Names Only",
                 DeviceKind::Mouse,
-                [17, 18, 19, 20],
+                [17, 18, 19, 20].into(),
                 &[HOSTS_INFO],
             ),
         ];
         let mut config = Config::default();
-        config.set_selected_device(Some("unit:01020304".to_string()));
+        config.set_selected_device(Some(ConfigKey::legacy_model("unit:01020304")));
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         let state = AppState::new(Sources {
             config,
@@ -231,13 +248,13 @@ mod tests {
             state.current_host_switch_targets(),
             [
                 HostSwitchTarget {
-                    key: "unit:05060708".to_string(),
+                    key: ConfigKey::legacy_model("unit:05060708"),
                     name: "MX Master".to_string(),
                     online: true,
                     selected: false,
                 },
                 HostSwitchTarget {
-                    key: "unit:0d0e0f10".to_string(),
+                    key: ConfigKey::legacy_model("unit:0d0e0f10"),
                     name: "MX Master 3".to_string(),
                     online: true,
                     selected: false,
@@ -260,17 +277,21 @@ mod tests {
         let (mut state, mut receiver) = state();
         while receiver.try_recv().is_ok() {}
 
-        let events = state.link_host_switch_target("unit:05060708");
+        let events = state.link_host_switch_target(&ConfigKey::legacy_model("unit:05060708"));
 
         assert_eq!(
             events,
-            [StateEvent::DeviceConfigChanged(DeviceKey::from(
+            [StateEvent::DeviceConfigChanged(ConfigKey::legacy_model(
                 "unit:01020304"
             ))]
         );
         assert_eq!(
-            state.config.host_switch_targets("unit:01020304"),
-            ["unit:05060708"]
+            state
+                .config
+                .device(&ConfigKey::legacy_model("unit:01020304"))
+                .host_switch_targets
+                .as_slice(),
+            [ConfigKey::legacy_model("unit:05060708")]
         );
         assert!(matches!(receiver.try_recv(), Ok(Command::ReloadConfig(_))));
         assert!(receiver.try_recv().is_err());
@@ -281,21 +302,26 @@ mod tests {
         let (mut state, mut receiver) = state();
         while receiver.try_recv().is_ok() {}
         state.config.edit(|config| {
-            config.link_host_switch_target("unit:01020304", "unit:090a0b0c");
+            config.edit_device(&ConfigKey::legacy_model("unit:01020304"), |device| {
+                device.link_host_switch_target(&ConfigKey::legacy_model("unit:090a0b0c"));
+            });
         });
 
         let targets = state.current_host_switch_targets();
         assert!(targets.iter().any(|target| {
-            target.key == "unit:090a0b0c" && target.name == "Basic Mouse" && target.selected
+            target.key == ConfigKey::legacy_model("unit:090a0b0c")
+                && target.name == "Basic Mouse"
+                && target.selected
         }));
 
-        let _ = state.unlink_host_switch_target("unit:090a0b0c");
+        let _ = state.unlink_host_switch_target(&ConfigKey::legacy_model("unit:090a0b0c"));
         assert!(
             !state
                 .config
-                .host_switch_targets("unit:01020304")
+                .device(&ConfigKey::legacy_model("unit:01020304"))
+                .host_switch_targets
                 .iter()
-                .any(|target| target == "unit:090a0b0c")
+                .any(|target| target.as_str() == "unit:090a0b0c")
         );
         assert!(matches!(receiver.try_recv(), Ok(Command::ReloadConfig(_))));
     }

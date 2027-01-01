@@ -11,7 +11,7 @@
 mod presence;
 
 use openlogi_core::config::{FlowConfig, FlowDevice, FlowHostSlot, FlowPeerName};
-use openlogi_core::device::DeviceKind;
+use openlogi_core::device::{DeviceKind, UnitId};
 use openlogi_core::device_order::PhysicalDeviceKey;
 use openlogi_flow::generated as proto;
 use openlogi_flow::identity::{CanonicalDeviceIdentifier, same_device};
@@ -26,7 +26,7 @@ pub(crate) struct InventoryDevice {
     pub(crate) route: Option<DeviceRoute>,
     pub(crate) serial: Option<String>,
     /// All zeros when unknown.
-    pub(crate) unit_id: [u8; 4],
+    pub(crate) unit_id: UnitId,
     pub(crate) kind: DeviceKind,
     pub(crate) online: bool,
 }
@@ -47,18 +47,32 @@ enum Holder {
     /// No peer claims the device, so the inventory decides.
     Unclaimed,
     /// A peer holds the device, whatever the inventory still lists.
-    Peer {
-        key: PublicKey,
-        /// Whether a `PeerState` without the device ends the hold. Until the
-        /// peer has listed the device, such a state may be older than the
-        /// hold: states, requests and results travel on separate streams.
-        confirmed: bool,
-    },
+    Peer { key: PublicKey, since: Hold },
     /// The peer that held the device let go of it. A device the inventory
     /// lists is then taken to be here, but peers are not told so: that would
     /// pass their own report back to them as news, and two hosts with late
     /// inventories could take the device from each other forever.
     LetGo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// An old peer supplied no causal revision and has not listed the device.
+    Unconfirmed,
+    /// Only a state newer than this evidence can end the hold.
+    Revision(u64),
+    /// Every state on the new connection is newer than the hold.
+    PreviousConnection,
+}
+
+impl Hold {
+    const fn released_by(self, revision: u64) -> bool {
+        match self {
+            Self::Unconfirmed => false,
+            Self::Revision(since) => revision > since,
+            Self::PreviousConnection => true,
+        }
+    }
 }
 
 impl LocalDevice {
@@ -78,7 +92,7 @@ impl LocalDevice {
         self.online && matches!(self.holder, Holder::Unclaimed)
     }
 
-    pub(crate) fn arrival_target(&self) -> Option<(&DeviceRoute, [u8; 4])> {
+    pub(crate) fn arrival_target(&self) -> Option<(&DeviceRoute, UnitId)> {
         let route = self.route.as_ref()?;
         let unit = self.identity.ids.iter().find_map(|id| {
             match CanonicalDeviceIdentifier::try_from(id).ok()? {
@@ -86,7 +100,7 @@ impl LocalDevice {
                 _ => None,
             }
         })?;
-        Some((route, unit))
+        Some((route, unit.into()))
     }
 
     /// A pointing device's arrival places the cursor.
@@ -179,13 +193,14 @@ impl LocalDevices {
             .collect()
     }
 
-    /// Returns whether a device came here or left.
+    /// Returns whether local presence or the state reported to peers changed.
     fn assign_holders(&mut self, mut holder: impl FnMut(&LocalDevice) -> Holder) -> bool {
         let mut changed = false;
         for device in &mut self.listed {
             let was_here = device.is_here();
+            let was_reported = device.is_reported();
             device.holder = holder(device);
-            changed |= device.is_here() != was_here;
+            changed |= device.is_here() != was_here || device.is_reported() != was_reported;
         }
         changed
     }
@@ -206,8 +221,8 @@ impl LocalDevices {
         let mut ids = Vec::with_capacity(identity.ids.len());
         for id in &identity.ids {
             ids.push(match CanonicalDeviceIdentifier::try_from(id).ok()? {
-                CanonicalDeviceIdentifier::Serial(serial) => (Some(serial), [0; 4]),
-                CanonicalDeviceIdentifier::UnitId(unit) => (None, unit.to_be_bytes()),
+                CanonicalDeviceIdentifier::Serial(serial) => (Some(serial), UnitId::UNKNOWN),
+                CanonicalDeviceIdentifier::UnitId(unit) => (None, unit.to_be_bytes().into()),
                 CanonicalDeviceIdentifier::BluetoothAddress(_) => continue,
             });
         }
@@ -217,7 +232,7 @@ impl LocalDevices {
         })
     }
 
-    fn key_of(&self, identity: &proto::DeviceIdentity) -> Option<&PhysicalDeviceKey> {
+    pub(crate) fn key_of(&self, identity: &proto::DeviceIdentity) -> Option<&PhysicalDeviceKey> {
         self.find(identity)
             .map(LocalDevice::key)
             .or_else(|| self.find_unlisted(identity))
@@ -260,8 +275,11 @@ fn identity(key: &PhysicalDeviceKey, record: &InventoryDevice) -> Option<proto::
     if let Some(serial) = record.serial.as_deref().filter(|serial| !serial.is_empty()) {
         ids.push(CanonicalDeviceIdentifier::serial(serial).into());
     }
-    if record.unit_id != [0; 4] {
-        ids.push(CanonicalDeviceIdentifier::unit_id(u32::from_be_bytes(record.unit_id)).into());
+    if record.unit_id.is_known() {
+        ids.push(
+            CanonicalDeviceIdentifier::unit_id(u32::from_be_bytes(record.unit_id.into_inner()))
+                .into(),
+        );
     }
     (!ids.is_empty()).then(|| proto::DeviceIdentity {
         ids,

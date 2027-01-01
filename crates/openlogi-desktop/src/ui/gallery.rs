@@ -25,7 +25,8 @@ use super::carousel::Carousel;
 use super::choice_card::ChoiceCard;
 use super::commit_slider::{CommitSlider, SliderRange};
 use super::components::{
-    MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows, stacked_row, toggle_row,
+    Confirmation, MenuRow, PanelCard, Pill, PresetChip, ProfileTab, Toggle, divided_rows,
+    list_fade, stacked_row, toggle_row,
 };
 use super::slider_row::{SliderRow, disabled_track};
 use super::status::{retry_line, status_line};
@@ -240,7 +241,52 @@ impl ComponentGallery {
             .gap_4()
             .child(self.choice_panel(pal, cx))
             .child(self.toggle_panel(pal, cx))
+            .child(gallery_panel(
+                "Confirmation",
+                IconName::Settings,
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("gallery-confirm").label("Confirm").on_click(
+                        |_, window, cx| {
+                            Confirmation::new(|| {
+                                (
+                                    "Apply this change?".into(),
+                                    "This example does not change settings.".into(),
+                                    "Apply".into(),
+                                )
+                            })
+                            .open(window, cx, |_, _| {});
+                        },
+                    ))
+                    .child(
+                        Button::new("gallery-confirm-danger")
+                            .label("Delete")
+                            .on_click(|_, window, cx| {
+                                Confirmation::new(|| {
+                                    (
+                                        "Delete this example?".into(),
+                                        "This example does not delete anything.".into(),
+                                        "Delete".into(),
+                                    )
+                                })
+                                .danger()
+                                .open(window, cx, |_, _| {});
+                            }),
+                    ),
+                pal,
+            ))
             .child(self.menu_panel(pal, cx))
+            .child(gallery_panel(
+                "List fade",
+                IconName::LayoutDashboard,
+                div()
+                    .relative()
+                    .h_16()
+                    .overflow_hidden()
+                    .child(v_flex().children((0..5).map(|_| div().child("List row"))))
+                    .child(list_fade(pal)),
+                pal,
+            ))
             .child(self.profile_panel(pal, cx))
             .child(self.preset_panel(pal, cx))
             .child(self.pill_panel(pal, cx))

@@ -11,6 +11,7 @@ use async_hid::{AsyncHidWrite as _, Device, DeviceEvent, DeviceId, DeviceWriter}
 use futures_lite::StreamExt as _;
 use hidpp::async_trait;
 use hidpp::channel::HidppChannel;
+use openlogi_device_registry::HidUsage;
 
 use openlogi_device::DeviceIoGate;
 use openlogi_device::backend::{
@@ -36,24 +37,21 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct HandleKey {
     id: NodeId,
-    usage_page: u16,
-    usage_id: u16,
+    usage: HidUsage,
 }
 
 impl HandleKey {
     fn for_device(device: &Device) -> Self {
         Self {
             id: super::node_id(device),
-            usage_page: device.usage_page,
-            usage_id: device.usage_id,
+            usage: super::hid_usage(device),
         }
     }
 
     fn for_node(node: &NodeInfo) -> Self {
         Self {
             id: node.id.clone(),
-            usage_page: node.usage_page,
-            usage_id: node.usage_id,
+            usage: node.usage,
         }
     }
 }
@@ -276,26 +274,35 @@ mod tests {
     use super::*;
     use crate::recording::{NativeRecorder, RecordedChannelOpenOutcome};
     use openlogi_device::device_io_channel;
+    use openlogi_device_registry::UsbId;
 
     #[test]
     fn node_handle_keys_preserve_collections_on_the_same_os_node() {
         let os_node = NodeId::from("RegistryEntryId(42)".to_owned());
         let primary_mouse = NodeInfo {
             id: os_node.clone(),
-            vendor_id: 0x1234,
-            product_id: 0x5678,
-            usage_page: 0x0001,
-            usage_id: 0x0002,
+            usb: UsbId {
+                vendor: 0x1234,
+                product: 0x5678,
+            },
+            usage: HidUsage {
+                page: 0x0001,
+                id: 0x0002,
+            },
             name: "Test Mouse".to_owned(),
             manufacturer: Some("Test Vendor".to_owned()),
             serial_number: None,
         };
         let hidpp = NodeInfo {
             id: os_node,
-            vendor_id: 0x1234,
-            product_id: 0x5678,
-            usage_page: 0xff43,
-            usage_id: 0x0202,
+            usb: UsbId {
+                vendor: 0x1234,
+                product: 0x5678,
+            },
+            usage: HidUsage {
+                page: 0xff43,
+                id: 0x0202,
+            },
             name: "Test Mouse".to_owned(),
             manufacturer: Some("Test Vendor".to_owned()),
             serial_number: None,
@@ -327,10 +334,11 @@ mod tests {
         };
         let node = NodeInfo {
             id: NodeId::from("suspended-test-node".to_owned()),
-            vendor_id: 0x046d,
-            product_id: 0xc548,
-            usage_page: 0xff00,
-            usage_id: 0x0002,
+            usb: UsbId::logitech(0xc548),
+            usage: HidUsage {
+                page: 0xff00,
+                id: 0x0002,
+            },
             name: "Suspended Receiver".to_owned(),
             manufacturer: Some("Logitech".to_owned()),
             serial_number: None,

@@ -2,6 +2,8 @@
 //! receiver slot in turn, or two units of one model on a direct route.
 
 use hidpp::device::Device;
+use openlogi_core::device::UnitId;
+
 use hidpp::feature::CreatableFeature;
 use hidpp::feature::device_information::{DeviceInformation, DeviceInformationFeature};
 
@@ -11,9 +13,9 @@ use crate::SharedChannel;
 pub(crate) async fn unit_id(
     device: &mut Device,
     operation: HidppOperation,
-) -> Result<Option<[u8; 4]>, WriteError> {
+) -> Result<Option<UnitId>, WriteError> {
     let info = device_information(device, operation).await?;
-    Ok(info.map(|info| info.unit_id))
+    Ok(info.map(|info| info.unit_id.into()))
 }
 
 /// What the device says it is; `None` when it has no `DeviceInformation`
@@ -39,7 +41,7 @@ pub(crate) async fn device_information(
 pub async fn get_unit_id_on(
     shared: &SharedChannel,
     operation: HidppOperation,
-) -> Result<Option<[u8; 4]>, WriteError> {
+) -> Result<Option<UnitId>, WriteError> {
     let mut device = shared.open().await?;
     unit_id(&mut device, operation).await
 }

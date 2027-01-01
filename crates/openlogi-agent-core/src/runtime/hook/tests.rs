@@ -393,25 +393,50 @@ fn queued_key_action_retains_its_press_time_target() {
     let (actions, queued) = mpsc::sync_channel(1);
     let target =
         ActionDispatchTarget::SafariProcess(openlogi_core::app::ProcessId::new(417).unwrap());
-
-    assert_eq!(
+    let edge = |pressed| {
         handle_key(
             KeyEvent {
                 key,
-                pressed: true,
+                pressed,
                 modifiers: KeyModifiers::default(),
             },
             &bindings,
             &actions,
             &dispatcher,
             || target,
-        ),
-        EventDisposition::Suppress
-    );
+        )
+    };
+
+    assert_eq!(edge(true), EventDisposition::Suppress);
+    assert_eq!(edge(true), EventDisposition::Suppress, "full repeat queue");
+    bindings.write().expect("bindings").clear();
     assert_eq!(
         queued.recv().expect("action should be queued"),
         (Action::BrowserBack, target, PressControl::Key(key))
     );
+    assert_eq!(edge(true), EventDisposition::Suppress, "press-time action");
+    assert_eq!(
+        queued.recv().expect("repeat should be queued"),
+        (Action::BrowserBack, target, PressControl::Key(key))
+    );
+    assert_eq!(edge(false), EventDisposition::Suppress);
+    bindings
+        .write()
+        .expect("bindings")
+        .insert(KeyTrigger { key, modifiers }, Action::Copy);
+    assert!(try_queue_action(
+        &actions,
+        Action::Copy,
+        target,
+        PressControl::Key(key),
+    ));
+    assert_eq!(edge(true), EventDisposition::PassThrough, "full first down");
+    queued.recv().expect("prefilled action");
+    assert_eq!(edge(true), EventDisposition::PassThrough, "native repeat");
+    assert_eq!(edge(false), EventDisposition::PassThrough);
+    queued
+        .try_recv()
+        .expect_err("native repeat must not dispatch");
     assert!(owner.shutdown());
 }
 
@@ -606,7 +631,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::Back, Action::BrowserBack.into())]),
         shift_bindings: BTreeMap::from([(ButtonId::Back, Action::Copy.into())]),
-        selected_device: Some("mouse".into()),
+        selected_device: Some(ConfigKey::legacy_model("mouse")),
         pointer: Some(PointerSelection::new(
             PointerTarget::Desktop,
             BTreeSet::from([ButtonId::Back]),
@@ -618,7 +643,7 @@ fn pointer_press_judges_the_binding_layer_that_the_press_reads() {
     assert_eq!(focus(&maps, ButtonId::Forward), Some(FocusBinding::Shared));
     // No app profile changes the G-Shift layer, so focus shares its binding
     // even where the base layer differs.
-    maps.shift_held.insert("mouse".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("mouse"));
     assert_eq!(
         maps.press_binding(ButtonId::Back).0,
         Some(Action::Copy.into())
@@ -828,7 +853,7 @@ fn resolve_gesture_click_falls_back_when_click_is_absent() {
 #[test]
 fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let mut maps = HookMaps {
-        selected_device: Some("g502".into()),
+        selected_device: Some(ConfigKey::legacy_model("g502")),
         ..HookMaps::default()
     };
     maps.gestures.insert(ButtonId::Back, BTreeMap::new());
@@ -838,7 +863,7 @@ fn held_gshift_replaces_a_gesture_button_with_its_shifted_binding() {
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(is_gesture && binding.is_none());
 
-    maps.shift_held.insert("g502".into());
+    maps.shift_held.insert(ConfigKey::legacy_model("g502"));
     let (binding, is_gesture) = maps.press_binding(ButtonId::Back);
     assert!(!is_gesture);
     assert_eq!(binding, Some(Binding::Single(Action::Copy)));
@@ -864,7 +889,7 @@ fn m650_route() -> openlogi_hid::DeviceRoute {
 }
 
 fn m650_session(epoch: u64) -> crate::runtime::HidppSessionId {
-    crate::runtime::HidppSessionId::with_epoch("m650", epoch)
+    crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("m650"), epoch)
 }
 
 #[test]
@@ -1071,12 +1096,12 @@ fn bolt_route(slot: u8) -> openlogi_hid::DeviceRoute {
 fn mx_master_3s_diverting_middle() -> HookMaps {
     let mut maps = HookMaps {
         bindings: BTreeMap::from([(ButtonId::MiddleClick, Action::ShowActionsRing.into())]),
-        selected_device: Some("mx-master-3s".into()),
+        selected_device: Some(ConfigKey::legacy_model("mx-master-3s")),
         selected_route: Some(bolt_route(2)),
         ..HookMaps::default()
     };
     maps.diverted_buttons.record(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
         &bolt_route(2),
         ButtonId::MiddleClick,
     );
@@ -1105,7 +1130,7 @@ fn an_unattributed_press_of_a_button_the_selected_device_diverted_stays_native()
     );
     // The release follows its press even when the session ends in between.
     hooks.write().expect("maps").diverted_buttons.release(
-        &crate::runtime::HidppSessionId::with_epoch("mx-master-3s", 7),
+        &crate::runtime::HidppSessionId::with_epoch(&ConfigKey::legacy_model("mx-master-3s"), 7),
     );
     assert_eq!(
         handle_button(
@@ -1364,4 +1389,139 @@ fn a_re_press_ends_a_lost_hold_before_its_motion_commits_a_phantom_swipe() {
     );
     assert_eq!(back(false), EventDisposition::Suppress);
     assert!(owner.shutdown());
+}
+
+#[test]
+fn a_non_runtime_press_ends_a_displaced_suppressed_press() {
+    use super::super::button::ButtonRuntimeEvent;
+
+    for diverted in [false, true] {
+        let (dispatcher, mut owner, events) = test_dispatcher();
+        let hooks = Arc::new(RwLock::new(HookMaps {
+            bindings: BTreeMap::from([(
+                ButtonId::Back,
+                Action::HoldModifier("Ctrl".parse().expect("modifiers")).into(),
+            )]),
+            ..HookMaps::default()
+        }));
+        let mouse = m650_bluetooth();
+        let back = |pressed| {
+            handle_button(
+                ButtonId::Back,
+                pressed,
+                Some(&mouse),
+                &[],
+                &hooks,
+                &dispatcher,
+                || None,
+            )
+        };
+        assert_eq!(back(true), EventDisposition::Suppress);
+        let ButtonRuntimeEvent::Started(press) =
+            events.recv_timeout(Duration::from_secs(1)).expect("down")
+        else {
+            panic!("started");
+        };
+        // The release is lost, then the binding or capture owner changes.
+        {
+            let mut maps = hooks.write().expect("maps");
+            maps.bindings
+                .insert(ButtonId::Back, Action::MouseBack.into());
+            if diverted {
+                maps.diverted_buttons
+                    .record(&m650_session(7), &m650_route(), ButtonId::Back);
+            }
+        }
+        let disposition = if diverted {
+            EventDisposition::Suppress
+        } else {
+            EventDisposition::PassThrough
+        };
+        assert_eq!(back(true), disposition);
+        assert_stale_hold_ended(&events, &press);
+        assert_eq!(back(false), disposition);
+        assert!(owner.shutdown());
+    }
+}
+
+#[test]
+fn function_key_repeats_and_release_follow_the_first_down() {
+    use super::super::button::{ButtonRuntimeEvent, EndReason};
+
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers {
+        control: true,
+        ..none
+    };
+    for action in [
+        Action::Copy,
+        Action::HoldModifier("Shift".parse().expect("modifiers")),
+    ] {
+        for bound_first in [false, true] {
+            let (dispatcher, mut owner, events) = test_dispatcher();
+            let key = FunctionKey::F5;
+            let bindings = Arc::new(RwLock::new(BTreeMap::from([(
+                KeyTrigger {
+                    key,
+                    modifiers: none,
+                },
+                action.clone(),
+            )])));
+            let (actions, queued) = mpsc::sync_channel(8);
+            let modifiers = if bound_first {
+                [none, ctrl, ctrl]
+            } else {
+                [ctrl, none, none]
+            };
+            let actual: Vec<_> = [true, true, false]
+                .into_iter()
+                .zip(modifiers)
+                .map(|(pressed, modifiers)| {
+                    handle_key(
+                        KeyEvent {
+                            key,
+                            pressed,
+                            modifiers,
+                        },
+                        &bindings,
+                        &actions,
+                        &dispatcher,
+                        ActionDispatchTarget::capture,
+                    )
+                })
+                .collect();
+            let expected = if bound_first {
+                EventDisposition::Suppress
+            } else {
+                EventDisposition::PassThrough
+            };
+            assert_eq!(
+                actual, [expected; 3],
+                "{action:?}, bound first: {bound_first}"
+            );
+            if bound_first && action.is_held() {
+                let ButtonRuntimeEvent::Started(started) =
+                    events.recv_timeout(Duration::from_secs(1)).expect("down")
+                else {
+                    panic!("started");
+                };
+                let ButtonRuntimeEvent::Ended {
+                    press,
+                    reason: EndReason::Released,
+                } = events.recv_timeout(Duration::from_secs(1)).expect("up")
+                else {
+                    panic!("released");
+                };
+                assert_eq!(started.token(), press.token());
+            }
+            assert!(owner.shutdown());
+            assert_eq!(events.try_iter().count(), 0);
+            let queued: Vec<_> = queued.try_iter().map(|(action, ..)| action).collect();
+            if bound_first && !action.is_held() {
+                assert_eq!(queued, [action.clone(), action.clone()]);
+            } else {
+                assert!(queued.is_empty(), "{queued:?}");
+            }
+        }
+    }
 }

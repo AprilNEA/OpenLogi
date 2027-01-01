@@ -669,13 +669,18 @@ fn device_thread(
         deliver_buttons([change], &source, &*cb, &mut pending);
         let _ = emit_report(&mut virtual_device, &mut pending, &path);
     }
-    // A function key still down gets its key-up too, so a binding it holds
-    // (a held shortcut) ends with the thread.
+    end_capture(&mut keys, &*cb);
+    debug!("hook stopped on {}", path.display());
+    // Dropping `device` releases the exclusive grab, restoring normal input delivery.
+}
+
+fn end_capture(keys: &mut FunctionKeys, cb: &dyn Fn(HookEvent) -> EventDisposition) {
     for key in keys.release_held() {
         let _ = cb(HookEvent::Key(key));
     }
-    debug!("hook stopped on {}", path.display());
-    // Dropping `device` releases the exclusive grab, restoring normal input delivery.
+    // Every press on this callback thread loses its release when the node goes
+    // away, including mouse buttons still physically down.
+    let _ = cb(HookEvent::Mouse(MouseEvent::CaptureInterrupted));
 }
 
 #[cfg(test)]
@@ -685,6 +690,24 @@ mod tests {
     use evdev::{EventType, InputEvent, KeyCode, RelativeAxisCode};
 
     use super::*;
+
+    #[test]
+    fn ending_a_device_capture_cancels_mouse_presses_too() {
+        let mut keys = FunctionKeys::default();
+        keys.key(&InputEvent::new(EventType::KEY.0, KeyCode::KEY_F5.0, 1));
+        let seen = std::cell::RefCell::new(Vec::new());
+        end_capture(&mut keys, &|event| {
+            seen.borrow_mut().push(event);
+            EventDisposition::Suppress
+        });
+        assert_matches!(
+            seen.borrow().as_slice(),
+            [
+                HookEvent::Key(crate::KeyEvent { pressed: false, .. }),
+                HookEvent::Mouse(MouseEvent::CaptureInterrupted)
+            ]
+        );
+    }
 
     #[test]
     fn key_to_button_maps_standard_mouse_buttons() {

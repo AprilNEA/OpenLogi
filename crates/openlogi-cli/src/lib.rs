@@ -368,10 +368,22 @@ mod tests {
         match cli.cmd.expect("subcommand present") {
             Command::Diag(DiagCmd::HostSwitch(args)) => {
                 assert_eq!(args.device, "MX Master 3S");
-                assert_eq!(args.host, 1);
+                assert_eq!(args.host.get(), 1);
             }
             other => panic!("expected Diag(HostSwitch), got {other:?}"),
         }
+
+        let error = Cli::try_parse_from([
+            "openlogi",
+            "diag",
+            "host-switch",
+            "--device",
+            "MX Master 3S",
+            "--host",
+            "255",
+        ])
+        .expect_err("the current-host sentinel cannot select a channel");
+        assert!(error.to_string().contains("not an Easy-Switch slot"));
     }
 
     #[test]

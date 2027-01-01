@@ -3,7 +3,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use openlogi_core::config::{GlideShape, MomentumParams, MomentumScrolling};
+use openlogi_core::config::{ConfigKey, GlideShape, MomentumParams, MomentumScrolling};
 
 use super::*;
 
@@ -13,14 +13,14 @@ fn source() -> ScrollSource {
 
 fn hidpp_source(device_key: &str, epoch: u64) -> ScrollSource {
     ScrollSource::Hidpp(
-        HidppSessionId::with_epoch(device_key, epoch),
+        HidppSessionId::with_epoch(&ConfigKey::legacy_model(device_key), epoch),
         HidppWheel::Main,
     )
 }
 
 fn thumb_source(device_key: &str, epoch: u64) -> ScrollSource {
     ScrollSource::Hidpp(
-        HidppSessionId::with_epoch(device_key, epoch),
+        HidppSessionId::with_epoch(&ConfigKey::legacy_model(device_key), epoch),
         HidppWheel::Thumb,
     )
 }
@@ -1790,9 +1790,12 @@ fn cancelling_a_session_cancels_both_its_wheels() {
     engine.impulse(thumb_source("other", 1), wheel(2.0, 0.0), start, &mut |f| {
         frames.push(f);
     });
-    engine.cancel_session(&HidppSessionId::with_epoch("mouse", 1), &mut |f| {
-        frames.push(f);
-    });
+    engine.cancel_session(
+        &HidppSessionId::with_epoch(&ConfigKey::legacy_model("mouse"), 1),
+        &mut |f| {
+            frames.push(f);
+        },
+    );
     assert!(!engine.active.contains_key(&hidpp_source("mouse", 1)));
     assert!(!engine.active.contains_key(&thumb_source("mouse", 1)));
     assert!(!engine.wheels.contains_key(&hidpp_source("mouse", 1)));

@@ -4,7 +4,7 @@
 //! The agent repaints the key when the reloaded config changes its face.
 
 use openlogi_core::binding::{ButtonId, GridSlot};
-use openlogi_core::config::{KeyFaceStyle, LiveKey};
+use openlogi_core::config::{ConfigKey, KeyFaceStyle, LiveKey};
 use tracing::debug;
 
 use super::events::StateEvents;
@@ -13,19 +13,17 @@ use super::{AppState, DeviceRecord, StateEvent};
 impl AppState {
     /// How the selected device's LCD key at `slot` looks in the profile being
     /// edited ([`Self::editing_app`]): the style the key shows there
-    /// ([`Config::key_face_in_profile`]), or the default face (the action's
+    /// ([`DeviceConfig::key_face_in_profile`]), or the default face (the action's
     /// icon, white on black).
     ///
-    /// [`Config::key_face_in_profile`]: openlogi_core::config::Config::key_face_in_profile
+    /// [`DeviceConfig::key_face_in_profile`]: openlogi_core::config::DeviceConfig::key_face_in_profile
     #[must_use]
     pub fn current_key_face(&self, slot: GridSlot) -> KeyFaceStyle {
         self.current_record()
             .and_then(|record| {
-                self.config.key_face_in_profile(
-                    &record.config_key,
-                    ButtonId::Grid(slot),
-                    self.editing_app(),
-                )
+                self.config
+                    .device(&record.config_key)
+                    .key_face_in_profile(ButtonId::Grid(slot), self.editing_app())
             })
             .cloned()
             .unwrap_or_default()
@@ -35,7 +33,7 @@ impl AppState {
     /// the selected device, when it keeps settings. An edit that started for
     /// one device checks this before it saves, so it never lands on another.
     #[must_use]
-    pub fn key_face_device(&self) -> Option<&str> {
+    pub fn key_face_device(&self) -> Option<&ConfigKey> {
         self.current_record()
             .and_then(DeviceRecord::persistent_config_key)
     }
@@ -57,7 +55,7 @@ impl AppState {
     /// profile the app runs under, so the cached binding projection is rebuilt.
     pub fn commit_key_face(&mut self, slot: GridSlot, style: KeyFaceStyle) -> StateEvents {
         let events = self.for_current_device(StateEvent::DeviceConfigChanged);
-        let Some(key) = self.key_face_device().map(str::to_owned) else {
+        let Some(key) = self.key_face_device().cloned() else {
             debug!(?slot, "no persistent device key — key face not saved");
             return events;
         };
@@ -68,7 +66,9 @@ impl AppState {
         let profile = self.editing_app().cloned();
         let style = (!style.is_default()).then_some(style);
         self.config.edit(|config| {
-            config.set_key_face_in_profile(&key, button, profile.as_ref(), style);
+            config.edit_device(&key, |device| {
+                device.set_key_face_in_profile(button, profile.as_ref(), style);
+            });
         });
         self.refresh_binding_projections();
         self.persist_and_reload("key face");
@@ -82,8 +82,7 @@ impl AppState {
     pub fn current_live_key(&self, slot: GridSlot) -> Option<LiveKey> {
         let key = self.current_record()?.persistent_config_key()?;
         self.config
-            .devices
-            .get(key)?
+            .device(key)
             .live_keys
             .get(&ButtonId::Grid(slot))
             .cloned()
@@ -92,7 +91,7 @@ impl AppState {
     /// The devices a live key can show the battery of: each one with
     /// persistent settings, as its config key and its name.
     #[must_use]
-    pub fn live_battery_devices(&self) -> Vec<(String, String)> {
+    pub fn live_battery_devices(&self) -> Vec<(ConfigKey, String)> {
         self.devices()
             .iter()
             .filter_map(|record| {
@@ -115,7 +114,7 @@ impl AppState {
         let Some(key) = self
             .current_record()
             .and_then(DeviceRecord::persistent_config_key)
-            .map(str::to_owned)
+            .cloned()
         else {
             return events;
         };
@@ -123,15 +122,10 @@ impl AppState {
             return events;
         }
         self.config.edit(|config| {
-            let live_keys = &mut config.devices.entry(key).or_default().live_keys;
-            match live {
-                Some(live) => {
-                    live_keys.insert(ButtonId::Grid(slot), live);
-                }
-                None => {
-                    live_keys.remove(&ButtonId::Grid(slot));
-                }
-            }
+            config.edit_device(&key, |device| match live {
+                Some(live) => device.live_keys.insert(ButtonId::Grid(slot), live),
+                None => device.live_keys.remove(&ButtonId::Grid(slot)),
+            });
         });
         self.refresh_binding_projections();
         self.persist_and_reload("live key");

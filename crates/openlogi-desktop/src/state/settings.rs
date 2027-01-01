@@ -1,15 +1,14 @@
 //! A `commit_*` whose value is already set writes nothing and is still reported.
 
-use super::device_key::DeviceKey;
 use super::devices::SettingsKey;
 use super::events::StateEvents;
 use super::{AppState, StateEvent};
 use crate::platform::app_icon::AppIconExt as _;
 use gpui_kit::component::ThemeMode;
 use openlogi_core::config::{
-    AppIcon, AppSettings, Appearance, AssetSourcePreference, DeviceViewMode, KeyDisplayBrightness,
-    MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget, ThumbwheelSensitivity,
-    UiScale, VerticalScrollSensitivity,
+    AppIcon, AppSettings, Appearance, AssetSourcePreference, ConfigKey, DeviceViewMode,
+    KeyDisplayBrightness, MicrophoneIndicatorPosition, MomentumScrolling, MouseProfileTarget,
+    ThumbwheelSensitivity, UiScale, VerticalScrollSensitivity,
 };
 use openlogi_core::update_feed::UpdateChannel;
 
@@ -162,8 +161,8 @@ impl AppState {
     }
     /// Whether OpenLogi manages `key` (capture + volatile re-apply).
     #[must_use]
-    pub fn device_enabled(&self, key: &str) -> bool {
-        self.config.device_enabled(key)
+    pub fn device_enabled(&self, key: &ConfigKey) -> bool {
+        self.config.device(key).enabled
     }
 
     /// The record key is distinct per live serial-less camera even though their
@@ -174,21 +173,23 @@ impl AppState {
         key: &SettingsKey,
         custom_name: &str,
     ) -> StateEvents {
-        if !self.devices.records.iter().any(|record| {
+        let Some(record) = self.devices.records.iter().find(|record| {
             record.record_identity() == *record_key && record.settings_key().as_ref() == Some(key)
-        }) {
+        }) else {
             return StateEvents::none();
-        }
-        let record_key = record_key.as_str();
+        };
+        let name_key = record.name_key();
         let custom_name = match custom_name.trim() {
             "" => None,
             name => Some(name.to_string()),
         };
-        if self.config.device_custom_name(record_key) == custom_name.as_deref() {
+        if self.config.device(&name_key).custom_name.as_deref() == custom_name.as_deref() {
             return StateEvent::InventoryChanged.into();
         }
         self.config.edit(|config| {
-            config.set_device_custom_name(record_key, custom_name.clone());
+            config.edit_device(&name_key, |device| {
+                device.custom_name.clone_from(&custom_name);
+            });
         });
         if !self.persist_config("device name") {
             return StateEvent::InventoryChanged.into();
@@ -197,7 +198,7 @@ impl AppState {
             .devices
             .records
             .iter_mut()
-            .filter(|record| record.record_key() == record_key)
+            .filter(|record| record.record_identity() == *record_key)
         {
             record.display_name = custom_name
                 .clone()
@@ -209,12 +210,12 @@ impl AppState {
     /// The agent tears down or re-arms the device's capture session on reload.
     pub fn commit_device_enabled(&mut self, key: &SettingsKey, enabled: bool) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
-        let key = key.as_str();
-        if self.config.device_enabled(key) == enabled {
+        let key = key.device_key();
+        if self.config.device(key).enabled == enabled {
             return events;
         }
         self.config
-            .edit(|config| config.set_device_enabled(key, enabled));
+            .edit(|config| config.edit_device(key, |device| device.enabled = enabled));
         self.persist_and_reload("device enabled");
         events
     }
@@ -222,7 +223,7 @@ impl AppState {
     /// The effective thumb-wheel sensitivity for `key` (its per-device
     /// override, else the app-wide default).
     #[must_use]
-    pub fn device_thumbwheel_sensitivity(&self, key: &str) -> ThumbwheelSensitivity {
+    pub fn device_thumbwheel_sensitivity(&self, key: &ConfigKey) -> ThumbwheelSensitivity {
         self.config.thumbwheel_sensitivity(key)
     }
 
@@ -236,7 +237,7 @@ impl AppState {
         sensitivity: ThumbwheelSensitivity,
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.device_key().clone()).into();
-        let key = key.as_str();
+        let key = key.device_key();
         if !self
             .config
             .edit(|config| config.set_device_thumbwheel_sensitivity(key, sensitivity))
@@ -250,8 +251,8 @@ impl AppState {
     /// The keypad LCD brightness the user set for `key`, or `None` while
     /// OpenLogi leaves the panel at whatever level it already shows.
     #[must_use]
-    pub fn device_key_display_brightness(&self, key: &str) -> Option<KeyDisplayBrightness> {
-        self.config.key_display_brightness(key)
+    pub fn device_key_display_brightness(&self, key: &ConfigKey) -> Option<KeyDisplayBrightness> {
+        self.config.device(key).key_display_brightness
     }
 
     /// Devices without a per-device override follow it through the reloaded capture
@@ -297,13 +298,13 @@ impl AppState {
     /// The effective momentum-scrolling settings for `key` (its per-device
     /// override, else the app-wide default).
     #[must_use]
-    pub fn device_momentum_scrolling(&self, key: &str) -> MomentumScrolling {
+    pub fn device_momentum_scrolling(&self, key: &ConfigKey) -> MomentumScrolling {
         self.config.momentum_scrolling(key)
     }
 
     /// Whether `key` has its own momentum-scrolling settings.
     #[must_use]
-    pub fn has_device_momentum_scrolling(&self, key: &str) -> bool {
+    pub fn has_device_momentum_scrolling(&self, key: &ConfigKey) -> bool {
         self.config
             .devices
             .get(key)
@@ -324,11 +325,10 @@ impl AppState {
     /// follows Settings → General again instead of pinning today's values.
     pub fn commit_device_momentum_scrolling(
         &mut self,
-        key: &DeviceKey,
+        key: &ConfigKey,
         momentum: MomentumScrolling,
     ) -> StateEvents {
         let events = StateEvent::DeviceConfigChanged(key.clone()).into();
-        let key = key.as_str();
         if !self
             .config
             .edit(|config| config.set_device_momentum_scrolling(key, momentum))

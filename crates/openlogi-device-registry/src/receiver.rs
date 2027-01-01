@@ -1,6 +1,6 @@
 //! Logitech receiver identities.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::UsbId;
 
 /// Logitech receiver product family, independent of its wire protocol.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,10 +27,8 @@ pub enum ReceiverProtocol {
 /// A known receiver's USB identity and the behavior OpenLogi assigns to it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReceiverDescriptor {
-    /// USB vendor ID.
-    pub vendor_id: u16,
-    /// USB product ID.
-    pub product_id: u16,
+    /// USB vendor and product identity.
+    pub usb: UsbId,
     /// Receiver's marketed product family.
     pub brand: ReceiverBrand,
     /// Protocol implementation used for receiver operations.
@@ -57,8 +55,7 @@ impl ReceiverDescriptor {
 
     const fn logitech(product_id: u16, brand: ReceiverBrand, protocol: ReceiverProtocol) -> Self {
         Self {
-            vendor_id: LOGITECH_VENDOR_ID,
-            product_id,
+            usb: UsbId::logitech(product_id),
             brand,
             protocol,
         }
@@ -132,27 +129,25 @@ pub const RECEIVERS: &[ReceiverDescriptor] = &[
 
 /// Finds the descriptor for an exact USB vendor/product identity.
 #[must_use]
-pub fn find_receiver(vendor_id: u16, product_id: u16) -> Option<&'static ReceiverDescriptor> {
-    RECEIVERS
-        .iter()
-        .find(|receiver| receiver.vendor_id == vendor_id && receiver.product_id == product_id)
+pub fn find_receiver(usb: UsbId) -> Option<&'static ReceiverDescriptor> {
+    RECEIVERS.iter().find(|receiver| receiver.usb == usb)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{RECEIVERS, ReceiverBrand, ReceiverProtocol, find_receiver};
-    use crate::LOGITECH_VENDOR_ID;
+    use crate::UsbId;
 
     #[test]
     fn receiver_identities_are_unique() {
         for (index, receiver) in RECEIVERS.iter().enumerate() {
             assert!(
-                RECEIVERS[..index].iter().all(|other| {
-                    (other.vendor_id, other.product_id) != (receiver.vendor_id, receiver.product_id)
-                }),
+                RECEIVERS[..index]
+                    .iter()
+                    .all(|other| other.usb != receiver.usb),
                 "duplicate receiver identity {:04x}:{:04x}",
-                receiver.vendor_id,
-                receiver.product_id
+                receiver.usb.vendor,
+                receiver.usb.product
             );
         }
     }
@@ -160,7 +155,7 @@ mod tests {
     #[test]
     fn pairing_slots_are_recorded_only_where_the_family_fixes_them() {
         let slots = |product_id| {
-            find_receiver(LOGITECH_VENDOR_ID, product_id)
+            find_receiver(UsbId::logitech(product_id))
                 .expect("known receiver")
                 .pairing_slots()
         };
@@ -173,7 +168,7 @@ mod tests {
 
     #[test]
     fn powerplay_receiver_is_lightspeed_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc53a).expect("c53a receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc53a)).expect("c53a receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Lightspeed);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -181,7 +176,7 @@ mod tests {
 
     #[test]
     fn g613_receiver_is_lightspeed_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc53d).expect("c53d receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc53d)).expect("c53d receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Lightspeed);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -189,7 +184,7 @@ mod tests {
 
     #[test]
     fn g915_receiver_is_lightspeed_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc541).expect("c541 receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc541)).expect("c541 receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Lightspeed);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -197,7 +192,7 @@ mod tests {
 
     #[test]
     fn superlight_dex_receiver_is_lightspeed_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc54d).expect("c54d receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc54d)).expect("c54d receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Lightspeed);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -205,7 +200,7 @@ mod tests {
 
     #[test]
     fn mx_revolution_nano_receiver_is_nano_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc51a).expect("c51a receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc51a)).expect("c51a receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Nano);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -213,7 +208,7 @@ mod tests {
 
     #[test]
     fn mk270_mk295_nano_receiver_is_nano_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc534).expect("c534 receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc534)).expect("c534 receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Nano);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -221,7 +216,7 @@ mod tests {
 
     #[test]
     fn spotlight_receiver_is_nano_over_unifying_protocol() {
-        let receiver = find_receiver(LOGITECH_VENDOR_ID, 0xc53e).expect("c53e receiver");
+        let receiver = find_receiver(UsbId::logitech(0xc53e)).expect("c53e receiver");
 
         assert_eq!(receiver.brand, ReceiverBrand::Nano);
         assert_eq!(receiver.protocol, ReceiverProtocol::Unifying);
@@ -229,6 +224,12 @@ mod tests {
 
     #[test]
     fn lookup_requires_the_matching_vendor() {
-        assert!(find_receiver(0xffff, 0xc54d).is_none());
+        assert!(
+            find_receiver(UsbId {
+                vendor: 0xffff,
+                product: 0xc54d
+            })
+            .is_none()
+        );
     }
 }

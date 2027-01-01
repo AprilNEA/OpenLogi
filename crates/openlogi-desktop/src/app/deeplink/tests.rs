@@ -4,7 +4,7 @@
 use gpui::{App, AppContext as _, TestAppContext};
 use openlogi_core::binding::{Action, ButtonId};
 use openlogi_core::brand::DeeplinkCommand;
-use openlogi_core::config::{Config, ConfigFile};
+use openlogi_core::config::{Config, ConfigFile, ConfigKey};
 use openlogi_core::hid::Dpi;
 use openlogi_fixture::{CANONICAL_DEVICE_PROFILE_JSON, DeviceProfile};
 use openlogi_ipc::{AgentSnapshot, InventoryHealth};
@@ -89,7 +89,7 @@ fn device_page(key: &str) -> Route {
 fn selected(cx: &App) -> String {
     let state = AppState::try_read(cx).expect("state is installed");
     let record = state.current_record().expect("a device is selected");
-    record.config_key.clone()
+    record.config_key.clone().to_string()
 }
 
 #[gpui::test]
@@ -106,7 +106,11 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         // Saved under the mouse's pairing slot, before the GUI moved the
         // settings to the mouse's own identity.
         let slot = "receiver:ol-bolt-uid-0001:slot:1";
-        config.devices.entry(slot.into()).or_default().dpi = Some(Dpi::new(1600));
+        config
+            .devices
+            .entry(ConfigKey::legacy_model(slot))
+            .or_default()
+            .dpi = Some(Dpi::new(1600));
         file.save(&config).unwrap();
         launch(config, ConfigPersistence::UserFile(file), cx);
     });
@@ -139,7 +143,7 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         links.dispatch(device_link("unit:0badf00d"), cx);
         let mut later = snapshot_candidate(&profile);
         let direct = &mut later.inventory[1].paired[0];
-        direct.model_info.as_mut().unwrap().unit_id = [0x0b, 0xad, 0xf0, 0x0d];
+        direct.model_info.as_mut().unwrap().unit_id = [0x0b, 0xad, 0xf0, 0x0d].into();
         deliver(&later, &mut links, cx);
         assert_eq!(page(cx), keyboard_page);
 
@@ -147,13 +151,13 @@ fn a_device_link_opens_that_device_cold_and_warm_and_never_its_replacement(
         // the first mouse's link.
         let mut replaced = snapshot_candidate(&profile);
         let paired = &mut replaced.inventory[0].paired[0];
-        paired.model_info.as_mut().unwrap().unit_id = [7; 4];
+        paired.model_info.as_mut().unwrap().unit_id = [7; 4].into();
         deliver(&replaced, &mut links, cx);
         links.dispatch(device_link(MOUSE), cx);
         assert_eq!(page(cx).0, device_page(MOUSE));
         let state = AppState::try_read(cx).unwrap();
         let record = state.current_record().unwrap();
-        assert_eq!(record.config_key, MOUSE);
+        assert_eq!(record.config_key, ConfigKey::legacy_model(MOUSE));
         assert!(
             !record.is_online() && record.route.is_none(),
             "the mouse's offline page, which reaches no device, not the replacement's"
@@ -172,13 +176,14 @@ fn an_app_profile_link_opens_the_profile_the_selected_device_runs_the_app_under(
         let mut config = Config::default();
         // The mouse's buttons have a profile for every install of the app; its
         // Actions Ring has none for it yet.
-        config.set_per_app_binding(
-            MOUSE,
-            &"exe:photoshop.exe".into(),
-            ButtonId::Back,
-            Some(Action::Undo),
-        );
-        config.set_selected_device(Some(MOUSE.into()));
+        config.edit_device(&ConfigKey::legacy_model(MOUSE), |device| {
+            device.set_per_app_binding(
+                &"exe:photoshop.exe".into(),
+                ButtonId::Back,
+                Some(Action::Undo),
+            );
+        });
+        config.set_selected_device(Some(ConfigKey::legacy_model(MOUSE)));
         launch(config, ConfigPersistence::MemoryOnly, cx);
     });
     cx.run_until_parked();
@@ -291,13 +296,14 @@ fn a_profile_link_follows_the_device_link_before_it_while_the_main_window_opens(
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             let mut config = Config::default();
-            config.set_per_app_binding(
-                MOUSE,
-                &"exe:photoshop.exe".into(),
-                ButtonId::Back,
-                Some(Action::Undo),
-            );
-            config.set_selected_device(Some(MOUSE.into()));
+            config.edit_device(&ConfigKey::legacy_model(MOUSE), |device| {
+                device.set_per_app_binding(
+                    &"exe:photoshop.exe".into(),
+                    ButtonId::Back,
+                    Some(Action::Undo),
+                );
+            });
+            config.set_selected_device(Some(ConfigKey::legacy_model(MOUSE)));
             launch(config, ConfigPersistence::MemoryOnly, cx);
             let mut links = Deeplinks::default();
             deliver(&snapshot_candidate(&profile()), &mut links, cx);

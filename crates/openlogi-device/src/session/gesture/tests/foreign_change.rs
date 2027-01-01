@@ -6,9 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use openlogi_fixture::RequestMatch;
+
 use super::*;
 use crate::device_io_channel;
-use crate::replay::ReplayChannelHandle;
+use crate::replay::{ReplayChannelHandle, ReplayWriteBarrier};
 
 const REPROG_INDEX: u8 = 2;
 const GESTURE_CID: u16 = reprog_controls::GESTURE_BUTTON_CID;
@@ -313,8 +315,21 @@ async fn a_change_while_arming_continues_is_answered_once_capture_runs() {
     session.stop().await;
 }
 
-/// A Bolt mouse power cycles without the receiver going away.
+/// The reply to the first write after the wake is lost.
 async fn missed_wake_write() -> (Session, ChannelRegistry, ReplayChannelHandle) {
+    let (session, registry, handle, native) = wake_write_in_progress().await;
+    native.release();
+    (session, registry, handle)
+}
+
+/// A Bolt mouse power cycles without the receiver going away. The host has
+/// accepted the first write after the wake and has not finished it.
+async fn wake_write_in_progress() -> (
+    Session,
+    ChannelRegistry,
+    ReplayChannelHandle,
+    ReplayWriteBarrier,
+) {
     let lose_write = Arc::new(AtomicBool::new(false));
     let state = native_controls();
     let (raw, handle) = wireless_mouse(
@@ -325,7 +340,7 @@ async fn missed_wake_write() -> (Session, ChannelRegistry, ReplayChannelHandle) 
     let incoming = raw.incoming_sender();
     let registry = ChannelRegistry::default();
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: 2,
     };
     let session = Session::on_route(raw, route, registry.clone()).await;
@@ -348,12 +363,15 @@ async fn missed_wake_write() -> (Session, ChannelRegistry, ReplayChannelHandle) 
     lose_write.store(true, Ordering::SeqCst);
     let mut broadcast = vec![0; 20];
     broadcast[..7].copy_from_slice(&[0x11, 2, WIRELESS, 0, 1, 1, 1]);
+    let [cid_hi, cid_lo] = GESTURE_CID.to_be_bytes();
+    let mut divert = [0; 20];
+    divert[..7].copy_from_slice(&[0x11, 2, REPROG_INDEX, 0x30, cid_hi, cid_lo, 0x33]);
+    let native = handle.hold_next_write_completion(RequestMatch::Hidpp20, &divert);
     incoming.send(broadcast).unwrap();
-    written_until(&handle, "the first wake write", |reports| {
-        requests(reports, 3, GESTURE_CID).len() == 2
-    })
-    .await;
-    (session, registry, handle)
+    tokio::time::timeout(Duration::from_secs(5), native.write_accepted())
+        .await
+        .expect("the wake diverts the gesture button again");
+    (session, registry, handle, native)
 }
 
 #[tokio::test]
@@ -363,6 +381,28 @@ async fn bolt_wake_stops_writing_when_inventory_withdraws_the_route() {
     let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
         .await
         .expect("stop without waiting for a timeout for each control")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, CaptureSessionOutcome::RestorePending(_)));
+    assert_eq!(requests(&handle.written_reports(), 3, MIDDLE_CID).len(), 1);
+}
+
+/// The write would otherwise land after the restore that goes through the
+/// route's next channel, and leave the button diverted with no listener.
+#[tokio::test]
+async fn a_withdrawn_wake_waits_for_the_write_the_host_accepted() {
+    let (mut session, registry, handle, native) = wake_write_in_progress().await;
+    registry.remove_node(&NodeId::from("mouse-node".to_owned()));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut session.task)
+            .await
+            .is_err(),
+        "the session must not finish before its native write"
+    );
+    native.release();
+    let outcome = tokio::time::timeout(Duration::from_secs(1), session.task)
+        .await
+        .expect("no reply is awaited on a withdrawn channel")
         .unwrap()
         .unwrap();
     assert!(matches!(outcome, CaptureSessionOutcome::RestorePending(_)));
@@ -382,7 +422,7 @@ async fn bolt_wake_cannot_leave_a_partly_armed_session_running() {
         .await
         .expect("the native wheel and other volatile settings need another pass");
     let route = DeviceRoute::Bolt {
-        receiver_uid: "receiver".to_owned(),
+        receiver_uid: "receiver".into(),
         slot: 2,
     };
     let successor = Session::on_published_route(route, registry);

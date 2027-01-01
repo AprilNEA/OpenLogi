@@ -2,6 +2,7 @@ use super::callout_layout::{CalloutLayout, CardRect, callout_layout, side_bands_
 use super::key_points::{KeyPoint, key_slots, photo_keypad_render};
 use super::*;
 use crate::ui::callouts::routes_cross;
+use gpui::point;
 use openlogi_assets::{Assignment, ImageEntry, Metadata, Origin, Point};
 use openlogi_core::binding::{ButtonId, Cid, GridKey, WorkflowStep};
 use openlogi_core::config::FunctionKey;
@@ -1028,7 +1029,7 @@ fn changing_devices_drops_selection_even_when_the_key_still_exists(cx: &mut gpui
     let (view, cx) = keys_tab(cx);
     let (first, _commands) = crate::state::tests::state_with_inventory(
         openlogi_core::config::Config::default(),
-        &[crate::state::tests::direct_inventory([1, 2, 3, 4])],
+        &[crate::state::tests::direct_inventory([1, 2, 3, 4].into())],
     );
     cx.update(|_, cx| {
         let state = cx.new(|_| first);
@@ -1046,7 +1047,7 @@ fn changing_devices_drops_selection_even_when_the_key_still_exists(cx: &mut gpui
 
     let (second, _commands) = crate::state::tests::state_with_inventory(
         openlogi_core::config::Config::default(),
-        &[crate::state::tests::direct_inventory([5, 6, 7, 8])],
+        &[crate::state::tests::direct_inventory([5, 6, 7, 8].into())],
     );
     cx.update(|_, cx| {
         let state = cx.new(|_| second);

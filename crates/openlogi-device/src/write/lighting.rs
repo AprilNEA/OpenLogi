@@ -14,7 +14,10 @@ use hidpp::{
         root::RootFeature,
     },
     nibble::U4,
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 use tracing::debug;
 
@@ -357,7 +360,7 @@ impl<C: Fn() -> bool, A: Fn() -> bool> WriteScope<C, A> {
 async fn resolve_feature_index(
     shared: &SharedChannel,
     feature_id: u16,
-) -> Result<Option<u8>, WriteError> {
+) -> Result<Option<FeatureIndex>, WriteError> {
     let device = shared.open().await?;
     let info = device
         .root()
@@ -393,7 +396,10 @@ async fn set_color_effects(
     params[..3].copy_from_slice(&[r, g, b]);
     let targets = fixed_color_targets(&feature, index, zone_count).await?;
     if targets.is_empty() {
-        debug!(index, zone_count, "no 0x8070 zone offers a fixed colour");
+        debug!(
+            index = index.get(),
+            zone_count, "no 0x8070 zone offers a fixed colour"
+        );
         return Err(WriteError::FeatureUnsupported {
             feature_hex: COLOR_LED_EFFECTS_FEATURE,
         });
@@ -406,7 +412,7 @@ async fn set_color_effects(
         tokio::time::sleep(FRAME_GAP).await;
     }
     debug!(
-        index,
+        index = index.get(),
         zone_count,
         zones_written = targets.len(),
         r,
@@ -426,7 +432,7 @@ async fn set_color_effects(
 /// its effect list cannot be read, so no index is known to be the fixed colour.
 async fn fixed_color_targets(
     feature: &ColorLedEffectsFeature,
-    index: u8,
+    index: DeviceIndex,
     zone_count: u8,
 ) -> Result<Vec<EffectTarget>, WriteError> {
     let mut targets = Vec::new();
@@ -435,7 +441,7 @@ async fn fixed_color_targets(
             Ok(info) => info.effects_number,
             Err(Hidpp20Error::UnsupportedResponse) => {
                 debug!(
-                    index,
+                    index = index.get(),
                     zone, "0x8070 zone info rejected; leaving the zone unwritten"
                 );
                 continue;
@@ -481,7 +487,7 @@ impl PerKeyV2Target {
             // The device announces 0x8081 but claims no zones, so there is
             // nothing to paint — and that won't change on retry. Reported as
             // unsupported so `Auto` falls through to the 0x8080 stream.
-            debug!(index, "0x8081 reported no present zones");
+            debug!(index = index.get(), "0x8081 reported no present zones");
             return Err(WriteError::FeatureUnsupported {
                 feature_hex: PerKeyLightingFeature::ID,
             });
@@ -494,7 +500,7 @@ impl PerKeyV2Target {
     /// without cutting one off in flight.
     async fn paint(
         &self,
-        index: u8,
+        index: DeviceIndex,
         color: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
     ) -> Result<(), WriteError> {
@@ -514,7 +520,7 @@ impl PerKeyV2Target {
         })
         .await?;
         debug!(
-            index,
+            index = index.get(),
             zone_count = self.zones.len(),
             ?color,
             "set keyboard colour via typed 0x8081"
@@ -526,7 +532,7 @@ impl PerKeyV2Target {
     /// onboard mode, so the dark base frame is painted twice.
     async fn walk(
         &self,
-        index: u8,
+        index: DeviceIndex,
         lit: Rgb,
         scope: &WriteScope<impl Fn() -> bool, impl Fn() -> bool>,
         mut observe: impl AsyncFnMut(LitZone) -> ZoneWalkStep,
@@ -696,7 +702,7 @@ async fn set_color_per_key(
         write_whole_raw_report(channel, &report, HidppOperation::Lighting).await?;
     }
 
-    RootFeature::new(Arc::clone(channel), device_index, 0)
+    RootFeature::new(Arc::clone(channel), device_index, FeatureIndex::ROOT)
         .ping(0)
         .await
         .map_err(classify_per_key_error)?;
@@ -706,8 +712,8 @@ async fn set_color_per_key(
         .take();
     if let Some(error) = rejected {
         debug!(
-            device_index,
-            feature_index,
+            device_index = device_index.get(),
+            feature_index = feature_index.get(),
             ?error,
             "0x8080 rejected a frame; not committing"
         );
@@ -719,8 +725,8 @@ async fn set_color_per_key(
         .await
         .map_err(classify_per_key_error)?;
     debug!(
-        device_index,
-        feature_index,
+        device_index = device_index.get(),
+        feature_index = feature_index.get(),
         ?color,
         "set keyboard colour via 0x8080"
     );
@@ -728,8 +734,8 @@ async fn set_color_per_key(
 }
 
 pub(super) fn per_key_frames(
-    device_index: u8,
-    feature_index: u8,
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
     color: openlogi_core::color::Rgb,
 ) -> Vec<Vec<u8>> {
     let (r, g, b) = color.components();
@@ -741,8 +747,8 @@ pub(super) fn per_key_frames(
     for chunk in key_ids.chunks(KEYS_PER_FRAME as usize) {
         let mut rep = vec![0u8; 64];
         rep[0] = REPORT_SET_KEYS;
-        rep[1] = device_index;
-        rep[2] = feature_index;
+        rep[1] = device_index.get();
+        rep[2] = feature_index.get();
         rep[3] = (FN_SET_KEY_RANGE << 4) | SW_ID;
         rep[5] = SET_RANGE_MODE;
         // Only the last frame is short (233 keys = 16 × 14 + 9). Declaring 14
@@ -760,14 +766,21 @@ pub(super) fn per_key_frames(
     reports
 }
 
-pub(super) fn per_key_commit(device_index: u8, feature_index: u8) -> v20::Message {
+pub(super) fn per_key_commit(
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
+) -> v20::Message {
     v20::Message::Long(
         per_key_header(device_index, feature_index, FN_FRAME_END),
         [0; 16],
     )
 }
 
-fn per_key_header(device_index: u8, feature_index: u8, function: u8) -> v20::MessageHeader {
+fn per_key_header(
+    device_index: DeviceIndex,
+    feature_index: FeatureIndex,
+    function: u8,
+) -> v20::MessageHeader {
     v20::MessageHeader {
         device_index,
         feature_index,

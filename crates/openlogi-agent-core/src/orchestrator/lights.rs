@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use openlogi_core::config::{Config, ConfigRevision, LightSettings};
+use openlogi_core::config::{Config, ConfigKey, ConfigRevision, LightSettings};
 use openlogi_core::device::{ChangedOnLight, LightCapabilities, LightState};
 use openlogi_core::hid::WriteError;
 use openlogi_hid::{
@@ -30,18 +30,34 @@ use crate::watchers::light::WatchedLight;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakenLightChange {
     /// Config key of the light the change was taken from.
-    pub key: String,
+    pub key: ConfigKey,
     /// The values taken.
     pub changed: ChangedOnLight,
 }
 
-/// The orchestrator holds the taken change until
+/// The orchestrator tracks every write, even one that took no change, until
 /// [`Orchestrator::light_written`] or [`Orchestrator::light_write_failed`]
-/// settles the write, so a reload during the write replaces it as it replaces
-/// the others.
+/// settles the write. A newer physical change or a successful overlapping write
+/// retires the claim before its answer arrives.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "settle the write with `light_written` or `light_write_failed`"]
 pub struct LightWriteClaim(u64);
+
+/// A write still owns its control even when it took no physical change.
+#[derive(Debug)]
+pub(super) struct PendingLightWrite {
+    taken: TakenLightChange,
+    control: LightControls,
+}
+
+impl PendingLightWrite {
+    fn touches(&self, key: &ConfigKey, controls: LightControls) -> bool {
+        self.taken.key == *key
+            && ((self.control.power && controls.power)
+                || (self.control.brightness && controls.brightness)
+                || (self.control.temperature && controls.temperature))
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) struct LightWrite {
@@ -58,15 +74,15 @@ pub(super) struct Lights {
     camera_active: Option<bool>,
     /// A camera-use transition clears these transient choices; they are never
     /// written to the config.
-    pub(super) manual_power: BTreeMap<String, bool>,
-    states: BTreeMap<String, (DeviceRoute, LightState)>,
+    pub(super) manual_power: BTreeMap<ConfigKey, bool>,
+    states: BTreeMap<ConfigKey, (DeviceRoute, LightState)>,
     /// Stand in for the saved values until a save or a GUI write of that control
     /// replaces them.
-    pub(super) changed_on_light: BTreeMap<String, ChangedOnLight>,
+    pub(super) changed_on_light: BTreeMap<ConfigKey, ChangedOnLight>,
     /// A reload replaces these as it replaces the changes above, and a failed write
     /// puts back what is left. A write whose RPC is cancelled before it settles
     /// leaves its claim here; it is never put back.
-    pub(super) writes: BTreeMap<u64, TakenLightChange>,
+    pub(super) writes: BTreeMap<u64, PendingLightWrite>,
     next_write: u64,
 }
 
@@ -97,11 +113,15 @@ impl Orchestrator {
         };
         let LightChange { state, on_light } = change;
         self.lights
+            .writes
+            .retain(|_, write| !write.touches(&key, on_light));
+        self.lights
             .states
             .insert(key.clone(), (route.clone(), state));
         let camera_linked = self
             .config
-            .light(&key)
+            .device(&key)
+            .light
             .is_some_and(|light| light.auto_camera);
         let changed = self.lights.changed_on_light.entry(key.clone()).or_default();
         if on_light.power {
@@ -144,52 +164,78 @@ impl Orchestrator {
         command: LightCommand,
     ) -> Option<LightWriteClaim> {
         let key = self.online_light_key(route)?;
-        let changed = self.lights.changed_on_light.get_mut(&key)?;
-        let mut taken = ChangedOnLight::default();
-        match command {
-            LightCommand::Power(_) => taken.enabled = changed.enabled.take(),
+        let control = match command {
+            LightCommand::Power(_) => LightControls {
+                power: true,
+                ..LightControls::default()
+            },
             LightCommand::BrightnessPercent(_) | LightCommand::BrightnessNative(_) => {
-                taken.brightness_percent = changed.brightness_percent.take();
+                LightControls {
+                    brightness: true,
+                    ..LightControls::default()
+                }
             }
-            LightCommand::TemperatureKelvin(_) => {
-                taken.temperature_kelvin = changed.temperature_kelvin.take();
-            }
-        }
+            LightCommand::TemperatureKelvin(_) => LightControls {
+                temperature: true,
+                ..LightControls::default()
+            },
+        };
+        let changed = self.lights.changed_on_light.entry(key.clone()).or_default();
+        let taken = take_light_changes(changed, control);
         if changed.is_empty() {
             self.lights.changed_on_light.remove(&key);
         }
-        if taken.is_empty() {
-            return None;
+        if !taken.is_empty() {
+            self.publish_lights();
         }
-        self.publish_lights();
         let claim = self.lights.next_write;
         self.lights.next_write += 1;
         self.lights.writes.insert(
             claim,
-            TakenLightChange {
-                key,
-                changed: taken,
+            PendingLightWrite {
+                taken: TakenLightChange {
+                    key,
+                    changed: taken,
+                },
+                control,
             },
         );
         Some(LightWriteClaim(claim))
     }
 
-    /// The light holds the user's choice, so what the write took is gone.
+    /// No newer physical change retired this claim, so the write replaces every
+    /// older change of its control, including one another failed write restored.
     pub fn light_written(&mut self, LightWriteClaim(claim): LightWriteClaim) {
-        self.lights.writes.remove(&claim);
+        let Some(write) = self.lights.writes.remove(&claim) else {
+            return;
+        };
+        let key = &write.taken.key;
+        self.lights
+            .writes
+            .retain(|_, other| !other.touches(key, write.control));
+        if let Some(changed) = self.lights.changed_on_light.get_mut(key) {
+            take_light_changes(changed, write.control);
+            if changed.is_empty() {
+                self.lights.changed_on_light.remove(key);
+            }
+        }
+        self.publish_lights();
     }
 
     /// The light may still hold the value changed on it. That holds as well for a
     /// light that went offline during the write, so its reconnect writes the change
     /// back too.
     pub fn light_write_failed(&mut self, LightWriteClaim(claim): LightWriteClaim) {
-        let Some(TakenLightChange {
-            key,
-            changed: taken,
-        }) = self.lights.writes.remove(&claim)
-        else {
+        let Some(write) = self.lights.writes.remove(&claim) else {
             return;
         };
+        let TakenLightChange {
+            key,
+            changed: taken,
+        } = write.taken;
+        if taken.is_empty() {
+            return;
+        }
         let changed = self.lights.changed_on_light.entry(key).or_default();
         changed.enabled = changed.enabled.or(taken.enabled);
         changed.brightness_percent = changed.brightness_percent.or(taken.brightness_percent);
@@ -199,16 +245,23 @@ impl Orchestrator {
 
     #[cfg(test)]
     pub(super) fn claimed(&self, claim: &LightWriteClaim) -> Option<&TakenLightChange> {
-        self.lights.writes.get(&claim.0)
+        self.lights
+            .writes
+            .get(&claim.0)
+            .map(|write| &write.taken)
+            .filter(|taken| !taken.changed.is_empty())
     }
 
     /// Parameter-only edits must not erase a transient manual choice while the light
     /// remains camera-linked. Changing the policy invalidates it.
     pub(super) fn forget_unlinked_manual_power(&mut self) {
         let config = &self.config;
-        self.lights
-            .manual_power
-            .retain(|key, _| config.light(key).is_some_and(|light| light.auto_camera));
+        self.lights.manual_power.retain(|key, _| {
+            config
+                .device(key)
+                .light
+                .is_some_and(|light| light.auto_camera)
+        });
     }
 
     /// Also covers the changes that writes in flight took, so a write that fails
@@ -223,10 +276,10 @@ impl Orchestrator {
             forget_saved_changes(key, changed, previous, config, source);
             !changed.is_empty()
         });
-        self.lights.writes.retain(|_, taken| {
+        for write in self.lights.writes.values_mut() {
+            let taken = &mut write.taken;
             forget_saved_changes(&taken.key, &mut taken.changed, previous, config, source);
-            !taken.changed.is_empty()
-        });
+        }
     }
 
     /// A light read on a route it no longer has is left out until its new watch
@@ -251,7 +304,7 @@ impl Orchestrator {
         self.observable.set_lights(lights);
     }
 
-    fn online_light_key(&self, route: &DeviceRoute) -> Option<String> {
+    fn online_light_key(&self, route: &DeviceRoute) -> Option<ConfigKey> {
         self.online_lights()
             .find(|(_, light_route, _)| *light_route == route)
             .map(|(dev, _, _)| dev.config_key.clone())
@@ -274,7 +327,7 @@ impl Orchestrator {
         self.lights.manual_power.clear();
         let writes: Vec<_> = self
             .online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, route, capabilities)| {
                 let light = self
                     .effective_light_settings(&dev.config_key)
@@ -290,8 +343,8 @@ impl Orchestrator {
         writes
     }
 
-    pub(super) fn effective_light_settings(&self, key: &str) -> Option<LightSettings> {
-        let mut light = self.config.light(key)?;
+    pub(super) fn effective_light_settings(&self, key: &ConfigKey) -> Option<LightSettings> {
+        let mut light = self.config.device(key).light?;
         if let Some(changed) = self.lights.changed_on_light.get(key) {
             light.apply_changes_on_light(*changed);
         }
@@ -330,9 +383,9 @@ impl Orchestrator {
         }
     }
 
-    pub(super) fn effective_online_lights(&self) -> HashMap<String, LightSettings> {
+    pub(super) fn effective_online_lights(&self) -> HashMap<ConfigKey, LightSettings> {
         self.online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, _, _)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 Some((dev.config_key.clone(), light))
@@ -346,10 +399,10 @@ impl Orchestrator {
     /// dropped manual override changes the effective power, so it is written too.
     pub(super) fn changed_lights(
         &self,
-        previous: &HashMap<String, LightSettings>,
+        previous: &HashMap<ConfigKey, LightSettings>,
     ) -> Vec<LightWrite> {
         self.online_lights()
-            .filter(|(dev, _, _)| self.config.device_enabled(&dev.config_key))
+            .filter(|(dev, _, _)| self.config.device(&dev.config_key).enabled)
             .filter_map(|(dev, route, capabilities)| {
                 let light = self.effective_light_settings(&dev.config_key)?;
                 let unchanged = previous.get(&dev.config_key).is_some_and(|before| {
@@ -460,25 +513,45 @@ impl<'a> ConfigSource<'a> {
     }
 }
 
+fn take_light_changes(changed: &mut ChangedOnLight, controls: LightControls) -> ChangedOnLight {
+    ChangedOnLight {
+        enabled: if controls.power {
+            changed.enabled.take()
+        } else {
+            None
+        },
+        brightness_percent: if controls.brightness {
+            changed.brightness_percent.take()
+        } else {
+            None
+        },
+        temperature_kelvin: if controls.temperature {
+            changed.temperature_kelvin.take()
+        } else {
+            None
+        },
+    }
+}
+
 fn removed<T: Copy>(before: Option<T>, after: Option<T>) -> bool {
     before.is_some() && after.is_none()
 }
 
 fn forget_saved_changes(
-    key: &str,
+    key: &ConfigKey,
     changed: &mut ChangedOnLight,
     previous: &Config,
     config: &Config,
     source: ConfigSource<'_>,
 ) {
-    let (before, after) = (previous.light(key), config.light(key));
+    let (before, after) = (previous.device(key).light, config.device(key).light);
     let replaced = |differs: bool, removed: bool, chose: fn(&ChosenLight) -> bool| match source {
         ConfigSource::Loaded => differs,
         ConfigSource::Saved { chosen } => {
             removed
                 || chosen
                     .iter()
-                    .any(|light| light.device == key && chose(light))
+                    .any(|light| &light.device == key && chose(light))
         }
     };
     let (enabled_before, enabled_after) = (

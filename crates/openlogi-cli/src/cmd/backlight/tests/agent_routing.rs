@@ -154,7 +154,7 @@ async fn bare_and_status_read_exact_agent_routes_without_writing_or_arming() {
         for action in [None, Some(BacklightAction::Status)] {
             let mut snapshot = snapshot();
             snapshot.inventory[0].receiver.product_id = pid;
-            snapshot.inventory[0].receiver.unique_id = uid.map(str::to_owned);
+            snapshot.inventory[0].receiver.unique_id = uid.map(Into::into);
             snapshot.inventory[0].paired[0].slot = slot;
             let (result, out) = run(
                 snapshot,

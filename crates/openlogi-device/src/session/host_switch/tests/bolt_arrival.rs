@@ -22,7 +22,7 @@ async fn arrival_watch(
             return radio(request);
         }
         let mut response = vec![0x11, 0xff, 0x83, 0xb5, 0x51, 2, 0x34, 0x12];
-        response.extend_from_slice(&UNIT);
+        response.extend_from_slice(UNIT.as_bytes());
         response.resize(20, 0);
         Some(response)
     });

@@ -11,9 +11,9 @@
 use gpui::{App, Context, EventEmitter, Subscription};
 
 use super::AppState;
-use super::device_key::DeviceKey;
 use super::devices::DeviceRecord;
 use crate::services::ipc::UnpairFailure;
+use openlogi_core::config::ConfigKey;
 
 /// Lets a failure dialog open where the user clicked instead of in another
 /// window.
@@ -44,22 +44,22 @@ pub(crate) enum StateEvent {
         /// Only the window that sent the request explains the failure.
         origin: RemovalOrigin,
     },
-    DeviceSelected(DeviceKey),
-    BindingsChanged(DeviceKey),
-    DpiChanged(DeviceKey),
-    SmartShiftChanged(DeviceKey),
-    FnLockChanged(DeviceKey),
-    ReportRateChanged(DeviceKey),
-    PointerSpeedChanged(DeviceKey),
-    SidetoneChanged(DeviceKey),
-    ForceSensingChanged(DeviceKey),
+    DeviceSelected(ConfigKey),
+    BindingsChanged(ConfigKey),
+    DpiChanged(ConfigKey),
+    SmartShiftChanged(ConfigKey),
+    FnLockChanged(ConfigKey),
+    ReportRateChanged(ConfigKey),
+    PointerSpeedChanged(ConfigKey),
+    SidetoneChanged(ConfigKey),
+    ForceSensingChanged(ConfigKey),
     /// The keypad's display-key brightness read landed or changed.
-    KeyBrightnessChanged(DeviceKey),
-    BacklightChanged(DeviceKey),
-    EasySwitchChanged(DeviceKey),
-    DisableKeysChanged(DeviceKey),
-    OnboardChanged(DeviceKey),
-    LightingChanged(DeviceKey),
+    KeyBrightnessChanged(ConfigKey),
+    BacklightChanged(ConfigKey),
+    EasySwitchChanged(ConfigKey),
+    DisableKeysChanged(ConfigKey),
+    OnboardChanged(ConfigKey),
+    LightingChanged(ConfigKey),
     CameraChanged,
     #[cfg_attr(
         not(any(target_os = "macos", test)),
@@ -70,7 +70,7 @@ pub(crate) enum StateEvent {
     )]
     CameraPermissionChanged,
     /// Per-device preferences outside the feature-specific events.
-    DeviceConfigChanged(DeviceKey),
+    DeviceConfigChanged(ConfigKey),
     SettingsChanged,
     FlowChanged,
     /// Views re-render localized strings on the accompanying refresh; this event is
@@ -80,7 +80,7 @@ pub(crate) enum StateEvent {
 }
 
 impl StateEvent {
-    pub(crate) fn device(&self) -> Option<&DeviceKey> {
+    pub(crate) fn device(&self) -> Option<&ConfigKey> {
         match self {
             Self::DeviceSelected(key)
             | Self::BindingsChanged(key)
@@ -212,7 +212,7 @@ impl AppState {
         })
     }
 
-    pub(crate) fn is_current_device(&self, key: &DeviceKey) -> bool {
+    pub(crate) fn is_current_device(&self, key: &ConfigKey) -> bool {
         self.current_record()
             .is_some_and(|record| record.device_key() == *key)
     }
@@ -257,7 +257,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn for_current_device(&self, event: fn(DeviceKey) -> StateEvent) -> StateEvents {
+    pub(super) fn for_current_device(&self, event: fn(ConfigKey) -> StateEvent) -> StateEvents {
         self.current_record()
             .map(DeviceRecord::device_key)
             .map(event)
@@ -273,7 +273,7 @@ mod tests {
     use super::{StateEvent, StateEvents};
     use crate::services::assets::AssetResolver;
     use crate::state::tests::{KNOWN_MOUSE_KEY, state_with_a_known_mouse};
-    use crate::state::{AppState, DeviceKey, Sources};
+    use crate::state::{AppState, ConfigKey, Sources};
 
     fn state_without_devices() -> AppState {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -290,7 +290,7 @@ mod tests {
 
         assert_eq!(
             state.commit_binding(ButtonId::Back, Action::Undo),
-            [StateEvent::BindingsChanged(DeviceKey::from(
+            [StateEvent::BindingsChanged(ConfigKey::legacy_model(
                 KNOWN_MOUSE_KEY
             ))]
         );
@@ -323,8 +323,8 @@ mod tests {
     #[test]
     fn a_device_panel_repaints_for_its_topic_only_when_it_concerns_the_device_on_screen() {
         let state = state_with_a_known_mouse();
-        let on_screen = || DeviceKey::from(KNOWN_MOUSE_KEY);
-        let elsewhere = || DeviceKey::from("unit:00000001");
+        let on_screen = || ConfigKey::legacy_model(KNOWN_MOUSE_KEY);
+        let elsewhere = || ConfigKey::legacy_model("unit:00000001");
         let topic = |event: &StateEvent| {
             matches!(
                 event,
@@ -356,7 +356,7 @@ mod tests {
         let state = state_without_devices();
 
         assert!(!state.concerns_device_panel(
-            &StateEvent::BindingsChanged(DeviceKey::from(KNOWN_MOUSE_KEY)),
+            &StateEvent::BindingsChanged(ConfigKey::legacy_model(KNOWN_MOUSE_KEY)),
             |_| true
         ));
     }

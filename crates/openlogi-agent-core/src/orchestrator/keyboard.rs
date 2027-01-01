@@ -11,7 +11,9 @@ use openlogi_core::binding::{
 };
 use openlogi_core::bindings::{bindings_on_page, button_bindings_for};
 use openlogi_core::color::Rgb;
-use openlogi_core::config::{Config, GKeyOwner, GamingKeyMode, KeyFaceStyle, PictureRevisions};
+use openlogi_core::config::{
+    Config, ConfigKey, GKeyOwner, GamingKeyMode, KeyFaceStyle, PictureRevisions,
+};
 use openlogi_hid::reprog_controls::ControlId;
 use openlogi_hid::{DeviceRoute, GamingWanted, is_reserved_keyboard_control, key_display_for};
 use tracing::{debug, info, warn};
@@ -47,7 +49,8 @@ impl Orchestrator {
     /// the firmware (dead bindings) until the re-arm races through. The session
     /// instead stays up across sleeps — its channel is to the always-present
     /// receiver — and re-arms diversion on the device's `0x1d4b` reconnection
-    /// broadcast.
+    /// broadcast. A system resume does restart the session, because the machine
+    /// can sleep through that broadcast.
     ///
     /// Two inventory entries can share a route — a direct route names a VID/PID, so
     /// two identical wired devices are indistinguishable there.
@@ -56,7 +59,7 @@ impl Orchestrator {
             .devices
             .iter()
             .filter(|d| d.kind.is_keyboard_family())
-            .filter(|d| self.config.device_enabled(&d.config_key))
+            .filter(|d| self.config.device(&d.config_key).enabled)
             .filter_map(|dev| {
                 let gaming = gaming_wanted(&self.config, dev);
                 if !gaming.take_g_row && !binds_keys_in_some_profile(&self.config, &dev.config_key)
@@ -104,12 +107,13 @@ impl Orchestrator {
             }
             specs.push(KeyboardSpec {
                 config_key: chosen.dev.config_key.clone(),
+                resumes: self.reapply.resumes,
                 route,
                 online: chosen.dev.online,
                 wanted: chosen.divert.wanted,
                 grid: chosen.divert.grid,
                 gaming: chosen.gaming,
-                gaming_mode: self.config.gaming_key_mode(&chosen.dev.config_key),
+                gaming_mode: self.config.device(&chosen.dev.config_key).gaming_key_mode,
                 rotary: chosen.divert.rotary,
                 rotary_sensitivity: self.config.thumbwheel_sensitivity(&chosen.dev.config_key),
                 bindings: chosen.bindings,
@@ -118,7 +122,7 @@ impl Orchestrator {
         specs
     }
 
-    fn foreground_key_bindings(&self, config_key: &str) -> BTreeMap<ButtonId, Binding> {
+    fn foreground_key_bindings(&self, config_key: &ConfigKey) -> BTreeMap<ButtonId, Binding> {
         button_bindings_for(
             &self.config,
             Some(config_key),
@@ -129,17 +133,17 @@ impl Orchestrator {
 
     fn current_page_of(
         &self,
-        config_key: &str,
+        config_key: &ConfigKey,
         stored: &BTreeMap<ButtonId, Binding>,
     ) -> BTreeMap<ButtonId, Binding> {
         bindings_on_page(stored, self.keypad_page(config_key))
     }
 
-    pub(super) fn keypad_page(&self, config_key: &str) -> KeypadPage {
+    pub(super) fn keypad_page(&self, config_key: &ConfigKey) -> KeypadPage {
         self.keypad_pages
             .get(config_key)
             .copied()
-            .filter(|page| *page <= self.config.keypad_pages(config_key))
+            .filter(|page| *page <= self.config.device(config_key).keypad_pages)
             .unwrap_or(KeypadPage::FIRST)
     }
 
@@ -149,16 +153,16 @@ impl Orchestrator {
     ///
     /// While one of the keypad's live keys is active, the page keys adjust it
     /// instead: the answer is the action to run then.
-    pub fn turn_keypad_page(&mut self, device_key: Option<&str>, turn: PageTurn) -> Option<Action> {
+    pub fn turn_keypad_page(
+        &mut self,
+        device_key: Option<&ConfigKey>,
+        turn: PageTurn,
+    ) -> Option<Action> {
         let Some(key) = device_key else {
             debug!("keypad page turn without a device — ignored");
             return None;
         };
-        let live_keys = self
-            .config
-            .devices
-            .get(key)
-            .map_or_default(|device| device.live_keys.clone());
+        let live_keys = self.config.device(key).live_keys.clone();
         let now = Instant::now();
         // A key whose time is up loses its frame here, not only on the next
         // watcher tick, and no longer takes the paging keys.
@@ -177,10 +181,10 @@ impl Orchestrator {
         None
     }
 
-    fn turn_page(&mut self, key: &str, turn: PageTurn) {
-        let last = self.config.keypad_pages(key);
+    fn turn_page(&mut self, key: &ConfigKey, turn: PageTurn) {
+        let last = self.config.device(key).keypad_pages;
         if last == KeypadPage::FIRST {
-            debug!(key, "keypad page turn on a single-page device — ignored");
+            debug!(%key, "keypad page turn on a single-page device — ignored");
             return;
         }
         let current = self.keypad_page(key);
@@ -188,7 +192,7 @@ impl Orchestrator {
             PageTurn::Previous => current.previous_within(last),
             PageTurn::Next => current.next_within(last),
         };
-        info!(key, page = %next, of = %last, "keypad page turned");
+        info!(%key, page = %next, of = %last, "keypad page turned");
         self.keypad_pages.insert(key.to_owned(), next);
         self.publish_device_runtime();
     }
@@ -198,7 +202,7 @@ impl Orchestrator {
     pub(super) fn key_display_specs_for(&self) -> Vec<KeyDisplaySpec> {
         self.devices
             .iter()
-            .filter(|dev| dev.online && self.config.device_enabled(&dev.config_key))
+            .filter(|dev| dev.online && self.config.device(&dev.config_key).enabled)
             .filter_map(|dev| {
                 let route = dev.route.clone()?;
                 let display = key_display_for(&route)?;
@@ -218,9 +222,9 @@ impl Orchestrator {
                         );
                         let live = self
                             .config
-                            .devices
-                            .get(dev.config_key.as_str())
-                            .is_some_and(|device| device.live_keys.contains_key(&slot));
+                            .device(&dev.config_key)
+                            .live_keys
+                            .contains_key(&slot);
                         let face = if live {
                             let id = (dev.config_key.clone(), slot);
                             live_face(style, self.live.value(&id), self.live.is_active(&id))
@@ -375,10 +379,10 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
     let Some(capabilities) = dev.capabilities.as_ref().filter(|c| c.g_keys) else {
         return GamingWanted::default();
     };
-    if config.g_key_owner(&dev.config_key) != GKeyOwner::OpenLogi {
+    if config.device(&dev.config_key).g_key_owner != GKeyOwner::OpenLogi {
         return GamingWanted::default();
     }
-    let nine_buttons = config.gaming_key_mode(&dev.config_key) == GamingKeyMode::NineButtons;
+    let nine_buttons = config.device(&dev.config_key).gaming_key_mode == GamingKeyMode::NineButtons;
     let mode_keys = ModeKey::ALL
         .into_iter()
         .filter(|key| match key.profile() {
@@ -397,12 +401,14 @@ fn gaming_wanted(config: &Config, dev: &AgentDevice) -> GamingWanted {
 /// else bound. A per-app override replaces the whole button with a single
 /// action, so its presence captures the key exactly as the same device-wide
 /// binding does.
-fn binds_keys_in_some_profile(config: &Config, config_key: &str) -> bool {
+fn binds_keys_in_some_profile(config: &Config, config_key: &ConfigKey) -> bool {
     let device_wide = button_bindings_for(config, Some(config_key), None, None);
     !keyboard_divert_set(&device_wide).captures_nothing()
         || config
-            .app_profiles(config_key)
-            .filter_map(|app| config.per_app_overrides(config_key, app))
+            .device(config_key)
+            .per_app_bindings
+            .keys()
+            .filter_map(|app| config.device(config_key).per_app_overrides(app))
             .any(|overrides| {
                 let overrides = overrides
                     .iter()

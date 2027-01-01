@@ -16,14 +16,14 @@ use std::time::Duration;
 use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 use openlogi_device_registry::receiver::{ReceiverProtocol, find_receiver};
 
-use super::{
-    NotificationFlags, RECEIVER_DEVICE_INDEX, ReceiverError, read_notification_flags,
-    write_notification_flags,
-};
+use super::{NotificationFlags, ReceiverError, read_notification_flags, write_notification_flags};
 use crate::{
     channel::{HidppChannel, MessageListenerGuard},
     emitter::EventEmitter,
-    protocol::v10::{self, Hidpp10Error},
+    protocol::{
+        DeviceIndex,
+        v10::{self, Hidpp10Error},
+    },
 };
 
 /// A paired Bolt slot's connection status.
@@ -114,7 +114,7 @@ pub struct Receiver {
 impl Receiver {
     /// Tries to initialize a new [`Receiver`] from a raw HID++ channel.
     pub fn new(chan: Arc<HidppChannel>) -> Result<Self, ReceiverError> {
-        if find_receiver(chan.vendor_id, chan.product_id)
+        if find_receiver(chan.usb_id())
             .is_none_or(|receiver| receiver.protocol != ReceiverProtocol::Bolt)
         {
             return Err(ReceiverError::UnknownReceiver);
@@ -171,7 +171,7 @@ impl Receiver {
         let response = self
             .chan
             .read_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0u8; 3],
             )
@@ -185,7 +185,7 @@ impl Receiver {
     pub async fn trigger_device_arrival(&self) -> Result<(), ReceiverError> {
         self.chan
             .write_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::Connections.into(),
                 [0x02, 0x00, 0x00],
             )
@@ -198,7 +198,7 @@ impl Receiver {
     pub async fn get_unique_id(&self) -> Result<String, ReceiverError> {
         let response = self
             .chan
-            .read_long_register(RECEIVER_DEVICE_INDEX, Register::UniqueId.into(), [0u8; 3])
+            .read_long_register(DeviceIndex::RECEIVER, Register::UniqueId.into(), [0u8; 3])
             .await?;
 
         // When decoding the last 8 bytes of the response to their ASCII representation
@@ -218,14 +218,14 @@ impl Receiver {
     /// Provides the pairing information of a specific paired device.
     pub async fn get_device_pairing_information(
         &self,
-        device_index: u8,
+        device_index: DeviceIndex,
     ) -> Result<DevicePairingInformation, ReceiverError> {
         let response = self
             .chan
             .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::ReceiverInfo.into(),
-                u8::from(InfoSubRegister::DevicePairingInformation) + (device_index & 0x0f),
+                u8::from(InfoSubRegister::DevicePairingInformation) + (device_index.get() & 0x0f),
                 [0x00, 0x00],
             )
             .await?;
@@ -249,12 +249,15 @@ impl Receiver {
     /// name past their 27 bytes stays truncated rather than guessing a third.
     /// If the second read fails, times out after a short wait, or does not
     /// echo its chunk, the first 13 bytes are returned.
-    pub async fn get_device_codename(&self, device_index: u8) -> Result<String, ReceiverError> {
-        let sub_register = u8::from(InfoSubRegister::DeviceCodename) + (device_index & 0x0f);
+    pub async fn get_device_codename(
+        &self,
+        device_index: DeviceIndex,
+    ) -> Result<String, ReceiverError> {
+        let sub_register = u8::from(InfoSubRegister::DeviceCodename) + (device_index.get() & 0x0f);
         let first = self
             .chan
             .read_long_sub_register(
-                RECEIVER_DEVICE_INDEX,
+                DeviceIndex::RECEIVER,
                 Register::ReceiverInfo.into(),
                 sub_register,
                 [0x01, 0x00],
@@ -263,7 +266,7 @@ impl Receiver {
         let second = if codename_continues(&first) {
             self.chan
                 .read_long_sub_register_with_timeout(
-                    RECEIVER_DEVICE_INDEX,
+                    DeviceIndex::RECEIVER,
                     Register::ReceiverInfo.into(),
                     sub_register,
                     [0x02, 0x00],

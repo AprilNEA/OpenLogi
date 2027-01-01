@@ -16,7 +16,7 @@ fn the_inventory_reaches_flow_keyed_like_capture() {
     let mut orch = orchestrator(Config::default());
     orch.refresh_inventory(
         InventorySnapshot {
-            inventories: vec![direct_inventory(Some("serial-1"), [1, 2, 3, 4])],
+            inventories: vec![direct_inventory(Some("serial-1"), [1, 2, 3, 4].into())],
             standalone: Vec::new(),
             hid_open_failures: false,
         },

@@ -1,8 +1,5 @@
 use hidpp::protocol::v10::{ErrorType, Hidpp10Error};
-use hidpp::{
-    channel::HidppChannel,
-    receiver::{NotificationFlags, RECEIVER_DEVICE_INDEX},
-};
+use hidpp::{channel::HidppChannel, protocol::DeviceIndex, receiver::NotificationFlags};
 use tracing::warn;
 
 use super::PairingError;
@@ -47,7 +44,7 @@ pub(super) async fn write_register(
     payload: [u8; 3],
 ) -> Result<(), PairingError> {
     channel
-        .write_register(RECEIVER_DEVICE_INDEX, address, payload)
+        .write_register(DeviceIndex::RECEIVER, address, payload)
         .await
         .map_err(|e| {
             warn!(
@@ -72,7 +69,7 @@ pub(super) async fn write_long_register(
     payload: [u8; 16],
 ) -> Result<(), PairingError> {
     channel
-        .write_long_register(RECEIVER_DEVICE_INDEX, address, payload)
+        .write_long_register(DeviceIndex::RECEIVER, address, payload)
         .await
         .map_err(|e| {
             warn!(

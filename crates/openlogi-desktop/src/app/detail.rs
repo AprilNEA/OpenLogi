@@ -37,7 +37,7 @@ use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
     AppCatalogPicker, ProfileIconCache, action_ring_profile_scope_bar, button_profile_scope_bar,
 };
-use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, FnLockLoad, Load};
+use crate::state::{AppState, BindingLayer, ConfigKey, DeviceRecord, FnLockLoad, Load};
 use crate::ui::battery::BatteryIndicator;
 use crate::ui::components::{PanelCard, Toggle, divided_rows, setting_text, toggle_row};
 use crate::ui::section::section_label;
@@ -969,7 +969,7 @@ struct KeyboardFacts {
     fn_lock_supported: bool,
     fn_lock: bool,
     /// The keyboard whose Fn lock could not be read.
-    fn_lock_unread: Option<DeviceKey>,
+    fn_lock_unread: Option<ConfigKey>,
     os_layout_supported: bool,
     keep_os_layout: bool,
 }
@@ -1054,7 +1054,7 @@ mod tests {
 
     use gpui::{AppContext as _, Modifiers, VisualTestContext};
     use gpui_kit::component::WindowExt;
-    use openlogi_core::config::{Config, MomentumScrolling};
+    use openlogi_core::config::{Config, ConfigKey, MomentumScrolling};
     use openlogi_core::hid::FnLockState;
 
     use super::overview::device_enabled_row;
@@ -1131,7 +1131,7 @@ mod tests {
             for index in 0..80 {
                 AppState::apply(cx, |state| {
                     state.save_camera_profile(
-                        &key,
+                        &ConfigKey::legacy_model(&key),
                         &format!("Conference lighting {index:02}"),
                         CameraControls::default(),
                     )
@@ -1269,7 +1269,7 @@ mod tests {
         cx.update(|cx| {
             let resolver = AssetResolver::new();
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-            let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+            let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0].into());
             inventory.paired[0]
                 .capabilities
                 .as_mut()
@@ -1359,7 +1359,9 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let mut config = Config::default();
-        config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.smooth_wheel = true;
+        });
         let cx = smooth_wheel_row_view(cx, HiresWheel::Elsewhere, false, config);
         assert!(smooth_wheel_on(cx));
         click_switch(cx);
@@ -1371,9 +1373,11 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let mut config = Config::default();
-        config.set_smooth_wheel(KNOWN_MOUSE_KEY, true);
+        config.edit_device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY), |device| {
+            device.smooth_wheel = true;
+        });
         config.set_device_momentum_scrolling(
-            KNOWN_MOUSE_KEY,
+            &ConfigKey::legacy_model(KNOWN_MOUSE_KEY),
             MomentumScrolling {
                 enabled: true,
                 ..MomentumScrolling::default()
