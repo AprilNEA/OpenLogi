@@ -15,13 +15,18 @@
 
 use std::{
     cell::RefCell,
-    io, iter, panic, ptr,
+    io, iter, panic,
+    path::PathBuf,
+    ptr,
     sync::{Mutex, PoisonError},
     thread,
     time::Duration,
 };
 
-use openlogi_clipboard::{ClipboardError, ClipboardText, change_count, read_text, replace_text};
+use openlogi_clipboard::{
+    ClipboardError, ClipboardFiles, ClipboardText, change_count, read_files, read_text,
+    replace_files, replace_text,
+};
 use windows_sys::Win32::Foundation::{GENERIC_ALL, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -287,6 +292,37 @@ fn text_round_trips_through_a_private_clipboard() {
             read_text(64).expect("read replaced text"),
             ClipboardText::Text("second".to_owned())
         );
+    })
+    .expect("enter a non-interactive window station");
+}
+
+#[test]
+fn copied_files_replace_text_and_keep_their_order() {
+    on_a_separate_clipboard(|| {
+        write_text("older").expect("write text");
+        assert_eq!(read_files().expect("read files"), ClipboardFiles::Absent);
+
+        // Nothing opens them, and one is longer than the 260 units of `MAX_PATH`.
+        let paths = [
+            PathBuf::from("C:\\b \u{2713} \u{1f5b1}.txt"),
+            PathBuf::from(format!("C:\\{}", "a".repeat(300))),
+            PathBuf::from("C:\\folder"),
+        ];
+        let before = change_count();
+        let after = replace_files(&paths, before, &|| true)
+            .expect("replace with files")
+            .expect("the replacement ran");
+        assert_ne!(after, before);
+        assert_eq!(
+            read_files().expect("read files"),
+            ClipboardFiles::Files(paths.to_vec())
+        );
+        assert_eq!(read_text(64).expect("read text"), ClipboardText::Absent);
+
+        let late = replace_files(&paths[..1], before, &|| true).expect("compare");
+        assert_eq!(late, None);
+        mark("Clipboard Viewer Ignore", 1).expect("mark the files");
+        assert_eq!(read_files().expect("read files"), ClipboardFiles::Private);
     })
     .expect("enter a non-interactive window station");
 }
