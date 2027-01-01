@@ -100,16 +100,13 @@ const fn is_false(value: &bool) -> bool {
 /// `config/migrate.rs` holds the migrations. The note below covers the current
 /// version only; git history has the earlier ones.
 ///
-/// v13 adds `{ click = ..., drag = "TwoFingerSwipe" }` drag-hold button
-/// bindings.
-///
-/// v13 also adds the MX Creative Keypad's per-device LCD settings:
+/// v14 adds the MX Creative Keypad's per-device LCD settings:
 /// [`DeviceConfig::key_display_brightness`], the styled faces of its LCD keys
 /// ([`DeviceConfig::key_faces`], [`DeviceConfig::per_app_key_faces`]) and the
 /// keys that show a live value ([`DeviceConfig::live_keys`]). A file without
 /// them leaves the panel as the device holds it and draws each key's action
 /// icon.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// An exact configuration entry key, distinct from a model or live inventory identifier.
 /// Deserialization preserves every released spelling, including legacy keys.

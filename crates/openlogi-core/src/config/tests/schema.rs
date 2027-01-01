@@ -144,21 +144,21 @@ fn v9_without_disabled_keys_loads_and_a_save_stamps_the_current_schema() {
     );
 }
 
-/// A v12 file has none of the keypad's LCD settings. It loads with them unset,
+/// A v13 file has none of the keypad's LCD settings. It loads with them unset,
 /// a save stamps the current schema without writing the unset ones, and a set
 /// one survives the round trip.
 #[test]
-fn v12_without_console_settings_loads_and_a_save_stamps_the_current_schema() {
+fn v13_without_console_settings_loads_and_a_save_stamps_the_current_schema() {
     const KEYPAD: &str = "unit:01020304";
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.toml");
     fs::write(
         &path,
-        "schema_version = 12\n[devices.\"unit:01020304\".bindings]\ngridTopLeft = \"Copy\"\n",
+        "schema_version = 13\n[devices.\"unit:01020304\".bindings]\ngridTopLeft = \"Copy\"\n",
     )
-    .expect("write v12 keypad config");
+    .expect("write v13 keypad config");
 
-    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load v12 keypad config");
+    let (config, mut file) = ConfigFile::load_from_path(&path).expect("load v13 keypad config");
     assert_eq!(config.schema_version, SCHEMA_VERSION);
     assert_eq!(
         config

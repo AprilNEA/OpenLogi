@@ -122,7 +122,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 49);
+    assert_eq!(PROTOCOL_VERSION, 50);
 }
 
 #[test]

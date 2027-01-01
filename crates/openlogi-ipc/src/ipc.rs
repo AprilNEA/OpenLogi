@@ -39,10 +39,7 @@ pub use succession::Identity;
 /// The note below covers the current version only; git history has the earlier
 /// ones.
 ///
-/// v49: `Capabilities::drag_hold` appended — Back/Forward can play a trackpad
-///      swipe while held and dragged.
-///      Explicit Easy-Switch slots reject the current-host sentinel `0xff`.
-///      `DeviceKind::Dialpad` appended, and `ButtonId` gains the
+/// v50: `DeviceKind::Dialpad` appended, and `ButtonId` gains the
 ///      `DialLeft`/`DialRight`/`RollerUp`/`RollerDown` names — the MX
 ///      Creative Dialpad's dial and roller. `HidppOperation::WriteKeyBrightness`
 ///      appended — the MX Creative Keypad's LCD brightness.
@@ -50,7 +47,7 @@ pub use succession::Identity;
 ///      value. `Capabilities::key_brightness` appended — measured `0x8040`
 ///      display-key brightness — with `HidppOperation::ReadKeyBrightness`
 ///      and the `read_key_brightness`/`set_key_brightness` calls.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The agent hands a supervised helper the run token it will serve, so the
 /// helper knows which agent it belongs to before it has spoken to one. Absent

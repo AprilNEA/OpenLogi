@@ -67,13 +67,13 @@ sync on.
 v12 also adds the microphone indicator settings. A v11 file without them loads
 with the indicator off.
 v13 adds drag-hold bindings on `Back` and `Forward`. v12 files load unchanged.
-v13 also adds the MX Creative Keypad's per-device `key_display_brightness`,
-`key_faces`, `per_app_key_faces` and `live_keys`. Older readers reject a v13
-header before parsing its fields. A v12 file loads with all four unset.
+v14 adds the MX Creative Keypad's per-device `key_display_brightness`,
+`key_faces`, `per_app_key_faces` and `live_keys`. Older readers reject a v14
+header before parsing its fields. A v13 file loads with all four unset.
 
 ## Shape
 
-`schema_version` is required and currently `13`. `selected_device` is an
+`schema_version` is required and currently `14`. `selected_device` is an
 optional physical device key.
 
 `[app_settings]` contains application-wide preferences:
