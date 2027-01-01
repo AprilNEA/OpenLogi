@@ -5,7 +5,7 @@
 //!   main thread. So it schedules a detached successor that waits for this
 //!   process to exit. Going through LaunchServices (`open`) rather than
 //!   spawning the binary directly preserves the helper's TCC identity — see
-//!   `.agents/rules/objc-ffi.md` and the permissions skill.
+//!   the `openlogi-macos-ffi` and `openlogi-macos-permissions` skills.
 //! - **Windows** has no `exec`; the lifecycle exits after teardown and lets
 //!   the GUI's socket-down spawn (or the next login) start the replacement.
 

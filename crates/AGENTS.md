@@ -1,5 +1,8 @@
 # Rust standards
 
+These rules apply to every crate in this directory and to `xtask`. A crate's own
+`AGENTS.md` adds its contract.
+
 Edition 2024, MSRV = current stable (1.100). OpenLogi ships as an app and no crate
 here has an external reverse dependency, so the floor exists only to give
 `cargo install` users a clear error — it tracks stable rather than trailing it.
@@ -173,8 +176,8 @@ House style:
   (`HidBackend`) — never as ceremony around a compile-time-exclusive choice. A
   single small divergent function (`platform/os.rs`) stays inline. Splitting does
   not lift the cross-platform rule: the non-host files are only ever compiled by
-  that platform's CI or a cross-lint, so `.agents/rules/cross-platform.md` applies
-  with full force.
+  that platform's CI or a cross-lint, so [the platform rules](#platform-code-macos-green-proves-nothing)
+  apply with full force.
 - File size, coverage percentage, and complexity scores are investigation signals, not
   goals. Split a large file when it contains a coherent responsibility that deserves a
   real module; never manufacture a single-use abstraction only to improve a metric.
@@ -195,9 +198,39 @@ doc link does not count as a use, so that just trades the broken link for an
 refactor that moves impls between hand-written and generated, grep for doc links
 naming that trait's methods.
 
-## Reproducing CI
+## Platform code: macOS-green proves nothing
 
-`openlogi:check` is the host-OS gate, not the pipeline. To run a `ci.yml` job
-locally: `cargo xtask ci --list` and `.agents/rules/ci.md`. Host
-clippy on macOS does not compile linux cfg; MSRV needs `RUSTUP_TOOLCHAIN`;
-cargo-deny is its own job.
+macOS-green proves **nothing** about `#[cfg(target_os = "linux")]` /
+`windows` code. Recent agent failures that only showed up on CI Linux:
+
+- Shadowing a crate-level constant with a local `const` of a different type
+  (e.g. `LOGITECH_VENDOR_ID: u16` next to `use crate::LOGITECH_VENDOR_ID`
+  which is `u32`) — E0255 / E0308, **only compiles on Linux**.
+- Importing a name that only exists on another OS, or redefining one that
+  master already exports from `lib.rs`.
+
+When the diff touches a file or block that another OS compiles (any
+`#[cfg(target_os = …)]`, in any crate), you MUST either:
+
+1. Cross-check with devenv when available:
+   `devenv tasks run openlogi:check-windows` (also
+   `cargo xtask ci clippy-windows`), or
+2. Manually re-read every changed cfg-gated file against **current master** for:
+   - name collisions with existing `pub use` / `pub const` items
+   - type mismatches (`u16` vs `u32`, `Option` arity, new enum fields)
+   - call sites that gained args on master (e.g. `AppState::new`, `build_device_list`,
+     `dispatch_action`) but the PR still uses the old signature
+
+Do not claim "cross-platform green" without CI (or a local cross-lint) having
+actually run those targets. `RUSTFLAGS=-D warnings` is global in CI — plain
+warnings fail there too.
+
+There is no Linux equivalent of the Windows task, and it cannot be complete if
+there ever is: `openlogi-camera`'s Linux backend needs kernel headers
+(`v4l2-sys` wants `linux/videodev2.h`), so it does not cross-compile from macOS
+at all. For a Linux-only change outside camera, run the
+[musl Clippy recipe](../.github/AGENTS.md#linux-clippy--tests-from-macos) over the leaf crates.
+The recipe leaves out `openlogi`, `openlogi-cli`, and `openlogi-assets`
+(`ureq → ring`), plus `openlogi-flow`, `openlogi-agent`, and `openlogi-agent-core`
+(`quinn → ring`): ring needs a cross C toolchain. Everything the recipe skips —
+camera on Linux above all — is CI's alone to catch.

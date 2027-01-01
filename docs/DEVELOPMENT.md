@@ -279,16 +279,15 @@ The [architecture map](../AGENTS.md#architecture) lists every workspace crate an
 
 ## Agent guidance
 
-Shared rules live in [`.agents/rules/`](../.agents/rules/) and task workflows in
+A rule lives in the `AGENTS.md` of the directory it governs, and a task workflow in
 [`.agents/skills/`](../.agents/skills/). Edit and link those files, not a
-client-specific copy. Crate-specific contracts stay in each crate's `AGENTS.md`.
-No rule generator or install step is required.
+client-specific copy. No rule generator or install step is required.
 
-The root [AGENTS.md](../AGENTS.md) holds global instructions and the rule index.
-No client loads `.agents/rules/` by itself, so agents must follow the index. Keep
-the index as ordinary Markdown links: importing every rule from the root would
-load unrelated guidance into the context. Put a personal skill in
-`.agents/skills/<name>/`; Git ignores it there.
+The root [AGENTS.md](../AGENTS.md) holds global instructions and indexes the rest.
+Amp and Claude Code load a directory's `AGENTS.md` when they read a file below it.
+Amp subagents and some other clients load only the root file, so they follow the
+index. Keep the index as ordinary Markdown links: importing
+every guide from the root would load unrelated guidance into the context.
 
 Claude Code 2.1.277 and later reads the root and crate `AGENTS.md` files directly.
 It does not discover `.agents/skills/`, so open the `SKILL.md` that the root index
@@ -311,13 +310,13 @@ devenv tasks run openlogi:ci                 # same, from devenv
 
 The runner sets `RUSTFLAGS=-D warnings` the way CI does. Jobs that need another
 OS are reported as skipped; a skip is not a pass. The full job map (and which
-diff requires which job) is [`.agents/rules/ci.md`](../.agents/rules/ci.md).
+diff requires which job) is [`.github/AGENTS.md`](../.github/AGENTS.md).
 
-For structural searches and guard changes, use the [ast-grep skill](../.agents/skills/ast-grep/SKILL.md). The [guard workflow](../.agents/rules/ci.md#ast-grep-rules) defines placement beside the owner, root discovery, and verification.
+To add or change a single-source-of-truth guard, follow the [adding-ast-grep-guards](../.agents/skills/adding-ast-grep-guards/SKILL.md) skill: it defines placement beside the owner, registration, and verification. For structural searches, use the [ast-grep](../.agents/skills/ast-grep/SKILL.md) skill.
 
 ### Pre-push gate
 
-Before pushing, read [the local gate and push checklist](../.agents/rules/ci.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
+Before pushing, read [the local gate and push checklist](../.github/AGENTS.md#local-gate-hard-stop-before-push--scale-it-to-the-affected-graph).
 That file owns tier selection, exact commands, and additional checks required by
 the diff. `devenv tasks run openlogi:check` runs the full host-OS tier, not the
 whole CI pipeline. A Rust-bearing rebase or conflict resolution requires the

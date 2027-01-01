@@ -1,11 +1,11 @@
 # openlogi-hook — OS input capture
 
 The event-tap crate: CGEventTap on macOS, evdev+uinput on Linux, WH_MOUSE_LL and
-WH_KEYBOARD_LL on Windows. Cross-platform cfg discipline is
-[`.agents/rules/cross-platform.md`](../../.agents/rules/cross-platform.md), and
-the macOS FFI contract is
-[`.agents/rules/objc-ffi.md`](../../.agents/rules/objc-ffi.md); this file is the
-crate's own load-bearing behavior.
+WH_KEYBOARD_LL on Windows. Cross-platform cfg discipline is in the
+[platform rules](../AGENTS.md#platform-code-macos-green-proves-nothing), and the
+macOS FFI contract is the
+[openlogi-macos-ffi](../../.agents/skills/openlogi-macos-ffi/SKILL.md) skill; this
+file is the crate's own load-bearing behavior.
 
 - macOS: the CGEventTap freeze-hazard state machine is load-bearing. The tap must
   self-disable when Accessibility is revoked, on its own thread, with the bounded
@@ -13,7 +13,8 @@ crate's own load-bearing behavior.
   Don't restructure it casually, and don't migrate the tap to `objc2-core-graphics`.
   The tap, its capability probe, and the `CGEvent` reads stay on `core-graphics`. The
   other native calls use the objc2 framework crates, or an `extern` block that
-  `.agents/rules/objc-ffi.md` lists; every TCC call uses a typed binding.
+  the [FFI inventory](../../.agents/skills/openlogi-macos-ffi/references/inventory.md#raw-extern-blocks-only-where-no-bindings-exist)
+  lists; every TCC call uses a typed binding.
 - `AXIsProcessTrusted()` is **not** a revocation signal: it keeps returning `true`
   after the user deletes the app's row from System Settings, which is how #674 froze
   clicks machine-wide. `has_accessibility` pairs it with a throwaway filtering tap
@@ -72,7 +73,8 @@ crate's own load-bearing behavior.
   the 100 ms poll, the watchdog thread itself was not scheduled.
 - AppKit reads on a thread without a run loop keep their explicit `autoreleasepool`:
   the frontmost-app, process-name, and focused-window reads, and the activation
-  observer. `.agents/rules/objc-ffi.md` ("Off-main autorelease pools") owns the list.
+  observer. The [FFI inventory](../../.agents/skills/openlogi-macos-ffi/references/inventory.md#off-main-autorelease-pools)
+  owns the list.
   Every string they copy out (bundle id *and* localized name) must be owned before the
   pool drops.
 - Secure Event Input hides `KeyDown` / `KeyUp` from every tap while any process holds it;

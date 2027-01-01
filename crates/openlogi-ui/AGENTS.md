@@ -1,4 +1,12 @@
-# i18n (rust-i18n + Crowdin)
+# openlogi-ui — presentation shared by the GPUI processes
+
+Action icons, colors, the GPUI asset source, and the locale catalogs. The desktop app
+and the overlay both link this crate, and the agent links it without the `gpui`
+feature: evaluate each new dependency against all three. What only the settings app
+draws stays in `openlogi-desktop`. Read the
+[GUI rules](../openlogi-desktop/AGENTS.md#gui-rules) before you change a GPUI file.
+
+## i18n (rust-i18n + Crowdin)
 
 - **`locales/en.toml` is the English source of truth.** Call sites use stable
   product-domain semantic keys such as `device.connected`, while each locale

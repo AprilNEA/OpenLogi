@@ -9,8 +9,8 @@ tarpc encodes the **method order**, so the wire format is positional:
 - serde enums that cross the IPC boundary are append-only too. serde encodes the
   declaration index, NOT a `#[repr(u8)]` discriminant — the two can disagree. The wire
   surface is wider than this crate: serde types from `openlogi-core` (device model,
-  `DeviceKind`, actions, config) and `openlogi-hid` (write errors) ride inside RPC
-  payloads, so the same rule binds them.
+  `DeviceKind`, actions, config, and the `hid` module's settings and `WriteError`)
+  ride inside RPC payloads, so the same rule binds them.
 - Any wire change regenerates the golden tests in
   `crates/openlogi-ipc/tests/wire_format.rs` — the failure message prints the bytes
   (`left` is the new encoding) — and needs `PROTOCOL_VERSION` (checked strict-equal

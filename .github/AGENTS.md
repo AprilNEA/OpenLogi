@@ -83,12 +83,12 @@ lint. The GPUI crates are excluded because documenting them drags in the whole
 graphics toolchain; everything else is covered by exclusion rather than by a list, so
 a new crate is documented by default. The classic silent breakage — handing a trait
 impl to a derive macro kills every `Type::trait_method` doc link — is explained in
-`.agents/rules/rust.md`.
+[crates/AGENTS.md](../crates/AGENTS.md#rustdoc-intra-doc-links-break-silently-when-impls-move).
 
 prek hooks (`prek.toml`): typos, `cargo fmt`, and the ast-grep guards at commit;
-full-workspace clippy
-**and rustdoc** at push (rust-scoped, so non-Rust pushes skip it). Hooks are a
-backstop, not a substitute for running the gate yourself after a rebase.
+full-workspace clippy **and rustdoc** at push (rust-scoped, so non-Rust pushes skip
+it). Hooks are a backstop, not a substitute for running the gate yourself after a
+rebase.
 
 ### Push checklist (agents)
 
@@ -101,7 +101,7 @@ backstop, not a substitute for running the gate yourself after a rebase.
    green. Mapping: [If you changed X, run Y](#if-you-changed-x-run-y).
 4. If cfg-gated files changed (any `#[cfg(target_os = …)]` block, in any crate):
    cross-lint or hand-audit against master — macOS-green proves nothing there; see
-   `.agents/rules/cross-platform.md`.
+   [crates/AGENTS.md](../crates/AGENTS.md#platform-code-macos-green-proves-nothing).
 5. If wire types changed: `PROTOCOL_VERSION` above the latest release's (moved once
    per release, not once per change) and
    `cargo test -p openlogi-ipc --test wire_format` green — see
@@ -109,7 +109,7 @@ backstop, not a substitute for running the gate yourself after a rebase.
 6. If locales changed: every `crates/openlogi-ui/locales/*.toml` carries the same keys
    as `en.toml` (new keys at the same position); run `cargo test -p openlogi-ui locale`
    for catalog parity and `cargo test -p openlogi-desktop i18n` for catalog wiring and
-   desktop resolution — see `.agents/rules/i18n.md`.
+   desktop resolution — see `crates/openlogi-ui/AGENTS.md`.
 7. Only then `git push` / force-push to the PR branch.
 
 ## How to run it
@@ -164,18 +164,6 @@ merge-ref cache.
 
 The `fmt` job selects all workspace test jobs with the path filter in `ci.yml`. Source, fixture, test-resource, dependency, toolchain, and CI changes run those jobs; pure Markdown and unrelated design assets skip them. A second filter selects `lean proofs` when `proofs/` changes. The workflow still reports each skipped job, so required checks do not remain pending. PRs use the full PR diff; pushes use the full pushed range. Local test commands always run, regardless of changed paths.
 
-### ast-grep rules
-
-Load the [ast-grep skill](../skills/ast-grep/SKILL.md) for structural searches, rewrites, and rule authoring. The following constraints govern OpenLogi guards:
-
-- Store each rule in the owning crate's `.ast-grep/rules/`, or `xtask/.ast-grep/rules/` for an xtask owner. A workspace-wide policy that no crate owns, such as the lint table in the root `Cargo.toml`, goes in `.config/ast-grep/rules/`. Cross-crate guards live with the owner, even when they inspect other crates.
-- Register each rule directory in the root `sgconfig.yml`. Keep one project config. Rule `files` and `ignores` selectors are relative to that project root, not the YAML file.
-- Preserve unique rule IDs and name the owner in the diagnostic. For the consolidation trigger, follow [Single source of truth](../../AGENTS.md#single-source-of-truth).
-- Choose traversal depth for the intended relationship. Use `stopBy: end` only when the rule must search all ancestors or descendants.
-- `ast-grep scan` skips hidden directories. A rule over `.github` (workflows, `.github/scripts`) runs in CI and `cargo xtask ci ast-grep` only through their explicit `ast-grep scan .github`; the prek hook passes staged files by name, which ast-grep scans even under `.github`. Check such a rule with `ast-grep scan .github`.
-- Run `ast-grep scan` from the repository root after a rule or config change. The current tree must pass. Verify that the prohibited copy fails, the owner passes, and unrelated code passes. Use the pre-consolidation commit or a temporary fixture tree. Include a consumer in another crate when the guard applies across crates; `ast-grep test` snippets alone do not prove path selectors.
-- When moving rules, compare rule IDs and contents before and after. Confirm that `ast-grep scan --inspect summary` loads every rule, then repeat the path checks above. Keep rule-directory ownership in `.github/CODEOWNERS`.
-
 ### MSRV trap
 
 `rust-toolchain.toml` pins `channel = "stable"`. rustup honours that file over a
@@ -194,7 +182,7 @@ cargo clippy --target aarch64-unknown-linux-musl \
 ```
 
 `openlogi-camera`'s Linux backend needs kernel headers and does not
-cross-compile from macOS. Details: `.agents/rules/cross-platform.md`.
+cross-compile from macOS. Details: [crates/AGENTS.md](../crates/AGENTS.md#platform-code-macos-green-proves-nothing).
 
 Linux CI tests **exclude** `openlogi-desktop`, but still run `openlogi-ui`'s
 portable locale-parity test. The desktop end-to-end key-resolution tests run
@@ -205,7 +193,7 @@ only on macOS CI (`cargo test -p openlogi-desktop i18n`).
 | Diff | Run |
 |---|---|
 | anything Rust | the local-gate tier above; the pre-push hook always runs full-workspace Clippy and non-GUI rustdoc; `ast-grep` (the prek hook runs it over the staged files at commit) |
-| `**/.ast-grep/**`, `.config/ast-grep/**`, `sgconfig.yml` | Follow [ast-grep rules](#ast-grep-rules): full scan plus prohibited-copy, owner, and path checks |
+| `**/.ast-grep/**`, `.config/ast-grep/**`, `sgconfig.yml` | `ast-grep`, plus the prohibited-copy, owner, and path checks of the [adding-ast-grep-guards](../.agents/skills/adding-ast-grep-guards/SKILL.md) skill |
 | crate publish flags, workspace path dependencies, `.config/release-plz.toml` | `publish-closure` |
 | any `*.sh`, any file with a shell shebang, the `shellcheck` or `shfmt` hook in `prek.toml` | `shell` (it runs the same two prek hooks as a commit, over every script) |
 | `#[cfg(target_os = …)]`, hook/inject/hid/camera platform files | `clippy-windows` proxy + the linux-musl recipe; say so if you cannot |
