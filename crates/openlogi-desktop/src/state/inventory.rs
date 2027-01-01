@@ -716,6 +716,18 @@ pub(super) fn adopt_routes(config: &mut Config, list: &[DeviceRecord]) -> bool {
             continue;
         }
         let canonical = record.canonical_key.as_ref().unwrap_or(&record.config_key);
+        // An unprobed sighting cannot identify a replacement for its known owner.
+        // A completed probe without DeviceInformation, including HID++ 1.0,
+        // may identify a device that only has a route key.
+        if !record.hidpp10
+            && record.capabilities.is_none()
+            && canonical.as_str() == record.route_key
+            && config.devices.iter().any(|(owner, device)| {
+                owner != canonical && device.links.contains_key(&record.route_key)
+            })
+        {
+            continue;
+        }
         let Some(key) = PhysicalDeviceKey::parse(canonical) else {
             continue;
         };

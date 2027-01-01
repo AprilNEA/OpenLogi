@@ -75,8 +75,6 @@ impl Save {
             model.unit_id,
         );
         let mut edit = DeviceEdit::load(path, &stable, Some(&identity)).map_err(refused)?;
-        // Stage the DPI the command names now, so a per-link override refuses
-        // it before any hardware I/O.
         if let ApiCommand::Dpi {
             set: Some(value), ..
         } = command
@@ -131,7 +129,6 @@ fn refused(error: DeviceEditError) -> ApiError {
     match error {
         DeviceEditError::Config(error) => ApiError::new(Code::ConfigError, error.to_string()),
         DeviceEditError::NoConfigKey => ApiError::new(Code::IdentityUnavailable, error.to_string()),
-        DeviceEditError::LinkOverride => ApiError::new(Code::LinkOverride, error.to_string()),
         DeviceEditError::SmartShiftThreshold => ApiError::new(
             Code::InvalidValue,
             "SmartShift threshold is below the supported configuration floor; specify --auto-disengage",

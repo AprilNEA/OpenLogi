@@ -23,7 +23,6 @@ pub(super) enum Code {
     ConfigError,
     IdentityUnavailable,
     InvalidValue,
-    LinkOverride,
     ConfigConflict,
     ConfigBusy,
     ConfigSaveFailed,

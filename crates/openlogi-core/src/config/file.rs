@@ -395,6 +395,11 @@ fn reconcile_table(current: &mut Table, generated: &Table) {
             current.insert(key, generated_item.clone());
         }
     }
+    // Removing the last child of an implicit parent must not hide a table
+    // that the serializer deliberately emits, such as an empty route index.
+    if current.is_empty() {
+        current.set_implicit(generated.is_implicit());
+    }
 }
 
 fn reconcile_item(current: &mut Item, generated: &Item) {

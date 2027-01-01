@@ -152,16 +152,26 @@ fn a_commit_writes_the_mouse_and_saves_nothing_before_it_answers() {
 fn a_dpi_the_mouse_took_is_saved_and_the_agent_reloads() {
     let (mut state, mut receiver) = mouse_with_a_saved_dpi();
     let key = mouse_key(&state);
+    let route = state.current_record().unwrap().route_key.clone();
+    state.config.edit(|config| {
+        config.edit_device(&key, |device| {
+            device.links.get_mut(&route).unwrap().overrides.dpi = Some(Dpi::new(400));
+        });
+    });
     let write = commit(&mut state, &mut receiver, Dpi::new(1600));
 
     let events = state.apply_dpi_written(&key, write, Dpi::new(1600), Ok(()));
 
-    assert_eq!(events, [StateEvent::DpiChanged(key)]);
+    assert_eq!(events, [StateEvent::DpiChanged(key.clone())]);
     assert_eq!(
         state
             .config
             .device(&ConfigKey::legacy_model(KNOWN_MOUSE_KEY))
             .dpi,
+        Some(Dpi::new(1600))
+    );
+    assert_eq!(
+        state.config.device(&key).effective_dpi(&route),
         Some(Dpi::new(1600))
     );
     assert_eq!(state.dpi(), Dpi::new(1600));

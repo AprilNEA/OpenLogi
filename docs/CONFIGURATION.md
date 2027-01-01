@@ -22,6 +22,8 @@ The GUI writes atomically and keeps `config.toml.backup.1` through
 `config.toml.backup.5`. Existing comments and formatting are retained when the
 GUI updates known fields.
 
+Device settings follow the physical device across its recorded connections. Conflicting DPI, SmartShift, lighting, or wheel-resolution values from legacy entries remain as per-connection overrides. Saving one of these settings, or scroll inversion, in the GUI, tray, or CLI updates the device default and clears only the current connection's override of that setting. Other connections keep their overrides. A legacy scroll-inversion opt-in becomes a device default so it also applies on newly discovered connections.
+
 When `config.toml` is a symbolic link, saves update its target and preserve
 the link. A missing target and its parent directories are created. Backups stay
 beside the configured `config.toml`, while a persistent `.lock` file stays beside
