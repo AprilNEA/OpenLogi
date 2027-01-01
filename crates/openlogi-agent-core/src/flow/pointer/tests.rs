@@ -210,12 +210,31 @@ fn the_burst_of_a_reconnecting_mouse_stays_near_the_entry_point() {
     assert_eq!(fake.warps().len(), 3, "placed once, held back twice");
 }
 
+/// A wake for motion can come before the desktop has moved the cursor.
+#[test]
+fn a_burst_that_shows_only_when_the_hold_ends_is_held_back() {
+    let (fake, mut state) = desktop_between_two_peers();
+    for (x, at) in [(60.0, 2_000), (1_919.0, 2_050)] {
+        fake.at(x, 540.0, false);
+        assert!(state.sample(ms(at)).is_none());
+    }
+    assert_eq!(fake.warps().len(), 2, "placed once, held back once");
+    let (x, _) = fake.warps()[1];
+    assert!((x - 302.0).abs() < 1e-6, "{x}");
+}
+
 /// The hand of a user in a hurry moves on right after the arrival. So does one
 /// whose mouse is only listed later: nothing places the cursor again.
 #[test]
 fn a_hand_that_moves_on_after_an_arrival_is_not_held_back() {
     let (fake, mut state) = desktop_between_two_peers();
-    for (x, at) in [(60.0, 2_000), (250.0, 2_030), (700.0, 2_060)] {
+    // The sample that ends the hold comes 10 ms late.
+    for (x, at) in [
+        (60.0, 2_000),
+        (200.0, 2_030),
+        (350.0, 2_060),
+        (700.0, 2_100),
+    ] {
         fake.at(x, 540.0, false);
         assert!(state.sample(ms(at)).is_none());
     }
@@ -281,6 +300,23 @@ fn the_shortest_move_back_to_the_entry_edge_crosses() {
         let crossing = state.sample(ms(1_300)).expect("it goes back");
         assert_eq!(crossing.side, edge);
     }
+}
+
+/// The crossing that took the mouse away must not block the way back.
+#[test]
+fn a_mouse_that_came_back_can_leave_again_at_once() {
+    let fake = FakeSession::with_displays(&[(0.0, 0.0, 1_920.0, 1_080.0)]);
+    let mut state = pointer_loop(&fake);
+    state.configure(right_edge(false));
+    fake.at(1_919.0, 540.0, false);
+    assert!(state.sample(ms(0)).is_none());
+    assert!(state.sample(ms(250)).is_some(), "it left");
+
+    state.place(&entry(proto::Side::Right, 0.5));
+    for at in [2_000, 2_050] {
+        assert!(state.sample(ms(at)).is_none());
+    }
+    assert!(state.sample(ms(2_300)).is_some(), "it leaves again");
 }
 
 /// A Bluetooth mouse takes seconds to connect, and a display can go meanwhile.

@@ -276,10 +276,10 @@ fn distance(from: DesktopPoint, to: DesktopPoint) -> f64 {
     (to.x - from.x).hypot(to.y - from.y)
 }
 
-/// Where a cursor at `position` belongs when it went too far from `entry` for a
-/// hand.
-fn held_back(entry: DesktopPoint, position: DesktopPoint) -> Option<DesktopPoint> {
-    let share = ARRIVAL_REACH / distance(entry, position);
+/// Where a cursor at `position` belongs when it went further than `reach` from
+/// `entry`.
+fn held_back(entry: DesktopPoint, position: DesktopPoint, reach: f64) -> Option<DesktopPoint> {
+    let share = reach / distance(entry, position);
     (share < 1.0).then_some(DesktopPoint {
         x: entry.x + (position.x - entry.x) * share,
         y: entry.y + (position.y - entry.y) * share,
@@ -424,10 +424,10 @@ impl PointerLoop {
             return true;
         }
         let until = holding.unwrap_or(now + ARRIVAL_BURST);
-        if now >= until {
-            return false;
-        }
-        if let Some(nearer) = held_back(entry, position) {
+        // The desktop can move the cursor after the wake for that motion, so the
+        // jump may show only in the sample that ends the hold.
+        let late = now.saturating_sub(until).div_duration_f64(ARRIVAL_BURST);
+        if let Some(nearer) = held_back(entry, position, ARRIVAL_REACH * (1.0 + late)) {
             let displays = self.probe.displays();
             let on_display = |point: &DesktopPoint| {
                 displays.iter().any(|display| {
@@ -442,6 +442,9 @@ impl PointerLoop {
             if let Err(error) = self.probe.warp(target) {
                 debug!(%error, "Flow could not hold the cursor back");
             }
+        }
+        if now >= until {
+            return false;
         }
         self.arrival = Arrival::Holding { entry, until };
         true
@@ -496,9 +499,10 @@ impl PointerLoop {
             return;
         };
         match self.probe.warp(target) {
-            // The jump is not motion: start the next approach from here.
+            // The cursor comes back from another computer: the crossing that took it
+            // there is over, and the jump is not motion.
             Ok(()) => {
-                self.detector.forget_approach();
+                self.detector.leave_edges();
                 self.arrival = Arrival::Waiting { entry: target };
             }
             Err(error @ WarpError::Unsupported) => debug!(%error, "the cursor stays"),
