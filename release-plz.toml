@@ -77,8 +77,6 @@ version_group = "openlogi"
 name = "openlogi-ipc"
 version_group = "openlogi"
 
-# OS input-event synthesis split out of openlogi-core (depends on it). Published
-# with the workspace under unified versioning.
 [[package]]
 name = "openlogi-inject"
 version_group = "openlogi"
@@ -144,6 +142,11 @@ publish = false
 
 [[package]]
 name = "openlogi-flow"
+release = false
+publish = false
+
+[[package]]
+name = "openlogi-clipboard"
 release = false
 publish = false
 

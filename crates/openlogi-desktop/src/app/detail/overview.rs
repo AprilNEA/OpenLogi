@@ -18,10 +18,8 @@ use crate::ui::components::{Toggle, control_button, divided_rows, toggle_row};
 use crate::ui::section::settings_group;
 use crate::ui::theme::{self, Palette, Typography as _};
 
-/// Width of the photo beside the facts.
 const PHOTO_W: Rems = rems(21.25);
 
-/// The card for the selected device, or `None` when nothing is selected.
 pub(super) fn overview_card(columns: TabColumns, cx: &App) -> Option<AnyElement> {
     let pal = theme::palette(cx);
     let state = AppState::try_read(cx)?;
@@ -83,9 +81,8 @@ pub(super) fn overview_card(columns: TabColumns, cx: &App) -> Option<AnyElement>
     )
 }
 
-/// The name with its rename, the model once the name hides it, how the device
-/// connects, its charge, and the identifier a support question asks for: the
-/// serial, or the configuration key for a device that reports none.
+/// Ends with the identifier a support question asks for: the serial, or the
+/// configuration key for a device that reports none.
 fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = AnyElement> + use<> {
     // Cameras are plain UVC over the cable — no HID++ route, and their slot is
     // a synthetic 0 that would only mislead next to real receiver slots.
@@ -121,7 +118,6 @@ fn identity_rows(record: &DeviceRecord, pal: Palette) -> impl Iterator<Item = An
     )
 }
 
-/// The device's name and, for a device whose settings are kept, its rename.
 fn name_row(record: &DeviceRecord, pal: Palette) -> impl IntoElement {
     h_flex()
         .w_full()
@@ -146,10 +142,8 @@ fn name_row(record: &DeviceRecord, pal: Palette) -> impl IntoElement {
         })
 }
 
-/// One fact: its label on the leading edge, in the same colour as a setting's
-/// title so the tab's rows read as one column, and its muted value on the
-/// trailing edge, where the other rows keep their switch or button. The label
-/// keeps its full width in every language (#1856); a long value wraps.
+/// The label takes the same colour as a setting's title so the tab's rows read
+/// as one column. It keeps its full width in every language (#1856).
 fn detail_row(label: SharedString, value: String, pal: Palette) -> Div {
     h_flex()
         .w_full()
@@ -167,8 +161,6 @@ fn detail_row(label: SharedString, value: String, pal: Palette) -> Div {
         )
 }
 
-/// "Manage this device": the device-wide switch, labelled On/Off like every
-/// other setting toggle.
 pub(super) fn device_enabled_row(device_enabled: bool, pal: Palette) -> impl IntoElement {
     toggle_row(
         "device-enabled-row",
@@ -182,7 +174,7 @@ pub(super) fn device_enabled_row(device_enabled: bool, pal: Palette) -> impl Int
                 AppState::apply(cx, |state| {
                     state
                         .current_record()
-                        .map(DeviceRecord::device_key)
+                        .and_then(DeviceRecord::settings_key)
                         .map_or_else(StateEvents::none, |key| {
                             state.commit_device_enabled(&key, enabled)
                         })
@@ -191,9 +183,8 @@ pub(super) fn device_enabled_row(device_enabled: bool, pal: Palette) -> impl Int
     )
 }
 
-/// Show long machine keys (a camera's config key embeds the OS device path)
-/// as head…tail instead of wrapping the details card; short HID++ keys pass
-/// through whole. The full key stays in the config file for copying.
+/// A camera's config key embeds the OS device path, which would wrap the
+/// details card. The full key stays in the config file for copying.
 fn elided_key(key: &str) -> String {
     const HEAD: usize = 40;
     const TAIL: usize = 8;
@@ -217,7 +208,7 @@ mod tests {
     use crate::services::i18n::LOCALE_LOCK;
     use crate::ui::theme;
 
-    /// A short and a long fact at the narrowest card's inner width.
+    /// At the narrowest card's inner width.
     struct DetailRowsHost;
 
     impl Render for DetailRowsHost {
@@ -254,7 +245,7 @@ mod tests {
         );
     }
 
-    /// Hosts the row at a card-like width so a long caption has to wrap.
+    /// A card-like width, so a long caption has to wrap.
     struct DeviceEnabledRowHost;
 
     impl Render for DeviceEnabledRowHost {

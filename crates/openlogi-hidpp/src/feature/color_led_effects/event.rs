@@ -1,7 +1,6 @@
 //! Events emitted by the `ColorLedEffects` feature (`0x8070`).
 
-use super::types::be16;
-use crate::feature::DecodeEvent;
+use crate::{feature::DecodeEvent, protocol::v20::be16};
 
 /// An event emitted by [`ColorLedEffectsFeature`](super::ColorLedEffectsFeature).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -9,8 +8,7 @@ use crate::feature::DecodeEvent;
 #[non_exhaustive]
 pub enum ColorLedEffectsEvent {
     /// A period effect reached a synchronization point. Emitted once per period
-    /// while sync events are enabled (see
-    /// [`setSwControl`](super::ColorLedEffectsV1Feature::set_sw_control)).
+    /// while sync events are enabled.
     SyncEffect {
         /// Zone the event applies to; `0xff` means all zones.
         zone_index: u8,
@@ -19,7 +17,6 @@ pub enum ColorLedEffectsEvent {
     },
 }
 
-/// Decodes an unsolicited `0x8070` event payload by its sub-id.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<ColorLedEffectsEvent> {
     match sub_id {
         0 => Some(ColorLedEffectsEvent::SyncEffect {

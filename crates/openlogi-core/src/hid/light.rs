@@ -1,12 +1,63 @@
-//! Semantic standalone-light commands — pure data, no I/O.
-//!
-//! The driver that encodes [`LightCommand`] into a device-specific raw HID
-//! report (e.g. Litra) lives in `openlogi_hid::write::litra`.
+//! Semantic standalone-light commands.
 
+use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 use crate::config::LightSettings;
 use crate::device::LightCapabilities;
+
+const MAX_PERCENT: u8 = 100;
+
+/// Normalized brightness from zero to one hundred, encoded as one integer.
+#[nutype(
+    const_fn,
+    validate(less_or_equal = MAX_PERCENT),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        TryFrom,
+        Into,
+        Display,
+        FromStr,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct Percent(u8);
+
+impl Percent {
+    /// The lowest brightness.
+    pub const ZERO: Self = match Self::try_new(0) {
+        Ok(value) => value,
+        Err(_) => panic!("zero is a valid percentage"),
+    };
+
+    /// The highest brightness.
+    pub const MAX: Self = match Self::try_new(MAX_PERCENT) {
+        Ok(value) => value,
+        Err(_) => panic!("one hundred is a valid percentage"),
+    };
+
+    /// Bound a control value to the percentage range.
+    #[must_use]
+    pub const fn clamped(value: u8) -> Self {
+        let value = if value > Self::MAX.into_inner() {
+            Self::MAX.into_inner()
+        } else {
+            value
+        };
+        match Self::try_new(value) {
+            Ok(value) => value,
+            Err(_) => unreachable!(),
+        }
+    }
+}
 
 /// A semantic command accepted by the standalone-light layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,17 +65,15 @@ pub enum LightCommand {
     /// Turn the light on or off.
     Power(bool),
     /// Set normalized brightness from 0 to 100 percent.
-    BrightnessPercent(u8),
+    BrightnessPercent(Percent),
     /// Set colour temperature in Kelvin.
     TemperatureKelvin(u16),
-    /// Set brightness in the native unit advertised by the selected model.
-    /// This is primarily a diagnostic/CLI convenience; persisted settings
-    /// remain normalized percentages.
+    /// Set brightness in the native unit advertised by the selected model;
+    /// persisted settings remain normalized percentages.
     BrightnessNative(u16),
 }
 
-/// Expand protocol-neutral saved settings into only the controls advertised
-/// by a standalone light. Unsupported controls are omitted rather than sent
+/// Controls a standalone light does not advertise are omitted rather than sent
 /// speculatively, which keeps power-only and brightness-only drivers usable.
 #[must_use]
 pub fn commands_for_light_settings(
@@ -48,7 +97,7 @@ pub fn commands_for_light_settings(
 
 #[cfg(test)]
 mod tests {
-    use super::{LightCommand, commands_for_light_settings};
+    use super::{LightCommand, Percent, commands_for_light_settings};
     use crate::config::LightSettings;
     use crate::device::{LightCapabilities, LightValueRange, LightValueUnit};
 
@@ -66,6 +115,17 @@ mod tests {
             },
         );
 
-        assert_eq!(commands, vec![LightCommand::BrightnessPercent(37)]);
+        assert_eq!(
+            commands,
+            vec![LightCommand::BrightnessPercent(Percent::clamped(37))]
+        );
+    }
+
+    #[test]
+    fn percentages_enforce_the_range_at_construction() {
+        assert_eq!(Percent::try_new(0), Ok(Percent::ZERO));
+        assert_eq!(Percent::try_new(100), Ok(Percent::MAX));
+        Percent::try_new(101).expect_err("one hundred and one exceeds the percentage range");
+        assert_eq!(Percent::clamped(255), Percent::MAX);
     }
 }

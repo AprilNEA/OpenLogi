@@ -11,7 +11,10 @@ use hidpp::{
         mouse_button_spy::{MouseButtonSpyEvent, MouseButtonSpyFeature},
         onboard_profiles::{OnboardMode, OnboardProfilesFeature},
     },
-    protocol::v20::{self, Hidpp20Error},
+    protocol::{
+        DeviceIndex,
+        v20::{self, FeatureIndex, Hidpp20Error},
+    },
 };
 use openlogi_core::binding::ButtonId;
 use openlogi_core::hid::{ProfileIndex, ReportRate, WriteError};
@@ -19,8 +22,9 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::CapturedInput;
+use crate::SharedChannel;
 use crate::session::capture_restore::CaptureError;
-use crate::write::set_report_rate_on_channel;
+use crate::write::set_report_rate_on;
 
 /// Onboard state a capture session sets up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +47,8 @@ pub enum SlotRoute {
 /// Host-mode capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostMode {
-    /// Every slot, and where its presses go. Empty for a model whose layout
-    /// nobody has dumped: host mode then captures no buttons.
+    /// Empty for a model whose layout nobody has dumped: host mode then
+    /// captures no buttons.
     pub slots: Vec<(ButtonId, SlotRoute)>,
     /// Report rate to set.
     pub report_rate: Option<ReportRate>,
@@ -84,9 +88,8 @@ fn native_hid_button(button: ButtonId) -> u8 {
 }
 
 pub(super) struct ArmedOnboard {
-    chan: Arc<HidppChannel>,
-    device_index: u8,
-    onboard_index: u8,
+    shared: SharedChannel,
+    onboard_index: FeatureIndex,
     mode: ArmedMode,
 }
 
@@ -101,22 +104,32 @@ enum ArmedMode {
 }
 
 struct ArmedSpy {
-    index: u8,
+    index: FeatureIndex,
     captured: Vec<(u8, ButtonId)>,
-    /// The mapping read on the way into host mode, written back on the way
-    /// out. Behind a `Mutex` because a rearm, which takes `&self`, replaces
-    /// it when a power cycle put the mouse back onboard.
-    baseline: Mutex<Option<Vec<u8>>>,
+    /// Behind a `Mutex` because a rearm, which takes `&self`, replaces it when a
+    /// power cycle put the mouse back onboard.
+    baseline: Mutex<Baseline>,
+}
+
+#[derive(Clone, Debug)]
+enum Baseline {
+    Unread,
+    NoSlots,
+    Mapping(Vec<u8>),
 }
 
 impl ArmedSpy {
-    fn feature(&self, chan: &Arc<HidppChannel>, device_index: u8) -> MouseButtonSpyFeature {
+    fn feature(
+        &self,
+        chan: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> MouseButtonSpyFeature {
         MouseButtonSpyFeature::new(Arc::clone(chan), device_index, self.index)
     }
 }
 
 impl ArmedOnboard {
-    pub(super) fn spy(&self) -> Option<(u8, Vec<(u8, ButtonId)>)> {
+    pub(super) fn spy(&self) -> Option<(FeatureIndex, Vec<(u8, ButtonId)>)> {
         match &self.mode {
             ArmedMode::Host { spy: Some(spy), .. } => Some((spy.index, spy.captured.clone())),
             ArmedMode::Host { spy: None, .. } | ArmedMode::Profile(_) => None,
@@ -148,24 +161,20 @@ impl ArmedOnboard {
         self.spy().map_or(0, |(_, captured)| captured.len())
     }
 
-    pub(super) async fn rearm(&self) -> bool {
+    pub(super) async fn rearm(&self) -> Result<(), CaptureError> {
         let onboard = self.onboard();
-        let result = match &self.mode {
+        match &self.mode {
             ArmedMode::Host { spy, host } => self.apply_host(&onboard, spy.as_ref(), host).await,
             ArmedMode::Profile(index) => apply_profile(&onboard, *index)
                 .await
                 .map_err(CaptureError::from),
-        };
-        if let Err(error) = &result {
-            warn!(?error, "onboard re-arm after wake failed");
         }
-        result.is_ok()
     }
 
     fn onboard(&self) -> OnboardProfilesFeature {
         OnboardProfilesFeature::new(
-            Arc::clone(&self.chan),
-            self.device_index,
+            Arc::clone(self.shared.channel()),
+            self.shared.device_index(),
             self.onboard_index,
         )
     }
@@ -176,11 +185,12 @@ impl ArmedOnboard {
         spy: Option<&ArmedSpy>,
         host: &HostMode,
     ) -> Result<(), CaptureError> {
-        let feature = spy.map(|spy| spy.feature(&self.chan, self.device_index));
+        let feature = spy.map(|spy| spy.feature(self.shared.channel(), self.shared.device_index()));
         if let (Some(spy), Some(feature)) = (spy, &feature)
-            && let Some(found) = read_baseline(onboard, feature, &host.mapping()).await
+            && let found @ (Baseline::NoSlots | Baseline::Mapping(_)) =
+                read_baseline(onboard, feature, &host.mapping()).await
         {
-            *spy.baseline.lock().unwrap_or_else(PoisonError::into_inner) = Some(found);
+            *spy.baseline.lock().unwrap_or_else(PoisonError::into_inner) = found;
         }
         onboard.set_mode(OnboardMode::Host).await?;
         if let Some(feature) = &feature {
@@ -189,7 +199,7 @@ impl ArmedOnboard {
         }
         if let Some(rate) = host.report_rate {
             // The mouse takes a rate write only in host mode, so it goes here.
-            match set_report_rate_on_channel(&self.chan, self.device_index, rate).await {
+            match set_report_rate_on(&self.shared, rate).await {
                 Ok(_) => {}
                 Err(WriteError::FeatureUnsupported { .. }) => {
                     debug!("report rate on a mouse without one — ignored");
@@ -218,22 +228,22 @@ impl ArmedOnboard {
 /// Read over the mouse's whole slot count, because the write pads to sixteen
 /// with zeros. An empty read is a mouse with no slots: returned as it is, so
 /// the exit knows nothing is owed, and never written. Any failure warns and
-/// yields `None`: a mapping that cannot be restored costs less than a mouse
+/// yields `Unread`: a mapping that cannot be restored costs less than a mouse
 /// that cannot arm.
 async fn read_baseline(
     onboard: &OnboardProfilesFeature,
     spy: &MouseButtonSpyFeature,
     ours: &[u8],
-) -> Option<Vec<u8>> {
+) -> Baseline {
     match onboard.get_mode().await {
         Ok(OnboardMode::Onboard) => {}
         Ok(OnboardMode::Host) => {
             debug!("mouse already in host mode: its 0x8110 mapping is not a baseline");
-            return None;
+            return Baseline::Unread;
         }
         Err(error) => {
             warn!(?error, "reading the onboard mode before host mode failed");
-            return None;
+            return Baseline::Unread;
         }
     }
     let read = match spy.get_button_count().await {
@@ -243,54 +253,52 @@ async fn read_baseline(
     match read {
         Ok(found) if !found.is_empty() && is_ours(&found, ours) => {
             warn!("0x8110 mapping found onboard is the one host mode writes: not a baseline");
-            None
+            Baseline::Unread
         }
-        Ok(found) => Some(found),
+        Ok(found) if found.is_empty() => Baseline::NoSlots,
+        Ok(found) => Baseline::Mapping(found),
         Err(error) => {
             warn!(?error, "reading the 0x8110 button mapping failed");
-            None
+            Baseline::Unread
         }
     }
 }
 
-/// Whether `found` is what writing `ours` left on the mouse: the write pads
-/// with zeros. A mouse whose real table happens to match loses nothing, since
-/// its table then needs no restoring.
+/// The write pads with zeros. A mouse whose real table happens to match loses
+/// nothing, since its table then needs no restoring.
 fn is_ours(found: &[u8], ours: &[u8]) -> bool {
     let mut written = ours.to_vec();
     written.resize(found.len(), 0);
     found == written
 }
 
-/// How leaving host mode went: the two writes are independent, because a
-/// failed mapping write must not strand the mouse in host mode.
+/// The two writes are independent, because a failed mapping write must not
+/// strand the mouse in host mode.
 struct HostExit {
     /// The mapping write succeeded, or had nothing to write. A session
     /// without a spy wrote no mapping, so it owes none.
     mapped: bool,
-    /// The mode write.
     left: Result<(), Hidpp20Error>,
 }
 
-/// Write `baseline` back, then leave host mode. The mapping goes first, while
-/// the mouse is still in host mode (observed on a G502 X: outside host mode
-/// the write errors). Without a baseline no mapping is written: inventing one
-/// could switch on slots the mouse had off. An empty baseline is a mouse with
-/// no slots, which has nothing to restore.
+/// The mapping goes first, while the mouse is still in host mode (observed on a
+/// G502 X: outside host mode the write errors). Without a baseline no mapping
+/// is written: inventing one could switch on slots the mouse had off. An empty
+/// baseline is a mouse with no slots, which has nothing to restore.
 async fn leave_host_mode(
     onboard: &OnboardProfilesFeature,
-    spy: Option<(&MouseButtonSpyFeature, Option<&[u8]>)>,
+    spy: Option<(&MouseButtonSpyFeature, &Baseline)>,
 ) -> HostExit {
     let mapped = match spy {
-        None | Some((_, Some([]))) => true,
-        Some((spy, Some(mapping))) => {
+        None | Some((_, Baseline::NoSlots)) => true,
+        Some((spy, Baseline::Mapping(mapping))) => {
             let written = spy.set_mapping(mapping).await;
             if let Err(error) = &written {
                 warn!(?error, "restoring the 0x8110 button mapping failed");
             }
             written.is_ok()
         }
-        Some((_, None)) => {
+        Some((_, Baseline::Unread)) => {
             warn!("no 0x8110 baseline: the button mapping could not be restored");
             true
         }
@@ -302,7 +310,6 @@ async fn leave_host_mode(
     HostExit { mapped, left }
 }
 
-/// Select onboard profile `index`, leaving host mode if the mouse is in it.
 /// A session restores its own mapping before a successor arms, so host mode
 /// here is another program's, or that of a session that died or a previous
 /// run: there is no baseline, and the mapping stays as it is until a power
@@ -324,8 +331,7 @@ async fn apply_profile(
 // Ownership is recorded before the first write so a failure can roll back.
 pub(super) async fn arm_onboard(
     device: &Device,
-    chan: &Arc<HidppChannel>,
-    device_index: u8,
+    shared: &SharedChannel,
     target: &OnboardTarget,
     armed: &mut Option<ArmedOnboard>,
 ) -> Result<(), CaptureError> {
@@ -348,7 +354,7 @@ pub(super) async fn arm_onboard(
                 Some(ArmedSpy {
                     index: spy_info.index,
                     captured: host.captured().collect(),
-                    baseline: Mutex::new(None),
+                    baseline: Mutex::new(Baseline::Unread),
                 })
             };
             ArmedMode::Host {
@@ -358,8 +364,7 @@ pub(super) async fn arm_onboard(
         }
     };
     let state = armed.insert(ArmedOnboard {
-        chan: Arc::clone(chan),
-        device_index,
+        shared: shared.clone(),
         onboard_index: onboard_info.index,
         mode,
     });
@@ -379,29 +384,30 @@ pub(super) async fn arm_onboard(
 
 #[derive(Debug)]
 pub(crate) struct HostRestore {
-    onboard_index: u8,
+    onboard_index: FeatureIndex,
     /// `None` for a session that captured no buttons.
     spy: Option<SpyRestore>,
 }
 
 #[derive(Debug)]
 struct SpyRestore {
-    index: u8,
-    /// The mapping to write back, if one was read.
-    baseline: Option<Vec<u8>>,
+    index: FeatureIndex,
+    baseline: Baseline,
 }
 
 impl HostRestore {
-    /// Stop the spy, write the baseline back and leave host mode.
-    ///
     /// `false` keeps the restore owed. A mouse found onboard completes it
     /// without a write, so a mapping-only failure, which still left host mode,
     /// stays stale until a power cycle: the retry has nothing it can do.
-    pub(crate) async fn restore_on(&self, chan: &Arc<HidppChannel>, device_index: u8) -> bool {
+    pub(crate) async fn restore_on(
+        &self,
+        chan: &Arc<HidppChannel>,
+        device_index: DeviceIndex,
+    ) -> bool {
         let spy = self.spy.as_ref().map(|spy| {
             (
                 MouseButtonSpyFeature::new(Arc::clone(chan), device_index, spy.index),
-                spy.baseline.as_deref(),
+                &spy.baseline,
             )
         });
         let onboard =
@@ -425,7 +431,11 @@ impl HostRestore {
     }
 }
 
-pub(super) fn decode_mask(msg: &v20::Message, device_index: u8, spy_index: u8) -> Option<u16> {
+pub(super) fn decode_mask(
+    msg: &v20::Message,
+    device_index: DeviceIndex,
+    spy_index: FeatureIndex,
+) -> Option<u16> {
     let header = msg.header();
     if header.device_index != device_index
         || header.feature_index != spy_index
@@ -446,14 +456,13 @@ pub(super) struct SpyEdges {
 }
 
 impl SpyEdges {
-    /// Where [`Self::interrupt`] reports.
     pub(super) fn attach(&mut self, sink: mpsc::UnboundedSender<CapturedInput>) {
         self.sink = Some(sink);
     }
 
-    /// Forget the held buttons. A mouse that power-cycled reports them up
-    /// only as an unchanged mask, which is no edge, so say their presses
-    /// ended. That is not a release: a waiting click must not run.
+    /// A mouse that power-cycled reports the held buttons up only as an
+    /// unchanged mask, which is no edge, so say their presses ended. That is
+    /// not a release: a waiting click must not run.
     pub(super) fn interrupt(&mut self) {
         if self.held != 0
             && let Some(sink) = &self.sink
@@ -588,16 +597,44 @@ mod tests {
             v20::Message::Long(
                 v20::MessageHeader {
                     device_index,
-                    feature_index,
+                    feature_index: FeatureIndex::new(feature_index),
                     function_id: U4::from_lo(0),
                     software_id: U4::from_lo(software_id),
                 },
                 payload,
             )
         };
-        assert_eq!(decode_mask(&msg(1, 10, 0), 1, 10), Some(0x0100));
-        assert_eq!(decode_mask(&msg(2, 10, 0), 1, 10), None);
-        assert_eq!(decode_mask(&msg(1, 9, 0), 1, 10), None);
-        assert_eq!(decode_mask(&msg(1, 10, 3), 1, 10), None);
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(1), 10, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            Some(0x0100)
+        );
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(2), 10, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            None
+        );
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(1), 9, 0),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            None
+        );
+        assert_eq!(
+            decode_mask(
+                &msg(DeviceIndex::new(1), 10, 3),
+                DeviceIndex::new(1),
+                FeatureIndex::new(10)
+            ),
+            None
+        );
     }
 }

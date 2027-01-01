@@ -8,7 +8,7 @@
 //! `src/driver-logitech-g600.c`, MIT). OpenLogi surfaces it as a standalone
 //! raw-HID device for identity only; no report is read or written yet.
 
-use crate::LOGITECH_VENDOR_ID;
+use crate::{HidUsage, UsbId};
 
 /// Stable driver-family identifier carried by standalone G600 inventory.
 pub const G600_DRIVER_ID: &str = "logitech-g600";
@@ -23,31 +23,57 @@ pub const G600_NAME: &str = "G600 Gaming Mouse";
 
 /// Whether an HID node is the G600's vendor feature-report collection.
 #[must_use]
-pub fn matches_g600(vendor_id: u16, product_id: u16, usage_page: u16, usage_id: u16) -> bool {
-    (vendor_id, product_id, usage_page, usage_id)
-        == (
-            LOGITECH_VENDOR_ID,
-            G600_PRODUCT_ID,
-            G600_USAGE_PAGE,
-            G600_USAGE_ID,
-        )
+pub fn matches_g600(usb: UsbId, usage: HidUsage) -> bool {
+    usb == UsbId::logitech(G600_PRODUCT_ID)
+        && usage
+            == HidUsage {
+                page: G600_USAGE_PAGE,
+                id: G600_USAGE_ID,
+            }
 }
 
 #[cfg(test)]
 mod tests {
     use super::matches_g600;
-    use crate::LOGITECH_VENDOR_ID;
+    use crate::{HidUsage, UsbId};
 
     #[test]
     fn vendor_collection_matches() {
-        assert!(matches_g600(LOGITECH_VENDOR_ID, 0xc24a, 0xff80, 0x0080));
+        assert!(matches_g600(
+            UsbId::logitech(0xc24a),
+            HidUsage {
+                page: 0xff80,
+                id: 0x0080
+            }
+        ));
     }
 
     #[test]
     fn sibling_collections_and_other_vendors_do_not_match() {
         // Mouse interface and the G-key keyboard collection of the same device.
-        assert!(!matches_g600(LOGITECH_VENDOR_ID, 0xc24a, 0x0001, 0x0002));
-        assert!(!matches_g600(LOGITECH_VENDOR_ID, 0xc24a, 0x0001, 0x0006));
-        assert!(!matches_g600(0xffff, 0xc24a, 0xff80, 0x0080));
+        assert!(!matches_g600(
+            UsbId::logitech(0xc24a),
+            HidUsage {
+                page: 0x0001,
+                id: 0x0002
+            }
+        ));
+        assert!(!matches_g600(
+            UsbId::logitech(0xc24a),
+            HidUsage {
+                page: 0x0001,
+                id: 0x0006
+            }
+        ));
+        assert!(!matches_g600(
+            UsbId {
+                vendor: 0xffff,
+                product: 0xc24a
+            },
+            HidUsage {
+                page: 0xff80,
+                id: 0x0080
+            }
+        ));
     }
 }

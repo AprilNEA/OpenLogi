@@ -36,13 +36,13 @@ pub enum InstallationSource {
     WindowsMsi,
     /// This copy carries the portable ZIP's explicit distribution marker.
     WindowsPortable,
-    /// A macOS bundle without matching Homebrew ownership; origin is unknown.
+    /// No matching Homebrew ownership; origin is unknown.
     MacAppBundle,
     /// No supported ownership evidence, unavailable metadata, or conflicting receipts.
     Unknown,
 }
 
-/// The two supported Homebrew cask tokens, independent of their recorded version.
+/// The supported Homebrew casks, independent of their recorded version.
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
     expect(
@@ -52,10 +52,23 @@ pub enum InstallationSource {
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomebrewCask {
-    /// `openlogi`, distributed by the official Homebrew cask repository.
+    /// Distributed by the official Homebrew cask repository.
     Official,
-    /// `openlogi@latest`, distributed by `aprilnea/tap`.
+    /// Newest stable release, distributed by `aprilnea/tap`.
     Latest,
+    /// Newest release of the beta channel, distributed by `aprilnea/tap`.
+    Beta,
+}
+
+impl HomebrewCask {
+    /// The token Homebrew installs this cask under.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Official => "openlogi",
+            Self::Latest => "openlogi@latest",
+            Self::Beta => "openlogi@beta",
+        }
+    }
 }
 
 /// Linux package database that owns the running executable.
@@ -76,7 +89,7 @@ pub enum LinuxPackage {
     Arch,
 }
 
-/// Startup detection state; pending is distinct from an inconclusive result.
+/// Pending is distinct from an inconclusive result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installation {
     /// The one-time background probe has not completed yet.
@@ -88,8 +101,6 @@ pub enum Installation {
 impl Global for Installation {}
 
 impl Installation {
-    /// Whether this copy is, or may turn out to be, the portable Windows ZIP.
-    /// True until the probe completes.
     pub(crate) fn may_be_portable(self) -> bool {
         matches!(
             self,
@@ -99,7 +110,7 @@ impl Installation {
 }
 
 impl InstallationSource {
-    /// Inspect this process's executable. Does no network I/O or installation writes.
+    /// Does no network I/O or installation writes.
     pub fn detect() -> Self {
         let Ok(executable) = std::env::current_exe().and_then(std::fs::canonicalize) else {
             return Self::Unknown;
@@ -132,7 +143,6 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
-/// Compare existing filesystem objects after resolving links; failures never match.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn same_path(left: &Path, right: &Path) -> bool {
     match (left.canonicalize(), right.canonicalize()) {

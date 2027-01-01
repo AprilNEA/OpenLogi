@@ -6,27 +6,20 @@ use openlogi_core::binding::KeyCombo;
 #[cfg(test)]
 mod tests;
 
-/// What one key press recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Recording {
-    /// A chord a custom shortcut can send.
     Chord(KeyCombo),
-    /// The recording stopped without a chord: Escape without modifiers, or
-    /// focus left the recording area.
+    /// Escape without modifiers, or focus left the recording area.
     Cancelled,
     /// A key a custom shortcut cannot send, such as a media key.
     Unsupported,
-    /// Shift with a digit or symbol key, such as Shift+]. GPUI reports such
-    /// a press as the character it types, without Shift (`}` for Shift+]),
-    /// and which key types that character depends on the keyboard layout.
-    /// The recorder cannot tell which chord was pressed, so it records none.
+    /// Shift with a digit or symbol key, such as Shift+]. Which key types the
+    /// character GPUI reports depends on the keyboard layout, so the recorder
+    /// cannot tell which chord was pressed.
     ShiftedSymbol,
 }
 
 impl Recording {
-    /// The recording for `keystroke` while the window saw `held` modifiers
-    /// down.
-    ///
     /// Every GPUI platform drops Shift from a digit or symbol key and reports
     /// the shifted character instead: Shift+] arrives as `}` and Shift+1 as
     /// `!`. Only `held`, which GPUI tracks from modifier changes, still shows
@@ -41,9 +34,7 @@ impl Recording {
     }
 }
 
-/// Whether GPUI names `key` by a single character that has no case: a digit
-/// or a symbol. GPUI keeps Shift for letters and for named keys such as
-/// `tab` or `pageup`.
+/// GPUI keeps Shift for letters and for named keys such as `tab` or `pageup`.
 fn is_symbol(key: &str) -> bool {
     let mut characters = key.chars();
     matches!(
@@ -87,10 +78,9 @@ impl From<&Keystroke> for Recording {
     }
 }
 
-/// A view that owns a [`ShortcutRecorder`].
 pub(crate) trait RecordsShortcut: Sized + 'static {
-    /// The recording ended with `recording`. The view must drop its
-    /// [`ShortcutRecorder`] here, which stops the recording.
+    /// The view must drop its [`ShortcutRecorder`] here, which stops the
+    /// recording.
     fn shortcut_recorded(
         &mut self,
         recording: Recording,
@@ -99,21 +89,17 @@ pub(crate) trait RecordsShortcut: Sized + 'static {
     );
 }
 
-/// A recording in progress, scoped to the element that tracks `focus`.
-///
-/// Starting it focuses that element. While focus stays inside it, the next
-/// key press in the window is recorded ahead of the window's key bindings, so
-/// a chord such as Cmd+W records instead of closing the window. When focus
-/// leaves it, for example because the user clicks elsewhere or the editor is
-/// no longer rendered, the recording ends as [`Recording::Cancelled`] and key
-/// presses reach their usual target. Dropping it stops recording.
+/// Records the next key press ahead of the window's key bindings, so a chord
+/// such as Cmd+W records instead of closing the window. The recording ends when
+/// focus leaves the element, for example because the user clicks elsewhere or
+/// the editor is no longer rendered, so key presses then reach their usual
+/// target. Dropping it stops recording.
 pub(crate) struct ShortcutRecorder {
     _interceptor: Subscription,
     _focus_out: Subscription,
 }
 
 impl ShortcutRecorder {
-    /// Start recording for the view `cx` belongs to.
     pub(crate) fn start<V: RecordsShortcut>(
         focus: &FocusHandle,
         window: &mut Window,

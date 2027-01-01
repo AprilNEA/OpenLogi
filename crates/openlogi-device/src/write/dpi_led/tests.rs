@@ -1,28 +1,24 @@
-//! Tests for the `0x1300` DPI LED write.
-
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::channel::route::DeviceRoute;
-use crate::channel::scripted::{ScriptedRawHidChannel, scripted_channel};
+use crate::channel::scripted::{
+    ScriptedFeature, ScriptedRawHidChannel, feature_reply, scripted_channel,
+};
 
-/// The `0x1300` feature index on the scripted mouse.
 const LED_INDEX: u8 = 0x0e;
 
 /// `GetLEDInfo` LED types.
 const BATTERY: u8 = 1;
 const DPI: u8 = 2;
 
-/// A mouse with `0x1300` LEDs of the types in `leds`, by index.
 struct Mouse {
-    /// Whether the mouse lists `0x1300` at all.
     has_feature: bool,
     leds: Vec<u8>,
     /// Whether software drives the LEDs.
     software: bool,
-    /// Every `SetSWControl` flag sent.
     control_writes: Vec<u8>,
-    /// Every `SetLEDState` sent, as LED index and state.
+    /// LED index and state.
     state_writes: Vec<(u8, u16)>,
 }
 
@@ -45,44 +41,38 @@ impl Mouse {
     }
 
     fn respond(&mut self, request: &[u8]) -> Option<Vec<u8>> {
-        if request.len() < 7 || !matches!(request[0], 0x10 | 0x11) {
-            return None;
-        }
-        let function = request[3] >> 4;
-        let mut payload = [0u8; 16];
-        match (request[2], function) {
-            (0x00, 0x01) => payload[0] = 4,
-            (0x00, 0x00) => {
-                if self.has_feature && u16::from_be_bytes([request[4], request[5]]) == 0x1300 {
-                    payload[0] = LED_INDEX;
+        let feature = self.has_feature.then_some(ScriptedFeature {
+            id: 0x1300,
+            index: LED_INDEX,
+            version: 0,
+        });
+        feature_reply(request, feature, || {
+            let function = request[3] >> 4;
+            let mut payload = [0u8; 16];
+            match (request[2], function) {
+                (LED_INDEX, 0x00) => {
+                    payload[0] = u8::try_from(self.leds.len()).expect("a few LEDs");
                 }
+                (LED_INDEX, 0x01) => {
+                    let led = request[4];
+                    payload[0] = led;
+                    payload[1] = self.leds[usize::from(led)];
+                    payload[2] = 1;
+                    payload[3..5].copy_from_slice(&0x0003u16.to_be_bytes());
+                }
+                (LED_INDEX, 0x02) => payload[0] = u8::from(self.software),
+                (LED_INDEX, 0x03) => {
+                    self.control_writes.push(request[4]);
+                    self.software = request[4] != 0;
+                }
+                (LED_INDEX, 0x05) => {
+                    self.state_writes
+                        .push((request[4], u16::from_be_bytes([request[5], request[6]])));
+                }
+                _ => return None,
             }
-            (LED_INDEX, 0x00) => {
-                payload[0] = u8::try_from(self.leds.len()).expect("a few LEDs");
-            }
-            (LED_INDEX, 0x01) => {
-                let led = request[4];
-                payload[0] = led;
-                payload[1] = self.leds[usize::from(led)];
-                payload[2] = 1;
-                payload[3..5].copy_from_slice(&0x0003u16.to_be_bytes());
-            }
-            (LED_INDEX, 0x02) => payload[0] = u8::from(self.software),
-            (LED_INDEX, 0x03) => {
-                self.control_writes.push(request[4]);
-                self.software = request[4] != 0;
-            }
-            (LED_INDEX, 0x05) => {
-                self.state_writes
-                    .push((request[4], u16::from_be_bytes([request[5], request[6]])));
-            }
-            _ => return None,
-        }
-        let mut response = vec![0u8; 20];
-        response[0] = 0x11;
-        response[1..4].copy_from_slice(&request[1..4]);
-        response[4..].copy_from_slice(&payload);
-        Some(response)
+            Some(crate::channel::scripted::long_reply(request, payload))
+        })
     }
 }
 
@@ -92,7 +82,7 @@ async fn mouse_channel(mouse: &Arc<Mutex<Mouse>>) -> SharedChannel {
         mouse.lock().expect("mouse lock").respond(request)
     });
     let route = DeviceRoute::Unifying {
-        receiver_uid: "UNIFYING".to_string(),
+        receiver_uid: "UNIFYING".into(),
         slot: 1,
     };
     SharedChannel::new(scripted_channel(raw).await, route)

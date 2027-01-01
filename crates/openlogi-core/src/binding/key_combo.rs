@@ -1,5 +1,3 @@
-//! Platform-neutral keyboard shortcut vocabulary and parser.
-
 use std::str::FromStr;
 
 use nutype::nutype;
@@ -8,8 +6,6 @@ use thiserror::Error;
 
 use super::modifiers::Modifiers;
 
-/// USB HID keyboard usage supported by custom shortcuts.
-///
 /// Persisting a standard HID usage keeps the config independent of macOS
 /// virtual keys, Linux evdev codes, and Windows virtual-key codes. Unknown
 /// values are rejected during deserialization rather than silently ignored.
@@ -122,8 +118,6 @@ const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
     }
 }
 
-/// A platform-neutral keyboard chord.
-///
 /// Human-readable formats store the canonical text chord; binary IPC stores
 /// validated modifier bits and a USB HID usage.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -148,15 +142,6 @@ impl TryFrom<KeyComboWire> for KeyCombo {
             modifiers,
             key: value.key,
         })
-    }
-}
-
-impl From<KeyCombo> for KeyComboWire {
-    fn from(value: KeyCombo) -> Self {
-        Self {
-            modifiers: value.modifiers.bits(),
-            key: value.key,
-        }
     }
 }
 
@@ -199,8 +184,7 @@ impl KeyCombo {
         self.key
     }
 
-    /// Whether the chord includes Command, the cross-platform primary modifier:
-    /// Command on macOS, Control on Linux and Windows.
+    /// Whether the chord includes Command, Control on Linux and Windows.
     #[must_use]
     pub const fn has_command(&self) -> bool {
         self.modifiers.contains(Modifiers::COMMAND)
@@ -224,9 +208,7 @@ impl KeyCombo {
         self.modifiers.contains(Modifiers::OPTION)
     }
 
-    /// Whether the chord includes the logo key, written `Super`, `Win`, or
-    /// `Meta`: Command on macOS, the Windows key, `KEY_LEFTMETA` on Linux.
-    /// Unlike [`Self::has_command`], it never becomes Control.
+    /// Whether the chord includes the logo key, which never becomes Control.
     #[must_use]
     pub const fn has_super(&self) -> bool {
         self.modifiers.contains(Modifiers::SUPER)
@@ -247,9 +229,8 @@ impl KeyCombo {
         }
     }
 
-    /// Canonical label for the chord's modifiers alone, or `None` when it
-    /// carries none. An action that holds the modifiers while tapping the
-    /// ordinary key separately labels the two halves separately too.
+    /// An action that holds the modifiers while tapping the ordinary key
+    /// separately labels the two halves separately too.
     #[must_use]
     pub fn rendered_modifiers(&self) -> Option<String> {
         self.modifiers.rendered_label()
@@ -451,8 +432,7 @@ mod tests {
         assert_eq!(combo.rendered_label(), "Cmd+A");
     }
 
-    /// The six keys of the editing cluster bind alone or in a chord, under
-    /// their full names and the abbreviations printed on keycaps (#2085).
+    /// The six keys of the editing cluster bind alone or in a chord (#2085).
     #[test]
     fn parses_the_editing_cluster_and_its_keycap_abbreviations() {
         for (names, code, label) in [
@@ -476,8 +456,7 @@ mod tests {
         assert_eq!(combo.rendered_label(), "Shift+Insert");
     }
 
-    /// Print Screen binds alone or in a chord, under its full name, the X11
-    /// keysym name, and the abbreviations printed on keycaps (#1641).
+    /// Covers the X11 keysym name besides the keycap abbreviations (#1641).
     #[test]
     fn parses_print_screen_and_its_keycap_abbreviations() {
         for name in [
@@ -500,9 +479,8 @@ mod tests {
         assert_eq!(combo.rendered_label(), "Alt+PrintScreen");
     }
 
-    /// Every usage the validator accepts renders a label the parser reads
-    /// back, so a key added to one of the three tables cannot be saved under
-    /// a name the config then fails to load.
+    /// A key added to one of the three tables cannot be saved under a name the
+    /// config then fails to load.
     #[test]
     fn every_supported_usage_label_parses_back() {
         for code in 0..=u8::MAX {

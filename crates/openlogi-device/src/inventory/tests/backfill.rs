@@ -1,5 +1,3 @@
-//! Backfilling an incomplete probe from the cache, field by field.
-
 use super::*;
 
 /// A control-table read that fails half way reads exactly like "no haptic
@@ -63,7 +61,7 @@ fn a_complete_capability_walk_is_left_alone() {
 #[test]
 fn failed_device_info_read_backfills_from_cache() {
     let mut fresh = probed(None, true);
-    let cached = probed(Some(model([0x46, 0, 0x2e, 0], None)), false);
+    let cached = probed(Some(model([0x46, 0, 0x2e, 0].into(), None)), false);
 
     backfill_identity(&mut fresh, &cached);
 
@@ -76,8 +74,8 @@ fn failed_device_info_read_backfills_from_cache() {
 
 #[test]
 fn failed_serial_read_backfills_only_the_serial() {
-    let mut fresh = probed(Some(model([1, 2, 3, 4], None)), true);
-    let cached = probed(Some(model([9, 9, 9, 9], Some("abc123"))), false);
+    let mut fresh = probed(Some(model([1, 2, 3, 4].into(), None)), true);
+    let cached = probed(Some(model([9, 9, 9, 9].into(), Some("abc123"))), false);
 
     backfill_identity(&mut fresh, &cached);
 
@@ -85,21 +83,21 @@ fn failed_serial_read_backfills_only_the_serial() {
         panic!("model info kept");
     };
     assert_eq!(info.serial_number.as_deref(), Some("abc123"));
-    assert_eq!(info.unit_id, [1, 2, 3, 4], "fresh unit id wins");
+    assert_eq!(info.unit_id, [1, 2, 3, 4].into(), "fresh unit id wins");
     assert!(!fresh.identity_incomplete);
 }
 
 #[test]
 fn complete_probe_is_never_overwritten_by_cache() {
-    let mut fresh = probed(Some(model([1, 2, 3, 4], None)), false);
-    let cached = probed(Some(model([9, 9, 9, 9], Some("stale"))), false);
+    let mut fresh = probed(Some(model([1, 2, 3, 4].into(), None)), false);
+    let cached = probed(Some(model([9, 9, 9, 9].into(), Some("stale"))), false);
 
     backfill_identity(&mut fresh, &cached);
 
     let Some(info) = fresh.model_info else {
         panic!("model info kept");
     };
-    assert_eq!(info.unit_id, [1, 2, 3, 4]);
+    assert_eq!(info.unit_id, [1, 2, 3, 4].into());
     assert!(
         info.serial_number.is_none(),
         "no serial was read, none faked"

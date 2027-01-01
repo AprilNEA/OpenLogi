@@ -7,111 +7,85 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::proto::openlogi::flow::v1 as proto;
 
-/// Number of bytes in the frozen frame header.
+/// The frame header is frozen.
 pub const HEADER_LEN: usize = 8;
 /// Maximum payload size for ordinary frames.
 pub const MAX_PAYLOAD_LEN: usize = 1024 * 1024;
 /// Maximum payload size for [`FrameKind::Chunk`].
 pub const MAX_CHUNK_LEN: usize = 64 * 1024;
 
-/// A frame discriminator, preserving values introduced by newer peers.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// Preserves values introduced by newer peers.
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, PartialEq, num_enum::FromPrimitive, num_enum::IntoPrimitive,
+)]
+#[repr(u16)]
 pub enum FrameKind {
-    /// The invalid zero discriminator.
-    Unspecified,
+    /// Invalid on the wire.
+    Unspecified = 0x00,
     /// Link negotiation.
-    Hello,
+    Hello = 0x01,
     /// Rejected link negotiation.
-    HelloReject,
+    HelloReject = 0x02,
     /// Generic RPC error.
-    Error,
+    Error = 0x03,
     /// Liveness request.
-    Ping,
+    Ping = 0x04,
     /// Liveness response.
-    Pong,
+    Pong = 0x05,
     /// Pairing request.
-    PairStart,
+    PairStart = 0x10,
     /// Pairing prompt acknowledgement.
-    PairPrompted,
+    PairPrompted = 0x11,
     /// Pairing confirmation.
-    PairConfirm,
+    PairConfirm = 0x12,
     /// Pairing outcome.
-    PairOutcome,
+    PairOutcome = 0x13,
     /// Pairing cancellation.
-    PairAbort,
+    PairAbort = 0x14,
     /// Pairing commitment opening.
-    PairReveal,
+    PairReveal = 0x15,
     /// Pairing commitment verified.
-    PairRevealed,
+    PairRevealed = 0x16,
     /// Peer information request.
-    GetPeerInfo,
+    GetPeerInfo = 0x20,
     /// Peer information response.
-    PeerInfo,
+    PeerInfo = 0x21,
     /// Device-state notification.
-    AnnounceDevices,
+    AnnounceDevices = 0x22,
     /// Peer-state notification.
-    PeerState,
+    PeerState = 0x23,
     /// Device handoff request.
-    HandoffRequest,
+    HandoffRequest = 0x30,
     /// Accepted handoff.
-    HandoffAccept,
+    HandoffAccept = 0x31,
     /// Rejected handoff.
-    HandoffReject,
+    HandoffReject = 0x32,
     /// Handoff result notification.
-    HandoffResult,
+    HandoffResult = 0x33,
     /// Handoff cancellation notification.
-    HandoffCancel,
+    HandoffCancel = 0x34,
     /// Clipboard availability notification.
-    ClipboardAnnounce,
+    ClipboardAnnounce = 0x40,
     /// Clipboard payload request.
-    ClipboardFetch,
+    ClipboardFetch = 0x41,
     /// Bulk payload response head.
-    ClipboardData,
+    ClipboardData = 0x42,
     /// Bulk payload slice.
-    Chunk,
+    Chunk = 0x43,
     /// Bulk payload terminator.
-    ChunkEnd,
+    ChunkEnd = 0x44,
     /// Clipboard file request.
-    FileFetch,
+    FileFetch = 0x45,
     /// A discriminator unknown to this implementation.
+    #[num_enum(catch_all)]
     Unknown(u16),
 }
 
 impl FrameKind {
-    /// Returns the frozen wire value.
+    /// The wire value is frozen.
     #[must_use]
-    pub const fn wire_value(self) -> u16 {
-        match self {
-            Self::Unspecified => 0x00,
-            Self::Hello => 0x01,
-            Self::HelloReject => 0x02,
-            Self::Error => 0x03,
-            Self::Ping => 0x04,
-            Self::Pong => 0x05,
-            Self::PairStart => 0x10,
-            Self::PairPrompted => 0x11,
-            Self::PairConfirm => 0x12,
-            Self::PairOutcome => 0x13,
-            Self::PairAbort => 0x14,
-            Self::PairReveal => 0x15,
-            Self::PairRevealed => 0x16,
-            Self::GetPeerInfo => 0x20,
-            Self::PeerInfo => 0x21,
-            Self::AnnounceDevices => 0x22,
-            Self::PeerState => 0x23,
-            Self::HandoffRequest => 0x30,
-            Self::HandoffAccept => 0x31,
-            Self::HandoffReject => 0x32,
-            Self::HandoffResult => 0x33,
-            Self::HandoffCancel => 0x34,
-            Self::ClipboardAnnounce => 0x40,
-            Self::ClipboardFetch => 0x41,
-            Self::ClipboardData => 0x42,
-            Self::Chunk => 0x43,
-            Self::ChunkEnd => 0x44,
-            Self::FileFetch => 0x45,
-            Self::Unknown(value) => value,
-        }
+    pub fn wire_value(self) -> u16 {
+        self.into()
     }
 
     /// Returns the payload cap for this kind.
@@ -131,77 +105,15 @@ impl FrameKind {
     }
 }
 
-impl From<u16> for FrameKind {
-    fn from(value: u16) -> Self {
-        match value {
-            0 => Self::Unspecified,
-            1 => Self::Hello,
-            2 => Self::HelloReject,
-            3 => Self::Error,
-            4 => Self::Ping,
-            5 => Self::Pong,
-            0x10 => Self::PairStart,
-            0x11 => Self::PairPrompted,
-            0x12 => Self::PairConfirm,
-            0x13 => Self::PairOutcome,
-            0x14 => Self::PairAbort,
-            0x15 => Self::PairReveal,
-            0x16 => Self::PairRevealed,
-            0x20 => Self::GetPeerInfo,
-            0x21 => Self::PeerInfo,
-            0x22 => Self::AnnounceDevices,
-            0x23 => Self::PeerState,
-            0x30 => Self::HandoffRequest,
-            0x31 => Self::HandoffAccept,
-            0x32 => Self::HandoffReject,
-            0x33 => Self::HandoffResult,
-            0x34 => Self::HandoffCancel,
-            0x40 => Self::ClipboardAnnounce,
-            0x41 => Self::ClipboardFetch,
-            0x42 => Self::ClipboardData,
-            0x43 => Self::Chunk,
-            0x44 => Self::ChunkEnd,
-            0x45 => Self::FileFetch,
-            other => Self::Unknown(other),
-        }
-    }
-}
-
-impl From<proto::FrameKind> for FrameKind {
-    fn from(value: proto::FrameKind) -> Self {
-        Self::from(value as u16)
-    }
-}
-
-impl TryFrom<FrameKind> for proto::FrameKind {
-    type Error = u16;
-    fn try_from(value: FrameKind) -> Result<Self, Self::Error> {
-        use buffa::Enumeration;
-        let wire = value.wire_value();
-        proto::FrameKind::from_i32(i32::from(wire)).ok_or(wire)
-    }
-}
-
 /// An owned, validated envelope and its opaque payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Envelope {
     /// Frame discriminator.
     pub kind: FrameKind,
-    /// Reserved envelope flags; senders must use zero.
+    /// Reserved; senders must use zero.
     pub flags: u16,
     /// Protobuf payload bytes.
     pub payload: Vec<u8>,
-}
-
-/// A frame paired with its decoded protobuf message.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Frame<M> {
-    /// Frame discriminator.
-    pub kind: FrameKind,
-    /// Reserved envelope flags.
-    pub flags: u16,
-    /// Decoded protobuf payload.
-    pub message: M,
 }
 
 /// Why an envelope could not be read or encoded.
@@ -226,17 +138,6 @@ pub enum FrameError {
     Io(#[from] io::Error),
 }
 
-impl FrameError {
-    /// Returns the protocol action when this error represents an oversized frame.
-    #[must_use]
-    pub const fn too_large_decision(&self, role: InboundRole) -> Option<InvalidDecision> {
-        match self {
-            Self::TooLarge { .. } => Some(role.invalid(proto::ErrorCode::TooLarge)),
-            _ => None,
-        }
-    }
-}
-
 /// Protocol action for a malformed, unsupported, or oversized inbound frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InvalidDecision {
@@ -251,12 +152,12 @@ pub enum InvalidDecision {
 pub enum InboundRole {
     /// A one-way notification.
     Notification,
-    /// A request on a bidirectional stream.
+    /// On a bidirectional stream.
     Request,
 }
 
 impl InboundRole {
-    /// Chooses the spec-mandated action for an error code.
+    /// The action is spec-mandated.
     #[must_use]
     pub const fn invalid(self, code: proto::ErrorCode) -> InvalidDecision {
         match self {
@@ -334,7 +235,7 @@ impl Envelope {
         Ok(())
     }
 
-    /// Applies unknown-kind and unknown-flags policy before payload decoding.
+    /// Applied before payload decoding.
     #[must_use]
     pub const fn policy(&self, role: InboundRole) -> Option<InvalidDecision> {
         if !self.kind.is_supported() {
@@ -349,27 +250,6 @@ impl Envelope {
     /// Decodes the payload, returning the spec's `INVALID` action on failure.
     pub fn decode<M: Message>(&self, role: InboundRole) -> Result<M, InvalidDecision> {
         M::decode_from_slice(&self.payload).map_err(|_| role.invalid(proto::ErrorCode::Invalid))
-    }
-}
-
-impl<M: Message> Frame<M> {
-    /// Encodes a typed protobuf frame while enforcing envelope limits.
-    pub fn encode(kind: FrameKind, message: M) -> Result<Self, FrameError> {
-        let mut payload = Vec::new();
-        message.try_encode(&mut payload)?;
-        check_len(kind, payload.len())?;
-        Ok(Self {
-            kind,
-            flags: 0,
-            message,
-        })
-    }
-
-    /// Converts this typed frame to an opaque envelope.
-    pub fn into_envelope(self) -> Result<Envelope, FrameError> {
-        let mut payload = Vec::new();
-        self.message.try_encode(&mut payload)?;
-        Envelope::new(self.kind, self.flags, payload)
     }
 }
 

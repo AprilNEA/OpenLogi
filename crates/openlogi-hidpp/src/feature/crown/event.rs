@@ -87,10 +87,7 @@ pub enum ButtonState {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum CrownEvent {
-    /// The crown's rotation, proximity, touch, gesture or button state changed.
-    ///
-    /// Only reported while the crown is diverted (see
-    /// [`set_mode`](super::CrownFeature::set_mode)).
+    /// Only reported while the crown is diverted.
     Update(CrownUpdate),
 }
 
@@ -117,7 +114,6 @@ pub struct CrownUpdate {
     pub speed: i16,
 }
 
-/// Decodes the `0x4600` event payload by its sub-id.
 pub(super) fn decode_event(sub_id: u8, payload: &[u8; 16]) -> Option<CrownEvent> {
     match sub_id {
         0 => Some(CrownEvent::Update(CrownUpdate {

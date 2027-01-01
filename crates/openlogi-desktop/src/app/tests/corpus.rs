@@ -1,5 +1,3 @@
-//! Every contributed profile reaches the desktop snapshot and panel-selection boundaries.
-
 use super::super::DetailTab;
 use crate::services::assets::AssetResolver;
 use crate::state::{AppState, DeviceRecord, Sources, tests::device_list::snapshot_candidate};
@@ -16,7 +14,7 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
     for fixture in corpus {
         let resolver = AssetResolver::isolated(assets.path());
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut state = AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands));
+        let mut state = AppState::new(Sources::in_memory(Config::default(), &resolver, commands));
         let mut snapshot = snapshot_candidate(fixture.profile());
         let changes = state.apply_agent_snapshot(&snapshot, &resolver, &[]);
         assert!(changes.inventory_ready);
@@ -98,7 +96,6 @@ fn contributed_corpus_projects_identity_battery_capabilities_and_detail_tabs() {
     }
 }
 
-/// The detail tabs reviewed for each contributed profile's devices.
 fn reviewed_detail_tabs(id: &str) -> Vec<DetailTab> {
     match id {
         // The MX Ergo has no DPI or wheel feature. Its Pointer tab carries

@@ -3,20 +3,18 @@
 
 use hidpp::channel::HidppChannel;
 use hidpp::nibble::U4;
+use hidpp::protocol::v20::FeatureIndex;
 
 use super::*;
 
 const BACK: u16 = 0x0053;
-/// Feature indexes [`wheel_hold_device`] answers for `0x1b04` and `0x2121`.
 const REPROG: u8 = 2;
 const HIRES: u8 = 3;
 /// `0x1b04` `getCidInfo` flags: divertable, and divertable with raw wheel.
 const DIVERTABLE: u16 = 0x0020;
 const DIVERTABLE_RAW_WHEEL: u16 = 0x0820;
 
-/// A mouse whose only `0x1b04` control is Back with `flags`, plus a `0x2121`
-/// wheel with multiplier 8 when `hires`. `getCidReporting` answers `found`
-/// as the reporting flags; `setCidReporting` writes are echoed.
+/// `getCidReporting` answers `found` as the reporting flags.
 fn wheel_hold_device(
     flags: u16,
     hires: bool,
@@ -52,7 +50,7 @@ fn wheel_hold_device(
     })
 }
 
-/// Every `setCidReporting` as `(cid, flags, flags2)`.
+/// As `(cid, flags, flags2)`.
 fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8, u8)> {
     handle
         .written_reports()
@@ -70,7 +68,7 @@ fn reporting_writes(handle: &crate::replay::ReplayChannelHandle) -> Vec<(u16, u8
 
 fn wheel_hold_spec() -> CaptureSpec {
     CaptureSpec {
-        divert_wheel_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![captured(BACK, ButtonId::Back, CaptureRole::WheelHold)],
         ..CaptureSpec::default()
     }
 }
@@ -97,7 +95,9 @@ async fn arm_spec(
 ) {
     let (raw, handle) = wheel_hold_device(flags, hires, 0);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let mut armed = ArmedControls::default();
     arm_controls_into(&device, &channel, 0xff, spec, &mut armed)
         .await
@@ -115,8 +115,10 @@ async fn a_raw_wheel_control_arms_raw_wheel_and_reads_the_multiplier() {
             [(BACK, 0x23, 0x0c)],
             "hires {hires}"
         );
-        assert_eq!(armed.wheel_button_cids, [(BACK, ButtonId::Back)]);
-        assert!(armed.button_cids.is_empty());
+        assert_eq!(
+            armed.controls,
+            [captured(BACK, ButtonId::Back, CaptureRole::WheelHold)]
+        );
         assert_eq!(
             armed.hires_per_notch,
             if hires { NonZeroU8::new(8) } else { None }
@@ -128,8 +130,10 @@ async fn a_raw_wheel_control_arms_raw_wheel_and_reads_the_multiplier() {
 async fn a_control_without_raw_wheel_holds_as_a_plain_click() {
     let (armed, _channel, handle) = arm(DIVERTABLE, true).await;
     assert_eq!(reporting_writes(&handle), [(BACK, 0x23, 0x00)]);
-    assert_eq!(armed.button_cids, [(BACK, ButtonId::Back)]);
-    assert!(armed.wheel_button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        [captured(BACK, ButtonId::Back, CaptureRole::Press)]
+    );
     assert_eq!(armed.hires_per_notch, None);
     assert!(
         handle
@@ -144,21 +148,26 @@ async fn a_control_without_raw_wheel_holds_as_a_plain_click() {
 async fn a_non_divertable_control_is_left_alone() {
     let (armed, _channel, handle) = arm(0x0800, true).await;
     assert_eq!(reporting_writes(&handle), []);
-    assert!(armed.wheel_button_cids.is_empty() && armed.button_cids.is_empty());
+    assert!(armed.controls.is_empty());
 }
 
-/// A control an earlier arming step already owns keeps that owner: arming it
-/// again would overwrite its reporting and record a second restore for it.
+/// Arming it again would overwrite its reporting and record a second restore
+/// for it.
 #[tokio::test]
 async fn a_control_armed_for_its_click_is_not_armed_again_for_the_wheel() {
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![
+            captured(BACK, ButtonId::Back, CaptureRole::Press),
+            captured(BACK, ButtonId::Back, CaptureRole::WheelHold),
+        ],
         ..wheel_hold_spec()
     };
     let (armed, _channel, handle) = arm_spec(DIVERTABLE_RAW_WHEEL, true, &spec).await;
     assert_eq!(reporting_writes(&handle), [(BACK, 0x23, 0x00)]);
-    assert_eq!(armed.button_cids, [(BACK, ButtonId::Back)]);
-    assert!(armed.wheel_button_cids.is_empty());
+    assert_eq!(
+        armed.controls,
+        [captured(BACK, ButtonId::Back, CaptureRole::Press)]
+    );
 }
 
 fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
@@ -166,8 +175,8 @@ fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
     payload[..payload_head.len()].copy_from_slice(payload_head);
     v20::Message::Long(
         v20::MessageHeader {
-            device_index: 0xff,
-            feature_index: REPROG,
+            device_index: DeviceIndex::DIRECT,
+            feature_index: FeatureIndex::new(REPROG),
             function_id: U4::from_lo(event),
             software_id: U4::from_lo(0),
         },
@@ -175,14 +184,12 @@ fn reprog_event(event: u8, payload_head: &[u8]) -> v20::Message {
     )
 }
 
-/// Through the session's handler: Back goes down, the wheel turns in high
-/// resolution, and Back comes up.
 #[tokio::test]
 async fn raw_wheel_while_back_is_held_reaches_the_dispatcher_in_order() {
     let (armed, _channel, _handle) = arm(DIVERTABLE_RAW_WHEEL, true).await;
     let capture = GestureCapture::new(armed);
     let (sink, mut inputs) = mpsc::unbounded_channel();
-    let handler = capture.report_handler(0xff, sink);
+    let handler = capture.report_handler(DeviceIndex::DIRECT, sink);
     handler(&reprog_event(0, &BACK.to_be_bytes()));
     let [high, low] = (-16i16).to_be_bytes();
     // divertedRawWheel: high resolution (bit 4), one period, delta -16.
@@ -231,8 +238,7 @@ async fn restore_hands_the_wheel_back_to_the_firmware() {
     );
 }
 
-/// The Bluetooth Signature M650's direct route, where Linux 7.3+ diverts
-/// Back/Forward itself.
+/// Linux 7.3+ diverts Back/Forward itself on this route.
 fn m650_route() -> DeviceRoute {
     DeviceRoute::Direct {
         vendor_id: 0x046d,
@@ -240,8 +246,7 @@ fn m650_route() -> DeviceRoute {
     }
 }
 
-/// Arm Back on a Bluetooth M650 that answers Back as already diverted, as
-/// Linux 7.3+ leaves it at connect, and take the restore the session owes.
+/// Back answers as already diverted, as Linux 7.3+ leaves it at connect.
 async fn arm_kernel_diverted_m650_back() -> (
     PendingCaptureRestore,
     Arc<HidppChannel>,
@@ -249,9 +254,11 @@ async fn arm_kernel_diverted_m650_back() -> (
 ) {
     let (raw, handle) = wheel_hold_device(DIVERTABLE, false, 0x01);
     let channel = scripted_channel(raw).await;
-    let device = Device::new(channel.clone(), 0xff).await.unwrap();
+    let device = Device::new(channel.clone(), DeviceIndex::DIRECT)
+        .await
+        .unwrap();
     let spec = CaptureSpec {
-        divert_buttons: vec![(BACK, ButtonId::Back)],
+        controls: vec![captured(BACK, ButtonId::Back, CaptureRole::Press)],
         ..CaptureSpec::default()
     };
     let mut armed = ArmedControls::default();
@@ -264,9 +271,7 @@ async fn arm_kernel_diverted_m650_back() -> (
     (pending, channel, handle)
 }
 
-/// Linux 7.3+ diverts the Bluetooth M650's Back at connect, so the teardown of
-/// a session armed on that route hands the diversion back instead of clearing
-/// it (#2163). Elsewhere the restore clears it, as for any found diversion.
+/// Linux 7.3+ diverts the Bluetooth M650's Back at connect (#2163).
 #[tokio::test]
 async fn teardown_keeps_the_kernels_m650_back_diversion() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;
@@ -293,14 +298,14 @@ async fn teardown_keeps_the_kernels_m650_back_diversion() {
     );
 }
 
-/// A handoff restores through the route the M650 moved to. The kernel does not
-/// listen to a diverted Back there, so the diversion found on the Bluetooth
-/// route is cleared on every host, as for any leftover (#2163).
+/// The kernel does not listen to a diverted Back on the route the M650 moved
+/// to, so the diversion found on the Bluetooth route is cleared on every host,
+/// as for any leftover (#2163).
 #[tokio::test]
 async fn handoff_clears_the_m650_back_diversion_on_the_successor_route() {
     let (pending, channel, handle) = arm_kernel_diverted_m650_back().await;
     let successor = DeviceRoute::Bolt {
-        receiver_uid: "receiver-a".to_owned(),
+        receiver_uid: "receiver-a".into(),
         slot: 1,
     };
     let registry = ChannelRegistry::default();

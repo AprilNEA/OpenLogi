@@ -16,9 +16,9 @@ use std::process::Command;
 
 use openlogi_core::brand;
 use openlogi_ipc::RUN_ENV;
+use succession::Run;
 use succession::eviction::{self, AnonymousOutcome, Policy};
 use succession::supervision::{Event, Supervisor};
-use succession::{Role, Run};
 use tracing::{info, warn};
 
 /// Keep Wayland available to the foreground observer, including on reconnect.
@@ -36,7 +36,6 @@ fn configure_overlay_display(
     }
 }
 
-/// Build the overlay helper command with its run token and display environment.
 fn overlay_command(binary: &Path, run: Run) -> Command {
     let mut command = Command::new(binary);
     #[cfg(target_os = "linux")]
@@ -60,7 +59,7 @@ pub fn spawn() {
         return;
     };
     let mine = Run::mint();
-    let mut supervisor = Supervisor::new(Role::new(directory, "overlay"), mine);
+    let mut supervisor = Supervisor::new(openlogi_ipc::overlay_role(directory), mine);
     let result = std::thread::Builder::new()
         .name("openlogi-overlay-supervisor".into())
         .spawn(move || {
@@ -85,8 +84,6 @@ pub fn spawn() {
     }
 }
 
-/// Ask the overlay to leave, on the way out of a deliberate agent shutdown.
-///
 /// The helper is spawned detached and the menu-bar Quit is a `process::exit`
 /// that runs no destructors, so without this the overlay outlives the agent
 /// until its own give-up deadline — a minute of a stray GPUI process in
@@ -106,7 +103,7 @@ pub fn evict_on_quit() {
     let Ok(directory) = openlogi_core::paths::config_dir() else {
         return;
     };
-    let Ok(Occupancy::HeldBy(record)) = Role::new(directory, "overlay").occupancy() else {
+    let Ok(Occupancy::HeldBy(record)) = openlogi_ipc::overlay_role(directory).occupancy() else {
         return;
     };
     let outcome = eviction::evict(
@@ -120,8 +117,6 @@ pub fn evict_on_quit() {
     info!(?outcome, "asked the overlay to leave before exiting");
 }
 
-/// Log what the supervisor did, and evict a tenant this agent has superseded.
-///
 /// Eviction is the migration path: an overlay that predates the claim record
 /// cannot recognize this agent as a different run, so it never yields on its
 /// own. Which of the two evictions applies depends on what the tenant said
@@ -165,9 +160,6 @@ fn report(event: &Event<'_>, pressed_anonymous: &mut bool) {
     }
 }
 
-/// Ask an unidentified tenant to leave, trying every image our overlay could
-/// be running from.
-///
 /// One path is not enough. A tenant started before an update runs the image
 /// that install shipped, and macOS keeps reporting that path for the life of
 /// the process even after the file is renamed or deleted — so the tenant most
@@ -200,8 +192,7 @@ fn evict_unidentified_overlay() {
     warn!("no process is running any overlay image of ours — the role is held by something else");
 }
 
-/// Every path our overlay could be running from, in the order the launcher
-/// prefers them.
+/// In the order the launcher prefers them.
 ///
 /// Existence is deliberately not a filter: a process outlives the file it was
 /// started from, and evicting one means recognizing the path it still reports.
@@ -211,49 +202,9 @@ fn overlay_images() -> Vec<PathBuf> {
     let Ok(executable) = std::env::current_exe() else {
         return Vec::new();
     };
-    let mut images = overlay_images_beside(&executable);
+    let mut images = brand::Helper::Overlay.images_beside(&executable);
     images.extend(find_on_path(brand::Helper::Overlay.executable()));
     images
-}
-
-/// The layout-derived half of [`overlay_images`], taking the agent's own path
-/// so the derivation can be tested against a bundle that is not this one.
-fn overlay_images_beside(executable: &Path) -> Vec<PathBuf> {
-    let sibling = executable.parent().map(|directory| {
-        directory.join(format!(
-            "{}{}",
-            brand::Helper::Overlay.executable(),
-            std::env::consts::EXE_SUFFIX
-        ))
-    });
-    sibling
-        .into_iter()
-        .chain(bundled_overlay_images(executable))
-        .collect()
-}
-
-/// Every helper bundle an agent at `executable` could have shipped with, on
-/// the platform that bundles its helpers.
-#[cfg(target_os = "macos")]
-fn bundled_overlay_images(executable: &Path) -> Vec<PathBuf> {
-    executable
-        .ancestors()
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
-        })
-        .flat_map(|app| {
-            brand::Helper::Overlay
-                .executable_candidates()
-                .into_iter()
-                .map(move |relative| app.join(relative))
-        })
-        .collect()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn bundled_overlay_images(_executable: &Path) -> Vec<PathBuf> {
-    Vec::new()
 }
 
 fn overlay_binary_path() -> Option<PathBuf> {
@@ -261,9 +212,10 @@ fn overlay_binary_path() -> Option<PathBuf> {
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
+    let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
-            .map(|directory| directory.join(name))
+            .map(|directory| directory.join(&name))
             .find(|candidate| candidate.is_file())
     })
 }
@@ -306,7 +258,7 @@ mod tests {
             "this test only means something while that path is absent"
         );
 
-        let images = overlay_images_beside(agent);
+        let images = brand::Helper::Overlay.images_beside(agent);
         assert!(
             images.iter().any(|image| image == legacy),
             "the pre-rename image must stay a candidate: {images:?}"
@@ -318,19 +270,6 @@ mod tests {
         assert_eq!(
             find_on_path("openlogi-overlay-this-file-does-not-exist"),
             None
-        );
-    }
-
-    #[test]
-    fn nested_overlay_path_has_expected_layout() {
-        let outer = Path::new("/Applications/OpenLogi.app");
-        assert_eq!(
-            outer.join(
-                "Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
-            ),
-            Path::new(
-                "/Applications/OpenLogi.app/Contents/Library/LoginItems/OpenLogi Overlay.app/Contents/MacOS/openlogi-overlay"
-            )
         );
     }
 }

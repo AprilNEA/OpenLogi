@@ -1,6 +1,6 @@
-//! Logical mouse button identifiers and the action vocabulary each one can
-//! bind to. Lives in `openlogi-core` because the [`config`](crate::config)
-//! schema serializes these directly — the GUI re-exports them.
+//! Logical mouse button identifiers and the action vocabulary each one can bind
+//! to. Lives in `openlogi-core` because the [`config`](crate::config) schema
+//! serializes these directly.
 //!
 //! When [`Action`] gains new variants, keep the existing variant names stable:
 //! the TOML config keys/values use the enum variant identifiers verbatim, so
@@ -37,10 +37,12 @@ pub use application_target::{ApplicationTarget, ApplicationTargetError};
 pub use button::{ButtonId, GridKey, GridSlot, KeypadPage, ParseButtonIdError};
 pub use category::Category;
 pub use control::{Cid, KNOWN_CONTROLS, KnownControl, UNKNOWN_CONTROL_TRANSLATION_KEY};
+#[cfg(feature = "fs")]
+pub(crate) use defaults::default_gesture_map;
 pub use defaults::{
     default_binding, default_binding_for, default_binding_on, default_gesture_binding,
 };
-pub use effect::{Effect, MediaKey, MouseButton, NativeAction, Script, Shortcut};
+pub use effect::{Effect, MediaKey, MouseButton, NativeAction, Script, ScrollDirection, Shortcut};
 pub use g_keys::{GKey, GKeyProfile, GKeySlot, ModeKey};
 pub use gaming::{
     G502_LIGHTSPEED, G903_LIGHTSPEED, GamingButtons, GamingLayout, STANDARD_BUTTONS, Slot,
@@ -52,4 +54,7 @@ pub use swipe::{
     GESTURE_HOLD_FOR_SWIPE, GESTURE_REARM_PAUSE, GESTURE_REPEAT_DISTANCE, GESTURE_SWIPE_DEADZONE,
     GESTURE_SWIPE_THRESHOLD, SwipeAccumulator, detect_swipe,
 };
-pub use value::{Binding, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding, WheelHoldBinding};
+pub use value::{
+    Binding, DragHoldBinding, HeldDrag, HeldWheel, LONG_PRESS_THRESHOLD, LongPressBinding,
+    WheelHoldBinding,
+};

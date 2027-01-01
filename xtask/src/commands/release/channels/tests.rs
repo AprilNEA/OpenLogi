@@ -6,11 +6,10 @@ use strum::VariantArray as _;
 
 use super::{Args, ChannelFile, Outcome, destination, feed_items, write_channels, write_files};
 use crate::commands::release::latest_json::Manifest;
-use crate::support::update_feed::{MacArch, appcast_url};
+use crate::support::update_feed::{MacArch, UpdateHost};
 
 const BASE: &str = "https://updates.example";
 
-/// The manifest `release latest-json` writes for `tag`, labelled `channel`.
 fn manifest(tag: &str, channel: &str) -> String {
     let manifest: Manifest = serde_json::from_value(serde_json::json!({
         "schema_version": 1,
@@ -41,7 +40,6 @@ fn is_beta(tag: &str) -> bool {
     tag.contains("-beta.")
 }
 
-/// `tag`'s item for `arch`, as `release appcast` writes it.
 fn item(tag: &str, build: &str, arch: MacArch) -> AppcastItem {
     let version = tag.trim_start_matches('v');
     let dmg = format!(
@@ -63,7 +61,6 @@ fn item(tag: &str, build: &str, arch: MacArch) -> AppcastItem {
     }
 }
 
-/// A feed at `link` offering `items`, newest first.
 fn appcast(link: &str, description: &str, items: Vec<AppcastItem>) -> String {
     items
         .into_iter()
@@ -79,7 +76,6 @@ fn write(path: &Path, contents: &str) {
     fs_err::write(path, contents).unwrap();
 }
 
-/// Upload `tag`'s record, built as `build`, to the host `mirror` copies.
 fn record(mirror: &Path, tag: &str, build: &str) {
     let dir = mirror.join("releases").join(tag).join("feed");
     let channel = if is_beta(tag) { "beta" } else { "stable" };
@@ -96,11 +92,10 @@ fn record(mirror: &Path, tag: &str, build: &str) {
     }
 }
 
-/// The feed the stable channel serves when it offers `items` (tag, build),
-/// newest first, as the publish job wrote it before records.
+/// As the publish job wrote it before records.
 fn stable_feed(arch: MacArch, items: &[(&str, &str)]) -> String {
     appcast(
-        &appcast_url(BASE, arch),
+        &UpdateHost::from(BASE).appcast_url(arch),
         "OpenLogi updates (stable channel)",
         items
             .iter()
@@ -109,8 +104,7 @@ fn stable_feed(arch: MacArch, items: &[(&str, &str)]) -> String {
     )
 }
 
-/// The stable channel's files on the host before records began: `tag`'s,
-/// with `beta` (tag, build) in the feed before it.
+/// As the host had them before records began.
 fn legacy_stable_channel(mirror: &Path, tag: &str, beta: Option<(&str, &str)>) {
     let dir = mirror.join("channels/stable");
     write(&dir.join(MANIFEST_FILE_NAME), &manifest(tag, "stable"));
@@ -129,7 +123,7 @@ fn args(mirror: &Path, out: &Path, tag: &str) -> Args {
         tag: tag.into(),
         mirror: mirror.to_path_buf(),
         output_dir: out.join("stage"),
-        base_url: format!("{BASE}/"),
+        base_url: format!("{BASE}/").parse().unwrap(),
     }
 }
 
@@ -137,7 +131,6 @@ fn read(out: &Path, file: &str) -> String {
     fs_err::read_to_string(out.join("stage").join(file)).unwrap()
 }
 
-/// The (short version, channel) of each item `out`'s `arch` feed offers.
 fn offered(out: &Path, arch: MacArch) -> Vec<(String, Option<String>)> {
     feed_items(&read(
         out,
@@ -496,7 +489,6 @@ fn without_any_stable_release_there_is_nothing_to_offer() {
     assert!(error.contains("no stable release"), "{error}");
 }
 
-/// A way to break the record in a directory.
 type Break = fn(&Path);
 
 #[test]

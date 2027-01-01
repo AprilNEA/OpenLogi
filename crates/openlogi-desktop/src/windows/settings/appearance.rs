@@ -1,10 +1,11 @@
 //! Appearance settings page: mode, theme grid, radius, scale, language.
 
-use super::language::{LanguageOption, language_select_field};
+use super::language::LanguageOption;
 use crate::ui::theme::FocusRingStyle as _;
 use gpui::ElementId;
 use openlogi_core::config::AppIcon;
 
+use super::select_field;
 use super::{
     ActiveTheme, App, AppState, Appearance, Axis, Button, ButtonGroup, Entity, FluentBuilder, Hsla,
     IconName, InputState, InteractiveElement, IntoElement, Palette, ParentElement, Rc, SelectState,
@@ -17,9 +18,6 @@ use crate::ui::choice_card::ChoiceCard;
 use crate::ui::components::control_input;
 use crate::ui::theme::{SelectableStyle as _, Typography as _};
 
-/// The Appearance page: light/dark mode, the theme grid, corner radius, and the
-/// interface language. Every theme here re-skins the whole app — the bespoke
-/// surfaces read the same `cx.theme()` tokens as the framework widgets.
 pub(super) fn appearance_page(
     view: Entity<SettingsView>,
     filter: ThemeFilter,
@@ -83,7 +81,7 @@ pub(super) fn appearance_page(
     let language_group = SettingGroup::new().title(tr!("appearance.language")).item(
         SettingItem::new(
             tr!("appearance.interface_language"),
-            SettingField::render(move |_, _, _| language_select_field(language_select.clone())),
+            SettingField::render(move |_, _, _| select_field(&language_select)),
         )
         .description(tr!("appearance.choose_the_interface_language")),
     );
@@ -95,34 +93,28 @@ pub(super) fn appearance_page(
         .group(theme_group)
 }
 
-/// The stored light/dark preference (defaults to following the OS).
 fn appearance_of(cx: &App) -> Appearance {
     AppState::try_read(cx).map_or(Appearance::System, |s| s.app_settings().appearance)
 }
 
-/// Persist an appearance-mode choice and re-apply the live theme.
 fn set_appearance(cx: &mut App, appearance: Appearance) {
     AppState::apply(cx, |state| state.commit_appearance(appearance));
     theme::apply_from_settings(None, cx);
 }
 
-/// Persist a corner-radius choice and re-apply the live theme. `None` defers to
-/// the active theme's own radius.
+/// `None` defers to the active theme's own radius.
 fn set_radius(cx: &mut App, radius: Option<u8>) {
     AppState::apply(cx, |state| state.commit_ui_radius(radius));
     theme::apply_from_settings(None, cx);
 }
 
-/// Persist an interface-scale choice and repaint every desktop window. Each
-/// root applies its own rem size on that repaint, avoiding a re-entrant update
-/// of the Settings window currently dispatching this click.
+/// Each root applies its own rem size on the repaint, avoiding a re-entrant
+/// update of the Settings window currently dispatching this click.
 fn set_scale(cx: &mut App, scale: UiScale) {
     AppState::apply(cx, |state| state.commit_ui_scale(scale));
     cx.refresh_windows();
 }
 
-/// The Light / Dark / Follow-system appearance picker — three macOS-style
-/// preview thumbnails, each with a radio + label, mirroring System Settings.
 fn mode_segment(cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
     let current = appearance_of(cx);
@@ -158,7 +150,6 @@ fn mode_segment(cx: &App) -> gpui::Div {
     ])
 }
 
-/// Which scheme a mode card's thumbnail paints.
 #[derive(Clone, Copy)]
 enum ModePreview {
     Light,
@@ -166,8 +157,6 @@ enum ModePreview {
     Auto,
 }
 
-/// One appearance card: a preview thumbnail (with an accent selection ring when
-/// active) above a radio dot + label.
 fn mode_card(
     id: &'static str,
     label: SharedString,
@@ -187,7 +176,6 @@ fn mode_card(
         .map(|this| match preview {
             ModePreview::Light => this.child(mini_window(false)),
             ModePreview::Dark => this.child(mini_window(true)),
-            // A single window split down the middle: light left, dark right.
             ModePreview::Auto => this.child(
                 h_flex()
                     .size_full()
@@ -227,9 +215,8 @@ fn mode_card(
         .on_click(move |_, _, cx| set_appearance(cx, appearance))
 }
 
-/// The app-icon picker: one card per icon, each showing a render of the
-/// compiled icon rather than its artwork, so the choice looks like what macOS
-/// will draw.
+/// Each card shows a render of the compiled icon rather than its artwork, so
+/// the choice looks like what macOS will draw.
 fn icon_picker(cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
     let current =
@@ -241,8 +228,6 @@ fn icon_picker(cx: &App) -> gpui::Div {
         .children(AppIcon::ALL.map(|icon| icon_card(icon, current == icon, accent, pal)))
 }
 
-/// One icon card: the preview above a radio + label, ringed when it is the icon
-/// the app is wearing.
 fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
     let preview = icon.preview();
     ChoiceCard::new(SharedString::from(icon.to_string()), icon_label(icon))
@@ -276,8 +261,7 @@ fn icon_card(icon: AppIcon, selected: bool, accent: Hsla, pal: Palette) -> impl 
         .on_click(move |_, _, cx| AppState::apply(cx, |state| state.commit_app_icon(icon)))
 }
 
-/// What an icon is called in the picker. Proper nouns, so they are not
-/// translated — the same reasoning as the theme names in the grid above.
+/// Proper nouns, so they are not translated.
 fn icon_label(icon: AppIcon) -> SharedString {
     match icon {
         AppIcon::Openlogi => "OpenLogi".into(),
@@ -285,7 +269,6 @@ fn icon_label(icon: AppIcon) -> SharedString {
     }
 }
 
-/// A miniature window-on-desktop at a fixed 100×60, used inside a mode card.
 /// Painted with fixed scheme colours (representing light vs dark) so the
 /// thumbnails read the same under any active theme.
 fn mini_window(dark: bool) -> impl IntoElement {
@@ -340,8 +323,6 @@ fn mini_window(dark: bool) -> impl IntoElement {
         )
 }
 
-/// A small radio indicator: a ring when unselected, a filled accent dot when
-/// selected.
 fn radio_dot(selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
     div()
         .size(px(13.))
@@ -356,10 +337,9 @@ fn radio_dot(selected: bool, accent: Hsla, pal: Palette) -> impl IntoElement {
         })
 }
 
-/// The Sharp / Default / Round corner-radius segmented control. "Default" stores
-/// `None` — defer to the active theme's own radius — rather than a fixed 6px, so
-/// it neither mis-highlights under themes with a different radius nor traps the
-/// user away from the theme default.
+/// "Default" stores `None` — defer to the active theme's own radius — rather
+/// than a fixed 6px, so it neither mis-highlights under themes with a different
+/// radius nor traps the user away from the theme default.
 fn radius_segment(cx: &App) -> ButtonGroup {
     let current = AppState::try_read(cx).and_then(|s| s.app_settings().ui_radius);
     let options: [Option<u8>; 3] = [Some(0), None, Some(12)];
@@ -390,9 +370,8 @@ fn radius_segment(cx: &App) -> ButtonGroup {
         })
 }
 
-/// The supported interface-scale presets. Keeping this finite makes every
-/// layout state reviewable and avoids arbitrary values that can render a
-/// window unusable.
+/// Keeping this finite makes every layout state reviewable and avoids arbitrary
+/// values that can render a window unusable.
 fn scale_segment(cx: &App) -> ButtonGroup {
     let current =
         AppState::try_read(cx).map_or_else(UiScale::default, |state| state.app_settings().ui_scale);
@@ -416,8 +395,6 @@ fn scale_segment(cx: &App) -> ButtonGroup {
         })
 }
 
-/// Filter chips + the theme grid. Each card previews the theme's own colours
-/// and, on click, stores it for the matching mode and switches to that mode.
 fn theme_picker(
     view: &Entity<SettingsView>,
     theme_search: &Entity<InputState>,
@@ -526,9 +503,8 @@ fn theme_picker(
         .child(grid)
 }
 
-/// Resolve a theme config's colours into a concrete [`ThemeColor`] for its
-/// preview, without touching the global theme (mirrors gpui-component's own
-/// theme picker).
+/// Leaves the global theme untouched (mirrors gpui-component's own theme
+/// picker).
 fn resolved_colors(cfg: &Rc<ThemeConfig>) -> ThemeColor {
     let base = if cfg.mode.is_dark() {
         ThemeColor::dark()
@@ -540,10 +516,7 @@ fn resolved_colors(cfg: &Rc<ThemeConfig>) -> ThemeColor {
     temp.colors
 }
 
-/// One theme card: a mini preview, the name, and a light/dark badge. Its low
-/// resting shadow strengthens on hover and settles on press.
-/// The three resolved colours a theme card previews. Small + `Copy` so it can
-/// be collected and passed by value.
+/// Small + `Copy` so it can be collected and passed by value.
 #[derive(Clone, Copy)]
 struct Swatch {
     bg: Hsla,
@@ -653,8 +626,6 @@ fn theme_card(
         })
 }
 
-/// A pill that filters the theme grid by mode. View-local; clicking just
-/// re-renders with the new filter.
 fn filter_chip(
     view: &Entity<SettingsView>,
     id: &'static str,

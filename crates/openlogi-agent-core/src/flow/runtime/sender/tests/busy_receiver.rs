@@ -1,6 +1,3 @@
-//! A crossing while the agent still writes settings to a mouse.
-
-use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 
 use openlogi_core::hid::Dpi;
@@ -11,8 +8,7 @@ use super::*;
 use crate::flow::devices::OutgoingDevice;
 use crate::flow::runtime::sender::FlowHardware;
 use crate::hardware::{
-    DeviceAccess, TransportTurns, VolatileMouseSettings, WriteOrder,
-    reapply_mouse_volatile_in_background,
+    DeviceAccess, VolatileMouseSettings, WriteOrder, reapply_mouse_volatile_in_background,
 };
 
 const MOVING: u8 = 1;
@@ -21,8 +17,8 @@ const CHANGE_HOST: u8 = 4;
 const ADJUSTABLE_DPI: u8 = 5;
 const DPI: u16 = 800;
 
-/// Publish a mouse on `unit`'s receiver slot. While `silent` holds it answers
-/// nothing, as on a link that has only just come up.
+/// While `silent` holds the mouse answers nothing, as on a link that has only
+/// just come up.
 async fn publish_mouse(
     hardware: &FlowHardware,
     unit: u8,
@@ -80,19 +76,16 @@ async fn wait_for_report(wire: &ScriptedRawHidHandle, what: &str, is: impl Fn(&[
     });
 }
 
-/// Start the reconnect replay on `route`, whose mouse is silent, and wait
-/// until its first request is on the wire.
 async fn start_unanswered_replay(
     hardware: &FlowHardware,
     route: &DeviceRoute,
     wire: &ScriptedRawHidHandle,
 ) {
     let access = DeviceAccess {
-        channel: Arc::new(RwLock::new(None)),
         registry: hardware.registry.clone(),
         receiver_access: hardware.receiver_access.clone(),
         device_io: hardware.device_io.clone(),
-        transport_turns: TransportTurns::default(),
+        ..crate::test_support::device_access()
     };
     reapply_mouse_volatile_in_background(
         &access.op(route),
@@ -100,6 +93,7 @@ async fn start_unanswered_replay(
             dpi: Some(Dpi::new(DPI)),
             ..VolatileMouseSettings::default()
         },
+        &WriteOrder::default(),
         &WriteOrder::default(),
         &watch::channel(Arc::default()).1,
     );

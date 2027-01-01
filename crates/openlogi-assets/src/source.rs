@@ -20,38 +20,31 @@ use crate::error::AssetError;
 use crate::http::{AssetClient, write_replace};
 use crate::index::{INDEX_NAME, Index};
 
-/// Mutable production endpoint behind the OpenLogi custom domain.
 const PRODUCTION_BASE: &str = "https://assets.openlogi.org";
 
-/// Asset release line this OpenLogi build reads: every `0.1.<patch>` release.
-///
 /// The asset repository releases each catalog change as the next patch of its
 /// line, so a build follows new devices without an app update. A new minor
 /// release may change the layout, so a build never leaves its line.
 const ASSET_LINE: &str = "0.1";
 
-/// jsDelivr prefix shared by every npm asset package.
 const JSDELIVR_PACKAGE_ROOT: &str = "https://cdn.jsdelivr.net/npm";
 
-/// jsDelivr data API root. Its range answer is at most about an hour old
-/// (`max-age=300`, `stale-while-revalidate=3600`); the CDN caches a range for
-/// up to 12 hours (`s-maxage=43200`).
+/// A range answer here is at most about an hour old (`max-age=300`,
+/// `stale-while-revalidate=3600`); the CDN caches a range for up to 12 hours
+/// (`s-maxage=43200`).
 const JSDELIVR_DATA_ROOT: &str = "https://data.jsdelivr.com/v1/packages/npm";
 
-/// How long the jsDelivr probe waits for the data API after the CDN range
-/// has answered. The lookup can only move the probe to a newer release, so a
-/// slow or blocked API costs at most this much.
+/// The lookup can only move the probe to a newer release, so a slow or blocked
+/// API costs at most this much.
 const JSDELIVR_RESOLVE_WAIT: Duration = Duration::from_secs(1);
 
-/// npm package that carries `index.json` and the shard routes.
 const CATALOG_PACKAGE: &str = "@logi-assets/catalog";
 
-/// Filename and schema of the depot-to-package routing catalog.
 const NPM_ROUTES_NAME: &str = "npm-routes.json";
 const NPM_ROUTES_SCHEMA: u32 = 1;
 
-/// Cloudflare Pages alias of [`ASSET_LINE`] (`v0-1`). The asset release
-/// workflow moves it to the newest release of the line.
+/// The asset release workflow moves this alias to the newest release of the
+/// line.
 fn pages_base() -> String {
     format!(
         "https://v{}.openlogi-assets.pages.dev",
@@ -59,20 +52,34 @@ fn pages_base() -> String {
     )
 }
 
-/// jsDelivr catalog URL for `version`: one exact release, or the
-/// [`ASSET_LINE`] range that jsDelivr resolves to its newest release.
+/// `version` is one exact release, or the [`ASSET_LINE`] range that jsDelivr
+/// resolves to its newest release.
 fn jsdelivr_catalog_base(version: &str) -> String {
     format!("{JSDELIVR_PACKAGE_ROOT}/{CATALOG_PACKAGE}@{version}")
 }
 
-/// Patch number of `version` when it is a `<ASSET_LINE>.<patch>` release
-/// this build can read, or `None` for any other version.
-fn asset_line_patch(version: &str) -> Option<u64> {
-    let patch = version
-        .strip_prefix(ASSET_LINE)?
-        .strip_prefix('.')
-        .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))?;
-    patch.parse().ok()
+#[derive(Debug, PartialEq, Eq)]
+struct NpmVersion {
+    exact: String,
+    patch: u64,
+}
+
+impl NpmVersion {
+    fn parse(exact: String) -> Option<Self> {
+        let patch = exact
+            .strip_prefix(ASSET_LINE)?
+            .strip_prefix('.')
+            .filter(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))?
+            .parse()
+            .ok()?;
+        Some(Self { exact, patch })
+    }
+}
+
+impl fmt::Display for NpmVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.exact)
+    }
 }
 
 /// Asset endpoint selected for one synchronization run.
@@ -131,19 +138,12 @@ pub struct AssetRegistry {
 }
 
 impl AssetRegistry {
-    /// Load a registry into `dir`.
-    ///
-    /// An explicit `base` uses that uniform origin. Without an override, the
-    /// production domain, the release-line Pages alias, and the release-line
-    /// jsDelivr mirror are probed concurrently; the first complete valid
-    /// catalog wins.
+    /// Without a `base`, the built-in mirrors are probed concurrently; the first
+    /// complete valid catalog wins.
     pub fn load(base: Option<&str>, dir: &Path) -> Result<Self, AssetError> {
         Self::load_source(base.map(|base| AssetSource::Override(base.to_owned())), dir)
     }
 
-    /// Load a registry from one selected built-in source, or race all built-in
-    /// sources when `source` is `None`.
-    ///
     /// Unlike passing the jsDelivr catalog URL as a uniform override to
     /// [`Self::load`], selecting [`AssetSource::JsDelivr`] also loads and
     /// validates its npm shard routes.
@@ -180,13 +180,10 @@ struct NpmRoutes {
     devices: HashMap<String, String>,
 }
 
-/// `npm-routes.json` of one release in [`ASSET_LINE`].
-///
 /// Only [`TryFrom<NpmRoutes>`] builds it, so its version is a validated
 /// `<line>.<patch>` that is safe to put in a URL.
 struct NpmRelease {
-    version: String,
-    patch: u64,
+    version: NpmVersion,
     devices: HashMap<String, String>,
 }
 
@@ -200,32 +197,28 @@ impl TryFrom<NpmRoutes> for NpmRelease {
                 found: routes.schema_version,
             });
         }
-        let Some(patch) = asset_line_patch(&routes.package_version) else {
-            return Err(AssetError::NpmRoutesVersionMismatch {
+        let version = NpmVersion::parse(routes.package_version.clone()).ok_or_else(|| {
+            AssetError::NpmRoutesVersionMismatch {
                 expected: format!("{ASSET_LINE}.x"),
                 found: routes.package_version,
-            });
-        };
+            }
+        })?;
         Ok(Self {
-            version: routes.package_version,
-            patch,
+            version,
             devices: routes.devices,
         })
     }
 }
 
 impl NpmRelease {
-    /// jsDelivr catalog URL of exactly this release.
     fn catalog_base(&self) -> String {
-        jsdelivr_catalog_base(&self.version)
+        jsdelivr_catalog_base(&self.version.exact)
     }
 
-    /// Whether `version` is a release of [`ASSET_LINE`] newer than this one.
-    fn is_older_than(&self, version: &str) -> bool {
-        asset_line_patch(version).is_some_and(|patch| patch > self.patch)
+    fn is_older_than(&self, version: &NpmVersion) -> bool {
+        version.patch > self.version.patch
     }
 
-    /// Client that fetches every depot in `index` from this release's shards.
     fn client(&self, index: &Index) -> Result<AssetClient, AssetError> {
         let mut package_by_asset_path = HashMap::with_capacity(index.devices.len());
         for (depot, entry) in &index.devices {
@@ -243,7 +236,7 @@ impl NpmRelease {
         Ok(AssetClient::new_jsdelivr(
             &self.catalog_base(),
             JSDELIVR_PACKAGE_ROOT,
-            &self.version,
+            &self.version.exact,
             package_by_asset_path,
         ))
     }
@@ -348,14 +341,11 @@ fn probe_uniform(base: &str) -> Result<ProbeSuccess, AssetError> {
     })
 }
 
-/// Probe the newest jsDelivr release of [`ASSET_LINE`].
-///
 /// The CDN resolves the `catalog@<line>` range but caches the answer for up
 /// to 12 hours. The data API answer is at most about an hour old, so a
-/// background thread asks it while the range loads. The probe waits for that
-/// answer at most [`JSDELIVR_RESOLVE_WAIT`] and uses it only when it names a
-/// newer release whose routes, index, and shard routing all load; otherwise
-/// the range release stands.
+/// background thread asks it while the range loads. Its answer is used only
+/// when it names a newer release whose routes, index, and shard routing all
+/// load; otherwise the range release stands.
 ///
 /// The chosen `npm-routes.json` names the exact release, and `index.json` and
 /// every shard file come from that release, so one run never mixes releases.
@@ -370,7 +360,7 @@ fn probe_jsdelivr() -> Result<ProbeSuccess, AssetError> {
     if let Ok(Some(version)) = newest.recv_timeout(JSDELIVR_RESOLVE_WAIT)
         && range.is_older_than(&version)
     {
-        match fetch_npm_release(&jsdelivr_catalog_base(&version))
+        match fetch_npm_release(&jsdelivr_catalog_base(&version.exact))
             .and_then(|newer| probe_npm_release(&newer))
         {
             Ok(probe) => return Ok(probe),
@@ -382,7 +372,6 @@ fn probe_jsdelivr() -> Result<ProbeSuccess, AssetError> {
     probe_npm_release(&range)
 }
 
-/// Load `index.json` of exactly `release` and route every depot to its shard.
 fn probe_npm_release(release: &NpmRelease) -> Result<ProbeSuccess, AssetError> {
     debug!(version = %release.version, "jsDelivr asset release resolved");
     let (index_bytes, index) = AssetClient::new(&release.catalog_base()).fetch_index_raw()?;
@@ -394,8 +383,6 @@ fn probe_npm_release(release: &NpmRelease) -> Result<ProbeSuccess, AssetError> {
     })
 }
 
-/// `npm-routes.json` under `catalog_base`, validated as a release of
-/// [`ASSET_LINE`].
 fn fetch_npm_release(catalog_base: &str) -> Result<NpmRelease, AssetError> {
     let routes_bytes =
         AssetClient::new(catalog_base).get_bytes(&format!("{catalog_base}/{NPM_ROUTES_NAME}"))?;
@@ -407,9 +394,7 @@ fn fetch_npm_release(catalog_base: &str) -> Result<NpmRelease, AssetError> {
     NpmRelease::try_from(routes)
 }
 
-/// Newest release of [`ASSET_LINE`] according to the jsDelivr data API, or
-/// `None` when the API fails or names no release in the line.
-fn resolve_newest_release() -> Option<String> {
+fn resolve_newest_release() -> Option<NpmVersion> {
     let url = format!("{JSDELIVR_DATA_ROOT}/{CATALOG_PACKAGE}/resolved?specifier={ASSET_LINE}");
     match AssetClient::new(JSDELIVR_DATA_ROOT).get_bytes(&url) {
         Ok(bytes) => newest_release_in(&bytes),
@@ -420,24 +405,22 @@ fn resolve_newest_release() -> Option<String> {
     }
 }
 
-/// Data API answer for one npm version range.
 #[derive(Deserialize)]
 struct ResolvedVersion {
     /// Newest matching version; `null` when nothing matches.
     version: Option<String>,
 }
 
-/// Release named by a data API `body`, when it belongs to [`ASSET_LINE`].
-fn newest_release_in(body: &[u8]) -> Option<String> {
+fn newest_release_in(body: &[u8]) -> Option<NpmVersion> {
     let version = serde_json::from_slice::<ResolvedVersion>(body)
         .ok()?
         .version?;
-    asset_line_patch(&version).map(|_| version)
+    NpmVersion::parse(version)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
 
     use crate::{AssetError, DeviceEntry, Index};
 
@@ -446,7 +429,7 @@ mod tests {
     fn one_device_index() -> Index {
         Index {
             schema_version: 1,
-            devices: HashMap::from([(
+            devices: BTreeMap::from([(
                 "mx_master_3s".to_owned(),
                 DeviceEntry {
                     model_id: "2b043".to_owned(),
@@ -565,8 +548,8 @@ mod tests {
 
         assert_eq!(
             answer(r#"{"type":"npm","name":"@logi-assets/catalog","version":"0.1.4","links":{}}"#)
-                .as_deref(),
-            Some("0.1.4")
+                .map(|version| version.to_string()),
+            Some("0.1.4".to_owned())
         );
         assert_eq!(answer(r#"{"version":null}"#), None);
         assert_eq!(answer(r#"{"version":"0.2.0"}"#), None);
@@ -580,7 +563,8 @@ mod tests {
         let replaces = |version: &str| {
             release
                 .as_ref()
-                .is_some_and(|release| release.is_older_than(version))
+                .zip(super::NpmVersion::parse(version.to_owned()))
+                .is_some_and(|(release, version)| release.is_older_than(&version))
         };
 
         assert!(replaces("0.1.10"));

@@ -27,25 +27,21 @@ use gpui_kit::component::{
 use openlogi_core::hid::{EasySwitchHosts, EasySwitchSlot, HostConnection, WriteError};
 
 use super::TabColumns;
-use crate::state::{AppState, DeviceKey, EasySwitchLoad, HostRenameRefusal};
+use crate::state::{AppState, ConfigKey, EasySwitchLoad, HostRenameRefusal};
 use crate::ui::components::{PanelCard, control_input, save_cancel_footer};
 use crate::ui::status::{retry_line, status_line};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 
-/// Channels in a row where the tab has room for two columns.
 const TILES_ACROSS: usize = 3;
 
-/// What the card needs about the selected device.
 pub(super) struct EasySwitchFacts {
-    key: DeviceKey,
+    key: ConfigKey,
     load: EasySwitchLoad,
     reachable: bool,
     refusal: Option<HostRenameRefusal>,
 }
 
 impl EasySwitchFacts {
-    /// The selected device's Easy-Switch facts, or `None` when nothing is
-    /// selected or the device reports no Easy-Switch hosts.
     pub(super) fn current(cx: &App) -> Option<Self> {
         let state = AppState::try_read(cx)?;
         if !state.current_easy_switch_supported() {
@@ -61,9 +57,8 @@ impl EasySwitchFacts {
     }
 }
 
-/// The card, or `None` to hide it: no hosts feature, a device that turned out
-/// not to have one or reports no channels, or an offline device with no
-/// reading to show (the page header already says it is offline).
+/// An offline device with no reading to show hides the card: the page header
+/// already says it is offline.
 pub(super) fn easy_switch_card(
     facts: Option<EasySwitchFacts>,
     columns: TabColumns,
@@ -102,10 +97,8 @@ pub(super) fn easy_switch_card(
     )
 }
 
-/// One tile per channel, in the order the device's keys number them, then why
-/// the last rename did not land.
 fn host_tiles(
-    key: &DeviceKey,
+    key: &ConfigKey,
     hosts: &Arc<EasySwitchHosts>,
     reachable: bool,
     refusal: Option<&HostRenameRefusal>,
@@ -140,21 +133,18 @@ fn host_tiles(
         }))
 }
 
-/// A channel: its number as the device's key shows it, the computer's name
-/// over its details, and the rename. This computer's tile takes the selected
-/// look and says so in words; an empty channel is outlined with dashes. The
-/// text column shrinks and wraps, so a long name or translation cannot push
+/// The text column shrinks and wraps, so a long name or translation cannot push
 /// the rename out of the tile.
 fn host_tile(
-    key: &DeviceKey,
+    key: &ConfigKey,
     hosts: &EasySwitchHosts,
     slot: &EasySwitchSlot,
     reachable: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let pal = theme::palette(cx);
-    let index = usize::from(slot.index);
-    let channel = slot.index + 1;
+    let index = usize::from(slot.index.get());
+    let channel = slot.index.display_number();
     let current = hosts.current == Some(slot.index);
     let renamable = hosts.can_rename && slot.paired;
     let (badge, badge_text) = if current {
@@ -239,7 +229,6 @@ fn host_tile(
         })
 }
 
-/// The computer's name, or what stands in for it.
 fn host_title(slot: &EasySwitchSlot) -> SharedString {
     match (&slot.name, slot.paired) {
         (_, false) => tr!("device.no_computer_paired"),
@@ -248,8 +237,6 @@ fn host_title(slot: &EasySwitchSlot) -> SharedString {
     }
 }
 
-/// "This computer · macOS 15.1 · Bluetooth": whatever the device reports of
-/// the computer on the channel, and nothing for an empty one.
 fn host_details(hosts: &EasySwitchHosts, slot: &EasySwitchSlot) -> String {
     let mut parts: Vec<String> = Vec::new();
     if hosts.current == Some(slot.index) {
@@ -273,7 +260,7 @@ fn connection_label(connection: HostConnection) -> Option<SharedString> {
 }
 
 fn refusal_text(refusal: &HostRenameRefusal) -> SharedString {
-    let channel = refusal.slot + 1;
+    let channel = refusal.slot.display_number();
     match refusal.error {
         WriteError::HostNameNotApplied { .. } => {
             tr!("device.host_rename_not_kept", channel => channel)
@@ -282,9 +269,8 @@ fn refusal_text(refusal: &HostRenameRefusal) -> SharedString {
     }
 }
 
-/// Whether a typed name fits the channel, by the rules
-/// [`EasySwitchHosts::name_for`] applies: trimmed, not empty, at most the
-/// channel's byte length.
+/// By the rules [`EasySwitchHosts::name_for`] applies: trimmed, not empty, at
+/// most the channel's byte length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameCheck {
     Fits { used: usize },
@@ -301,9 +287,6 @@ fn name_check(value: &str, max: usize) -> NameCheck {
     }
 }
 
-/// The caption under the name field: how much of the channel's room the name
-/// takes, that it is too long once it does not fit, and a prompt for a name
-/// once Save was pressed on an empty field.
 fn name_caption(check: NameCheck, max: usize, tried: bool) -> SharedString {
     match check {
         NameCheck::Fits { used } => tr!("device.host_name_length", used => used, max => max),
@@ -313,8 +296,8 @@ fn name_caption(check: NameCheck, max: usize, tried: bool) -> SharedString {
     }
 }
 
-fn open_rename_dialog(window: &mut Window, cx: &mut App, key: DeviceKey, slot: &EasySwitchSlot) {
-    let channel = slot.index + 1;
+fn open_rename_dialog(window: &mut Window, cx: &mut App, key: ConfigKey, slot: &EasySwitchSlot) {
+    let channel = slot.index.display_number();
     let index = slot.index;
     let max = usize::from(slot.name_max_len);
     let input = cx.new(|cx| {
@@ -365,14 +348,12 @@ fn open_rename_dialog(window: &mut Window, cx: &mut App, key: DeviceKey, slot: &
     });
 }
 
-/// The field's text without NULs, which a device name cannot hold and no
-/// keyboard types.
 fn typed(input: &gpui::Entity<InputState>, cx: &App) -> String {
     without_nul(&input.read(cx).value())
 }
 
-/// `value` without NULs: a pasted NUL is dropped rather than refused, so the
-/// name the dialog checks is the name it sends.
+/// A device name cannot hold a NUL. A pasted one is dropped rather than
+/// refused, so the name the dialog checks is the name it sends.
 fn without_nul(value: &str) -> String {
     value.replace('\0', "")
 }
@@ -387,7 +368,8 @@ mod tests {
     };
     use openlogi_core::config::Config;
     use openlogi_core::hid::{
-        EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, WriteError,
+        EasySwitchHosts, EasySwitchSlot, HostConnection, HostOsInfo, HostOsKind, HostSlot,
+        WriteError,
     };
 
     use super::{
@@ -396,7 +378,7 @@ mod tests {
     };
     use crate::services::assets::AssetResolver;
     use crate::services::i18n::LOCALE_LOCK;
-    use crate::state::{AppState, DeviceKey, HostRenameRefusal, Load, Sources};
+    use crate::state::{AppState, ConfigKey, HostRenameRefusal, Load, Sources};
 
     const ROWS: [&str; 3] = [
         "easy-switch-slot-0",
@@ -411,7 +393,7 @@ mod tests {
 
     fn slot(index: u8, name: Option<&str>) -> EasySwitchSlot {
         EasySwitchSlot {
-            index,
+            index: HostSlot::new(index).unwrap(),
             paired: name.is_some(),
             connection: if name.is_some() {
                 HostConnection::Bluetooth
@@ -431,7 +413,7 @@ mod tests {
 
     fn hosts(can_rename: bool) -> EasySwitchHosts {
         EasySwitchHosts {
-            current: Some(0),
+            current: HostSlot::new(0),
             slots: vec![
                 slot(0, Some("A rather long workstation name")),
                 slot(1, Some("Studio")),
@@ -441,13 +423,13 @@ mod tests {
         }
     }
 
-    /// Hosts the card at a narrow card width so long names have to wrap.
+    /// Narrow, so long names have to wrap.
     struct CardHost(EasySwitchHosts, Option<HostRenameRefusal>);
 
     impl Render for CardHost {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = EasySwitchFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(self.0.clone())),
                 reachable: true,
                 refusal: self.1.clone(),
@@ -519,7 +501,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let refusal = HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::AgentUnavailable,
         };
         let cx = draw(cx, hosts(true), Some(refusal));
@@ -527,7 +509,6 @@ mod tests {
         assert!(cx.debug_bounds("easy-switch-refusal").is_some());
     }
 
-    /// Empty content under the Kit root's dialog layer.
     struct DialogHost;
 
     impl Render for DialogHost {
@@ -536,7 +517,7 @@ mod tests {
         }
     }
 
-    /// A device card inside the Kit root, so its renames can open a dialog.
+    /// Inside the Kit root, so its renames can open a dialog.
     struct RootedCard {
         reachable: bool,
     }
@@ -544,7 +525,7 @@ mod tests {
     impl Render for RootedCard {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let facts = EasySwitchFacts {
-                key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                 load: Load::Ready(Arc::new(hosts(true))),
                 reachable: self.reachable,
                 refusal: None,
@@ -559,11 +540,9 @@ mod tests {
         rooted_window(cx, || DialogHost)
     }
 
-    /// A window whose root view is `view`, as the app's root wraps its own.
-    ///
-    /// Motion is reduced: a dialog slides in on the wall clock, so on a slow
-    /// runner a redraw between measuring a button and clicking it would move
-    /// the button away from the click. Its resting position is what is tested.
+    /// Motion is reduced: a dialog slides in on the wall clock, so on a slow runner
+    /// a redraw between measuring a button and clicking it would move the button
+    /// away from the click. Its resting position is what is tested.
     fn rooted_window<V: Render>(
         cx: &mut TestAppContext,
         view: impl FnOnce() -> V + 'static,
@@ -573,9 +552,8 @@ mod tests {
             cx.set_reduce_motion(true);
             let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
             let resolver = AssetResolver::new();
-            let state = cx.new(|_| {
-                AppState::new(Sources::in_memory(Config::ephemeral(), &resolver, commands))
-            });
+            let state = cx
+                .new(|_| AppState::new(Sources::in_memory(Config::default(), &resolver, commands)));
             AppState::set_global(state, cx);
         });
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -604,7 +582,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let cx = dialog_window(cx);
-        let key = DeviceKey::from("direct:046d:b35b:unit:a393cae0");
+        let key = ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0");
         let unnamed = EasySwitchSlot {
             name: None,
             ..slot(1, Some("Studio"))
@@ -638,8 +616,6 @@ mod tests {
         );
     }
 
-    /// Whether pressing channel 1's rename on a device that is `reachable` or
-    /// not opens the rename dialog.
     fn rename_opens(cx: &mut TestAppContext, reachable: bool) -> bool {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
@@ -654,8 +630,6 @@ mod tests {
         assert!(rename_opens(cx, true));
     }
 
-    /// An offline device keeps its rows from the last reading, with the
-    /// rename there but disabled.
     #[gpui::test]
     fn an_offline_device_s_rename_is_disabled(cx: &mut TestAppContext) {
         assert!(!rename_opens(cx, false));
@@ -672,7 +646,7 @@ mod tests {
             let card = |load, reachable| {
                 easy_switch_card(
                     Some(EasySwitchFacts {
-                        key: DeviceKey::from("direct:046d:b35b:unit:a393cae0"),
+                        key: ConfigKey::legacy_model("direct:046d:b35b:unit:a393cae0"),
                         load,
                         reachable,
                         refusal: None,
@@ -697,7 +671,12 @@ mod tests {
                 "no channels"
             );
             assert!(
-                !card(Load::Unsupported("0x1815".into()), true),
+                !card(
+                    Load::Unsupported(WriteError::FeatureUnsupported {
+                        feature_hex: 0x1815
+                    }),
+                    true
+                ),
                 "the read found no hosts feature"
             );
             for load in [Load::Unknown, Load::Loading] {
@@ -712,7 +691,7 @@ mod tests {
                 "an offline device keeps its last reading"
             );
             assert!(
-                card(Load::Failed("timeout".into()), true),
+                card(Load::Failed(WriteError::AgentUnavailable), true),
                 "a failed read offers a retry"
             );
         });
@@ -762,7 +741,7 @@ mod tests {
         let _locale = LOCALE_LOCK.lock().unwrap();
         rust_i18n::set_locale("en");
         let not_kept = HostRenameRefusal {
-            slot: 1,
+            slot: HostSlot::new(1).unwrap(),
             error: WriteError::HostNameNotApplied {
                 requested: "Studio".to_owned(),
                 actual: Some("Old".to_owned()),
@@ -773,7 +752,7 @@ mod tests {
             "The device didn't keep the new name for channel 2."
         );
         let failed = HostRenameRefusal {
-            slot: 0,
+            slot: HostSlot::new(0).unwrap(),
             error: WriteError::AgentUnavailable,
         };
         assert_eq!(

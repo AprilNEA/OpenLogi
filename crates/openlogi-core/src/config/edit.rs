@@ -1,12 +1,7 @@
-//! Saving a change to `config.toml` from a writer other than the settings
-//! app.
-//!
 //! The settings app keeps one [`ConfigFile`] for as long as it runs. Every
-//! other writer — `openlogi api --save`, Flow pairing, and the agent's own
-//! device settings — reads the file, changes it, and saves it here: only
-//! while the file is still at the revision it read, so another writer's edit
-//! is never overwritten, and only after waiting out a save another writer
-//! is in the middle of.
+//! other writer saves here: only while the file is still at the revision it
+//! read, so another writer's edit is never overwritten, and only after waiting
+//! out a save another writer is in the middle of.
 
 use std::io;
 use std::path::Path;
@@ -14,13 +9,11 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use super::{Config, ConfigError, ConfigFile, ConfigRevision, DisableKey, SmartShift};
+use super::{Config, ConfigError, ConfigFile, ConfigKey, ConfigRevision, DisableKey, SmartShift};
 use crate::device_order::{DeviceIdentity, DeviceStableId};
 use crate::hid::{DisableKeysMask, Dpi, LightCommand, ReportRate};
 
-/// How many times a save waits for another writer to release the lock.
 const LOCK_WAITS: u32 = 5;
-/// How long each of those waits lasts.
 const LOCK_WAIT: Duration = Duration::from_millis(20);
 
 /// `config.toml` read for an edit, together with the revision it was read at.
@@ -31,8 +24,7 @@ pub struct ConfigEdit {
 }
 
 impl ConfigEdit {
-    /// Read the config at `path` for an edit. A missing file reads as the
-    /// default config.
+    /// A missing file reads as the default config.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let (config, file) = ConfigFile::load_from_path(path)?;
         Ok(Self { config, file })
@@ -49,8 +41,6 @@ impl ConfigEdit {
         &mut self.config
     }
 
-    /// Save the changed config, and answer the revision saved.
-    ///
     /// A file that changed since it was read is a
     /// [`ConfigError::Conflict`]: it keeps the other writer's edit, and the
     /// caller decides whether to read it again. A save another writer is in
@@ -81,7 +71,6 @@ pub enum DeviceSetting {
     Dpi(Dpi),
     /// [`DeviceConfig::smartshift`](super::DeviceConfig::smartshift).
     SmartShift(SmartShift),
-    /// Whether OpenLogi manages the device:
     /// [`DeviceConfig::enabled`](super::DeviceConfig::enabled).
     Enabled(bool),
     /// [`DeviceConfig::fn_lock`](super::DeviceConfig::fn_lock).
@@ -90,14 +79,11 @@ pub enum DeviceSetting {
     KeepOsLayout(bool),
     /// [`DeviceConfig::report_rate`](super::DeviceConfig::report_rate).
     ReportRate(ReportRate),
-    /// The known keys a keyboard disables:
-    /// [`DeviceConfig::disabled_keys`](super::DeviceConfig::disabled_keys),
-    /// from the mask the keyboard confirmed.
+    /// [`DeviceConfig::disabled_keys`](super::DeviceConfig::disabled_keys), from
+    /// the mask the keyboard confirmed.
     DisabledKeys(DisableKeysMask),
-    /// A command a standalone light took, kept in its
-    /// [`DeviceConfig::light`](super::DeviceConfig::light) settings. A light
-    /// with no saved settings keeps none: the agent applies nothing to it when
-    /// it reconnects, so the light holds the command on its own.
+    /// A light with no saved settings keeps none: the agent applies nothing to it
+    /// when it reconnects, so the light holds the command on its own.
     Light(LightCommand),
 }
 
@@ -116,26 +102,22 @@ pub enum DeviceEditError {
         "this setting has a per-link override; edit it in configuration before saving a device default"
     )]
     LinkOverride,
-    /// The SmartShift threshold is below the floor a config can hold
-    /// ([`SmartShift::accepts_auto_disengage`]).
+    /// Below the floor a config can hold ([`SmartShift::accepts_auto_disengage`]).
     #[error("SmartShift threshold is below the supported configuration floor")]
     SmartShiftThreshold,
 }
 
-/// A change to one device's saved settings: a [`ConfigEdit`] for the key the
-/// device's settings are saved under.
+/// A [`ConfigEdit`] for the key the device's settings are saved under.
 #[derive(Debug)]
 pub struct DeviceEdit {
     edit: ConfigEdit,
-    key: String,
+    key: ConfigKey,
     link: String,
 }
 
 impl DeviceEdit {
-    /// Read the config at `path` for a change to the device reached as
-    /// `stable`, whose probe read `identity` — `None` while it is offline.
-    /// The settings go where the agent reads them for that device
-    /// ([`Config::resolve_device_key`]).
+    /// `identity` is `None` while the device is offline. The settings go where the
+    /// agent reads them for that device ([`Config::resolve_device_key`]).
     pub fn load(
         path: &Path,
         stable: &DeviceStableId,
@@ -156,15 +138,13 @@ impl DeviceEdit {
         }
         Ok(Self {
             edit,
-            key: key.into_string(),
+            key: key.into(),
             link,
         })
     }
 
-    /// Change `setting`. A device-wide DPI or SmartShift that the device's
-    /// current link overrides is refused, since the override would replace
-    /// it at the next reconnect, and so is a SmartShift threshold no config
-    /// can hold.
+    /// A device-wide DPI or SmartShift that the device's current link overrides is
+    /// refused, since the override would replace it at the next reconnect.
     pub fn set(&mut self, setting: DeviceSetting) -> Result<(), DeviceEditError> {
         let config = &mut self.edit.config;
         let overrides = config
@@ -189,24 +169,34 @@ impl DeviceEdit {
         }
         let key = &self.key;
         match setting {
-            DeviceSetting::Dpi(dpi) => config.set_dpi(key, dpi),
+            DeviceSetting::Dpi(dpi) => config.edit_device(key, |device| device.dpi = Some(dpi)),
             DeviceSetting::SmartShift(smartshift) => {
                 if !SmartShift::accepts_auto_disengage(smartshift.auto_disengage) {
                     return Err(DeviceEditError::SmartShiftThreshold);
                 }
-                config.set_smartshift(key, smartshift);
+                config.edit_device(key, |device| device.smartshift = Some(smartshift));
             }
-            DeviceSetting::Enabled(enabled) => config.set_device_enabled(key, enabled),
-            DeviceSetting::FnLock(fn_lock) => config.set_fn_lock(key, fn_lock),
-            DeviceSetting::KeepOsLayout(keep) => config.set_keep_os_layout(key, keep),
-            DeviceSetting::ReportRate(rate) => config.set_report_rate(key, rate),
+            DeviceSetting::Enabled(enabled) => {
+                config.edit_device(key, |device| device.enabled = enabled);
+            }
+            DeviceSetting::FnLock(fn_lock) => {
+                config.edit_device(key, |device| device.fn_lock = Some(fn_lock));
+            }
+            DeviceSetting::KeepOsLayout(keep) => {
+                config.edit_device(key, |device| device.keep_os_layout = Some(keep));
+            }
+            DeviceSetting::ReportRate(rate) => {
+                config.edit_device(key, |device| device.report_rate = Some(rate));
+            }
             DeviceSetting::DisabledKeys(mask) => {
-                config.set_disabled_keys(key, DisableKey::disabled_in(mask));
+                config.edit_device(key, |device| {
+                    device.disabled_keys = Some(DisableKey::disabled_in(mask));
+                });
             }
             DeviceSetting::Light(command) => {
-                if let Some(mut light) = config.light(key) {
+                if let Some(mut light) = config.device(key).light {
                     light.apply(command);
-                    config.set_light(key, light);
+                    config.edit_device(key, |device| device.light = Some(light));
                 }
             }
         }

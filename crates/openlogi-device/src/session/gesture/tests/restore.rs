@@ -1,5 +1,3 @@
-//! What a reporting restore writes and leaves alone.
-
 use super::*;
 
 /// A control that was *already* diverted when the session armed it — an agent
@@ -84,8 +82,7 @@ fn raw_wheel_diversion_sets_raw_wheel_and_clears_raw_xy() {
     assert_eq!(change.remap, Some(remap));
 }
 
-/// A control without `RAW_WHEEL` has no raw-wheel state to write, so the
-/// other modes must leave the bit unset rather than clear it.
+/// A control without `RAW_WHEEL` has no raw-wheel state to write.
 #[test]
 fn plain_and_raw_xy_diversion_leave_raw_wheel_unset() {
     for divert in [PointerDivert::Plain, PointerDivert::RawXy] {
@@ -93,33 +90,39 @@ fn plain_and_raw_xy_diversion_leave_raw_wheel_unset() {
             divert_change(reporting(false, None), divert).raw_wheel,
             None
         );
-        let armed = ArmedReporting::pointer(0x0053, reporting(true, None), divert);
-        assert_eq!(armed.undivert_change().raw_wheel, None, "{divert:?}");
+        let armed = ArmedReporting::pointer(
+            crate::reprog_controls::ControlId(0x0053),
+            reporting(true, None),
+            divert,
+        );
+        assert_eq!(
+            armed.undivert_change(&TEST_ROUTE).raw_wheel,
+            None,
+            "{divert:?}"
+        );
     }
 }
 
-/// Teardown hands the wheel back even though the control reported raw wheel
-/// on before arming: replaying that would leave the wheel unable to scroll.
+/// Replaying raw wheel reported on before arming would leave the wheel unable
+/// to scroll.
 #[test]
 fn a_raw_wheel_control_hands_the_wheel_back_on_restore() {
     let remap = reprog_controls::ControlId(0x0053);
     let armed = ArmedReporting::pointer(
-        0x0053,
+        crate::reprog_controls::ControlId(0x0053),
         reporting(true, Some(remap)),
         PointerDivert::RawWheel,
     );
-    let restore = armed.undivert_change();
+    let restore = armed.undivert_change(&TEST_ROUTE);
     assert_eq!(restore.diverted, Some(false));
     assert_eq!(restore.raw_xy, Some(false));
     assert_eq!(restore.raw_wheel, Some(false));
     assert_eq!(restore.remap, Some(remap));
-    // A wake rearm re-applies the mode it was armed with.
     assert_eq!(armed.divert_change().raw_wheel, Some(true));
 }
 
 /// Linux 7.3+ diverts the Bluetooth M650's Back/Forward itself and listens to
-/// them, so teardown hands back the diversion it found there (#2163). Every
-/// other route, control or found state keeps the clear-on-restore policy.
+/// them (#2163).
 #[test]
 fn restore_keeps_the_kernels_m650_side_button_diversion() {
     let m650 = DeviceRoute::Direct {
@@ -131,9 +134,12 @@ fn restore_keeps_the_kernels_m650_side_button_diversion() {
         product_id: 0xb034,
     };
     let restore = |cid, diverted, route: &DeviceRoute| {
-        ArmedReporting::pointer(cid, reporting(diverted, None), PointerDivert::Plain)
-            .kernel_diversion_on(route)
-            .undivert_change()
+        ArmedReporting::pointer(
+            crate::reprog_controls::ControlId(cid),
+            reporting(diverted, None),
+            PointerDivert::Plain,
+        )
+        .undivert_change(route)
     };
 
     for cid in [0x0053, 0x0056] {

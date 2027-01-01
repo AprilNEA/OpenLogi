@@ -56,37 +56,20 @@ where
     }
 
     println!("  writing scaling: {}", ScalingDisplay(target));
-    let written = set(target).await;
-    // Restore unconditionally and before judging the write: a failed
-    // read-back can follow a write that already reached the device, and no
-    // failed check may leave the pointer at the test speed.
-    let restored = set(before)
-        .await
-        .context("restore pointer scaling")
-        .and_then(|restored| {
-            anyhow::ensure!(
-                restored == before,
-                "restore failed: expected {}, device reports {}",
-                ScalingDisplay(before),
-                ScalingDisplay(restored)
-            );
-            Ok(restored)
-        });
-    let after = match (written, &restored) {
-        (Ok(after), _) => after,
-        (Err(write), Ok(_)) => {
-            return Err(anyhow::Error::new(write)
-                .context("write pointer scaling (original scaling restored)"));
-        }
-        (Err(write), Err(restore)) => anyhow::bail!(
-            "write pointer scaling failed ({write}), and restoring {} failed too ({restore:#})",
-            ScalingDisplay(before)
-        ),
-    };
+    let written = set(target).await.context("write pointer scaling");
+    let after = super::restore_after(std::future::ready(written), async {
+        let restored = set(before).await.context("restore pointer scaling")?;
+        anyhow::ensure!(
+            restored == before,
+            "restore failed: expected {}, device reports {}",
+            ScalingDisplay(before),
+            ScalingDisplay(restored)
+        );
+        println!("  restored scaling: {}", ScalingDisplay(restored));
+        Ok(())
+    })
+    .await?;
     println!("  read-back scaling: {}", ScalingDisplay(after));
-
-    let restored = restored?;
-    println!("  restored scaling: {}", ScalingDisplay(restored));
 
     if after == before {
         anyhow::bail!(
@@ -107,7 +90,7 @@ where
     Ok(())
 }
 
-/// Half the current speed, far enough from it to be unmistakable. At the
+/// Half the current speed is far enough from it to be unmistakable. At the
 /// smallest non-zero value, where halving would reach zero, it doubles instead
 /// so the test never jumps to an unrelated speed.
 fn default_target(current: PointerScaling) -> PointerScaling {
@@ -213,7 +196,7 @@ mod tests {
                 Err(WriteError::Hid("test write failed".into())),
                 Ok(before),
                 Some(
-                    "write pointer scaling (original scaling restored): HID transport error: test write failed",
+                    "original setting restored: write pointer scaling: HID transport error: test write failed",
                 ),
             ),
             (
@@ -225,7 +208,7 @@ mod tests {
                 Err(WriteError::Hid("test write failed".into())),
                 Err(WriteError::Hid("restore failed on transport".into())),
                 Some(
-                    "write pointer scaling failed (HID transport error: test write failed), and restoring 1.00× (0x0100) failed too (restore pointer scaling: HID transport error: restore failed on transport)",
+                    "write pointer scaling: HID transport error: test write failed; restoration also failed: restore pointer scaling: HID transport error: restore failed on transport",
                 ),
             ),
             (

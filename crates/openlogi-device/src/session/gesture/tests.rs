@@ -2,7 +2,6 @@ use hidpp::channel::HidppChannel;
 use hidpp::device::Device;
 use tokio::sync::{mpsc, oneshot};
 
-use super::accum::handle_reprog;
 use super::arm::{divert_controls, plan_diverts};
 use super::*;
 use crate::backend::NodeId;
@@ -14,7 +13,7 @@ use crate::session::capture_restore::{
     undivert_change, undivert_keyboard_key, wait_for_channel_change,
 };
 use crate::session::restore::rollback_start;
-use crate::{ChannelRegistry, DeviceRoute};
+use crate::{ChannelRegistry, DeviceIndex, DeviceRoute};
 
 mod accumulator;
 mod foreign_change;
@@ -27,14 +26,21 @@ mod stop;
 mod thumb_wheel;
 mod wheel_hold;
 
-/// The route every scripted device in these tests sits on: a direct
-/// connection the host kernel diverts nothing on.
+/// The host kernel diverts nothing on this route.
 const TEST_ROUTE: DeviceRoute = DeviceRoute::Direct {
     vendor_id: 0x046d,
     product_id: 0xb35b,
 };
 
-/// Arm `spec` on `device`, without the release of leaked diversions.
+const fn captured(cid: u16, button: ButtonId, role: CaptureRole) -> CapturedControl {
+    CapturedControl {
+        cid: ControlId(cid),
+        button,
+        role,
+    }
+}
+
+/// Without the release of leaked diversions.
 async fn arm_controls_into(
     device: &Device,
     chan: &Arc<HidppChannel>,
@@ -42,8 +48,17 @@ async fn arm_controls_into(
     spec: &CaptureSpec,
     armed: &mut ArmedControls,
 ) -> Result<(), CaptureError> {
-    let plan = plan_diverts(device, chan, slot, spec, armed).await?;
-    divert_controls(device, chan, slot, spec, plan, armed).await
+    let plan = plan_diverts(device, chan, DeviceIndex::new(slot), spec, armed).await?;
+    let route = if slot == 0xff {
+        TEST_ROUTE
+    } else {
+        DeviceRoute::Bolt {
+            receiver_uid: "capture-test".into(),
+            slot,
+        }
+    };
+    let shared = SharedChannel::new(Arc::clone(chan), route);
+    divert_controls(device, &shared, spec, plan, armed).await
 }
 
 fn reporting(

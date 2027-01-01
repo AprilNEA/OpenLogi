@@ -13,8 +13,7 @@ fn g913_asset(depot: &str, display_name: &str) -> ResolvedAsset {
         hero_image_path: None,
         glow: None,
         metadata: Metadata { images: Vec::new() },
-        png_width: 3600,
-        png_height: 1125,
+        image_size: crate::services::assets::ImageSize::new(3600, 1125),
         side_view: None,
     }
 }
@@ -50,7 +49,7 @@ fn the_g913_render_shows_its_f_row_and_the_gaming_cluster_only_once_taken_over()
         .iter()
         .map(|key| {
             KeyTarget::FunctionKey(openlogi_core::config::KeyTrigger {
-                keycode: key.keycode(),
+                key: *key,
                 modifiers: openlogi_core::config::KeyModifiers::default(),
             })
         })
@@ -135,9 +134,8 @@ fn g_key_cards_sit_beside_the_board_and_the_top_rows_above_it() {
     );
 }
 
-/// M1–M3 and MR sit right above F1–F4. Their cards read as one row of their
-/// own — one lane, in key order — and the F-keys under them take the other
-/// lane, so neither row's cards interleave with the other's.
+/// M1–M3 and MR sit right above F1–F4: a lane per row keeps their cards from
+/// interleaving.
 #[test]
 fn the_m_key_row_takes_a_lane_of_its_own_above_the_f_keys() {
     for mode in [GamingKeyMode::Profiles, GamingKeyMode::NineButtons] {
@@ -177,7 +175,7 @@ fn m_key_row_takes_a_lane_of_its_own(mode: GamingKeyMode) {
     // F1–F4 sit under M1–M3 and MR; profile mode shows no MR over F4.
     for f_key in &FunctionKey::ALL[1..=m_row.len()] {
         let target = KeyTarget::FunctionKey(openlogi_core::config::KeyTrigger {
-            keycode: f_key.keycode(),
+            key: *f_key,
             modifiers: openlogi_core::config::KeyModifiers::default(),
         });
         assert_eq!(
@@ -275,15 +273,16 @@ fn the_profile_picker_wins_over_a_selected_m_key_card(cx: &mut gpui::TestAppCont
     let gaming = Some(run_by_openlogi(GamingKeyMode::Profiles));
     let layouts = || key_surface(Some(&asset), None, gaming).slots();
     let m2_card = layouts()
-        .iter()
-        .position(|slot| slot.target == KeyTarget::ModeKey(ModeKey::M2))
-        .expect("M2 shows");
+        .into_iter()
+        .find(|slot| slot.target == KeyTarget::ModeKey(ModeKey::M2))
+        .expect("M2 shows")
+        .target;
     cx.update(|cx| {
         let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let resolver = AssetResolver::new();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
+                openlogi_core::config::Config::default(),
                 &resolver,
                 commands,
             ))
@@ -298,12 +297,11 @@ fn the_profile_picker_wins_over_a_selected_m_key_card(cx: &mut gpui::TestAppCont
             view.set_g_profile(GKeyProfile::M3, cx);
             view.edited_slots(layouts(), None, gaming);
             assert_eq!(view.g_profile, GKeyProfile::M3, "the picker's choice stays");
-            assert_eq!(view.selected_key, None, "the M2 card is deselected");
+            assert_eq!(view.highlight.selected, None, "the M2 card is deselected");
         });
     });
 }
 
-/// A G915 the desktop knows, with G-keys and M keys, saving to `path`.
 fn g915_state(path: &std::path::Path) -> AppState {
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};
@@ -312,7 +310,7 @@ fn g915_state(path: &std::path::Path) -> AppState {
     let (config, file) = ConfigFile::load_from_path(path).unwrap();
     let resolver = AssetResolver::new();
     let (commands, _) = tokio::sync::mpsc::unbounded_channel();
-    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x07]);
+    let mut inventory = crate::state::tests::direct_inventory([0x4f, 0x4c, 0x44, 0x07].into());
     inventory.paired[0].kind = DeviceKind::Keyboard;
     inventory.paired[0].capabilities = Some(openlogi_core::device::Capabilities {
         g_keys: true,
@@ -357,50 +355,55 @@ fn a_named_profile_labels_its_m_key_card_and_a_blank_name_clears_it() {
     assert_eq!(card(&state).as_ref(), "Work");
     let saved = openlogi_core::config::Config::load_from_path(&path).unwrap();
     let key = "unit:4f4c4407";
-    assert_eq!(saved.g_key_profile_name(key, GKeyProfile::M2), Some("Work"));
+    assert_eq!(
+        saved
+            .device(&ConfigKey::legacy_model(key))
+            .g_key_profile_name(GKeyProfile::M2),
+        Some("Work")
+    );
 
     let _ = state.commit_g_key_profile_name(GKeyProfile::M2, "   ");
     assert_eq!(card(&state).as_ref(), "G1-G5 profile M2");
     let saved = openlogi_core::config::Config::load_from_path(&path).unwrap();
-    assert_eq!(saved.g_key_profile_name(key, GKeyProfile::M2), None);
+    assert_eq!(
+        saved
+            .device(&ConfigKey::legacy_model(key))
+            .g_key_profile_name(GKeyProfile::M2),
+        None
+    );
 }
 
 #[gpui::test]
 fn a_mode_change_drops_the_selection_and_its_draft(cx: &mut gpui::TestAppContext) {
-    use crate::services::assets::AssetResolver;
-    use crate::state::Sources;
-
     let asset = g913_asset("g913", "G913");
     let profiles = Some(run_by_openlogi(GamingKeyMode::Profiles));
     let nine = Some(run_by_openlogi(GamingKeyMode::NineButtons));
     let g1 = key_surface(Some(&asset), None, profiles)
         .slots()
-        .iter()
-        .position(|slot| matches!(slot.target, KeyTarget::GKey(_)))
-        .expect("G1 shows");
+        .into_iter()
+        .find(|slot| matches!(slot.target, KeyTarget::GKey(_)))
+        .expect("G1 shows")
+        .target;
+    let (state, _commands) =
+        crate::state::tests::state_with_inventory(openlogi_core::config::Config::default(), &[]);
     cx.update(|cx| {
-        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let resolver = AssetResolver::new();
-        let state = cx.new(|_| {
-            AppState::new(Sources::in_memory(
-                openlogi_core::config::Config::ephemeral(),
-                &resolver,
-                commands,
-            ))
-        });
+        gpui_kit::init(cx);
+        let state = cx.new(|_| state);
         AppState::set_global(state, cx);
-        let view = cx.new(FunctionRowView::new);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| FunctionRowView::new(cx));
+    cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.edited_slots(
                 key_surface(Some(&asset), None, profiles).slots(),
                 None,
                 profiles,
             );
-            view.select_key(Some(g1), cx);
-            view.open_editor(PowerUserKind::TypeText, cx);
+            view.select_key(Some(g1.clone()), cx);
+            view.open_editor_for_target(PowerUserKind::TypeText, g1, window, cx);
 
             view.edited_slots(key_surface(Some(&asset), None, nine).slots(), None, nine);
-            assert_eq!(view.selected_key, None, "the index no longer names G1");
+            assert_eq!(view.highlight.selected, None, "the mode changed");
             assert_eq!(
                 view.active_editor_kind(),
                 None,

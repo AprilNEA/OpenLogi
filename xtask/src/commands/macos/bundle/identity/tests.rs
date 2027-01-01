@@ -1,8 +1,7 @@
 use super::*;
 
-/// A bundle skeleton with an empty `Info.plist` per component — in *both*
-/// channels' layouts, so a cross-channel [`verify`] reports the identity it
-/// found rather than a missing file.
+/// Laid out for *both* channels, so a cross-channel [`verify`] reports the
+/// identity it found rather than a missing file.
 fn bundle() -> tempfile::TempDir {
     let app = tempfile::tempdir().unwrap();
     for channel in [Channel::Production, Channel::Dev] {

@@ -1,20 +1,20 @@
 //! Reusable, theme-aware desktop components.
 //!
-//! These components own their semantic state and resolve the active palette at
-//! render time, so callers do not have to thread colours through free-function
-//! builders.
+//! The `RenderOnce` components resolve the active palette at render time, so
+//! callers do not have to thread colours through them.
 
 use super::theme::FocusRingStyle as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rems,
+    IntoElement, ParentElement, PathBuilder, Pixels, Point, RenderOnce, Role, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, hsla, linear_color_stop,
+    linear_gradient, point, prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Disableable, Icon, IconName, Selectable, Sizable, Size,
-    button::ButtonVariants as _,
-    dialog::{Cancel, Confirm, DialogFooter},
+    Disableable, Icon, IconName, Selectable, Sizable, WindowExt as _,
+    button::{ButtonVariant, ButtonVariants as _},
+    dialog::{Cancel, Confirm, DialogButtonProps, DialogFooter},
     h_flex,
     input::{Input, InputState},
     searchable_list::SearchableListDelegate,
@@ -26,34 +26,72 @@ use gpui_kit::component::{
 
 use super::theme::{self, PressableStyle as _, SelectableStyle as _, Typography as _};
 
-/// A gpui-component button at the house control height.
-///
-/// gpui-component's size ladder (20/24/32/44 px) has no step at the app's
-/// 30 px control rhythm, and this rev's custom `Size::Size` is broken for
-/// heights (`input_h` falls through to 24 px, and the text scales with the
-/// size). Standalone form controls therefore take `.small()` typography and
-/// pin [`theme::CONTROL_H`] explicitly — construct them through these
-/// helpers; a bare `.small()` on one is a bug. Ghost and link affordances,
-/// pills, and icon-only toggles stay on the stock ladder on purpose.
+/// Padding lets the final list row scroll clear of the bottom fade.
+pub(crate) const LIST_FADE_H: f32 = 24.;
+
+/// Fade a clipped list into its containing panel.
+pub(crate) fn list_fade(pal: theme::Palette) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(LIST_FADE_H))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(pal.panel.opacity(0.), 0.),
+            linear_color_stop(pal.panel, 1.),
+        ))
+}
+
+/// Paint a routed callout in canvas-local coordinates without changing its route.
+pub(crate) fn paint_leader(
+    origin: Point<Pixels>,
+    corners: &[(f32, f32)],
+    highlighted: bool,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(if highlighted { px(2.) } else { px(1.) });
+    for (i, &(x, y)) in corners.iter().enumerate() {
+        let corner = origin + point(px(x), px(y));
+        if i == 0 {
+            path.move_to(corner);
+        } else {
+            path.line_to(corner);
+        }
+    }
+    if let Ok(path) = path.build() {
+        if highlighted {
+            window.paint_path(path, rgb(theme::ACCENT_BLUE));
+        } else {
+            window.paint_path(path, hsla(0., 0., 0.55, 0.35));
+        }
+    }
+}
+
+/// gpui-component's size ladder (20/24/32/44 px) has no step at the app's 30 px
+/// control rhythm, and this rev's custom `Size::Size` is broken for heights
+/// (`input_h` falls through to 24 px, and the text scales with the size).
+/// Standalone form controls therefore take `.small()` typography and pin
+/// [`theme::CONTROL_H`] explicitly — construct them through these helpers; a
+/// bare `.small()` on one is a bug. Ghost and link affordances, pills, and
+/// icon-only toggles stay on the stock ladder on purpose.
 pub(crate) fn control_button(id: impl Into<ElementId>) -> gpui_kit::component::button::Button {
     gpui_kit::component::button::Button::new(id)
         .small()
         .h(px(theme::CONTROL_H))
 }
 
-/// A single-line input at the house control height; see [`control_button`].
 /// Pins via `min_h` because the inherent `Input::h` is multi-line-only.
 pub(crate) fn control_input(state: &Entity<InputState>) -> Input {
     Input::new(state).small().min_h(px(theme::CONTROL_H))
 }
 
-/// Cancel and Save buttons for a form dialog opened with `open_dialog`.
-///
 /// A plain gpui-component dialog paints only the footer it is given: the
 /// buttons its `DialogButtonProps` describe are drawn by the alert dialog
 /// alone, so a form dialog that sets only `button_props` can be committed by
 /// nothing but the Enter key. Save confirms the dialog, so its `on_ok` still
-/// decides whether it closes; Cancel dismisses it.
+/// decides whether it closes.
 pub(crate) fn save_cancel_footer() -> DialogFooter {
     DialogFooter::new()
         .child(
@@ -73,8 +111,56 @@ pub(crate) fn save_cancel_footer() -> DialogFooter {
         )
 }
 
-/// Re-derive an input's placeholder from the current locale.
-///
+/// A confirmation always offers Cancel and closes after the requested action.
+pub(crate) struct Confirmation<F> {
+    content: F,
+    danger: bool,
+}
+
+impl<F: Fn() -> (SharedString, SharedString, SharedString) + 'static> Confirmation<F> {
+    /// Resolve title, description and action label on each repaint so an open
+    /// dialog follows language changes.
+    pub(crate) fn new(content: F) -> Self {
+        Self {
+            content,
+            danger: false,
+        }
+    }
+
+    pub(crate) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    pub(crate) fn open(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let on_confirm = std::rc::Rc::new(on_confirm);
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (title, description, label) = (self.content)();
+            let mut buttons = DialogButtonProps::default()
+                .ok_text(label)
+                .cancel_text(tr!("common.cancel"))
+                .show_cancel(true);
+            if self.danger {
+                buttons = buttons.ok_variant(ButtonVariant::Danger);
+            }
+            let on_confirm = on_confirm.clone();
+            alert
+                .title(title)
+                .description(description)
+                .button_props(buttons)
+                .on_ok(move |_, window, cx| {
+                    on_confirm(window, cx);
+                    true
+                })
+        });
+    }
+}
+
 /// Placeholders are stored inside [`InputState`] at construction, so a live
 /// language switch leaves them stale — the owning view calls this from render
 /// with a fresh `tr!` string to keep them current. Guarded, because
@@ -91,29 +177,21 @@ pub(crate) fn localize_placeholder(
     }
 }
 
-/// A select trigger at the house control height; see [`control_button`].
 pub(crate) fn control_select<D: SearchableListDelegate + 'static>(
     state: &Entity<SelectState<D>>,
 ) -> Select<D> {
     Select::new(state).small().min_h(px(theme::CONTROL_H))
 }
 
-/// A controlled on/off switch.
-///
 /// It carries no "On" / "Off" word: the row or heading beside it names the
 /// setting, and the switch's position says the state — the word shifted the
 /// switch sideways as its length changed between states and languages, and a
-/// screen reader took it for the switch's name. A [`Toggle::label`] is for a
-/// word the position alone cannot say, such as "Unavailable". The name a
-/// screen reader announces is the [`Toggle::accessibility_label`];
-/// [`toggle_row`] fills it in from its title, and a switch placed by hand
-/// passes the setting's name itself.
+/// screen reader took it for the switch's name.
 #[derive(IntoElement)]
 pub(crate) struct Toggle {
     id: ElementId,
     selected: bool,
     disabled: bool,
-    size: Size,
     label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
     icon: Option<IconName>,
@@ -128,7 +206,6 @@ impl Toggle {
             id: id.into(),
             selected: false,
             disabled: false,
-            size: Size::Small,
             label: None,
             accessibility_label: None,
             icon: None,
@@ -136,18 +213,16 @@ impl Toggle {
         }
     }
 
-    /// A word shown beside the switch that its position cannot say —
-    /// "Unavailable" on a disabled switch, or the setting's own name where no
-    /// row names it. Not the state: the switch shows that itself.
+    /// For a word the switch's position cannot say — "Unavailable" on a disabled
+    /// switch, or the setting's own name where no row names it.
     #[must_use]
     pub(crate) fn label(mut self, label: impl Into<Option<SharedString>>) -> Self {
         self.label = label.into();
         self
     }
 
-    /// The name a screen reader announces: the setting the switch controls.
-    /// Without one, the switch is announced by its visible [`Toggle::label`],
-    /// which for "Unavailable" names the wrong thing.
+    /// Without one, the switch is announced by its visible [`Toggle::label`], which
+    /// for "Unavailable" names the wrong thing.
     #[must_use]
     pub(crate) fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
@@ -188,13 +263,6 @@ impl Disableable for Toggle {
     }
 }
 
-impl Sizable for Toggle {
-    fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.size = size.into();
-        self
-    }
-}
-
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         // The checked fill is the theme's `primary`, the same one the Settings
@@ -202,7 +270,7 @@ impl RenderOnce for Toggle {
         let mut toggle = Switch::new(self.id)
             .checked(self.selected)
             .disabled(self.disabled)
-            .with_size(self.size);
+            .small();
         if let Some(label) = self.label {
             toggle = toggle.label(label);
         }
@@ -220,7 +288,6 @@ impl RenderOnce for Toggle {
     }
 }
 
-/// One setting: a title and a caption on the left, its toggle on the right.
 /// The caption column shrinks and wraps, so a long translation cannot push the
 /// toggle out of its card or panel. The title is the setting's name, so it is
 /// what a screen reader announces for the toggle unless the toggle names
@@ -250,10 +317,9 @@ pub(crate) fn toggle_row(
         )
 }
 
-/// A [`toggle_row`] whose control sits under the caption instead of beside it,
-/// for a control too wide to share a narrow column with its text — a segmented
+/// For a control too wide to share a narrow column with its text — a segmented
 /// choice in the Actions Ring's 320 px column, say — so the caption keeps the
-/// full width and the control starts at the leading edge. Same selectors.
+/// full width.
 pub(crate) fn stacked_row(
     selector: &'static str,
     pal: theme::Palette,
@@ -273,8 +339,8 @@ pub(crate) fn stacked_row(
         )
 }
 
-/// A card's rows with a hairline between each pair. The first and last row sit
-/// flush, so the card's own padding is the only inset around them.
+/// The first and last row sit flush, so the card's own padding is the only
+/// inset around them.
 pub(crate) fn divided_rows(
     rows: impl IntoIterator<Item = impl IntoElement>,
     pal: theme::Palette,
@@ -294,8 +360,6 @@ pub(crate) fn divided_rows(
         }))
 }
 
-/// A setting's title over what it does: the text of [`toggle_row`] and
-/// [`stacked_row`], and of a row that lays out its own control.
 pub(crate) fn setting_text(
     pal: theme::Palette,
     title: SharedString,
@@ -312,14 +376,12 @@ pub(crate) fn setting_text(
         )
 }
 
-/// A titled card used by device-detail panels.
 #[derive(IntoElement)]
 pub(crate) struct PanelCard {
     title: SharedString,
     icon: Icon,
     content: AnyElement,
     fill: bool,
-    title_suffix: Option<AnyElement>,
 }
 
 impl PanelCard {
@@ -333,16 +395,7 @@ impl PanelCard {
             icon,
             content: content.into_any_element(),
             fill: false,
-            title_suffix: None,
         }
-    }
-
-    /// Show `suffix` beside the title, such as a status tag.
-    #[cfg(debug_assertions)]
-    #[must_use]
-    pub(crate) fn title_suffix(mut self, suffix: impl IntoElement) -> Self {
-        self.title_suffix = Some(suffix.into_any_element());
-        self
     }
 
     #[must_use]
@@ -375,8 +428,7 @@ impl RenderOnce for PanelCard {
                                 .gap_2()
                                 .text_color(pal.text_primary)
                                 .child(self.icon.size_4().text_color(pal.text_muted))
-                                .child(div().text_card_title().child(self.title))
-                                .children(self.title_suffix),
+                                .child(div().text_card_title().child(self.title)),
                         )
                     })
                     .child(self.content),
@@ -386,11 +438,12 @@ impl RenderOnce for PanelCard {
 
 type ClickHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// A full-width row in an action menu.
 #[derive(IntoElement)]
 pub(crate) struct MenuRow {
     base: BaseButton,
     selected: bool,
+    choice: bool,
+    selector: Option<String>,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
 }
@@ -400,12 +453,35 @@ impl MenuRow {
         Self {
             base: BaseButton::new(id),
             selected: false,
+            choice: false,
+            selector: None,
             children: Vec::new(),
             on_click: None,
         }
     }
 
-    /// Set the accessibility role for this row's semantic button.
+    pub(crate) fn choice(id: impl Into<ElementId>, icon: Icon, label: impl IntoElement) -> Self {
+        Self {
+            choice: true,
+            ..Self::new(id)
+        }
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(icon.size_4().flex_none())
+                .child(label),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
+        let selector = selector();
+        self.base = self.base.debug_selector(|| selector.clone());
+        self.selector = Some(selector);
+        self
+    }
+
     #[must_use]
     pub(crate) fn role(mut self, role: Role) -> Self {
         self.base = self.base.role(role);
@@ -468,13 +544,27 @@ impl RenderOnce for MenuRow {
             .pressable_fill(selected, pal)
             .focus_visible(move |style| style.focus_ring(pal))
             .children(self.children)
+            .when(self.choice && selected, |row| {
+                row.child(
+                    div()
+                        .when_some(self.selector, |check, selector| {
+                            check.debug_selector(|| format!("{selector}-check"))
+                        })
+                        .size_3()
+                        .flex_none()
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size_3()
+                                .text_color(theme::accent()),
+                        ),
+                )
+            })
             .when_some(self.on_click, |row, handler| {
                 row.on_click(move |event, window, cx| handler(event, window, cx))
             })
     }
 }
 
-/// The inset track behind a row of [`segment`]s.
 pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
     h_flex()
         .flex_shrink_0()
@@ -484,8 +574,8 @@ pub(crate) fn segment_track(pal: theme::Palette) -> gpui::Div {
         .bg(pal.muted)
 }
 
-/// One choice inside a [`segment_track`]. Selection is a neutral lift, so the
-/// accent stays reserved for what is switched on.
+/// Selection is a neutral lift, so the accent stays reserved for what is
+/// switched on.
 pub(crate) fn segment(id: impl Into<ElementId>, selected: bool, pal: theme::Palette) -> BaseButton {
     segment_style(BaseButton::new(id), selected, pal)
         .when(selected, |segment| segment.bg(pal.control))
@@ -510,12 +600,11 @@ fn segment_style(base: BaseButton, selected: bool, pal: theme::Palette) -> BaseB
         .focus_visible(move |style| style.focus_ring(pal))
 }
 
-/// A selectable camera-profile segment.
 #[derive(IntoElement)]
 pub(crate) struct ProfileTab {
     base: BaseButton,
     label: SharedString,
-    icon: Option<Icon>,
+    leading: Option<AnyElement>,
     selected: bool,
     children: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -527,7 +616,7 @@ impl ProfileTab {
         Self {
             base: BaseButton::new(id).role(Role::Tab),
             label: label.into(),
-            icon: None,
+            leading: None,
             selected: false,
             children: Vec::new(),
             on_click: None,
@@ -535,11 +624,10 @@ impl ProfileTab {
         }
     }
 
-    /// A mark before the label, for a tab that is an action rather than a
-    /// profile (the one that creates a new profile).
+    /// An application mark or an action glyph before the profile name.
     #[must_use]
-    pub(crate) fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.icon = Some(icon.into());
+    pub(crate) fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
         self
     }
 
@@ -593,7 +681,6 @@ impl RenderOnce for ProfileTab {
         let pal = theme::palette(cx);
         let has_delete = self.delete.is_some();
         let label = self.label;
-        // The same tab as the device profile bar, on the shared segment states.
         segment_style(self.base, self.selected, pal)
             .selected_on_panel(self.selected, pal)
             .h(px(theme::CONTROL_H))
@@ -603,7 +690,7 @@ impl RenderOnce for ProfileTab {
             .aria_selected(self.selected)
             .accessibility_label(label.clone())
             .when(has_delete, gpui::Styled::pr_1)
-            .when_some(self.icon, |tab, icon| tab.child(icon.size_3()))
+            .children(self.leading)
             .child(label.clone())
             .children(self.children)
             .when_some(self.on_click, |tab, handler| {
@@ -637,7 +724,6 @@ impl RenderOnce for ProfileTab {
     }
 }
 
-/// A selected-state container for one DPI preset and its actions.
 #[derive(IntoElement)]
 pub(crate) struct PresetChip {
     base: Stateful<gpui::Div>,
@@ -690,15 +776,11 @@ impl RenderOnce for PresetChip {
     }
 }
 
-/// One choice in a row of compact pills: a backlight level, a timer step, a
-/// report rate, a wheel mode.
-///
 /// A stock gpui-component `Button` paints its selected state with the theme's
 /// pressed fill, which on the light theme is about 1.07:1 from the resting
 /// fill, so the chosen value could not be told apart (#2046). A pill takes the
-/// house selected look from [`SelectableStyle`] instead: the accent border and
-/// faint accent fill that [`PresetChip`] and [`ProfileTab`] use. A disabled
-/// pill keeps the stock disabled look, because there is nothing to choose.
+/// house selected look from [`theme::SelectableStyle`] instead. A disabled pill
+/// keeps the stock disabled look, because there is nothing to choose.
 #[derive(IntoElement)]
 pub(crate) struct Pill {
     button: gpui_kit::component::button::Button,
@@ -726,7 +808,6 @@ impl Pill {
         self
     }
 
-    /// The stock button, with the house selected look on an enabled selection.
     fn into_button(self, pal: theme::Palette) -> gpui_kit::component::button::Button {
         let marked = self.selected && !self.disabled;
         self.button

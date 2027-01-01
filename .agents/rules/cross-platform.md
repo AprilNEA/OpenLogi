@@ -51,14 +51,15 @@ There is no Linux equivalent of the Windows task, and it cannot be complete if
 there ever is: `openlogi-camera`'s Linux backend needs kernel headers
 (`v4l2-sys` wants `linux/videodev2.h`), so it does not cross-compile from macOS
 at all. For a Linux-only change outside camera, rustup's
-`aarch64-unknown-linux-musl` target covers the rest — but leave out `openlogi`,
-`openlogi-cli` and `openlogi-assets`, whose `ureq → ring` dependency needs a
-cross C toolchain:
+`aarch64-unknown-linux-musl` target covers the leaf crates below. Leave out
+`openlogi`, `openlogi-cli`, and `openlogi-assets` (`ureq → ring`), plus
+`openlogi-flow`, `openlogi-agent`, and `openlogi-agent-core` (`quinn → ring`):
+ring needs a cross C toolchain.
 
 ```sh
 cargo clippy --target aarch64-unknown-linux-musl \
   -p openlogi-hook -p openlogi-inject -p openlogi-hid -p openlogi-hidpp \
-  -p openlogi-core -p openlogi-agent -p openlogi-agent-core -p openlogi-ipc \
+  -p openlogi-core -p openlogi-ipc -p openlogi-clipboard \
   -p openlogi-permissions --all-targets -- -D warnings
 ```
 

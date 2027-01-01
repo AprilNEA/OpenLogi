@@ -37,11 +37,10 @@ use super::super::DesktopSwitch;
 use super::super::space_switch::{
     self, Backend, Direction, Failure, Lease, Pace, PostGate, SlideFrame, SlidePhase, SpaceState,
 };
+use super::drag::DockPhase;
 use super::{app_services, app_services_symbol};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
-/// Whether a switch slides. The host publishes the user's choice here
-/// through [`set_desktop_switch`]; until it does, switches stay instant.
 static SLIDE: AtomicBool = AtomicBool::new(false);
 
 pub(in crate::inject) fn set_desktop_switch(switch: DesktopSwitch) {
@@ -124,31 +123,25 @@ fn cursor_display() -> Option<u32> {
     mirror_set(hits.iter().map(|&display| Quartz.root(display)))
 }
 
-/// The one mirror set all of `roots` name, as its root display. A mirror
-/// set is one desktop with one row of Spaces, so a cursor on its primary and
-/// its mirrors at once still has one target (#2147). No display, or displays
-/// of two different sets, fail closed rather than guessing a target.
+/// A mirror set is one desktop with one row of Spaces, so a cursor on its
+/// primary and its mirrors at once still has one target (#2147). No display, or
+/// displays of two different sets, fail closed rather than guessing a target.
 fn mirror_set(roots: impl IntoIterator<Item = u32>) -> Option<u32> {
     let mut roots = roots.into_iter();
     let root = roots.next().filter(|&root| root != 0)?;
     roots.all(|other| other == root).then_some(root)
 }
 
-/// The two questions Quartz answers about a display's mirror set. A seam so
-/// [`MirrorSets::root`] is testable without a mirrored display.
+/// A seam so [`MirrorSets::root`] is testable without a mirrored display.
 trait MirrorSets {
-    /// The primary of `display`'s hardware mirror set, or `display` itself
-    /// outside one (`CGDisplayPrimaryDisplay`).
+    /// `display` itself outside a hardware mirror set (`CGDisplayPrimaryDisplay`).
     fn primary(&self, display: u32) -> u32;
 
-    /// The display `display` copies, or 0 when it copies none
-    /// (`CGDisplayMirrorsDisplay`).
+    /// 0 when `display` copies none (`CGDisplayMirrorsDisplay`).
     fn mirrors(&self, display: u32) -> u32;
 
-    /// The display `display`'s mirror set is drawn from, or `display` itself
-    /// when it mirrors nothing. A hardware set resolves to its primary first,
-    /// then to the display that primary copies, so either answer reporting
-    /// the set is enough.
+    /// A hardware set resolves to its primary first, then to the display that
+    /// primary copies, so either answer reporting the set is enough.
     fn root(&self, display: u32) -> u32 {
         let primary = match self.primary(display) {
             0 => display,
@@ -161,7 +154,6 @@ trait MirrorSets {
     }
 }
 
-/// The live display configuration.
 struct Quartz;
 
 impl MirrorSets for Quartz {
@@ -275,17 +267,16 @@ impl Backend for Native {
     }
 }
 
-/// Every event of one switch. All of them are built before the first is
-/// posted, so a failed allocation cannot leave the Dock in an unterminated
-/// gesture. The shortcut builds its key edges the same way, when it posts.
+/// All events are built before the first is posted, so a failed allocation
+/// cannot leave the Dock in an unterminated gesture. The shortcut builds its
+/// key edges the same way, when it posts.
 enum Output {
     /// Began and Ended at full travel: the Dock switches at once.
     Instant([CFRetained<CGEvent>; 2]),
-    /// A slide's frames, each with its time from the first.
+    /// Each frame with its time from the first.
     Slide(Vec<(Duration, CFRetained<CGEvent>)>),
-    /// The user's enabled Space shortcut, typed as a keyboard types it. The
-    /// Dock then slides exactly as it does for the keyboard. `fallback` is
-    /// the slide to post instead if a held chord owns the shortcut's key.
+    /// The Dock slides exactly as it does for the keyboard. `fallback` is the slide
+    /// to post instead if a held chord owns the shortcut's key.
     Shortcut {
         shortcut: super::symbolic_hotkey::SpaceShortcut,
         fallback: Vec<(Duration, CFRetained<CGEvent>)>,
@@ -310,7 +301,6 @@ impl Output {
         }
     }
 
-    /// Post every event, each frame of a slide at its time.
     fn post(&self) {
         match self {
             Self::Instant(events) => {
@@ -338,7 +328,6 @@ fn post_slide(frames: &[(Duration, CFRetained<CGEvent>)]) {
     );
 }
 
-/// Posts a slide's frames to the session event tap on the real clock.
 struct SessionTap {
     origin: Instant,
 }
@@ -357,8 +346,8 @@ impl Pace<CFRetained<CGEvent>> for SessionTap {
     }
 }
 
-/// The Dock swipe event layout this macOS reads. The one owner of that
-/// version split, for instant switches and slides alike.
+/// The one owner of this macOS version split, for instant switches and slides
+/// alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DockSwipeLayout {
     /// Private type-30 event fields, through macOS 26.
@@ -387,14 +376,18 @@ fn swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> {
 }
 
 fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> {
-    let make = |phase| {
+    let make = |phase: SlidePhase| {
         let event = CGEvent::new(None)?;
         // Establish the private DockControl type before setting its fields,
         // as required by CGEventSetIntegerValueField's API contract. This is
         // type 30 (also private field 55), not the generic Gesture type 29.
         CGEvent::set_type(Some(&event), CGEventType(30));
         // DockSwipe HID kind, horizontal motion, and balanced gesture phases.
-        for (field, value) in [(110, 23), (123, 1), (132, phase)] {
+        for (field, value) in [
+            (110, 23),
+            (123, 1),
+            (132, i64::from(DockPhase::from(phase).bits())),
+        ] {
             CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
         }
         CGEvent::set_integer_value_field(
@@ -406,12 +399,9 @@ fn field_swipe_events(direction: Direction) -> Option<[CFRetained<CGEvent>; 2]> 
         CGEvent::set_double_value_field(Some(&event), CGEventField(129), direction.sign() * 9999.0);
         Some(event)
     };
-    // Prepare both phases before posting either: allocation failure cannot
-    // leave an unterminated gesture. Send exactly one adjacent-Space swipe.
-    Some([make(1)?, make(4)?])
+    Some([make(SlidePhase::Began)?, make(SlidePhase::Ended)?])
 }
 
-/// The events of a slide in `direction`, each with its time from the first.
 fn slide_events(direction: Direction) -> Option<Vec<(Duration, CFRetained<CGEvent>)>> {
     let frames = space_switch::slide(direction);
     match *DOCK_SWIPE_LAYOUT {
@@ -423,13 +413,12 @@ fn slide_events(direction: Direction) -> Option<Vec<(Duration, CFRetained<CGEven
     }
 }
 
-/// One frame of a slide, in the fields a trackpad's three-finger swipe
-/// fills. The layout follows Mac Mouse Fix's `TouchSimulator`, as proposed in
-/// #1672.
+/// Fills the fields a trackpad's three-finger swipe fills. The layout follows
+/// Mac Mouse Fix's `TouchSimulator`, as proposed in #1672.
 fn slide_event(frame: SlideFrame) -> Option<CFRetained<CGEvent>> {
     let event = CGEvent::new(None)?;
     CGEvent::set_type(Some(&event), CGEventType(30));
-    let phase = i64::from(slide_phase(frame.phase));
+    let phase = i64::from(DockPhase::from(frame.phase).bits());
     // Dock swipe subtype, horizontal motion, and the phase in both slots the
     // trackpad path fills.
     for (field, value) in [(110, 23), (123, 1), (165, 1), (132, phase), (134, phase)] {
@@ -462,12 +451,13 @@ fn slide_event(frame: SlideFrame) -> Option<CFRetained<CGEvent>> {
     Some(event)
 }
 
-/// A slide phase as the Dock reads it, in both event layouts.
-const fn slide_phase(phase: SlidePhase) -> u32 {
-    match phase {
-        SlidePhase::Began => 1,
-        SlidePhase::Changed => 2,
-        SlidePhase::Ended => 4,
+impl From<SlidePhase> for DockPhase {
+    fn from(phase: SlidePhase) -> Self {
+        match phase {
+            SlidePhase::Began => Self::Began,
+            SlidePhase::Changed => Self::Changed,
+            SlidePhase::Ended => Self::Ended,
+        }
     }
 }
 
@@ -487,6 +477,7 @@ const HID_FIELD_FLAVOR: u32 = HID_TYPE_DOCK_SWIPE << 16 | 5;
 const HID_FIELD_VELOCITY_X: u32 = HID_TYPE_VELOCITY << 16;
 const HID_FIELD_VELOCITY_Y: u32 = HID_TYPE_VELOCITY << 16 | 1;
 const HID_MOTION_HORIZONTAL: isize = 1;
+const HID_MOTION_VERTICAL: isize = 2;
 const HID_FLAVOR_DOCK_PRIMARY: isize = 3;
 const HID_OPTION_PHASE_SHIFT: u32 = 24;
 
@@ -500,21 +491,18 @@ fn hid_event(class: &AnyClass, kind: u32) -> Option<Retained<AnyObject>> {
     }
 }
 
-/// Whether trackpad/mouse scrolling is set to "natural" direction — read
-/// fresh on every call since it's a user preference that can change at
-/// runtime without restarting the agent. `com.apple.swipescrolldirection`
-/// lives in `NSGlobalDomain`, which `standardUserDefaults` already searches
-/// as the last entry in its domain list, and is absent (meaning on, the
-/// macOS default since 10.7) until the user has touched the Trackpad/Mouse
-/// settings pane at least once.
+/// Read fresh on every call since it's a user preference that can change at
+/// runtime without restarting the agent. `com.apple.swipescrolldirection` lives
+/// in `NSGlobalDomain`, which `standardUserDefaults` already searches as the
+/// last entry in its domain list, and is absent (meaning on, the macOS default
+/// since 10.7) until the user has touched the Trackpad/Mouse settings pane at
+/// least once.
 pub(in crate::inject) fn natural_scrolling() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = ns_string!("com.apple.swipescrolldirection");
     defaults.objectForKey(key).is_none() || defaults.boolForKey(key)
 }
 
-/// Builds macOS 27's Dock swipes. macOS 27 reads an `IOHIDEvent` attached to
-/// the event instead of its private fields.
 struct HidSwipe {
     class: &'static AnyClass,
     attach: SetHidEvent,
@@ -539,9 +527,26 @@ impl HidSwipe {
         })
     }
 
-    /// A swipe event at `progress`, signed the way the private fields sign it.
-    fn event(&self, phase: u32, progress: f64) -> Option<CFRetained<CGEvent>> {
-        let hid = dock_swipe_hid_event(self.class, phase, self.flip * progress)?;
+    /// `progress` is signed the way the private fields sign it.
+    fn event(&self, phase: SlidePhase, progress: f64) -> Option<CFRetained<CGEvent>> {
+        self.axis_event(DockAxis::Horizontal, phase.into(), progress, None)
+    }
+
+    /// A swipe event on `axis` at `progress`, with an optional exit velocity.
+    fn axis_event(
+        &self,
+        axis: DockAxis,
+        phase: DockPhase,
+        progress: f64,
+        exit: Option<f64>,
+    ) -> Option<CFRetained<CGEvent>> {
+        let hid = dock_hid_event(
+            self.class,
+            axis,
+            phase,
+            self.flip * progress,
+            exit.map(|speed| self.flip * speed),
+        )?;
         let event = CGEvent::new(None)?;
         CGEvent::set_type(Some(&event), CGEventType(30));
         // SAFETY: both objects are live; SkyLight retains the HID event.
@@ -555,17 +560,16 @@ impl HidSwipe {
     }
 }
 
-/// macOS 27's instant switch: Began and Ended at full travel.
 fn hid_swipe_events(direction: Direction, natural: bool) -> Option<[CFRetained<CGEvent>; 2]> {
     let swipe = HidSwipe::new(natural)?;
     Some([
-        swipe.event(1, direction.sign())?,
-        swipe.event(4, direction.sign())?,
+        swipe.event(SlidePhase::Began, direction.sign())?,
+        swipe.event(SlidePhase::Ended, direction.sign())?,
     ])
 }
 
-/// macOS 27's slide: every frame carries its cumulative progress in the
-/// attached event, as Mac Mouse Fix posts its three-finger swipes on macOS 27.
+/// Every frame carries its cumulative progress in the attached event, as Mac
+/// Mouse Fix posts its three-finger swipes on macOS 27.
 fn hid_slide_events(
     frames: &[SlideFrame],
     natural: bool,
@@ -573,36 +577,38 @@ fn hid_slide_events(
     let swipe = HidSwipe::new(natural)?;
     frames
         .iter()
-        .map(|frame| {
-            Some((
-                frame.at,
-                swipe.event(slide_phase(frame.phase), frame.progress)?,
-            ))
-        })
+        .map(|frame| Some((frame.at, swipe.event(frame.phase, frame.progress)?)))
         .collect()
 }
 
-/// macOS 27 requires a velocity child on the end phase of a DockSwipe; it
-/// points the way `progress` does. Private fields follow Mac Mouse Fix's event
-/// investigation: <https://github.com/noah-nuebling/mac-mouse-fix/commit/f92d2d53a>.
-fn dock_swipe_hid_event(
+/// A Dock swipe `IOHIDEvent` on `axis`. macOS 27 requires a velocity child
+/// on the end phase: `exit` when given, else an emphatic one toward
+/// `progress` that finishes the switch. Private fields follow Mac Mouse Fix's
+/// event investigation:
+/// <https://github.com/noah-nuebling/mac-mouse-fix/commit/f92d2d53a>.
+fn dock_hid_event(
     class: &AnyClass,
-    phase: u32,
+    axis: DockAxis,
+    phase: DockPhase,
     progress: f64,
+    exit: Option<f64>,
 ) -> Option<Retained<AnyObject>> {
     let hid = hid_event(class, HID_TYPE_DOCK_SWIPE)?;
+    let motion: isize = match axis {
+        DockAxis::Horizontal => HID_MOTION_HORIZONTAL,
+        DockAxis::Vertical => HID_MOTION_VERTICAL,
+    };
     // SAFETY: private `HIDEvent` setters taking (u32), (NSInteger, u32),
     // (double, u32) and (HIDEvent) respectively.
     unsafe {
-        let _: () = msg_send![&*hid, setOptions: phase << HID_OPTION_PHASE_SHIFT];
-        let _: () =
-            msg_send![&*hid, setIntegerValue: HID_MOTION_HORIZONTAL, forField: HID_FIELD_MOTION];
+        let _: () = msg_send![&*hid, setOptions: phase.bits() << HID_OPTION_PHASE_SHIFT];
+        let _: () = msg_send![&*hid, setIntegerValue: motion, forField: HID_FIELD_MOTION];
         let _: () =
             msg_send![&*hid, setIntegerValue: HID_FLAVOR_DOCK_PRIMARY, forField: HID_FIELD_FLAVOR];
         let _: () = msg_send![&*hid, setDoubleValue: progress, forField: HID_FIELD_PROGRESS];
-        if phase == 4 {
+        if matches!(phase, DockPhase::Ended | DockPhase::Cancelled) {
             let velocity = hid_event(class, HID_TYPE_VELOCITY)?;
-            let speed = progress.signum() * 9999.0;
+            let speed = exit.unwrap_or_else(|| progress.signum() * 9999.0);
             let _: () =
                 msg_send![&*velocity, setDoubleValue: speed, forField: HID_FIELD_VELOCITY_X];
             let _: () =
@@ -611,6 +617,101 @@ fn dock_swipe_hid_event(
         }
     }
     Some(hid)
+}
+
+/// The axis a held-button three-finger drag swipes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DockAxis {
+    /// Switch Spaces.
+    Horizontal,
+    /// Mission Control (up) or App Exposé (down).
+    Vertical,
+}
+
+impl DockAxis {
+    /// The axis code the private fields carry.
+    const fn code(self) -> u32 {
+        match self {
+            Self::Horizontal => 1,
+            Self::Vertical => 2,
+        }
+    }
+}
+
+/// Post one frame of a held-button three-finger drag: a Dock swipe on `axis`
+/// at cumulative `progress`, in the layout this macOS reads. `exit` is the
+/// exit velocity of an end or cancel frame. Events follow Mac Mouse Fix's
+/// `TouchSimulator`, which also posts a companion gesture event.
+pub(super) fn post_dock_drag(
+    axis: DockAxis,
+    phase: DockPhase,
+    progress: f64,
+    exit: Option<f64>,
+    natural: bool,
+) {
+    let event = match *DOCK_SWIPE_LAYOUT {
+        DockSwipeLayout::HidEvent => {
+            HidSwipe::new(natural).and_then(|swipe| swipe.axis_event(axis, phase, progress, exit))
+        }
+        DockSwipeLayout::Fields => drag_field_event(axis, phase, progress, exit, natural),
+    };
+    super::drag::post_frame([event, dock_companion_event()]);
+}
+
+fn dock_companion_event() -> Option<CFRetained<CGEvent>> {
+    let gesture = CGEvent::new(None)?;
+    CGEvent::set_type(Some(&gesture), CGEventType(29));
+    CGEvent::set_double_value_field(Some(&gesture), CGEventField(41), 33_231.0);
+    CGEvent::set_integer_value_field(
+        Some(&gesture),
+        CGEventField::EventSourceUserData,
+        super::super::SYNTHETIC_EVENT_USER_DATA,
+    );
+    Some(gesture)
+}
+
+/// One drag frame in the private type-30 fields, through macOS 26.
+fn drag_field_event(
+    axis: DockAxis,
+    phase: DockPhase,
+    progress: f64,
+    exit: Option<f64>,
+    natural: bool,
+) -> Option<CFRetained<CGEvent>> {
+    let event = CGEvent::new(None)?;
+    CGEvent::set_type(Some(&event), CGEventType(30));
+    let code = i64::from(axis.code());
+    let phase = i64::from(phase.bits());
+    for (field, value) in [
+        (110, 23),
+        (123, code),
+        (165, code),
+        (132, phase),
+        (134, phase),
+        (136, i64::from(natural)),
+    ] {
+        CGEvent::set_integer_value_field(Some(&event), CGEventField(field), value);
+    }
+    CGEvent::set_double_value_field(Some(&event), CGEventField(41), 33_231.0);
+    CGEvent::set_double_value_field(Some(&event), CGEventField(124), progress);
+    CGEvent::set_integer_value_field(
+        Some(&event),
+        CGEventField(135),
+        i64::from(slide_progress_bits(progress)),
+    );
+    let axis_bits = f64::from(f32::from_bits(axis.code()));
+    CGEvent::set_double_value_field(Some(&event), CGEventField(119), axis_bits);
+    CGEvent::set_double_value_field(Some(&event), CGEventField(139), axis_bits);
+    if let Some(exit) = exit {
+        CGEvent::set_double_value_field(Some(&event), CGEventField(129), exit);
+        CGEvent::set_double_value_field(Some(&event), CGEventField(130), exit);
+    }
+    CGEvent::set_integer_value_field(
+        Some(&event),
+        CGEventField::EventSourceUserData,
+        super::super::SYNTHETIC_EVENT_USER_DATA,
+    );
+    Some(event)
 }
 
 type Dictionary = CFDictionary<CFString, CFType>;

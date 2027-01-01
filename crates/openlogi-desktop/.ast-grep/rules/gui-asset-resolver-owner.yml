@@ -32,3 +32,194 @@ rule:
           has:
             field: name
             regex: '^tests$'
+---
+id: gui-manifest-variant-owner
+language: rust
+severity: error
+message: services/assets/images.rs owns variant resource lookup; use find_variant_in_manifest with DepotResource so model and depot candidates stay identical.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/services/assets/images.rs
+rule:
+  pattern: $MANIFEST.resource_for_variant($$$ARGS)
+---
+id: gui-write-identity-owner
+language: rust
+severity: error
+message: state/device_session.rs owns WriteId and WriteTracker; carry WriteId through local requests instead of rebuilding write ordering with integers.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - any:
+        - kind: field_declaration
+        - kind: parameter
+    - regex: '\b(write|write_id|confirms|request_id|transaction_id):\s*(Option<)?u64\b'
+---
+id: gui-device-read-policy-owner
+language: rust
+severity: error
+message: services/device_reads.rs owns retry and Load projection for device reads; reuse READ_RETRY_POLICY and project_load instead of rebuilding the policy.
+files:
+  - crates/openlogi-desktop/src/services/*reads.rs
+ignores:
+  - crates/openlogi-desktop/src/services/device_reads.rs
+rule:
+  any:
+    - pattern: RetryPolicy { $$$FIELDS }
+    - pattern:
+        context: 'type Snapshot = QueryState<$DATA, WriteError>;'
+        selector: generic_type
+---
+id: gui-read-request-owner
+language: rust
+severity: error
+message: services/ipc/request.rs read_requests! owns route-scoped reads and unavailable replies; add a read_requests! entry instead of another Request implementation.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  pattern: impl Request for $NAME { $$$BODY }
+constraints:
+  NAME:
+    regex: '^Read[A-Z]'
+---
+id: gui-camera-asset-target-owner
+language: rust
+severity: error
+message: Runtime::ensure_assets appends camera targets once for every sync path; pass only AppState::asset_models to ensure_assets.
+files:
+  - crates/openlogi-desktop/src/runtime.rs
+rule:
+  all:
+    - pattern: camera_targets($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^ensure_assets$'
+    - not:
+        inside:
+          kind: mod_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^tests$'
+---
+id: gui-release-arch-owner
+language: rust
+severity: error
+message: platform/updater.rs release_arch owns the release architecture label; diagnostics must use the same label.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/platform/updater.rs
+rule:
+  pattern: match std::env::consts::ARCH { $$$ARMS }
+---
+id: gui-state-read-owner
+language: rust
+severity: error
+message: AppState::try_read owns optional access to the state; do not clone a global Entity only to read it.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  pattern: AppState::try_global($CX).map(|$STATE| $STATE.read($CX))
+---
+id: gui-config-save-owner
+language: rust
+severity: error
+message: ConfigState::try_persist owns saving and rollback; callers must reuse that boundary.
+files:
+  - crates/openlogi-desktop/src/state/config.rs
+rule:
+  all:
+    - pattern: $FILE.save(&self.current)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^try_persist$'
+---
+id: gui-test-read-install-owner
+language: rust
+severity: error
+message: state/tests.rs install owns GPUI device-read setup; reuse the shared fixture instead of another runtime and client.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: swr_core::SwrClient::builder()
+---
+id: gui-test-receiver-owner
+language: rust
+severity: error
+message: state/tests.rs on_receiver owns the Bolt fixture route change; reuse that helper.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: fn on_receiver($$$PARAMS) -> DeviceInventory { $$$BODY }
+---
+id: gui-test-state-builder-owner
+language: rust
+severity: error
+message: state/tests.rs state_with_inventory owns default inventory construction; reuse that helper for ordinary fixtures.
+files:
+  - crates/openlogi-desktop/src/state/tests/**/*.rs
+rule:
+  pattern: |
+    {
+      let resolver = AssetResolver::new();
+      let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+      let state = AppState::new(Sources {
+        inventories: $INVENTORIES,
+        ..Sources::in_memory($CONFIG, &resolver, commands)
+      });
+      (state, receiver)
+    }
+---
+id: gui-app-setting-commit-owner
+language: rust
+severity: error
+message: AppState::commit_app_setting in state/settings.rs owns unchanged-value checks and persistence for ordinary app settings.
+files:
+  - crates/openlogi-desktop/src/state/settings.rs
+rule:
+  pattern: if self.config.app_settings.$FIELD == $VALUE { $$$BODY }
+constraints:
+  FIELD:
+    not:
+      regex: '^(launch_at_login|app_icon|language)$'
+---
+id: gui-image-size-owner
+language: rust
+severity: error
+message: services/assets/images.rs owns nonzero ImageSize; represent unknown dimensions as Option<ImageSize> instead of zero-valued width and height fields.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - kind: field_declaration
+    - regex: '\bpng_(width|height):'
+---
+id: gui-gesture-projection-owner
+language: rust
+severity: error
+message: BindingState::refresh_device in state/bindings.rs owns gesture projection; read AppState::gesture_bindings instead of rebuilding maps.
+files:
+  - crates/openlogi-desktop/src/**/*.rs
+rule:
+  all:
+    - any:
+        - pattern: hidpp_gesture_maps_for($$$ARGS)
+        - pattern: oshook_gestures_for($$$ARGS)
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: '^refresh_device$'

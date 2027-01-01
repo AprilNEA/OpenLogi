@@ -439,7 +439,7 @@ install_source() {
     run_source_privileged udevadm control --reload-rules
     run_source_privileged udevadm trigger --subsystem-match=hidraw
     run_source_privileged udevadm trigger --subsystem-match=input
-    run_source_privileged udevadm trigger --subsystem-match=misc --attr-match=name=uinput || true
+    run_source_privileged udevadm trigger --subsystem-match=misc --sysname-match=uinput || true
     run_source_privileged udevadm settle || true
   fi
   if command -v gtk-update-icon-cache >/dev/null 2>&1; then

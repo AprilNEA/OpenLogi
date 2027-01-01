@@ -41,7 +41,6 @@ pub struct BrightnessInfo {
 #[derive(Clone, Feature)]
 #[creatable(id = 0x8040, version = 1)]
 pub struct BrightnessControlFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 }
 

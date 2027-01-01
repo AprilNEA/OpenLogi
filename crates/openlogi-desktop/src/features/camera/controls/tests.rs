@@ -16,13 +16,12 @@ use crate::state::Sources;
 
 const UID: &str = "0x1123000046d0893";
 const KEY: &str = "camera:046d:0893";
-/// The StreamCam, whose pan and tilt the registry confirms are digital.
+/// The registry confirms its pan and tilt are digital.
 const STREAMCAM: u16 = 0x0893;
-/// A Logitech model the registry does not list as panning digitally.
+/// The registry does not list it as panning digitally.
 const UNCONFIRMED: u16 = 0x085e;
 
-/// Scripted UVC: each read pops the next queued state (an empty queue reads
-/// as an unplugged camera); `reject` fails every batched write.
+/// An empty queue reads as an unplugged camera.
 #[derive(Default)]
 struct FakeUvc {
     reads: Mutex<VecDeque<CameraState>>,
@@ -41,7 +40,7 @@ impl FakeUvc {
 }
 
 impl Uvc for FakeUvc {
-    fn read_camera_state(&self, uid: &str) -> Result<CameraState, ControlError> {
+    fn read_camera_state(&self, uid: &CameraId) -> Result<CameraState, ControlError> {
         self.calls.lock().unwrap().push(format!("read {uid}"));
         self.reads
             .lock()
@@ -52,7 +51,7 @@ impl Uvc for FakeUvc {
 
     fn apply_settings(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
         autos: &[(AutoToggle, bool)],
         values: &[(CameraControl, i32)],
     ) -> Result<(), ControlError> {
@@ -68,7 +67,7 @@ impl Uvc for FakeUvc {
 
     fn set_control(
         &self,
-        _uid: &str,
+        _uid: &CameraId,
         control: CameraControl,
         value: i32,
     ) -> Result<(), ControlError> {
@@ -81,16 +80,9 @@ impl Uvc for FakeUvc {
 }
 
 fn range(min: i32, max: i32, current: i32) -> ControlRange {
-    ControlRange {
-        min,
-        max,
-        default: i32::midpoint(min, max),
-        current,
-        value_mask: None,
-    }
+    ControlRange::new(min..=max, i32::midpoint(min, max), current, None)
 }
 
-/// A Brio-class state: brightness, plus exposure gated by its auto mode.
 fn brio(brightness: i32, exposure: i32, exposure_auto: bool) -> CameraState {
     CameraState {
         controls: vec![
@@ -114,7 +106,6 @@ fn panel(
     panel_for(cx, uvc, STREAMCAM)
 }
 
-/// [`panel`] over the camera model `product_id`.
 fn panel_for(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
@@ -124,7 +115,7 @@ fn panel_for(
     cx.update(|cx| {
         let camera = Camera {
             name: "Logitech BRIO".to_string(),
-            unique_id: UID.to_string(),
+            unique_id: UID.parse().unwrap(),
             serial_number: None,
             vendor_id: 0x046d,
             product_id,
@@ -136,7 +127,7 @@ fn panel_for(
         let state = cx.new(|_| {
             let mut state = AppState::new(Sources {
                 cameras: std::slice::from_ref(&camera),
-                ..Sources::in_memory(Config::ephemeral(), &resolver, commands)
+                ..Sources::in_memory(Config::default(), &resolver, commands)
             });
             let _ = state.select_device(0);
             state
@@ -205,9 +196,17 @@ fn saved_settings_are_reapplied_and_an_armed_auto_keeps_its_value(cx: &mut TestA
     uvc.queue(brio(140, 300, false));
     let (view, cx) = panel(cx, uvc.clone());
     save(cx, |state| {
-        let _ = state.commit_camera_control(KEY, CameraControl::Brightness, 90);
-        let _ = state.commit_camera_control(KEY, CameraControl::Exposure, 500);
-        let _ = state.commit_camera_auto(KEY, AutoToggle::Exposure, true);
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Brightness,
+            90,
+        );
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Exposure,
+            500,
+        );
+        let _ = state.commit_camera_auto(&ConfigKey::legacy_model(KEY), AutoToggle::Exposure, true);
     });
 
     draw(&view, cx);
@@ -229,7 +228,6 @@ fn saved_settings_are_reapplied_and_an_armed_auto_keeps_its_value(cx: &mut TestA
         ]
     );
 
-    // Flipping the auto off re-asserts the slider's value in the same write.
     view.update(cx, |panel, cx| panel.toggle_auto(0, cx));
     assert_eq!(
         uvc.calls().last().map(String::as_str),
@@ -246,8 +244,13 @@ fn a_rejected_batch_rereads_the_device_and_drops_the_active_profile(cx: &mut Tes
     *uvc.reject.lock().unwrap() = true;
     let (view, cx) = panel(cx, uvc.clone());
     save(cx, |state| {
-        let _ = state.commit_camera_control(KEY, CameraControl::Brightness, 90);
-        let _ = state.commit_camera_active_profile(KEY, Some("streaming".into()));
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Brightness,
+            90,
+        );
+        let _ = state
+            .commit_camera_active_profile(&ConfigKey::legacy_model(KEY), Some("streaming".into()));
     });
 
     draw(&view, cx);
@@ -263,7 +266,9 @@ fn a_rejected_batch_rereads_the_device_and_drops_the_active_profile(cx: &mut Tes
     assert_eq!(shown(&view, cx)[0], ("Brightness".into(), 120));
     cx.update(|_, cx| {
         assert_eq!(
-            AppState::global(cx).read(cx).camera_active_profile(KEY),
+            AppState::global(cx)
+                .read(cx)
+                .camera_active_profile(&ConfigKey::legacy_model(KEY)),
             None
         );
     });
@@ -276,7 +281,11 @@ fn an_unknown_state_after_a_rejected_batch_builds_nothing_and_retries(cx: &mut T
     *uvc.reject.lock().unwrap() = true;
     let (view, cx) = panel(cx, uvc.clone());
     save(cx, |state| {
-        let _ = state.commit_camera_control(KEY, CameraControl::Brightness, 90);
+        let _ = state.commit_camera_control(
+            &ConfigKey::legacy_model(KEY),
+            CameraControl::Brightness,
+            90,
+        );
     });
 
     draw(&view, cx);
@@ -328,8 +337,6 @@ fn a_failed_write_rebuilds_from_a_fresh_background_read(cx: &mut TestAppContext)
     assert_eq!(shown(&view, cx)[2], ("ExposureAuto".into(), 0));
 }
 
-/// Pan and tilt move a digital crop window, which fills the sensor at the
-/// minimum zoom: there they are locked, and zooming in frees them.
 #[gpui::test]
 fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext) {
     // The panel renders its localized rows.
@@ -367,8 +374,6 @@ fn pan_and_tilt_are_locked_while_zoom_is_at_its_minimum(cx: &mut TestAppContext)
     assert_eq!(locked(&view, cx), [false; 4]);
 }
 
-/// A StreamCam-like lens group: zoom at its minimum, digital pan and tilt,
-/// and focus, in that slider order.
 fn streamcam_lens() -> CameraState {
     CameraState {
         controls: vec![
@@ -381,8 +386,7 @@ fn streamcam_lens() -> CameraState {
     }
 }
 
-/// The lens rows as the Camera tab shows them: the part under the preview,
-/// beside the panel whose render loads and keeps the rows.
+/// Holds the panel too: its render loads and keeps the rows.
 struct LensTab {
     lens: Entity<CameraPanelPart>,
     panel: Entity<CameraControlsPanel>,
@@ -397,7 +401,6 @@ impl Render for LensTab {
     }
 }
 
-/// A window whose root is the lens group over `uvc`'s camera, loaded.
 /// Callers hold `LOCALE_LOCK`: the rows lay out in the current locale, and a
 /// parallel test switching it between a press and its release moves them.
 fn lens_window(
@@ -407,7 +410,6 @@ fn lens_window(
     lens_window_for(cx, uvc, STREAMCAM)
 }
 
-/// [`lens_window`] over the camera model `product_id`.
 fn lens_window_for(
     cx: &mut TestAppContext,
     uvc: Arc<FakeUvc>,
@@ -432,7 +434,6 @@ fn redraw(visual: &mut VisualTestContext) {
     visual.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Click a slider's track `fraction` of the way along it.
 fn click_slider(visual: &mut VisualTestContext, ix: usize, fraction: f32) {
     let selector: &'static str = Box::leak(format!("camera-control-slider-{ix}").into_boxed_str());
     let track = visual
@@ -446,7 +447,6 @@ fn click_slider(visual: &mut VisualTestContext, ix: usize, fraction: f32) {
     redraw(visual);
 }
 
-/// Double-click a control row on its label, as a user resetting it does.
 fn double_click_row(visual: &mut VisualTestContext, ix: usize) {
     let selector: &'static str = Box::leak(format!("camera-control-row-{ix}").into_boxed_str());
     let row = visual
@@ -486,9 +486,123 @@ fn value_of(
     })
 }
 
-/// On a digital pan/tilt camera at minimum zoom, neither a click on the pan
-/// slider nor a double-click reset moves pan or writes it; zooming in from
-/// the zoom slider frees it, and the same click then pans.
+#[gpui::test]
+fn exact_value_dialog_has_save_and_cancel_buttons(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let uvc = Arc::new(FakeUvc::default());
+    uvc.queue(streamcam_lens());
+    let (view, visual) = lens_window(cx, uvc.clone());
+
+    let value = visual.debug_bounds("camera-control-value-0").unwrap();
+    visual.simulate_click(value.center(), Modifiers::none());
+    redraw(visual);
+    let cancel = visual
+        .debug_bounds("dialog-cancel")
+        .expect("Cancel is visible");
+    assert!(
+        visual.debug_bounds("dialog-save").is_some(),
+        "Save is visible"
+    );
+    visual.simulate_click(cancel.center(), Modifiers::none());
+    redraw(visual);
+    assert_eq!(value_of(&view, visual, CameraControl::Zoom), 100);
+    assert_eq!(uvc.calls(), [format!("read {UID}")]);
+
+    visual.simulate_click(value.center(), Modifiers::none());
+    redraw(visual);
+    let save = visual.debug_bounds("dialog-save").expect("Save is visible");
+    visual.simulate_click(save.center(), Modifiers::none());
+    redraw(visual);
+    assert_eq!(uvc.calls().last().map(String::as_str), Some("set Zoom 100"));
+    assert!(visual.debug_bounds("dialog-save").is_none());
+}
+
+#[gpui::test]
+fn exact_value_dialog_accepts_reversed_driver_bounds_and_rejects_outside_values(
+    cx: &mut TestAppContext,
+) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let uvc = Arc::new(FakeUvc::default());
+    let mut state = streamcam_lens();
+    state.controls[0].1 = range(400, 100, 151);
+    uvc.queue(state);
+    let (view, visual) = lens_window(cx, uvc.clone());
+
+    let value = visual.debug_bounds("camera-control-value-0").unwrap();
+    visual.simulate_click(value.center(), Modifiers::none());
+    redraw(visual);
+    visual.simulate_keystrokes("end backspace backspace backspace");
+    visual.simulate_input("99");
+    let save = visual.debug_bounds("dialog-save").unwrap();
+    visual.simulate_click(save.center(), Modifiers::none());
+    redraw(visual);
+    assert!(visual.debug_bounds("dialog-save").is_some());
+    assert_eq!(value_of(&view, visual, CameraControl::Zoom), 151);
+    assert_eq!(uvc.calls(), [format!("read {UID}")]);
+
+    visual.simulate_keystrokes("end backspace backspace");
+    visual.simulate_input("237");
+    visual.simulate_click(save.center(), Modifiers::none());
+    redraw(visual);
+    assert!(visual.debug_bounds("dialog-save").is_none());
+    assert_eq!(value_of(&view, visual, CameraControl::Zoom), 237);
+    visual.update(|_, cx| {
+        assert_eq!(
+            AppState::try_read(cx)
+                .unwrap()
+                .camera_control(&ConfigKey::legacy_model(KEY), CameraControl::Zoom),
+            Some(237)
+        );
+    });
+}
+
+#[gpui::test]
+fn builtin_presets_preserve_percentages_for_normal_and_reversed_bounds(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    for reversed in [false, true] {
+        let uvc = Arc::new(FakeUvc::default());
+        let controls = [
+            (CameraControl::Brightness, -13, 244),
+            (CameraControl::Contrast, 11, 168),
+            (CameraControl::Saturation, -87, 12),
+            (CameraControl::Sharpness, 7, 34),
+        ];
+        uvc.queue(CameraState {
+            controls: controls
+                .into_iter()
+                .map(|(control, low, high)| {
+                    let (start, end) = if reversed { (high, low) } else { (low, high) };
+                    (control, range(start, end, low))
+                })
+                .collect(),
+            autos: vec![],
+        });
+        let (view, visual) = panel(cx, uvc);
+        draw(&view, visual);
+        visual.run_until_parked();
+        for (profile, expected) in [
+            ("streaming", [116, 102, -26, 23]),
+            ("video_call", [128, 93, -33, 20]),
+        ] {
+            visual.update(|window, cx| {
+                view.update(cx, |panel, cx| panel.apply_profile(profile, window, cx));
+            });
+            visual.update(|_, cx| {
+                let state = AppState::try_read(cx).unwrap();
+                for ((control, _, _), expected) in controls.into_iter().zip(expected) {
+                    assert_eq!(
+                        state.camera_control(&ConfigKey::legacy_model(KEY), control),
+                        Some(expected),
+                        "{profile}: {control:?}, reversed={reversed}"
+                    );
+                }
+            });
+        }
+    }
+}
+
 #[gpui::test]
 fn minimum_zoom_blocks_pan_tilt_input(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -532,8 +646,6 @@ fn minimum_zoom_blocks_pan_tilt_input(cx: &mut TestAppContext) {
     );
 }
 
-/// The lock says why under the Lens group, and the note goes once zoom is
-/// raised.
 #[gpui::test]
 fn minimum_zoom_explains_pan_tilt_lock(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -552,9 +664,6 @@ fn minimum_zoom_explains_pan_tilt_lock(cx: &mut TestAppContext) {
     );
 }
 
-/// A camera not confirmed to pan digitally, a motorised PTZ camera among
-/// them, may pan at minimum zoom: the same click that a StreamCam ignores pans
-/// it and reaches the camera, and no lock note is shown.
 #[gpui::test]
 fn an_unconfirmed_camera_pans_at_minimum_zoom(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -592,7 +701,7 @@ fn a_canceled_load_does_not_write_its_saved_settings() {
         values: vec![(CameraControl::Brightness, 200)],
     };
 
-    let loaded = hardware::load(&hw, UID, &saved, &AtomicBool::new(true));
+    let loaded = hardware::load(&hw, &UID.parse().unwrap(), &saved, &AtomicBool::new(true));
 
     assert!(loaded.state.is_none());
     assert_eq!(uvc.calls(), vec![format!("read {UID}")]);

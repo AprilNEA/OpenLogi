@@ -25,22 +25,16 @@ use crate::{
     protocol::v20::{self, Hidpp20Error},
 };
 
-/// The first feature version whose status carries
-/// [`ExtendedBatteryStatus::fast_charging`] (byte `4`).
 const FAST_CHARGING_VERSION: u8 = 4;
 
-/// The first feature version whose status carries
-/// [`ExtendedBatteryStatus::removable_battery`] (byte `5`).
 const REMOVABLE_BATTERY_VERSION: u8 = 5;
 
 /// Implements the `UnifiedBattery` / `0x1004` feature.
 #[derive(Feature)]
 #[creatable(id = 0x1004, version = 0)]
 pub struct UnifiedBatteryFeature {
-    /// The endpoint this feature talks to.
     endpoint: FeatureEndpoint,
 
-    /// Publishes decoded events to listeners.
     events: EventSource<BatteryEvent>,
 }
 
@@ -58,9 +52,6 @@ impl DecodeEvent for BatteryEvent {
 }
 
 impl BatteryEvent {
-    /// Decodes one event payload for this feature, or returns `None` for an
-    /// unsupported function or wire value.
-    ///
     /// Consumers that already own a channel-level listener can use this
     /// without constructing a second [`UnifiedBatteryFeature`].
     #[must_use]
@@ -77,8 +68,6 @@ impl UnifiedBatteryFeature {
         Ok(BatteryCapabilities::from([payload[0], payload[1]]))
     }
 
-    /// Retrieves the current information about the battery status.
-    ///
     /// A short reply still decodes: it carries bytes `0`–`2` and none of the
     /// [`BatteryInfo::extended`] fields.
     pub async fn get_battery_info(&self) -> Result<BatteryInfo, Hidpp20Error> {
@@ -101,8 +90,7 @@ pub struct BatteryCapabilities {
     /// Whether the battery is rechargeable.
     pub rechargeable: bool,
 
-    /// Whether the device supports reporting the current battery charge
-    /// percentage in [`BatteryInfo::charging_percentage`].
+    /// Whether [`BatteryInfo::charging_percentage`] is reported.
     pub percentage: bool,
 }
 
@@ -135,16 +123,10 @@ impl From<[u8; 2]> for BatteryCapabilities {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct BatteryInfo {
-    /// The current charge of the battery in percent.
-    ///
-    /// If [`BatteryCapabilities::percentage`] is set to `false`, this is always
-    /// zero.
+    /// Always zero if [`BatteryCapabilities::percentage`] is `false`.
     pub charging_percentage: u8,
 
-    /// The current (approximate) level of the battery.
-    ///
-    /// This can only reach values present in
-    /// [`BatteryCapabilities::reported_levels`].
+    /// Can only reach values present in [`BatteryCapabilities::reported_levels`].
     pub level: BatteryLevel,
 
     /// The current charging status of the battery.
@@ -157,9 +139,7 @@ pub struct BatteryInfo {
 }
 
 impl BatteryInfo {
-    /// Decodes a status reply or event payload, or returns `None` for an
-    /// unknown level or charging status. `has_tail` is `false` for a short
-    /// reply, which ends after byte `2`.
+    /// `has_tail` is `false` for a short reply, which ends after byte `2`.
     fn decode(payload: &[u8; 16], has_tail: bool) -> Option<Self> {
         Some(Self {
             charging_percentage: payload[0],
@@ -169,11 +149,9 @@ impl BatteryInfo {
         })
     }
 
-    /// Decodes the status fields after [`Self::status`] for feature `version`,
-    /// the `0x1004` version in the device's feature table.
-    ///
-    /// A field is `None` when `version` does not define it or when a short
-    /// reply ended before it.
+    /// `version` is the `0x1004` version in the device's feature table. A field is
+    /// `None` when `version` does not define it or when a short reply ended before
+    /// it.
     #[must_use]
     pub fn extended(&self, version: u8) -> ExtendedBatteryStatus {
         let Some([external_power, fast_charging, removable_battery]) = self.tail else {
@@ -190,8 +168,7 @@ impl BatteryInfo {
     }
 }
 
-/// The battery status fields after the charging status, decoded for one
-/// feature version by [`BatteryInfo::extended`].
+/// The battery status fields after the charging status.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -206,12 +183,9 @@ pub struct ExtendedBatteryStatus {
     pub removable_battery: Option<RemovableBatteryStatus>,
 }
 
-/// Byte `3` of the battery status: the state of the device's external power
-/// source.
+/// Byte `3` of the battery status: the state of the external power source.
 ///
-/// REVERSE-ENGINEERED: Logi Options+ 2.8 reads this byte as a typed field in
-/// every feature version. Its values are unverified, so this keeps the raw
-/// byte.
+/// REVERSE-ENGINEERED: its values are unverified, so this keeps the raw byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ExternalPowerStatus(u8);
@@ -226,9 +200,7 @@ impl ExternalPowerStatus {
 
 /// Byte `4` of the battery status: the fast-charging status.
 ///
-/// REVERSE-ENGINEERED: Logi Options+ 2.8 reads this byte as a typed field
-/// from feature version `4`. Its values are unverified, so this keeps the raw
-/// byte.
+/// REVERSE-ENGINEERED: its values are unverified, so this keeps the raw byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct FastChargingStatus(u8);
@@ -243,9 +215,7 @@ impl FastChargingStatus {
 
 /// Byte `5` of the battery status: the removable-battery status.
 ///
-/// REVERSE-ENGINEERED: Logi Options+ 2.8 reads this byte as a typed field
-/// from feature version `5`. Its values are unverified, so this keeps the raw
-/// byte.
+/// REVERSE-ENGINEERED: its values are unverified, so this keeps the raw byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct RemovableBatteryStatus(u8);
@@ -274,8 +244,7 @@ pub enum BatteryLevel {
     Full = 1 << 3,
 }
 
-/// Represents the charging status of the battery, as reported in the `0x1004`
-/// `getStatus` battery-status byte.
+/// The charging status, as reported in the `getStatus` battery-status byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoPrimitive, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -304,8 +273,6 @@ pub enum BatteryStatus {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub enum BatteryEvent {
-    /// Is emitted whenever the battery information changes.
-    ///
     /// This event is always enabled.
     InfoUpdate(BatteryInfo),
 }
@@ -320,16 +287,13 @@ mod tests {
     };
     use crate::protocol::v20::{Hidpp20Error, Message, MessageHeader};
 
-    /// A long status payload: 40%, level good, discharging, then `tail` in
-    /// bytes `3`–`5`. Bytes `6` onward are set so a decoder that reads past
-    /// byte `5` shows up.
+    /// Bytes `6` onward are set so a decoder that reads past byte `5` shows up.
     fn status_payload(tail: [u8; 3]) -> [u8; 16] {
         let mut payload = [0xee; 16];
         payload[..6].copy_from_slice(&[40, 0x04, 0x00, tail[0], tail[1], tail[2]]);
         payload
     }
 
-    /// All three extended fields with the given raw bytes.
     fn all_present(tail: [u8; 3]) -> ExtendedBatteryStatus {
         ExtendedBatteryStatus {
             external_power: Some(ExternalPowerStatus(tail[0])),
@@ -338,39 +302,23 @@ mod tests {
         }
     }
 
-    /// What `get_battery_info` returns when the device answers with `reply`.
     fn read_status(
         reply: impl FnOnce(MessageHeader) -> Message,
     ) -> Result<BatteryInfo, Hidpp20Error> {
-        use std::sync::Arc;
-
-        use crate::channel::mock::{MockRawHidChannel, channel_with_reader};
-        use crate::feature::CreatableFeature;
-        use crate::nibble::U4;
-
-        futures::executor::block_on(async {
-            let (raw, handle) = MockRawHidChannel::new();
-            let channel = Arc::new(channel_with_reader(raw).await);
-            let feature = UnifiedBatteryFeature::new(channel, 2, 7);
-            let mut pending = Box::pin(feature.get_battery_info());
-            assert!(futures::poll!(pending.as_mut()).is_pending());
-            let header = MessageHeader {
-                device_index: 2,
-                feature_index: 7,
-                function_id: U4::from_lo(1),
-                software_id: U4::from_lo(1),
-            };
-            handle.send_incoming(reply(header).into()).await;
-            pending.await
-        })
+        crate::channel::mock::feature_call(
+            7,
+            1,
+            |feature: UnifiedBatteryFeature| async move { feature.get_battery_info().await },
+            reply,
+        )
+        .0
     }
 
     #[test]
     fn each_extended_field_starts_at_its_feature_version() {
         let tail = [0x01, 0x01, 0x01];
         let info = BatteryInfo::decode(&status_payload(tail), true).expect("valid status");
-        // (version, fast charging present, removable battery present). Byte 3
-        // is present in every version.
+        // Byte 3 is present in every version.
         for (version, fast_charging, removable_battery) in [
             (0, false, false),
             (1, false, false),

@@ -1,5 +1,3 @@
-//! Window sizing, titles and singleton lifecycles.
-
 use gpui::{AppContext as _, Bounds, Pixels, SharedString, Size, TestAppContext, point, px, size};
 
 use super::main_window::{MIN_SIZE, PREFERRED_SIZE};
@@ -18,7 +16,7 @@ fn settings_commands_reuse_the_live_window_and_reopen_after_close(cx: &mut TestA
         let (commands, _) = tokio::sync::mpsc::unbounded_channel();
         let state = cx.new(|_| {
             AppState::new(Sources::in_memory(
-                Config::ephemeral(),
+                Config::default(),
                 &AssetResolver::new(),
                 commands,
             ))
@@ -81,9 +79,9 @@ fn full_hd_at_150() -> Bounds<Pixels> {
     work_area(0., 0., 1280., 680.)
 }
 
-/// Whether the client plus half the frame allowance on every side stays inside
-/// `area`. Windows splits its frame evenly around the client and macOS hangs
-/// its titlebar below it; both frames fit inside that margin.
+/// Windows splits its frame evenly around the client and macOS hangs its
+/// titlebar below it; both frames fit inside half the frame allowance on every
+/// side.
 fn frame_on_screen(fit: &WindowFit, area: Bounds<Pixels>) -> bool {
     let half_w = FRAME_ALLOWANCE.width / 2.;
     let half_h = FRAME_ALLOWANCE.height / 2.;
